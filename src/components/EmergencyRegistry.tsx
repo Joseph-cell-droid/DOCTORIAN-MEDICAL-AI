@@ -16,10 +16,12 @@ import {
   Activity,
   Trash2,
   MessageSquare,
-  Radio
+  Radio,
+  BellRing
 } from 'lucide-react';
 import { api, User as UserType } from '../api';
 import { EmergencySmsChat } from './EmergencySmsChat';
+import { triggerDoctorMentorCallAlarm } from '../utils/doctorMentorAlarmEngine';
 
 interface EmergencyRegistryProps {
   user: UserType | null;
@@ -477,13 +479,37 @@ export const EmergencyRegistry: React.FC<EmergencyRegistryProps> = ({
                       <h3 className="text-xl font-black text-slate-900 dark:text-white uppercase tracking-tight">Primary Physician</h3>
                     </div>
                   </div>
-                  <button 
-                    onClick={() => testLink('Doctor', doctorPhone)}
-                    disabled={isTesting === 'Doctor'}
-                    className="p-3 bg-white dark:bg-slate-900 text-blue-600 rounded-xl hover:bg-blue-50 transition-all shadow-sm active:scale-95 disabled:opacity-50 border border-blue-100 dark:border-blue-900/50"
-                  >
-                    {isTesting === 'Doctor' ? <RefreshCw className="animate-spin" size={18} /> : <Zap size={18} />}
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void triggerDoctorMentorCallAlarm({
+                          targetRole: 'doctor',
+                          doctorName: doctorEmail || 'Primary Physician',
+                          doctorPhone: doctorPhone || user?.doctorPhone || '+256787674140',
+                          mentorName: mentorEmail || 'Patient Mentor',
+                          mentorPhone: mentorPhone || user?.mentorPhone || '+256700000112',
+                          senderName: user?.displayName || 'Patient Station',
+                          priority: 'stat_emergency',
+                          reason: 'Urgent Primary Physician call alarm from Emergency Registry',
+                          autoEscalateSeconds: 30
+                        });
+                        addNotification('Ringing Primary Physician Call Alarm (30s auto-escalation to Mentor).', 'info');
+                      }}
+                      className="px-3 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 cursor-pointer shadow-sm"
+                    >
+                      <BellRing size={14} />
+                      <span>Ring Alarm</span>
+                    </button>
+                    <button 
+                      onClick={() => testLink('Doctor', doctorPhone)}
+                      disabled={isTesting === 'Doctor'}
+                      className="p-3 bg-white dark:bg-slate-900 text-blue-600 rounded-xl hover:bg-blue-50 transition-all shadow-sm active:scale-95 disabled:opacity-50 border border-blue-100 dark:border-blue-900/50"
+                      title="Test Doctor SMS Link"
+                    >
+                      {isTesting === 'Doctor' ? <RefreshCw className="animate-spin" size={18} /> : <Zap size={18} />}
+                    </button>
+                  </div>
                 </div>
 
                 <div className="space-y-6">
@@ -530,13 +556,37 @@ export const EmergencyRegistry: React.FC<EmergencyRegistryProps> = ({
                       <h3 className="text-xl font-black text-slate-900 dark:text-white uppercase tracking-tight">Emergency Mentor</h3>
                     </div>
                   </div>
-                  <button 
-                    onClick={() => testLink('Mentor', mentorPhone)}
-                    disabled={isTesting === 'Mentor'}
-                    className="p-3 bg-white dark:bg-slate-900 text-purple-600 rounded-xl hover:bg-purple-50 transition-all shadow-sm active:scale-95 disabled:opacity-50 border border-purple-100 dark:border-purple-900/50"
-                  >
-                    {isTesting === 'Mentor' ? <RefreshCw className="animate-spin" size={18} /> : <Zap size={18} />}
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void triggerDoctorMentorCallAlarm({
+                          targetRole: 'patient_mentor',
+                          doctorName: doctorEmail || 'Primary Physician',
+                          doctorPhone: doctorPhone || user?.doctorPhone || '+256787674140',
+                          mentorName: mentorEmail || 'Emergency Patient Mentor',
+                          mentorPhone: mentorPhone || user?.mentorPhone || '+256700000112',
+                          senderName: user?.displayName || 'Patient Station',
+                          priority: 'stat_emergency',
+                          reason: 'Urgent Patient Mentor call alarm from Emergency Registry',
+                          autoEscalateSeconds: 0
+                        });
+                        addNotification('Ringing Patient Mentor Call Alarm + SMS dispatch.', 'info');
+                      }}
+                      className="px-3 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 cursor-pointer shadow-sm"
+                    >
+                      <BellRing size={14} />
+                      <span>Ring Mentor</span>
+                    </button>
+                    <button 
+                      onClick={() => testLink('Mentor', mentorPhone)}
+                      disabled={isTesting === 'Mentor'}
+                      className="p-3 bg-white dark:bg-slate-900 text-purple-600 rounded-xl hover:bg-purple-50 transition-all shadow-sm active:scale-95 disabled:opacity-50 border border-purple-100 dark:border-purple-900/50"
+                      title="Test Mentor SMS Link"
+                    >
+                      {isTesting === 'Mentor' ? <RefreshCw className="animate-spin" size={18} /> : <Zap size={18} />}
+                    </button>
+                  </div>
                 </div>
 
                 <div className="space-y-6">

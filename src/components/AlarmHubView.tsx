@@ -1,13 +1,20 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { 
   Bell, BellRing, BellOff, Volume2, VolumeX, Sliders, Database, 
   AlertTriangle, CheckCircle, Info, Radio, Trash2, ShieldAlert,
   Smartphone, MessageSquare, Clock, Zap, Play, Settings, RefreshCw, Activity,
-  Heart, Wind, Thermometer, TrendingUp, TrendingDown
+  Heart, Wind, Thermometer, TrendingUp, TrendingDown, PhoneCall, Stethoscope, Users
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
+import { api } from '../api';
+import { triggerDoctorMentorCallAlarm, type CallAlarmTargetRole } from '../utils/doctorMentorAlarmEngine';
+
+const checkAppOffline = (): boolean =>
+  typeof window !== 'undefined' &&
+  (localStorage.getItem('medical_forced_offline') === 'true' || !navigator.onLine);
 
 interface AlarmHubViewProps {
+  user?: any;
   vitals: any;
   thresholds: {
     heartRate: { min: number; max: number; warningMin: number; warningMax: number };
@@ -42,6 +49,7 @@ interface AlarmHubViewProps {
 }
 
 export const AlarmHubView: React.FC<AlarmHubViewProps> = ({
+  user,
   vitals,
   thresholds,
   setThresholds,
@@ -60,6 +68,70 @@ export const AlarmHubView: React.FC<AlarmHubViewProps> = ({
   acknowledgeAlarm,
 }) => {
   const [filter, setFilter] = useState<'all' | 'high' | 'medium' | 'info'>('all');
+  const [doctorName, setDoctorName] = useState<string>('Dr. Sarah Nakalema');
+  const [doctorPhone, setDoctorPhone] = useState<string>(() => user?.doctorPhone || '+256787674140');
+  const [mentorName, setMentorName] = useState<string>('Patient Mentor');
+  const [mentorPhone, setMentorPhone] = useState<string>(() => user?.mentorPhone || '+256700000112');
+  const [alarmReason, setAlarmReason] = useState<string>('Urgent physician & patient mentor review requested');
+  const [isRingingAlarm, setIsRingingAlarm] = useState<boolean>(false);
+  const [callAlarmLogs, setCallAlarmLogs] = useState<any[]>([]);
+  const [realSmsLogs, setRealSmsLogs] = useState<any[]>([]);
+  const [alarmDispatchNotice, setAlarmDispatchNotice] = useState<string | null>(null);
+
+  const loadLiveAlarmFeeds = async () => {
+    try {
+      const [alarms, logs] = await Promise.all([
+        api.alerts.listDoctorMentorAlarms(),
+        api.telephony.getLogs().catch(() => [])
+      ]);
+      setCallAlarmLogs(Array.isArray(alarms) ? alarms.slice(0, 10) : []);
+      setRealSmsLogs(Array.isArray(logs) ? logs.slice(0, 12) : []);
+    } catch {
+      // ignore if offline
+    }
+  };
+
+  useEffect(() => {
+    void loadLiveAlarmFeeds();
+  }, []);
+
+  const handleTriggerCallAlarm = async (role: CallAlarmTargetRole) => {
+    if (isRingingAlarm) return;
+    setIsRingingAlarm(true);
+    setAlarmDispatchNotice(null);
+    try {
+      const res = await triggerDoctorMentorCallAlarm({
+        targetRole: role,
+        doctorName,
+        doctorPhone,
+        mentorName,
+        mentorPhone,
+        senderName: user?.displayName || 'Patient Monitor',
+        priority: 'stat_emergency',
+        reason: alarmReason,
+        vitals: vitals
+          ? {
+              heartRate: vitals.heartRate,
+              spo2: vitals.spo2,
+              temperature: vitals.temperature,
+              systolicBP: vitals.systolicBP
+            }
+          : null,
+        autoEscalateSeconds: role === 'doctor' ? 30 : 0
+      });
+      const targetLabel =
+        role === 'doctor' ? doctorName : role === 'patient_mentor' ? mentorName : `${doctorName} & ${mentorName}`;
+      addAlarmLog('high', 'Doctor/Mentor Call Alarm', `Room ${res.alarm.roomId}`, `${targetLabel}: ${alarmReason}`);
+      setAlarmDispatchNotice(
+        res.offline
+          ? `Offline Call Alarm ringing locally (Room ${res.alarm.roomId}). Queued for GSM sync.`
+          : `Live Call Alarm ringing + ${res.smsCount} SMS dispatched (Room ${res.alarm.roomId}).`
+      );
+      void loadLiveAlarmFeeds();
+    } finally {
+      setIsRingingAlarm(false);
+    }
+  };
   
   // Real-time critical/warning verification
   const isCurrentlyCritical = vitals ? (
@@ -160,20 +232,140 @@ export const AlarmHubView: React.FC<AlarmHubViewProps> = ({
     }
   };
 
-  // Helper lists of outbound notifications
-  const simulatedPagerLogs = alarmHistory
-    .filter(log => log.priority === 'high' || log.priority === 'medium')
-    .map((log, mapIdx_165) => ({
-      id: `sms-${log.id}`,
-      time: log.timestamp,
-      recipient: log.priority === 'high' ? 'Attending Physician & Care Team' : 'Head Nurse Relay',
-      message: `ALERT DISPATCH: ${log.description}. Please investigate.`,
-      status: 'Delivered',
-      carrier: 'SMS Relay [TWILIO API]'
-    }));
+  const outboundSmsLogs = realSmsLogs.length > 0
+    ? realSmsLogs.map((sms: any) => ({
+        id: sms.id,
+        time: sms.createdAt ? new Date(sms.createdAt).toLocaleTimeString() : 'Live',
+        recipient: `${sms.recipientName || 'Caregiver'} (${sms.recipientPhone || 'Mesh'})`,
+        message: sms.messageBody,
+        status: String(sms.status || 'Dispatched').toUpperCase(),
+        carrier: sms.gatewayProvider || 'Doctorian GSM Relay'
+      }))
+    : callAlarmLogs.map((alm: any) => ({
+        id: alm.id,
+        time: alm.createdAt ? new Date(alm.createdAt).toLocaleTimeString() : 'Live',
+        recipient: alm.targetRole === 'patient_mentor' ? alm.mentorName : alm.doctorName,
+        message: `CALL ALARM (${alm.roomId}): ${alm.reason}`,
+        status: String(alm.status || 'RINGING').toUpperCase(),
+        carrier: alm.voiceCallProvider || 'Doctorian Neural Bus'
+      }));
 
   return (
     <div className="space-y-8 animate-fade-in text-slate-900 dark:text-slate-100">
+      {/* Live Doctor & Patient Mentor Call Alarm Dispatch Console */}
+      <div className="bg-white dark:bg-slate-900 rounded-[2.5rem] p-6 sm:p-8 border-2 border-rose-500/20 dark:border-rose-500/30 shadow-xl space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="p-3 bg-rose-600 text-white rounded-2xl shadow-lg shadow-rose-600/25">
+              <PhoneCall size={22} />
+            </div>
+            <div>
+              <h3 className="text-lg font-black uppercase tracking-tight">Doctor &amp; Patient Mentor Call Alarm</h3>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 font-semibold">
+                Real multi-channel ring + WebSocket alert + GSM SMS + 30s Doctor-to-Mentor escalation (works online &amp; offline)
+              </p>
+            </div>
+          </div>
+          <span className={`px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest self-start sm:self-auto ${
+            checkAppOffline()
+              ? 'bg-amber-100 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300'
+              : 'bg-emerald-100 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+          }`}>
+            {checkAppOffline() ? 'Offline Tel / Local Ring Ready' : 'Neural Bus + GSM Active'}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+          <label className="space-y-1 text-xs">
+            <span className="text-[10px] font-black uppercase text-slate-400">Attending Doctor</span>
+            <input
+              type="text"
+              value={doctorName}
+              onChange={(e) => setDoctorName(e.target.value)}
+              className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold outline-none focus:border-blue-500"
+            />
+          </label>
+          <label className="space-y-1 text-xs">
+            <span className="text-[10px] font-black uppercase text-slate-400">Doctor Phone</span>
+            <input
+              type="tel"
+              value={doctorPhone}
+              onChange={(e) => setDoctorPhone(e.target.value)}
+              className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-mono font-bold outline-none focus:border-blue-500"
+            />
+          </label>
+          <label className="space-y-1 text-xs">
+            <span className="text-[10px] font-black uppercase text-slate-400">Patient Mentor</span>
+            <input
+              type="text"
+              value={mentorName}
+              onChange={(e) => setMentorName(e.target.value)}
+              className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold outline-none focus:border-purple-500"
+            />
+          </label>
+          <label className="space-y-1 text-xs">
+            <span className="text-[10px] font-black uppercase text-slate-400">Mentor Phone</span>
+            <input
+              type="tel"
+              value={mentorPhone}
+              onChange={(e) => setMentorPhone(e.target.value)}
+              className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-mono font-bold outline-none focus:border-purple-500"
+            />
+          </label>
+        </div>
+
+        <div className="flex flex-col lg:flex-row gap-3">
+          <input
+            type="text"
+            value={alarmReason}
+            onChange={(e) => setAlarmReason(e.target.value)}
+            placeholder="Reason for doctor / patient mentor call alarm..."
+            className="flex-1 px-4 py-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-semibold outline-none focus:border-rose-500"
+          />
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={isRingingAlarm}
+              onClick={() => void handleTriggerCallAlarm('doctor')}
+              className="px-4 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-black uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer shadow-md"
+            >
+              <Stethoscope size={15} />
+              <span>Ring Doctor</span>
+            </button>
+            <button
+              type="button"
+              disabled={isRingingAlarm}
+              onClick={() => void handleTriggerCallAlarm('patient_mentor')}
+              className="px-4 py-3 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white text-xs font-black uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer shadow-md"
+            >
+              <Users size={15} />
+              <span>Ring Patient Mentor</span>
+            </button>
+            <button
+              type="button"
+              disabled={isRingingAlarm}
+              onClick={() => void handleTriggerCallAlarm('both')}
+              className="px-4 py-3 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-black uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer shadow-md"
+            >
+              <BellRing size={15} />
+              <span>Dual Call Alarm</span>
+            </button>
+          </div>
+        </div>
+
+        {alarmDispatchNotice && (
+          <div className="px-4 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-xs font-semibold text-emerald-700 dark:text-emerald-300 flex items-center justify-between gap-2">
+            <span>{alarmDispatchNotice}</span>
+            <button
+              type="button"
+              onClick={() => void loadLiveAlarmFeeds()}
+              className="text-[11px] font-bold underline cursor-pointer shrink-0"
+            >
+              Refresh Feed
+            </button>
+          </div>
+        )}
+      </div>
       
       {/* Upper Status Panel */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
@@ -441,8 +633,10 @@ export const AlarmHubView: React.FC<AlarmHubViewProps> = ({
             </div>
           </div>
           <div className="flex items-center gap-3">
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></span>
-            <span className="text-[10px] font-black uppercase tracking-widest text-slate-400">Telem_Node v4.1 Connected</span>
+            <span className={`w-2.5 h-2.5 rounded-full ${checkAppOffline() ? 'bg-amber-500' : 'bg-emerald-500 animate-pulse'}`}></span>
+            <span className="text-[10px] font-black uppercase tracking-widest text-slate-400">
+              {checkAppOffline() ? 'Offline Tel / SMS Fallback Ready' : 'WebSocket / GSM Neural Gateway Active'}
+            </span>
           </div>
         </div>
 
@@ -799,7 +993,7 @@ export const AlarmHubView: React.FC<AlarmHubViewProps> = ({
           </div>
         </div>
 
-        {/* Simulated Caregiver SMS Outbox Logs (Twilio logs) */}
+        {/* Live GSM SMS & Call Alarm Outbox Logs */}
         <div className="bg-white dark:bg-slate-900 rounded-[3rem] p-8 border border-slate-100 dark:border-slate-800 shadow-xl flex flex-col justify-between">
           <div>
             <div className="flex items-center gap-3 mb-6">
@@ -807,24 +1001,24 @@ export const AlarmHubView: React.FC<AlarmHubViewProps> = ({
                 <Smartphone size={24} />
               </div>
               <div>
-                <h3 className="text-lg font-black uppercase tracking-tight">SMS Alert Outbox</h3>
-                <p className="text-[10px] uppercase text-slate-400 font-bold tracking-wider">Twilio Broadcast Relay Logs</p>
+                <h3 className="text-lg font-black uppercase tracking-tight">SMS &amp; Call Alarm Outbox</h3>
+                <p className="text-[10px] uppercase text-slate-400 font-bold tracking-wider">Live GSM &amp; Neural Bus Receipts</p>
               </div>
             </div>
 
             <p className="text-xs text-slate-400 leading-relaxed mb-6">
-              Critical deviations lasting over 3 seconds trigger automated SMS broadcasts and emergency VoIP robocalls via integration relays to response groups.
+              Doctor and Patient Mentor call alarms dispatch real WebSocket rings, carrier SMS receipts, and Twilio voice calls (with offline tel/SMS fallback).
             </p>
 
             <div className="space-y-4 max-h-[280px] overflow-y-auto pr-2 no-scrollbar">
-              {simulatedPagerLogs.length === 0 ? (
+              {outboundSmsLogs.length === 0 ? (
                 <div className="text-center py-12 text-slate-300 dark:text-slate-700">
                   <MessageSquare className="mx-auto mb-2" size={24} />
-                  <p className="text-[10px] font-black uppercase">No Broadcast Dispatches Pending</p>
+                  <p className="text-[10px] font-black uppercase">No Call Alarm or SMS Dispatches Yet</p>
                 </div>
               ) : (
-                simulatedPagerLogs.map((sms, mapIdx_825) => (
-                  <div key={`alarmhubview-l827-${mapIdx_825}`} className="p-4 bg-slate-50 dark:bg-slate-950 rounded-2xl border border-slate-100 dark:border-slate-800 space-y-2">
+                outboundSmsLogs.map((sms, mapIdx_825) => (
+                  <div key={`alarmhubview-l827-${sms.id || mapIdx_825}`} className="p-4 bg-slate-50 dark:bg-slate-950 rounded-2xl border border-slate-100 dark:border-slate-800 space-y-2">
                     <div className="flex justify-between items-center text-[9px] font-bold">
                       <span className="text-indigo-600 uppercase tracking-wider">{sms.carrier}</span>
                       <span className="text-slate-400">{sms.time}</span>
@@ -834,7 +1028,7 @@ export const AlarmHubView: React.FC<AlarmHubViewProps> = ({
                     </p>
                     <div className="flex justify-between items-center text-[9px] pt-1 border-t border-slate-100 dark:border-slate-800">
                       <span className="text-slate-400">Recip: <strong className="text-slate-700 dark:text-slate-300 font-bold">{sms.recipient}</strong></span>
-                      <span className="px-1.5 py-0.5 bg-emerald-100 text-emerald-700 rounded-md font-black uppercase">STATUS: {sms.status}</span>
+                      <span className="px-1.5 py-0.5 bg-emerald-100 text-emerald-700 rounded-md font-black uppercase">{sms.status}</span>
                     </div>
                   </div>
                 ))
@@ -842,8 +1036,8 @@ export const AlarmHubView: React.FC<AlarmHubViewProps> = ({
             </div>
           </div>
           <div className="pt-4 border-t border-slate-100 dark:border-slate-800 mt-4 flex items-center justify-between text-[10px] text-slate-400 font-bold uppercase">
-            <span>Dispatched Carriers: AWS, TWILIO</span>
-            <span>Relay active</span>
+            <span>GSM · Twilio · WebSocket Mesh</span>
+            <button type="button" onClick={() => void loadLiveAlarmFeeds()} className="underline cursor-pointer">Sync</button>
           </div>
         </div>
 

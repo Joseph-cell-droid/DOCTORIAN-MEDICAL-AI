@@ -109,6 +109,13 @@ import { saveRememberedAccount } from './utils/offlineVault';
 import { startNeuralMeshClient } from './utils/neuralClient';
 import { LiveAlarmNotificationCenter } from './components/LiveAlarmNotificationCenter';
 import { SmartAppTopBar } from './components/SmartAppTopBar';
+import { DoctorMentorCallAlarmOverlay } from './components/DoctorMentorCallAlarmOverlay';
+import {
+  handleIncomingNeuralCallAlarm,
+  triggerDoctorMentorCallAlarm,
+  startAutoBackgroundAlarmEngine,
+  evaluateVitalsForAutomaticAlarm
+} from './utils/doctorMentorAlarmEngine';
 
 function safeLazy<P extends object = any>(
   importFn: () => Promise<any>,
@@ -266,6 +273,8 @@ import {
   getAppLanguage,
   setAppLanguage,
   normalizeLanguageCode,
+  applyLanguageFontProfile,
+  findEnglishSourceForTranslatedText,
 } from './utils/translations';
 import { isMarianMTModeActive, setMarianMTModeActive, addMarianLog } from "./utils/marianMT";
 import { useAutoLanguageSetup } from './hooks/useAutoLanguageSetup';
@@ -691,15 +700,57 @@ export default function App() {
       const dark = (e as CustomEvent)?.detail?.dark;
       if (typeof dark === 'boolean') setIsDarkMode(dark);
     };
+    const onTriggerDoctorAlarm = () => {
+      let storedUser: any = null;
+      try {
+        storedUser = JSON.parse(localStorage.getItem('medical_user') || 'null');
+      } catch {
+        storedUser = null;
+      }
+      void triggerDoctorMentorCallAlarm({
+        targetRole: 'doctor',
+        doctorName: 'Attending Doctor',
+        doctorPhone: storedUser?.doctorPhone || '+256787674140',
+        mentorName: 'Patient Mentor',
+        mentorPhone: storedUser?.mentorPhone || '+256700000112',
+        senderName: storedUser?.displayName || 'Voice Command Station',
+        priority: 'stat_emergency',
+        reason: 'Doctor Call Alarm triggered via Voice Command',
+        autoEscalateSeconds: 30
+      });
+    };
+    const onTriggerMentorAlarm = () => {
+      let storedUser: any = null;
+      try {
+        storedUser = JSON.parse(localStorage.getItem('medical_user') || 'null');
+      } catch {
+        storedUser = null;
+      }
+      void triggerDoctorMentorCallAlarm({
+        targetRole: 'patient_mentor',
+        doctorName: 'Attending Doctor',
+        doctorPhone: storedUser?.doctorPhone || '+256787674140',
+        mentorName: 'Patient Mentor',
+        mentorPhone: storedUser?.mentorPhone || '+256700000112',
+        senderName: storedUser?.displayName || 'Voice Command Station',
+        priority: 'stat_emergency',
+        reason: 'Patient Mentor Call Alarm triggered via Voice Command',
+        autoEscalateSeconds: 0
+      });
+    };
     window.addEventListener('doctorian-open-video-call', onOpenVideo);
     window.addEventListener('doctorian-open-voice-call', onOpenVoice);
     window.addEventListener('doctorian-open-install-modal', onOpenInstall);
     window.addEventListener('doctorian-set-theme', onSetTheme);
+    window.addEventListener('doctorian-trigger-doctor-alarm', onTriggerDoctorAlarm);
+    window.addEventListener('doctorian-trigger-mentor-alarm', onTriggerMentorAlarm);
     return () => {
       window.removeEventListener('doctorian-open-video-call', onOpenVideo);
       window.removeEventListener('doctorian-open-voice-call', onOpenVoice);
       window.removeEventListener('doctorian-open-install-modal', onOpenInstall);
       window.removeEventListener('doctorian-set-theme', onSetTheme);
+      window.removeEventListener('doctorian-trigger-doctor-alarm', onTriggerDoctorAlarm);
+      window.removeEventListener('doctorian-trigger-mentor-alarm', onTriggerMentorAlarm);
     };
   }, []);
 
@@ -787,10 +838,14 @@ export default function App() {
       }
     };
 
+    // Immediately apply dynamic script font profile, reading direction (RTL/LTR), and root CSS variables
+    applyLanguageFontProfile(currentLanguage);
+
     // Always restore previous mutations cleanly before applying new target language
     restoreAllNodesToOriginal();
 
     if (currentLanguage.startsWith('English')) {
+      applyLanguageFontProfile(currentLanguage);
       return;
     }
 
@@ -805,8 +860,9 @@ export default function App() {
 
         let originalVal = store.get(elem);
         if (originalVal === undefined) {
-          originalVal = currentVal;
-          store.set(elem, currentVal);
+          const englishSource = findEnglishSourceForTranslatedText(trimmed, currentLanguage);
+          originalVal = englishSource || currentVal;
+          store.set(elem, originalVal);
         }
         const translated = translate(originalVal.trim(), currentLanguage);
         if (translated && translated !== originalVal.trim() && currentVal !== translated) {
@@ -831,11 +887,12 @@ export default function App() {
       const trimmed = text.trim();
       if (trimmed.length < 2 || trimmed.length > 1500 || /^\d+$/.test(trimmed)) return;
 
-      // Check WeakMap for original text
+      // Check WeakMap for original text, reverse-lookup if previously translated
       let original = originalTextMap.current.get(node);
       if (original === undefined) {
-        original = text;
-        originalTextMap.current.set(node, text);
+        const englishSource = findEnglishSourceForTranslatedText(trimmed, currentLanguage);
+        original = englishSource || text;
+        originalTextMap.current.set(node, original);
       }
 
       // Check if already translated to target language
@@ -1395,6 +1452,26 @@ export default function App() {
     handleDownloadLanguage,
     setToast,
   });
+
+  // 1. Silent automatic alarm engine running continuously in the background
+  // Handles snooze timeouts across reloads, auto-escalation, and remote ringing alarm synchronization
+  useEffect(() => {
+    const stopEngine = startAutoBackgroundAlarmEngine();
+    return () => {
+      if (typeof stopEngine === 'function') stopEngine();
+    };
+  }, []);
+
+  // 2. Automated Physiological Guardian: continually evaluates live vitals
+  // and automatically escalates critical patient vitals to the doctor & mentor call alarm
+  useEffect(() => {
+    if (arduino?.vitals) {
+      void evaluateVitalsForAutomaticAlarm({
+        vitals: arduino.vitals,
+        user
+      });
+    }
+  }, [arduino?.vitals, user]);
 
   const isGuestUser = Boolean((user as any)?.isGuest || user?.role === 'guest');
   const isAdmin = Boolean(
@@ -1965,35 +2042,57 @@ export default function App() {
       }).catch(console.error);
     }
 
-    // Preload high-frequency feature modules & warm full offline asset cache during idle browser time
-    const preloadCoreViews = () => {
-      void import("./components/EPharmacyAndMedics");
-      void import("./components/AppMedics");
-      void import("./components/MedicationTracker");
-      void import("./components/DiagnosticLab");
-      void import("./components/HealthRecords");
-      void import("./components/AppointmentsView");
-      void import("./components/AppServerNetwork");
-      void import("./components/UgandaPatientTriage");
-      void import("./components/ModernizedChatView");
-      void import("./components/ProfileSettings");
-      void import("./components/SubscriptionModal");
-      void import("./components/DownloadAppModal");
-      void import("./components/DeveloperPortal");
+    // Preload high-frequency feature modules in staggered batches during idle browser time
+    let preloadCancelled = false;
+    const preloadCoreViews = async () => {
+      const loaders: Array<() => Promise<unknown>> = [
+        () => import("./components/EPharmacyAndMedics"),
+        () => import("./components/AppMedics"),
+        () => import("./components/MedicationTracker"),
+        () => import("./components/DiagnosticLab"),
+        () => import("./components/HealthRecords"),
+        () => import("./components/AppointmentsView"),
+        () => import("./components/AppServerNetwork"),
+        () => import("./components/UgandaPatientTriage"),
+        () => import("./components/ModernizedChatView"),
+        () => import("./components/ProfileSettings"),
+        () => import("./components/SubscriptionModal"),
+        () => import("./components/DownloadAppModal"),
+        () => import("./components/DeveloperPortal")
+      ];
 
-      if (navigator.onLine) {
+      for (const loadModule of loaders) {
+        if (preloadCancelled || !navigator.onLine) break;
+        try {
+          await loadModule();
+        } catch {
+          // Silently ignore background preload errors; safeLazy retries on actual navigation
+        }
+        await new Promise((r) => setTimeout(r, 150));
+      }
+
+      if (!preloadCancelled && navigator.onLine) {
         import('./utils/offlinePackageBuilder')
           .then(({ syncCompleteOfflineApp }) => syncCompleteOfflineApp())
           .catch(() => {});
       }
     };
-    const idleTimer = window.setTimeout(preloadCoreViews, 800);
+    const idleTimer = window.setTimeout(() => {
+      void preloadCoreViews();
+    }, 1200);
 
     // Connect live WebSocket + BroadcastChannel Neural Mesh for server-to-self & role-to-role comms
     startNeuralMeshClient();
     const handleLiveNeuralSignal = (ev: any) => {
       const sig = ev?.detail;
       if (!sig) return;
+      let uid: string | null = null;
+      try {
+        uid = JSON.parse(localStorage.getItem('medical_user') || 'null')?.id || null;
+      } catch {
+        uid = null;
+      }
+      handleIncomingNeuralCallAlarm(sig, uid);
       if (sig.eventType === 'alarm' || sig.priority === 'stat_emergency') {
         setToast({ message: `🚨 ${sig.subject || 'STAT Clinical Alert'}: ${sig.content}`, type: 'error' });
       } else if (sig.eventType === 'order') {
@@ -2003,6 +2102,7 @@ export default function App() {
     window.addEventListener('doctorian-neural-signal', handleLiveNeuralSignal);
 
     return () => {
+      preloadCancelled = true;
       window.clearTimeout(idleTimer);
       window.removeEventListener('offline_action_queued', handleActionQueued);
       window.removeEventListener('offline_actions_synced', handleActionsSynced);
@@ -2311,7 +2411,7 @@ export default function App() {
         const response = await api.ai.aiChat(
           [{ role: "user", text: prompt }], 
           systemInstruction, 
-          "gemini-3.8-flash",
+          "gemini-4-hydrogen",
           0.7
         );
         responseText = response.text;
@@ -2331,7 +2431,7 @@ export default function App() {
 
           try {
             const bodyPayload = {
-              model: "gemini-3.8-flash",
+              model: "gemini-4-hydrogen",
               messages: [
                 { role: "system", content: systemInstruction },
                 { role: "user", content: prompt }
@@ -2812,9 +2912,6 @@ export default function App() {
                 const res = await fetch('/api/auth/guest', { method: 'POST', credentials: 'include' });
                 if (res.ok) {
                   const data = await res.json();
-                  if (data?.token) {
-                    localStorage.setItem('doctorian_token', data.token);
-                  }
                   if (data?.user) {
                     guestUser = { ...data.user, isGuest: true, isDoctor: false };
                   }
@@ -2835,6 +2932,7 @@ export default function App() {
               setUser(authenticatedUser);
               localStorage.setItem('medical_user', JSON.stringify(authenticatedUser));
               saveRememberedAccount(authenticatedUser);
+              window.dispatchEvent(new Event('doctorian-auth-updated'));
               trustDevice(true);
               setHasEnteredApp(true);
               setIsAuthModalOpen(false);
@@ -2853,6 +2951,8 @@ export default function App() {
           />
         </Suspense>
         <SmartInstallButton
+          variant="floating"
+          user={user}
           onOpenFullModal={() => setIsDownloadAppOpen(true)}
           onInstalledToast={(msg) => {
             setHasInstalledApp(true);
@@ -2943,6 +3043,11 @@ export default function App() {
               setNextGenInitialTab(tab);
               setIsNextGenSuiteOpen(true);
             }}
+            onOpenInstallModal={() => setIsDownloadAppOpen(true)}
+            onOpenAuth={() => {
+              setAuthModalView('login');
+              setIsAuthModalOpen(true);
+            }}
             onNotify={addToast}
           />
       {/* Visual Offline Mode Banner */}
@@ -2955,7 +3060,7 @@ export default function App() {
             transition={{ type: "spring", stiffness: 200, damping: 25 }}
             className="pointer-events-auto w-full bg-amber-500/15 dark:bg-amber-500/5 border-b border-amber-500/25 text-amber-800 dark:text-amber-400 backdrop-blur-md overflow-hidden shrink-0"
           >
-            <div className="max-w-7xl mx-auto px-4 py-3 sm:px-8 flex flex-col sm:flex-row items-center justify-between gap-3 text-center sm:text-left">
+            <div className="max-w-[1640px] mx-auto px-4 py-3 sm:px-8 flex flex-col sm:flex-row items-center justify-between gap-3 text-center sm:text-left">
               <div className="flex items-center gap-3">
                 <div className="relative shrink-0 flex items-center justify-center">
                   <span className="absolute inline-flex h-3.5 w-3.5 rounded-full bg-amber-500 opacity-75 animate-ping" />
@@ -2999,7 +3104,7 @@ export default function App() {
               ? 'py-0 px-0 max-w-full h-full min-h-0 space-y-0' 
               : ['home', 'doctors_dashboard', 'vitality', 'settings', 'smart_watch'].includes(currentView)
               ? 'py-0 px-0 max-w-full space-y-0'
-              : 'py-3.5 sm:py-6 px-3 sm:px-8 max-w-[1200px] mx-auto w-full box-border space-y-4 sm:space-y-6 overflow-x-hidden'
+              : 'py-3.5 sm:py-6 px-3 sm:px-6 lg:px-8 xl:px-10 max-w-[1640px] mx-auto w-full box-border space-y-4 sm:space-y-6 overflow-x-hidden'
           }`}>
             {/* Side buttons remain exclusively on the left sidebar and are not repeated inside the page */}
             <Suspense fallback={
@@ -3020,7 +3125,7 @@ export default function App() {
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 1.05 }}
-              className="w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-20 text-center"
+              className="w-full max-w-[1640px] mx-auto px-4 sm:px-6 lg:px-10 py-10 sm:py-20 text-center"
             >
               <div className="bg-white dark:bg-slate-900 p-6 sm:p-10 lg:p-16 rounded-[2.5rem] sm:rounded-[4rem] shadow-2xl shadow-slate-200 dark:shadow-slate-950/50 border border-slate-100 dark:border-slate-800 max-w-4xl mx-auto relative overflow-hidden">
                 <div className="absolute top-0 left-0 w-full h-1.5 bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 opacity-60" />
@@ -3148,7 +3253,7 @@ export default function App() {
               initial={{ opacity: 0, x: 20 }}
               animate={{ opacity: 1, x: 0 }}
               exit={{ opacity: 0, x: -20 }}
-              className="w-full max-w-7xl mx-auto py-4 sm:py-6 box-border min-w-0"
+              className="w-full max-w-[1640px] mx-auto py-4 sm:py-6 box-border min-w-0"
             >
               <GenomicLongevityCore 
                 user={user} 
@@ -3164,7 +3269,7 @@ export default function App() {
                 initial={{ opacity: 0, x: 20 }}
                 animate={{ opacity: 1, x: 0 }}
                 exit={{ opacity: 0, x: -20 }}
-                className="w-full max-w-7xl mx-auto py-4 sm:py-6 box-border min-w-0"
+                className="w-full max-w-[1640px] mx-auto py-4 sm:py-6 box-border min-w-0"
               >
                 <DoctorsDashboard addToast={(msg, type) => addToast(msg, type || 'info')} />
               </motion.div>
@@ -3195,7 +3300,7 @@ export default function App() {
               initial={{ opacity: 0, x: 20 }}
               animate={{ opacity: 1, x: 0 }}
               exit={{ opacity: 0, x: -20 }}
-              className="w-full max-w-7xl mx-auto py-4 sm:py-6 box-border min-w-0"
+              className="w-full max-w-[1640px] mx-auto py-4 sm:py-6 box-border min-w-0"
             >
               <SpecialistFinder />
             </motion.div>
@@ -3290,7 +3395,7 @@ export default function App() {
             initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 1.05 }}
-            className="w-full max-w-7xl mx-auto py-8 sm:py-12"
+            className="w-full max-w-[1640px] mx-auto py-6 sm:py-10"
           >
             <WorkoutTracker user={user} />
           </motion.div>
@@ -3382,7 +3487,7 @@ export default function App() {
             initial={{ opacity: 0, scale: 0.98 }}
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 0.98 }}
-            className="w-full max-w-5xl mx-auto py-6 sm:py-8"
+            className="w-full max-w-[1640px] mx-auto py-5 sm:py-7"
           >
             <EmergencySmsChat user={user} addToast={addToast} onNavigate={setCurrentView} />
           </motion.div>
@@ -3393,7 +3498,7 @@ export default function App() {
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -20 }}
-            className="w-full max-w-7xl mx-auto py-4 sm:py-6 box-border min-w-0"
+            className="w-full max-w-[1640px] mx-auto py-4 sm:py-6 box-border min-w-0"
           >
             <Suspense fallback={
               <div className="flex h-64 items-center justify-center">
@@ -3414,7 +3519,7 @@ export default function App() {
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -20 }}
-            className="w-full max-w-7xl mx-auto py-12"
+            className="w-full max-w-[1640px] mx-auto py-8 sm:py-10"
           >
             <div className="mb-8 flex items-center justify-between">
               <div>
@@ -3438,7 +3543,7 @@ export default function App() {
             initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 1.05 }}
-            className="w-full max-w-7xl mx-auto py-8 sm:py-12 text-left"
+            className="w-full max-w-[1640px] mx-auto py-6 sm:py-10 text-left"
           >
             <Suspense fallback={
               <div className="flex h-64 items-center justify-center">
@@ -3571,7 +3676,7 @@ export default function App() {
             initial={{ opacity: 0, scale: 0.98 }}
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 1.02 }}
-            className="w-full max-w-5xl mx-auto py-6 px-4 space-y-6"
+            className="w-full max-w-[1640px] mx-auto py-5 sm:py-7 px-2 sm:px-4 space-y-6"
           >
             {/* Systems Hub Header */}
             <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-3xl p-6 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-sm">
@@ -3872,7 +3977,7 @@ export default function App() {
           {currentView !== 'ai_nexus' && (
             <footer
               aria-label="App copyright and developer credit"
-              className="w-full max-w-6xl mx-auto px-3.5 sm:px-6 pt-2 pb-1.5 mt-auto shrink-0"
+              className="w-full max-w-[1640px] mx-auto px-3.5 sm:px-6 lg:px-10 pt-2 pb-1.5 mt-auto shrink-0"
             >
               <div className="rounded-2xl border border-slate-200/80 dark:border-cyan-500/20 bg-white/75 dark:bg-[#07152e]/80 backdrop-blur-md px-3.5 py-2.5 flex flex-col sm:flex-row items-center justify-between gap-1.5 sm:gap-4 text-center sm:text-left shadow-xs">
                 <p className="text-[11px] font-bold text-slate-600 dark:text-slate-300 leading-tight">
@@ -4588,16 +4693,11 @@ export default function App() {
       </div>
     </div>
 
-    {/* Intelligent Auto-Hiding Install Button (Appears ONLY if not yet installed on this device) */}
-    <SmartInstallButton
-      hidden={currentView === 'ai_nexus'}
-      onOpenFullModal={() => setIsDownloadAppOpen(true)}
-      onInstalledToast={(msg) => {
-        setHasInstalledApp(true);
-        setIsStandalone(true);
-        setShowInstallButton(false);
-        addToast(msg, 'success');
-      }}
+    {/* Persistent Doctor & Patient Mentor Call Alarm Overlay */}
+    <DoctorMentorCallAlarmOverlay
+      onOpenVoiceCall={() => setIsVoiceCallOpen(true)}
+      onOpenVideoCall={() => setIsTelehealthOpen(true)}
+      onNotify={addToast}
     />
 
     {/* Live Alarm Notification Modal (Triggered cleanly from Modern App Navigation Bar) */}

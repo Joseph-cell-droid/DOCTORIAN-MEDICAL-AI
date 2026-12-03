@@ -18,6 +18,7 @@ export interface SmartVoiceResolution {
   matched: boolean;
   intent?: SmartVoiceIntent;
   confidence: number;
+  interpretedSummary?: string;
   offlineAnswer?: string;
   suggestions: SmartVoiceIntent[];
 }
@@ -152,12 +153,48 @@ export const VOICE_INTENTS: SmartVoiceIntent[] = [
       'voice call',
       'audio call',
       'phone call',
-      'ring doctor',
-      'ring patient',
       'simu',
       'essimu'
     ],
     defaultWeight: 6
+  },
+  {
+    id: 'doctor_alarm',
+    label: 'Ring Doctor Alarm',
+    subtitle: 'Trigger loud Doctor call alarm',
+    actionType: 'event',
+    target: 'doctorian-trigger-doctor-alarm',
+    category: 'telehealth',
+    keywords: [
+      'ring doctor',
+      'doctor alarm',
+      'call doctor alarm',
+      'alert doctor',
+      'wake doctor',
+      'yita omusawo',
+      'musawo alarm',
+      'doctor ring'
+    ],
+    defaultWeight: 8
+  },
+  {
+    id: 'mentor_alarm',
+    label: 'Patient Mentor Alarm',
+    subtitle: 'Ring Patient Mentor & SMS',
+    actionType: 'event',
+    target: 'doctorian-trigger-mentor-alarm',
+    category: 'telehealth',
+    keywords: [
+      'patient mentor',
+      'mentor alarm',
+      'ring mentor',
+      'call mentor',
+      'alert mentor',
+      'caregiver alarm',
+      'call caregiver',
+      'yita omulabirizi'
+    ],
+    defaultWeight: 8
   },
   {
     id: 'monitor',
@@ -418,6 +455,15 @@ export function getInterestRankedCommands(limit = 6): SmartVoiceIntent[] {
     .slice(0, limit);
 }
 
+export function getVoiceIntentById(intentId: string): SmartVoiceIntent | undefined {
+  if (!intentId) return undefined;
+  return VOICE_INTENTS.find((it) => it.id === intentId || it.target === intentId);
+}
+
+export function getTopUserInterestIds(limit = 5): string[] {
+  return getInterestRankedCommands(limit).map((it) => it.id);
+}
+
 function levenshtein(a: string, b: string): number {
   if (a === b) return 0;
   if (!a.length) return b.length;
@@ -521,6 +567,7 @@ export function resolveSmartVoiceCommand(rawInput: string, activeLanguage = 'Eng
         matched: true,
         intent: syntheticIntent,
         confidence: 1,
+        interpretedSummary: `Switch full app display language to ${foundLang.nativeLabel}`,
         suggestions: getInterestRankedCommands(4)
       };
     }
@@ -578,6 +625,7 @@ export function resolveSmartVoiceCommand(rawInput: string, activeLanguage = 'Eng
       matched: true,
       intent: bestIntent,
       confidence: Math.min(1, bestScore / 100),
+      interpretedSummary: `Open ${bestIntent.label} (${bestIntent.subtitle})`,
       suggestions: getSmartVoiceSuggestions(trimmed, 4)
     };
   }
@@ -590,7 +638,8 @@ export function resolveSmartVoiceCommand(rawInput: string, activeLanguage = 'Eng
       .trim();
     return {
       matched: false,
-      confidence: 0,
+      confidence: 0.72,
+      interpretedSummary: `Clinical health question interpreted in ${canonicalLang}`,
       offlineAnswer,
       suggestions: getSmartVoiceSuggestions(trimmed, 4)
     };
@@ -602,13 +651,15 @@ export function resolveSmartVoiceCommand(rawInput: string, activeLanguage = 'Eng
       matched: true,
       intent: bestIntent,
       confidence: Math.min(0.85, bestScore / 100),
+      interpretedSummary: `Launch ${bestIntent.label} based on your frequent interest`,
       suggestions: getSmartVoiceSuggestions(trimmed, 4)
     };
   }
 
   return {
     matched: false,
-    confidence: 0,
+    confidence: 0.65,
+    interpretedSummary: 'Clinical knowledge interpretation via offline Medbot engine',
     offlineAnswer: runAutonomousOfflineMedicalAI(trimmed, normalizeLanguageCode(activeLanguage))
       .replace(/[*_`#]/g, '')
       .trim(),

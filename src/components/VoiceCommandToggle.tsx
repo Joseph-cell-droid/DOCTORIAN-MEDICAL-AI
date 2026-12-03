@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Mic, MicOff, Info, HelpCircle, Navigation, CheckCircle, AlertTriangle, Sparkles, X, Volume2, HelpCircle as HelpIcon, History, Clock, WifiOff, Keyboard } from 'lucide-react';
+import { Mic, MicOff, Info, HelpCircle, Navigation, CheckCircle, AlertTriangle, Sparkles, X, Volume2, HelpCircle as HelpIcon, History, Clock, WifiOff, Keyboard, Brain } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { resolveSmartVoiceCommand } from '../utils/smartVoiceRouter';
+import { api } from '../api';
+import { getTopUserInterestIds, getVoiceIntentById, resolveSmartVoiceCommand } from '../utils/smartVoiceRouter';
 import { getAppLanguage, setAppLanguage } from '../utils/translations';
 
 // Define the voice command item shape
@@ -50,6 +51,7 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
   const [commandLogs, setCommandLogs] = useState<CommandLog[]>([]);
   const [showCommandLog, setShowCommandLog] = useState(false);
   const [manualInput, setManualInput] = useState('');
+  const [interpretationSummary, setInterpretationSummary] = useState<string>('');
   
   const recognitionRef = useRef<any>(null);
   const feedbackTimeoutRef = useRef<NodeJS.Timeout | null>(null);
@@ -87,14 +89,16 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
       setIsListening(false);
       
       if (event.error === 'network') {
-        setStatus('error');
-        setFeedbackMessage('Clinical speech engine is currently offline due to a network connection issue. Hands-free voice is suspended. Please use manual command typing input below.');
+        setStatus('listening');
+        setInterpretationSummary('Offline Interpreter Active — type or speak a keyword/question below.');
+        setFeedbackMessage('Switched seamlessly to Doctorian Offline Voice Interpretation Engine.');
       } else if (event.error === 'not-allowed') {
         setStatus('error');
-        setFeedbackMessage('Microphone speech authorization was denied. Please adjust your browser permissions or use the manual text console below.');
+        setFeedbackMessage('Microphone permission denied. Type your command below to interpret & launch.');
       } else {
-        setStatus('error');
-        setFeedbackMessage(`Speech recognition encountered an issue (${event.error}). Please input your clinical command manually below.`);
+        setStatus('listening');
+        setInterpretationSummary('Interactive Interpretation Ready — type or speak below.');
+        setFeedbackMessage('Use the command box below — Priority Voice Interpretation works offline & online.');
       }
     };
 
@@ -118,35 +122,86 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
       const activeText = finalTranscript || interimTranscript;
       if (activeText.trim()) {
         setTranscript(activeText);
-        processSpeech(activeText);
+        if (finalTranscript.trim()) {
+          void processSpeech(finalTranscript.trim());
+        }
       }
     };
 
     recognitionRef.current = recognition;
   };
 
-  // Match text against commands and navigate (online & offline + user-interest aware)
-  const processSpeech = (text: string): boolean => {
-    const res = resolveSmartVoiceCommand(text, getAppLanguage());
+  // Match text against commands and navigate (Priority 1: Interpret -> Execute / Answer)
+  const processSpeech = async (text: string): Promise<boolean> => {
+    const clean = text.trim();
+    if (!clean) return false;
+    const activeLang = getAppLanguage();
+    const forcedOffline = typeof localStorage !== 'undefined' && localStorage.getItem('medical_forced_offline') === 'true';
+
+    if (!forcedOffline) {
+      try {
+        const remote = await api.voice.interpret({
+          transcript: clean,
+          language: activeLang,
+          userInterests: getTopUserInterestIds(5)
+        });
+        setInterpretationSummary(remote.actionSummary || 'Voice intent interpreted');
+        const matchedIntent =
+          remote.interpretedIntentId && remote.interpretedIntentId !== 'none'
+            ? getVoiceIntentById(remote.interpretedIntentId)
+            : undefined;
+        if (matchedIntent && remote.confidence >= 0.45) {
+          if (matchedIntent.actionType === 'view') {
+            triggerSuccessMatch(matchedIntent.target, matchedIntent.label, clean);
+            return true;
+          }
+          if (matchedIntent.actionType === 'event') {
+            window.dispatchEvent(new CustomEvent(matchedIntent.target));
+            triggerSuccessMatch('home', matchedIntent.label, clean);
+            return true;
+          }
+          if (matchedIntent.actionType === 'theme') {
+            window.dispatchEvent(new CustomEvent('doctorian-set-theme', { detail: { dark: matchedIntent.target === 'dark' } }));
+            triggerSuccessMatch('home', matchedIntent.label, clean);
+            return true;
+          }
+          if (matchedIntent.actionType === 'language') {
+            setAppLanguage(matchedIntent.target);
+            triggerSuccessMatch('home', matchedIntent.label, clean);
+            return true;
+          }
+        }
+        if (remote.spokenReply) {
+          setStatus('success');
+          setFeedbackMessage(remote.spokenReply.slice(0, 260));
+          return true;
+        }
+      } catch {
+        // fallback cleanly to offline router below
+      }
+    }
+
+    const res = resolveSmartVoiceCommand(clean, activeLang);
+    setInterpretationSummary(res.interpretedSummary || 'Offline Ugandan Voice Interpretation');
     if (res.matched && res.intent) {
       const intent = res.intent;
       if (intent.actionType === 'view') {
-        triggerSuccessMatch(intent.target, intent.label, text);
+        triggerSuccessMatch(intent.target, intent.label, clean);
         return true;
       }
       if (intent.actionType === 'event') {
         window.dispatchEvent(new CustomEvent(intent.target));
-        triggerSuccessMatch('home', intent.label, text);
+        triggerSuccessMatch('home', intent.label, clean);
         return true;
       }
       if (intent.actionType === 'theme') {
         window.dispatchEvent(new CustomEvent('doctorian-set-theme', { detail: { dark: intent.target === 'dark' } }));
-        triggerSuccessMatch('home', intent.label, text);
+        triggerSuccessMatch('home', intent.label, clean);
         return true;
       }
       if (intent.actionType === 'language') {
         setAppLanguage(intent.target);
-        triggerSuccessMatch('home', intent.label, text);
+        triggerSuccessMatch('home', intent.label, clean);
         return true;
       }
     }
@@ -164,7 +219,7 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
     // Set unrecognized status temporarily
     if (feedbackTimeoutRef.current) clearTimeout(feedbackTimeoutRef.current);
     setStatus('unrecognized');
-    setFeedbackMessage(`Command phrase "${text}" was not recognized. Try "medbot", "malaria", "pharmacy", or "sms".`);
+    setFeedbackMessage(`Phrase "${clean}" could not be mapped. Try "medbot", "malaria", "pharmacy", or "sms".`);
     feedbackTimeoutRef.current = setTimeout(() => {
       if (isListening) {
         setStatus('listening');
@@ -265,11 +320,11 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
     }
   };
 
-  const handleManualSubmit = (e: React.FormEvent) => {
+  const handleManualSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!manualInput.trim()) return;
     const phrase = manualInput.trim();
-    const matched = processSpeech(phrase);
+    const matched = await processSpeech(phrase);
     if (matched) {
       setManualInput('');
     }
@@ -569,6 +624,17 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
               })}
             </div>
 
+            {/* PRIORITY #1: VOICE INTERPRETATION STATUS */}
+            <div className="p-2.5 rounded-xl bg-blue-50 dark:bg-blue-950/35 border border-blue-200 dark:border-cyan-500/30 space-y-1">
+              <div className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider text-blue-600 dark:text-cyan-300">
+                <Brain size={12} />
+                <span>Priority 1 · Voice Interpretation</span>
+              </div>
+              <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-200 leading-snug">
+                {interpretationSummary || 'Ready — speak or type to interpret & generate action.'}
+              </p>
+            </div>
+
             {isSupported && (
               <div className="bg-slate-50 dark:bg-slate-900 rounded-xl p-3 border border-slate-100 dark:border-slate-850 space-y-1.5">
                 <div className="text-[10px] font-bold text-slate-400 dark:text-slate-555 uppercase tracking-wider">Speech Log</div>
@@ -625,9 +691,17 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
               </div>
             </form>
 
-            <div className="text-[9px] text-slate-450 dark:text-slate-500 flex items-center gap-1 pt-1.5 border-t border-slate-100 dark:border-slate-855">
-              <Sparkles size={10} className="text-teal-500 shrink-0" />
-              <span>Say or type "go home", "open monitor", "open records"...</span>
+            <div className="flex flex-wrap gap-1 pt-1 border-t border-slate-100 dark:border-slate-855">
+              {['ring doctor alarm', 'patient mentor alarm', 'medbot', 'pharmacy', 'symptoms', 'sms hub'].map((cmd) => (
+                <button
+                  key={cmd}
+                  type="button"
+                  onClick={() => void processSpeech(cmd)}
+                  className="px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-900 hover:bg-blue-600 hover:text-white text-[9.5px] font-bold text-slate-600 dark:text-slate-300 cursor-pointer transition-colors"
+                >
+                  {cmd}
+                </button>
+              ))}
             </div>
           </motion.div>
         )}

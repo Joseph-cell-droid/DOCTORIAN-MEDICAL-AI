@@ -23,9 +23,11 @@ import {
   MessageSquare,
   CheckCircle2,
   PhoneCall,
-  Loader2
+  Loader2,
+  BellRing
 } from 'lucide-react';
 import { api, type TelephonyContact, type SmsDispatchRecord } from '../api';
+import { triggerDoctorMentorCallAlarm } from '../utils/doctorMentorAlarmEngine';
 import { UGANDAN_CLINICIAN_PERSONAS, ClinicianPersona } from '../utils/ugandanMedicalLexicon';
 import { speechEngine } from '../utils/speechEngine';
 import {
@@ -413,8 +415,24 @@ export const DoctorianVoiceCallModal: React.FC<DoctorianVoiceCallModalProps> = (
       if (isSpeakerOn) speechEngine.speak(alertText, { rate: 0.98 });
     } else if (type === 'family') {
       setDirectoryTab('patient');
-      if (directory.patients[0]) setSelectedContact(directory.patients[0]);
-      setStatusNotice(`Select a registered patient below to call & dispatch automatic SMS (Room ${roomId}).`);
+      const mentorTarget = directory.patients[0];
+      if (mentorTarget) setSelectedContact(mentorTarget);
+      void triggerDoctorMentorCallAlarm({
+        targetRole: 'patient_mentor',
+        doctorName: selectedClinician.name,
+        doctorPhone: directory.doctors[0]?.phone || null,
+        mentorName: mentorTarget?.name || 'Patient Mentor',
+        mentorPhone: mentorTarget?.phone || null,
+        senderName: patientCtx.name || 'Patient Station',
+        priority: 'high',
+        reason: `Patient Mentor Call Alarm requested from Voice Studio (Room ${roomId})`,
+        vitals: {
+          heartRate: patientCtx.vitals.hr,
+          spo2: patientCtx.vitals.spo2
+        },
+        autoEscalateSeconds: 0
+      });
+      setStatusNotice(`Ringing Patient Mentor call alarm & auto-SMS channel (Room ${roomId}).`);
     } else {
       setStatusNotice('AI Clinical Voice Physician ready online or offline.');
     }
@@ -519,7 +537,7 @@ export const DoctorianVoiceCallModal: React.FC<DoctorianVoiceCallModalProps> = (
                   [
                     { id: 'ai', label: 'Clinical AI', icon: Stethoscope },
                     { id: 'doctor', label: 'Ring Doctor', icon: UserCheck },
-                    { id: 'family', label: 'Family / Carer', icon: Users },
+                    { id: 'family', label: 'Patient Mentor', icon: Users },
                     { id: 'emergency', label: 'Emergency 112', icon: ShieldAlert }
                   ] as const
                 ).map((opt) => {
@@ -664,23 +682,52 @@ export const DoctorianVoiceCallModal: React.FC<DoctorianVoiceCallModalProps> = (
                   className="w-full bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-1.5 text-[11px] text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-500"
                 />
 
-                <button
-                  type="button"
-                  disabled={!selectedContact || isPlacingCallSms}
-                  onClick={() => void triggerCallAndAutoSms()}
-                  className="w-full min-h-[42px] px-3 rounded-xl bg-gradient-to-r from-emerald-600 to-cyan-600 hover:from-emerald-500 hover:to-cyan-500 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-emerald-950/50"
-                >
-                  {isPlacingCallSms ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <PhoneCall className="w-4 h-4" />
-                  )}
-                  <span className="truncate">
-                    {selectedContact
-                      ? `Call & Auto-SMS ${selectedContact.name.split(' ')[0]}`
-                      : 'Call & Dispatch Auto-SMS'}
-                  </span>
-                </button>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={!selectedContact || isPlacingCallSms}
+                    onClick={() => void triggerCallAndAutoSms()}
+                    className="w-full min-h-[42px] px-3 rounded-xl bg-gradient-to-r from-emerald-600 to-cyan-600 hover:from-emerald-500 hover:to-cyan-500 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shadow-lg shadow-emerald-950/50"
+                  >
+                    {isPlacingCallSms ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <PhoneCall className="w-4 h-4" />
+                    )}
+                    <span className="truncate">
+                      {selectedContact
+                        ? `Call ${selectedContact.name.split(' ')[0]}`
+                        : 'Call + SMS'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isPlacingCallSms}
+                    onClick={() => {
+                      const doc = directoryTab === 'doctor' ? selectedContact : directory.doctors[0];
+                      const mentor = directoryTab === 'patient' ? selectedContact : directory.patients[0];
+                      void triggerDoctorMentorCallAlarm({
+                        targetRole: directoryTab === 'doctor' ? 'doctor' : 'patient_mentor',
+                        doctorName: doc?.name || selectedClinician.name,
+                        doctorPhone: doc?.phone || null,
+                        mentorName: mentor?.name || 'Patient Mentor',
+                        mentorPhone: mentor?.phone || null,
+                        senderName: patientCtx.name || 'Patient Station',
+                        priority: 'stat_emergency',
+                        reason: customSmsText.trim() || `Priority ${directoryTab === 'doctor' ? 'Doctor' : 'Patient Mentor'} call alarm from Voice Studio`,
+                        vitals: { heartRate: patientCtx.vitals.hr, spo2: patientCtx.vitals.spo2 },
+                        autoEscalateSeconds: directoryTab === 'doctor' ? 30 : 0
+                      });
+                    }}
+                    className="w-full min-h-[42px] px-3 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shadow-lg shadow-rose-950/50"
+                  >
+                    <BellRing className="w-4 h-4" />
+                    <span className="truncate">
+                      Ring {directoryTab === 'doctor' ? 'Doctor' : 'Mentor'} Alarm
+                    </span>
+                  </button>
+                </div>
               </div>
             </div>
 

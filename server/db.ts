@@ -324,6 +324,13 @@ export function initDatabase() {
       updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
 
+    CREATE TABLE IF NOT EXISTS system_secrets (
+      key TEXT PRIMARY KEY,
+      secret_hash TEXT NOT NULL,
+      claimed_by TEXT,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+
     CREATE TABLE IF NOT EXISTS moderation_incidents (
       id TEXT PRIMARY KEY,
       offender_id TEXT NOT NULL,
@@ -334,6 +341,31 @@ export function initDatabase() {
       severity TEXT NOT NULL,
       excerpt TEXT,
       auto_blocked INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS clinical_call_alarms (
+      id TEXT PRIMARY KEY,
+      room_id TEXT NOT NULL,
+      sender_id TEXT,
+      sender_name TEXT NOT NULL,
+      sender_role TEXT NOT NULL,
+      target_role TEXT NOT NULL CHECK (target_role IN ('doctor', 'patient_mentor', 'both')),
+      doctor_name TEXT,
+      doctor_phone TEXT,
+      doctor_user_id TEXT,
+      mentor_name TEXT,
+      mentor_phone TEXT,
+      mentor_user_id TEXT,
+      priority TEXT NOT NULL CHECK (priority IN ('high', 'stat_emergency')) DEFAULT 'stat_emergency',
+      reason TEXT NOT NULL,
+      vitals_json TEXT,
+      status TEXT NOT NULL CHECK (status IN ('ringing', 'answered', 'snoozed', 'escalated', 'dismissed')) DEFAULT 'ringing',
+      sms_dispatch_ids TEXT,
+      voice_call_provider TEXT,
+      escalated_at TEXT,
+      acknowledged_by TEXT,
+      acknowledged_at TEXT,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
   `);
@@ -390,12 +422,19 @@ export function initDatabase() {
     "ALTER TABLE users ADD COLUMN sms_credits INTEGER NOT NULL DEFAULT 25",
     "ALTER TABLE users ADD COLUMN sms_revenue_ugx INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE users ADD COLUMN linked_patient_id TEXT",
+    "ALTER TABLE users ADD COLUMN recovery_codes_hash_json TEXT",
+    "ALTER TABLE users ADD COLUMN security_pin_hash TEXT",
+    "ALTER TABLE users ADD COLUMN last_login_at TEXT",
+    "ALTER TABLE users ADD COLUMN last_login_ip TEXT",
+    "ALTER TABLE users ADD COLUMN password_updated_at TEXT",
     "ALTER TABLE patients ADD COLUMN phone TEXT",
     "ALTER TABLE patients ADD COLUMN user_id TEXT",
     "ALTER TABLE sms_dispatches ADD COLUMN segments INTEGER NOT NULL DEFAULT 1",
     "ALTER TABLE sms_dispatches ADD COLUMN cost_ugx INTEGER NOT NULL DEFAULT 60",
     "ALTER TABLE sms_dispatches ADD COLUMN price_ugx INTEGER NOT NULL DEFAULT 150",
-    "ALTER TABLE sms_dispatches ADD COLUMN margin_ugx INTEGER NOT NULL DEFAULT 90"
+    "ALTER TABLE sms_dispatches ADD COLUMN margin_ugx INTEGER NOT NULL DEFAULT 90",
+    "ALTER TABLE neural_messages ADD COLUMN client_msg_id TEXT",
+    "ALTER TABLE neural_messages ADD COLUMN delivery_mode TEXT NOT NULL DEFAULT 'online'"
   ];
   for (const sql of migrations) {
     try {
@@ -404,6 +443,10 @@ export function initDatabase() {
       // Column already exists
     }
   }
+
+  try {
+    db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_neural_messages_client_msg_id ON neural_messages(client_msg_id) WHERE client_msg_id IS NOT NULL");
+  } catch {}
 
   // Ensure every registered user without quota gets exact 1 GB free allocation and baseline SMS credits
   try {

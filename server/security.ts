@@ -41,9 +41,82 @@ export function resolveServerSecrets(): { jwtSecret: string; hmacSecret: string 
 
 export const SERVER_SECRETS = resolveServerSecrets();
 
-// Server-side privileged verification key hashes (resolved strictly on server; optional env override)
-const SERVER_ADMIN_KEY = (process.env.ADMIN_MASTER_KEY || 'DOC-ADM-2026-ROOT').trim();
-const SERVER_CLINICAL_PIN = (process.env.CLINICAL_GATE_PIN || '2026').trim();
+// Server-side privileged verification keys (resolved strictly from env or claimed first-run DB hash — never hardcoded)
+function hashSecretWithSalt(secret: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(secret, salt, 32).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+function verifySaltedSecret(secret: string, stored: string): boolean {
+  const [salt, hashHex] = String(stored || '').split(':');
+  if (!salt || !hashHex) return false;
+  const derived = crypto.scryptSync(secret, salt, 32);
+  const expected = Buffer.from(hashHex, 'hex');
+  if (derived.length !== expected.length) return false;
+  return crypto.timingSafeEqual(derived, expected);
+}
+
+function getEnvPrivilegedKeys(role: 'admin' | 'doctor'): string[] {
+  if (role === 'admin') {
+    const primary = (process.env.ADMIN_MASTER_KEY || '').trim();
+    const extras = (process.env.ADMIN_MASTER_KEYS || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return [primary, ...extras].filter((k) => k.length >= 6);
+  }
+  const primaryPin = (process.env.CLINICAL_GATE_PIN || '').trim();
+  const extraPins = (process.env.CLINICAL_GATE_PINS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return [primaryPin, ...extraPins].filter((p) => p.length >= 4);
+}
+
+export function getPrivilegedGateStatus(): { adminConfigured: boolean; doctorConfigured: boolean } {
+  const adminEnv = getEnvPrivilegedKeys('admin').length > 0;
+  const doctorEnv = getEnvPrivilegedKeys('doctor').length > 0;
+  const adminDb = Boolean(db.prepare("SELECT key FROM system_secrets WHERE key = 'admin_master_key'").get());
+  const doctorDb = Boolean(db.prepare("SELECT key FROM system_secrets WHERE key = 'clinical_gate_pin'").get());
+  return {
+    adminConfigured: adminEnv || adminDb,
+    doctorConfigured: doctorEnv || doctorDb
+  };
+}
+
+export function claimPrivilegedPasskey(
+  role: 'admin' | 'doctor',
+  secretKey: string,
+  claimedBy: string
+): { ok: boolean; error?: string } {
+  const clean = String(secretKey || '').trim();
+  const minLen = role === 'admin' ? 8 : 6;
+  if (clean.length < minLen || clean.length > 64) {
+    return {
+      ok: false,
+      error:
+        role === 'admin'
+          ? 'Administrator passkey must be 8–64 characters.'
+          : 'Clinical Gate PIN must be 6–64 characters.'
+    };
+  }
+  const secretDbKey = role === 'admin' ? 'admin_master_key' : 'clinical_gate_pin';
+  const status = getPrivilegedGateStatus();
+  if ((role === 'admin' && status.adminConfigured) || (role === 'doctor' && status.doctorConfigured)) {
+    return { ok: false, error: 'Security gate passkey is already configured for this facility.' };
+  }
+  const hashed = hashSecretWithSalt(clean);
+  const info = db
+    .prepare(
+      `INSERT OR IGNORE INTO system_secrets (key, secret_hash, claimed_by) VALUES (?, ?, ?)`
+    )
+    .run(secretDbKey, hashed, claimedBy);
+  if (info.changes === 0) {
+    return { ok: false, error: 'Security gate passkey was already initialized by another administrator.' };
+  }
+  return { ok: true };
+}
 
 export function timingSafeCompare(a: string, b: string): boolean {
   const bufA = Buffer.from(crypto.createHash('sha256').update(a).digest());
@@ -54,19 +127,18 @@ export function timingSafeCompare(a: string, b: string): boolean {
 export function verifyServerPrivilegedKey(role: 'admin' | 'doctor', candidate: string): boolean {
   const clean = String(candidate || '').trim();
   if (!clean || clean.length < 4) return false;
-  if (role === 'admin') {
-    const allowedEnvKeys = (process.env.ADMIN_MASTER_KEYS || '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const validSet = [SERVER_ADMIN_KEY, ...allowedEnvKeys];
-    return validSet.some((k) => timingSafeCompare(clean, k));
+  const envKeys = getEnvPrivilegedKeys(role);
+  if (envKeys.some((k) => timingSafeCompare(clean, k))) {
+    return true;
   }
-  const allowedPins = (process.env.CLINICAL_GATE_PINS || '')
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
-  return [SERVER_CLINICAL_PIN, ...allowedPins].some((p) => timingSafeCompare(clean, p));
+  const secretDbKey = role === 'admin' ? 'admin_master_key' : 'clinical_gate_pin';
+  const row = db
+    .prepare('SELECT secret_hash FROM system_secrets WHERE key = ?')
+    .get(secretDbKey) as { secret_hash?: string } | undefined;
+  if (row?.secret_hash) {
+    return verifySaltedSecret(clean, row.secret_hash);
+  }
+  return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -277,10 +349,11 @@ export function issueCsrfCookie(req: Request, res: Response): string {
   const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
   res.cookie('csrfToken', token, {
     httpOnly: false,
-    sameSite: 'lax',
+    sameSite: isHttps ? 'none' : 'lax',
     secure: Boolean(isHttps),
+    ...(isHttps ? { partitioned: true } : {}),
     maxAge: 12 * 60 * 60 * 1000
-  });
+  } as any);
   return token;
 }
 
@@ -294,11 +367,12 @@ const CSRF_EXEMPT_PATHS = new Set([
   '/api/auth/reset-password',
   '/api/auth/social',
   '/api/auth/register-challenge',
+  '/api/auth/privileged-status',
   '/api/auth/csrf',
   '/api/auth/webauthn/login-options',
   '/api/auth/webauthn/login-verify',
-  '/api/auth/webauthn/simulate-login',
   '/api/chat',
+  '/api/voice/interpret',
   '/api/clinical/predictive-triage',
   '/api/clinical/analyze-image'
 ]);
@@ -315,11 +389,28 @@ export function csrfGuardMiddleware(req: Request, res: Response, next: NextFunct
     return next();
   }
 
-  // Only enforce strict double-submit check when the browser carries a cookie session and csrfToken cookie exists.
-  // Bearer-authenticated API callers without cookies are immune to ambient CSRF.
+  const authHeader = req.headers.authorization;
+  const hasBearer = Boolean(authHeader?.startsWith('Bearer '));
   const hasSessionCookie = Boolean(req.cookies?.doctorian_token);
   const cookieCsrf = req.cookies?.csrfToken;
   const headerCsrf = req.headers['x-csrf-token'];
+
+  // Verify same-origin for cookie-authenticated unsafe mutations lacking Bearer token
+  if (hasSessionCookie && !hasBearer) {
+    const origin = String(req.headers.origin || '');
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || '');
+    if (origin && host) {
+      try {
+        const originHost = new URL(origin).host;
+        if (originHost !== host) {
+          recordSecurityEvent('ORIGIN_MISMATCH_BLOCKED', 'high', getClientIp(req), null, `Blocked cross-origin mutation from ${origin}`);
+          return res.status(403).json({ error: 'Cross-origin request blocked by security policy.' });
+        }
+      } catch {
+        return res.status(403).json({ error: 'Malformed request origin.' });
+      }
+    }
+  }
 
   if (hasSessionCookie && cookieCsrf) {
     if (!headerCsrf || typeof headerCsrf !== 'string' || !timingSafeCompare(cookieCsrf, headerCsrf)) {
@@ -431,6 +522,24 @@ const FAKE_NAME_PATTERNS = [
   /(.)\1{4,}/
 ];
 
+export function isStrongPassword(password: string): { ok: boolean; error?: string } {
+  const pwd = String(password || '');
+  if (
+    pwd.length < 8 ||
+    pwd.length > 128 ||
+    !/[A-Z]/.test(pwd) ||
+    !/[a-z]/.test(pwd) ||
+    !/[0-9]/.test(pwd) ||
+    !/[!@#$%^&*(),.?":{}|<>_\-+=/\\]/.test(pwd)
+  ) {
+    return {
+      ok: false,
+      error: 'Password must be 8–128 characters and include uppercase, lowercase, number, and special character.'
+    };
+  }
+  return { ok: true };
+}
+
 export function validateRegistrationInput(input: {
   email?: string;
   password?: string;
@@ -469,18 +578,9 @@ export function validateRegistrationInput(input: {
     return { ok: false, error: 'Please enter a genuine full name without script symbols or placeholder text.' };
   }
 
-  if (
-    password.length < 8 ||
-    password.length > 128 ||
-    !/[A-Z]/.test(password) ||
-    !/[a-z]/.test(password) ||
-    !/[0-9]/.test(password) ||
-    !/[!@#$%^&*(),.?":{}|<>_\-+=/\\]/.test(password)
-  ) {
-    return {
-      ok: false,
-      error: 'Password must be at least 8 characters and include uppercase, lowercase, number, and special character.'
-    };
+  const pwdCheck = isStrongPassword(password);
+  if (!pwdCheck.ok) {
+    return { ok: false, error: pwdCheck.error };
   }
 
   if (phone) {

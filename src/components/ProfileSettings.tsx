@@ -46,7 +46,9 @@ import {
   Layers,
   Clock,
   Trash2,
-  HelpCircle
+  HelpCircle,
+  Copy,
+  KeyRound
 } from 'lucide-react';
 import { api, User as UserType } from '../api';
 import { UpgradeModal } from './UpgradeModal';
@@ -139,6 +141,19 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
     verifiedTag: string;
   } | null>(null);
   const [isTestingCrypto, setIsTestingCrypto] = useState(false);
+  const [backupKeysRemaining, setBackupKeysRemaining] = useState<number | null>(null);
+  const [rotatePassword, setRotatePassword] = useState('');
+  const [isRotatingKeys, setIsRotatingKeys] = useState(false);
+  const [freshBackupKeys, setFreshBackupKeys] = useState<string[] | null>(null);
+  const [copiedFreshKeys, setCopiedFreshKeys] = useState(false);
+
+  useEffect(() => {
+    if (activeSection === 'security' && user && !(user as any).isGuest && user.role !== 'guest') {
+      api.auth.getRecoveryCodesStatus()
+        .then((res) => setBackupKeysRemaining(res.remainingCount))
+        .catch(() => {});
+    }
+  }, [activeSection, user]);
 
   // Telemetry & Hardware
   const [serialBaudRate, setSerialBaudRate] = useState<number>(115200);
@@ -1035,6 +1050,119 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
                     Active
                   </span>
                 </div>
+              </div>
+
+              {/* Emergency Backup Recovery Keys (Single-Use Offline Keys) */}
+              <div className="bg-slate-900/80 border border-slate-800 rounded-3xl p-6 backdrop-blur-xl space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <KeyRound size={20} className="text-amber-400" />
+                    <div>
+                      <h3 className="text-base font-bold text-white">Emergency Backup Recovery Keys</h3>
+                      <p className="text-xs text-slate-400">
+                        Single-use offline recovery keys to regain access if your phone or passkey device is lost
+                      </p>
+                    </div>
+                  </div>
+                  <span className={`px-2.5 py-1 rounded-full text-[10px] font-mono font-bold border ${
+                    (backupKeysRemaining ?? 0) > 2
+                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                      : 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                  }`}>
+                    {user?.role === 'guest' || (user as any)?.isGuest
+                      ? 'Guest Sandbox'
+                      : backupKeysRemaining !== null
+                      ? `${backupKeysRemaining} / 8 Keys Left`
+                      : 'Checking Status...'}
+                  </span>
+                </div>
+
+                {user?.role !== 'guest' && !(user as any)?.isGuest && (
+                  <div className="p-4 rounded-2xl bg-slate-950/80 border border-slate-800 space-y-3">
+                    <p className="text-xs text-slate-300">
+                      Verify your current password to invalidate old unused backup keys and issue 8 fresh single-use keys:
+                    </p>
+                    <div className="flex flex-col sm:flex-row gap-2.5">
+                      <input
+                        type="password"
+                        value={rotatePassword}
+                        onChange={(e) => setRotatePassword(e.target.value)}
+                        placeholder="Enter current account password"
+                        className="flex-1 px-3.5 py-2.5 bg-slate-900 border border-slate-700 focus:border-cyan-500 rounded-xl text-xs text-white outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={isRotatingKeys || !rotatePassword.trim()}
+                        onClick={async () => {
+                          setIsRotatingKeys(true);
+                          setCopiedFreshKeys(false);
+                          try {
+                            const res = await api.auth.regenerateRecoveryCodes(rotatePassword);
+                            setFreshBackupKeys(res.recoveryCodes);
+                            setBackupKeysRemaining(res.remainingCount);
+                            setRotatePassword('');
+                            addToast?.('Generated 8 fresh single-use Emergency Backup Keys!', 'success');
+                          } catch (err: any) {
+                            addToast?.(err?.message || 'Password verification failed.', 'error');
+                          } finally {
+                            setIsRotatingKeys(false);
+                          }
+                        }}
+                        className="px-4 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-50 shrink-0"
+                      >
+                        {isRotatingKeys ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
+                        <span>Generate Fresh 8 Keys</span>
+                      </button>
+                    </div>
+
+                    {freshBackupKeys && (
+                      <div className="pt-2 space-y-3">
+                        <div className="p-3 rounded-xl bg-amber-950/40 border border-amber-500/40 text-[11px] text-amber-200">
+                          Save these keys right now. Once you leave this screen, they remain hashed on the server and cannot be viewed again.
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-xs font-bold text-cyan-300">
+                          {freshBackupKeys.map((code, idx) => (
+                            <div key={code} className="px-2.5 py-2 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-between">
+                              <span className="text-[10px] text-slate-500">{idx + 1}.</span>
+                              <span>{code}</span>
+                            </div>
+                          ))}
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(freshBackupKeys.join('\n')).catch(() => {});
+                              setCopiedFreshKeys(true);
+                            }}
+                            className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer"
+                          >
+                            {copiedFreshKeys ? <Check size={13} className="text-emerald-400" /> : <Copy size={13} />}
+                            <span>{copiedFreshKeys ? 'Copied' : 'Copy All'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const blob = new Blob([
+                                `Doctorian Medical AI — Emergency Backup Recovery Keys\nAccount: ${user?.email || ''}\nGenerated: ${new Date().toISOString()}\n\n${freshBackupKeys.join('\n')}\n`
+                              ], { type: 'text/plain' });
+                              const url = URL.createObjectURL(blob);
+                              const a = document.createElement('a');
+                              a.href = url;
+                              a.download = 'doctorian-backup-keys.txt';
+                              a.click();
+                              URL.revokeObjectURL(url);
+                            }}
+                            className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Download size={13} />
+                            <span>Download .TXT</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           )}

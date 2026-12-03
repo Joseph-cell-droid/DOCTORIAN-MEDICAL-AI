@@ -3,6 +3,63 @@ import { isMarianMTModeActive, runMarianInference } from './marianMT';
 
 export const DOCTORIAN_LANGUAGE_EVENT = 'doctorian-language-change';
 
+export type LanguageCode = 
+  | 'English (US)' 
+  | 'English (UK)' 
+  | 'Spanish' 
+  | 'French' 
+  | 'German' 
+  | 'Chinese' 
+  | 'Hindi' 
+  | 'Arabic' 
+  | 'Portuguese' 
+  | 'Swahili' 
+  | 'Luganda' 
+  | 'Runyankole-Rukiga'
+  | 'Acholi-Luo'
+  | 'Langi'
+  | 'Iteso'
+  | 'Lusoga'
+  | 'Lugbara'
+  | 'Runyoro-Rutooro'
+  | 'Rukonjo'
+  | 'Samia'
+  | 'Karamojong'
+  | 'Russian'
+  | 'Japanese'
+  | 'Korean'
+  | 'Italian'
+  | 'Turkish';
+
+export const ALL_CANONICAL_LANGUAGE_CODES: LanguageCode[] = [
+  'English (US)',
+  'English (UK)',
+  'Spanish',
+  'French',
+  'German',
+  'Chinese',
+  'Hindi',
+  'Arabic',
+  'Portuguese',
+  'Swahili',
+  'Luganda',
+  'Runyankole-Rukiga',
+  'Acholi-Luo',
+  'Langi',
+  'Iteso',
+  'Lusoga',
+  'Lugbara',
+  'Runyoro-Rutooro',
+  'Rukonjo',
+  'Samia',
+  'Karamojong',
+  'Russian',
+  'Japanese',
+  'Korean',
+  'Italian',
+  'Turkish'
+];
+
 export const SUPPORTED_LANGUAGES: Array<{ code: LanguageCode; shortLabel: string; nativeLabel: string }> = [
   { code: 'English (US)', shortLabel: 'English', nativeLabel: 'English (US)' },
   { code: 'English (UK)', shortLabel: 'English (UK)', nativeLabel: 'English (UK)' },
@@ -30,6 +87,10 @@ export const SUPPORTED_LANGUAGES: Array<{ code: LanguageCode; shortLabel: string
 export function normalizeLanguageCode(lang?: string | null): LanguageCode {
   if (!lang) return 'English (US)';
   const trimmed = lang.trim();
+  if (ALL_CANONICAL_LANGUAGE_CODES.includes(trimmed as LanguageCode)) {
+    return trimmed as LanguageCode;
+  }
+  const lower = trimmed.toLowerCase();
   const aliasMap: Record<string, LanguageCode> = {
     'en': 'English (US)',
     'en-us': 'English (US)',
@@ -54,21 +115,240 @@ export function normalizeLanguageCode(lang?: string | null): LanguageCode {
     'ngakarimojong': 'Karamojong',
     'fr': 'French',
     'français': 'French',
+    'francais': 'French',
     'es': 'Spanish',
     'español': 'Spanish',
+    'espanol': 'Spanish',
     'ar': 'Arabic',
     'de': 'German',
     'pt': 'Portuguese',
     'hi': 'Hindi',
     'zh': 'Chinese',
+    'ru': 'Russian',
+    'ja': 'Japanese',
+    'ko': 'Korean',
+    'it': 'Italian',
+    'tr': 'Turkish'
   };
-  const lower = trimmed.toLowerCase();
   if (aliasMap[lower]) return aliasMap[lower];
-  if (trimmed in translations) return trimmed as LanguageCode;
-  const fuzzy = (Object.keys(translations) as LanguageCode[]).find(
-    (k) => k.toLowerCase() === lower
-  );
-  return fuzzy || 'English (US)';
+  const matched = ALL_CANONICAL_LANGUAGE_CODES.find((k) => k.toLowerCase() === lower);
+  return matched || 'English (US)';
+}
+
+export interface LanguageFontProfile {
+  display: string;
+  body: string;
+  label: string;
+  dir: 'ltr' | 'rtl';
+  bcp47: string;
+}
+
+export const LANGUAGE_FONT_PROFILES: Record<LanguageCode, LanguageFontProfile> = {
+  'English (US)': {
+    display: "'Outfit', 'Plus Jakarta Sans', 'DM Sans', sans-serif",
+    body: "'DM Sans', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+    label: 'Outfit + DM Sans',
+    dir: 'ltr',
+    bcp47: 'en-US'
+  },
+  'English (UK)': {
+    display: "'Lora', 'Public Sans', Georgia, serif",
+    body: "'Public Sans', 'DM Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+    label: 'Lora + Public Sans',
+    dir: 'ltr',
+    bcp47: 'en-GB'
+  },
+  'Luganda': {
+    display: "'Bricolage Grotesque', 'Plus Jakarta Sans', sans-serif",
+    body: "'Plus Jakarta Sans', 'DM Sans', sans-serif",
+    label: 'Bricolage + Plus Jakarta',
+    dir: 'ltr',
+    bcp47: 'lg'
+  },
+  'Swahili': {
+    display: "'Plus Jakarta Sans', 'Outfit', sans-serif",
+    body: "'Public Sans', 'DM Sans', sans-serif",
+    label: 'Plus Jakarta + Public Sans',
+    dir: 'ltr',
+    bcp47: 'sw'
+  },
+  'Runyankole-Rukiga': {
+    display: "'Bricolage Grotesque', 'Plus Jakarta Sans', sans-serif",
+    body: "'Plus Jakarta Sans', 'DM Sans', sans-serif",
+    label: 'Bricolage + Plus Jakarta',
+    dir: 'ltr',
+    bcp47: 'nyn'
+  },
+  'Acholi-Luo': {
+    display: "'Manrope', 'Outfit', sans-serif",
+    body: "'Manrope', 'Public Sans', sans-serif",
+    label: 'Manrope Clinical',
+    dir: 'ltr',
+    bcp47: 'ach'
+  },
+  'Langi': {
+    display: "'Manrope', 'Outfit', sans-serif",
+    body: "'Manrope', 'Public Sans', sans-serif",
+    label: 'Manrope Clinical',
+    dir: 'ltr',
+    bcp47: 'laj'
+  },
+  'Iteso': {
+    display: "'Manrope', 'Outfit', sans-serif",
+    body: "'Manrope', 'Public Sans', sans-serif",
+    label: 'Manrope Clinical',
+    dir: 'ltr',
+    bcp47: 'teo'
+  },
+  'Lusoga': {
+    display: "'Bricolage Grotesque', 'Plus Jakarta Sans', sans-serif",
+    body: "'Plus Jakarta Sans', 'DM Sans', sans-serif",
+    label: 'Bricolage + Plus Jakarta',
+    dir: 'ltr',
+    bcp47: 'xog'
+  },
+  'Lugbara': {
+    display: "'Manrope', 'Outfit', sans-serif",
+    body: "'Manrope', 'Public Sans', sans-serif",
+    label: 'Manrope Clinical',
+    dir: 'ltr',
+    bcp47: 'lgg'
+  },
+  'Runyoro-Rutooro': {
+    display: "'Bricolage Grotesque', 'Plus Jakarta Sans', sans-serif",
+    body: "'Plus Jakarta Sans', 'DM Sans', sans-serif",
+    label: 'Bricolage + Plus Jakarta',
+    dir: 'ltr',
+    bcp47: 'nyo'
+  },
+  'Rukonjo': {
+    display: "'Bricolage Grotesque', 'Plus Jakarta Sans', sans-serif",
+    body: "'Plus Jakarta Sans', 'DM Sans', sans-serif",
+    label: 'Bricolage + Plus Jakarta',
+    dir: 'ltr',
+    bcp47: 'koo'
+  },
+  'Samia': {
+    display: "'Bricolage Grotesque', 'Plus Jakarta Sans', sans-serif",
+    body: "'Plus Jakarta Sans', 'DM Sans', sans-serif",
+    label: 'Bricolage + Plus Jakarta',
+    dir: 'ltr',
+    bcp47: 'lsm'
+  },
+  'Karamojong': {
+    display: "'Manrope', 'Outfit', sans-serif",
+    body: "'Manrope', 'Public Sans', sans-serif",
+    label: 'Manrope Clinical',
+    dir: 'ltr',
+    bcp47: 'kdj'
+  },
+  'French': {
+    display: "'Lora', 'Outfit', Georgia, serif",
+    body: "'Public Sans', 'Plus Jakarta Sans', sans-serif",
+    label: 'Lora + Public Sans',
+    dir: 'ltr',
+    bcp47: 'fr'
+  },
+  'Spanish': {
+    display: "'Bricolage Grotesque', 'Outfit', sans-serif",
+    body: "'Public Sans', 'DM Sans', sans-serif",
+    label: 'Bricolage + Public Sans',
+    dir: 'ltr',
+    bcp47: 'es'
+  },
+  'Arabic': {
+    display: "'Cairo', 'Noto Sans Arabic', sans-serif",
+    body: "'Noto Sans Arabic', 'Cairo', sans-serif",
+    label: 'Cairo + Noto Sans Arabic',
+    dir: 'rtl',
+    bcp47: 'ar'
+  },
+  'German': {
+    display: "'Manrope', 'Outfit', sans-serif",
+    body: "'Public Sans', 'Manrope', sans-serif",
+    label: 'Manrope + Public Sans',
+    dir: 'ltr',
+    bcp47: 'de'
+  },
+  'Portuguese': {
+    display: "'Bricolage Grotesque', 'Plus Jakarta Sans', sans-serif",
+    body: "'Public Sans', 'Plus Jakarta Sans', sans-serif",
+    label: 'Bricolage + Public Sans',
+    dir: 'ltr',
+    bcp47: 'pt'
+  },
+  'Hindi': {
+    display: "'Noto Sans Devanagari', 'Outfit', sans-serif",
+    body: "'Noto Sans Devanagari', 'DM Sans', sans-serif",
+    label: 'Noto Sans Devanagari',
+    dir: 'ltr',
+    bcp47: 'hi'
+  },
+  'Chinese': {
+    display: "'Noto Sans SC', 'Outfit', sans-serif",
+    body: "'Noto Sans SC', 'DM Sans', sans-serif",
+    label: 'Noto Sans SC',
+    dir: 'ltr',
+    bcp47: 'zh'
+  },
+  'Russian': {
+    display: "'Outfit', 'Plus Jakarta Sans', sans-serif",
+    body: "'DM Sans', 'Public Sans', sans-serif",
+    label: 'Outfit + DM Sans',
+    dir: 'ltr',
+    bcp47: 'ru'
+  },
+  'Japanese': {
+    display: "'Noto Sans SC', 'Outfit', sans-serif",
+    body: "'Noto Sans SC', 'DM Sans', sans-serif",
+    label: 'Noto Sans Japanese',
+    dir: 'ltr',
+    bcp47: 'ja'
+  },
+  'Korean': {
+    display: "'Noto Sans SC', 'Outfit', sans-serif",
+    body: "'Noto Sans SC', 'DM Sans', sans-serif",
+    label: 'Noto Sans Korean',
+    dir: 'ltr',
+    bcp47: 'ko'
+  },
+  'Italian': {
+    display: "'Lora', 'Public Sans', Georgia, serif",
+    body: "'Public Sans', 'DM Sans', sans-serif",
+    label: 'Lora + Public Sans',
+    dir: 'ltr',
+    bcp47: 'it'
+  },
+  'Turkish': {
+    display: "'Manrope', 'Plus Jakarta Sans', sans-serif",
+    body: "'Public Sans', 'DM Sans', sans-serif",
+    label: 'Manrope + Public Sans',
+    dir: 'ltr',
+    bcp47: 'tr'
+  }
+};
+
+export function getLanguageFontProfile(lang?: string | null): LanguageFontProfile {
+  const canonical = normalizeLanguageCode(lang);
+  return LANGUAGE_FONT_PROFILES[canonical] || LANGUAGE_FONT_PROFILES['English (US)'];
+}
+
+export function applyLanguageFontProfile(lang?: string | null): LanguageFontProfile {
+  const canonical = normalizeLanguageCode(lang);
+  const profile = getLanguageFontProfile(canonical);
+  if (typeof document !== 'undefined') {
+    const root = document.documentElement;
+    root.dir = profile.dir;
+    root.lang = profile.bcp47;
+    root.dataset.doctorianLang = canonical;
+    root.style.setProperty('--doctorian-font-display', profile.display);
+    root.style.setProperty('--doctorian-font-body', profile.body);
+    root.style.setProperty('--font-sans', profile.body);
+    if (document.body) {
+      document.body.style.fontFamily = profile.body;
+    }
+  }
+  return profile;
 }
 
 export function getAppLanguage(): LanguageCode {
@@ -86,21 +366,16 @@ export function setAppLanguage(nextLang: string): LanguageCode {
     try {
       localStorage.setItem('app_lang', canonical);
     } catch {}
-    document.documentElement.dir = canonical === 'Arabic' ? 'rtl' : 'ltr';
-    document.documentElement.lang =
-      canonical === 'Luganda' ? 'lg' :
-      canonical === 'Swahili' ? 'sw' :
-      canonical === 'French' ? 'fr' :
-      canonical === 'Spanish' ? 'es' :
-      canonical === 'Arabic' ? 'ar' :
-      canonical === 'German' ? 'de' :
-      canonical === 'Portuguese' ? 'pt' :
-      canonical === 'Hindi' ? 'hi' :
-      canonical === 'Chinese' ? 'zh' : 'en';
+    applyLanguageFontProfile(canonical);
     window.dispatchEvent(new CustomEvent(DOCTORIAN_LANGUAGE_EVENT, { detail: canonical }));
     window.dispatchEvent(new Event('local_translations_updated'));
   }
   return canonical;
+}
+
+// Immediately apply persisted font/direction profile before first paint
+if (typeof window !== 'undefined') {
+  applyLanguageFontProfile(getAppLanguage());
 }
 
 export function useAppLanguage(): [LanguageCode, (lang: string) => void, (text: string) => string] {
@@ -178,34 +453,6 @@ export interface TranslationKeys {
   'Clinical Systems Information': string;
   [key: string]: string;
 }
-
-export type LanguageCode = 
-  | 'English (US)' 
-  | 'English (UK)' 
-  | 'Spanish' 
-  | 'French' 
-  | 'German' 
-  | 'Chinese' 
-  | 'Hindi' 
-  | 'Arabic' 
-  | 'Portuguese' 
-  | 'Swahili' 
-  | 'Luganda' 
-  | 'Runyankole-Rukiga'
-  | 'Acholi-Luo'
-  | 'Langi'
-  | 'Iteso'
-  | 'Lusoga'
-  | 'Lugbara'
-  | 'Runyoro-Rutooro'
-  | 'Rukonjo'
-  | 'Samia'
-  | 'Karamojong'
-  | 'Russian'
-  | 'Japanese'
-  | 'Korean'
-  | 'Italian'
-  | 'Turkish';
 
 export const translations: Record<LanguageCode, TranslationKeys> = {
   'English (US)': {
@@ -1270,57 +1517,107 @@ export const translations: Record<LanguageCode, TranslationKeys> = {
   }
 };
 
-// Background translation query cache to avoid repeating requests
+// Background batched translation queue to translate whole-app UI cleanly with one network round-trip
 const pendingTranslations = new Set<string>();
+const queuedTranslationsByLang = new Map<string, Set<string>>();
+let batchFlushTimer: number | null = null;
+
+function flushQueuedTranslations() {
+  batchFlushTimer = null;
+  if (typeof window === 'undefined') return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    queuedTranslationsByLang.clear();
+    return;
+  }
+
+  for (const [targetLanguage, queuedSet] of Array.from(queuedTranslationsByLang.entries())) {
+    const batch = Array.from(queuedSet).slice(0, 22);
+    if (batch.length === 0) {
+      queuedTranslationsByLang.delete(targetLanguage);
+      continue;
+    }
+    batch.forEach((item) => queuedSet.delete(item));
+    if (queuedSet.size === 0) {
+      queuedTranslationsByLang.delete(targetLanguage);
+    }
+
+    fetch('/api/public/translate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ texts: batch, targetLang: targetLanguage })
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!data || !data.translations || typeof data.translations !== 'object') return;
+        let cache: Record<string, Record<string, string>> = {};
+        try {
+          cache = JSON.parse(localStorage.getItem('local_translations_cache') || '{}');
+        } catch {
+          cache = {};
+        }
+        if (!cache[targetLanguage]) cache[targetLanguage] = {};
+
+        let wroteAny = false;
+        for (const [src, rawVal] of Object.entries(data.translations as Record<string, unknown>)) {
+          if (typeof rawVal !== 'string') continue;
+          const cleanedText = rawVal.trim();
+          if (
+            !cleanedText ||
+            cleanedText === src ||
+            cleanedText.includes('Clinical Synapse') ||
+            cleanedText.length > 220
+          ) {
+            continue;
+          }
+          cache[targetLanguage][src] = cleanedText;
+          wroteAny = true;
+        }
+
+        if (wroteAny) {
+          try {
+            localStorage.setItem('local_translations_cache', JSON.stringify(cache));
+          } catch {
+            // ignore storage quota
+          }
+          window.dispatchEvent(
+            new CustomEvent('local_translations_updated', {
+              detail: { targetLanguage, batchCount: batch.length }
+            })
+          );
+        }
+      })
+      .catch(() => {
+        // silent offline resilience
+      })
+      .finally(() => {
+        window.setTimeout(() => {
+          batch.forEach((item) => pendingTranslations.delete(`${targetLanguage}:::${item}`));
+        }, 12000);
+        if ((queuedTranslationsByLang.get(targetLanguage)?.size || 0) > 0 && batchFlushTimer === null) {
+          batchFlushTimer = window.setTimeout(flushQueuedTranslations, 160);
+        }
+      });
+  }
+}
 
 const fetchTranslationInBackground = (text: string, targetLanguage: string) => {
-  const cacheKey = `${targetLanguage}:::${text}`;
+  if (typeof window === 'undefined') return;
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length < 2 || trimmed.length > 220) return;
+  const cacheKey = `${targetLanguage}:::${trimmed}`;
   if (pendingTranslations.has(cacheKey)) return;
   pendingTranslations.add(cacheKey);
 
-  fetch('/api/public/translate', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text, targetLang: targetLanguage })
-  })
-  .then(res => res.json())
-  .then(data => {
-    if (data && data.text) {
-      const cleanedText = data.text.trim();
-      if (
-        cleanedText.includes('Clinical Synapse') ||
-        cleanedText.includes('Doctorian') ||
-        cleanedText.includes('🧠') ||
-        cleanedText.includes('🩺') ||
-        cleanedText.length > 80
-      ) {
-        console.warn("[Auto-translate] Bypassed corrupted translation string:", cleanedText);
-        return;
-      }
+  let setForLang = queuedTranslationsByLang.get(targetLanguage);
+  if (!setForLang) {
+    setForLang = new Set<string>();
+    queuedTranslationsByLang.set(targetLanguage, setForLang);
+  }
+  setForLang.add(trimmed);
 
-      let cache: any = {};
-      try {
-        cache = JSON.parse(localStorage.getItem("local_translations_cache") || '{}');
-      } catch (_) {}
-
-      if (!cache[targetLanguage]) {
-        cache[targetLanguage] = {};
-      }
-      cache[targetLanguage][text] = cleanedText;
-      localStorage.setItem("local_translations_cache", JSON.stringify(cache));
-
-      // Trigger page translation traversal re-evaluation
-      window.dispatchEvent(new CustomEvent("local_translations_updated", {
-        detail: { text, targetLanguage, translation: cleanedText }
-      }));
-    }
-  })
-  .catch(err => {
-    console.warn("[Auto-translate background fetch bypassed]", text, err);
-  })
-  .finally(() => {
-    setTimeout(() => pendingTranslations.delete(cacheKey), 8000);
-  });
+  if (batchFlushTimer === null) {
+    batchFlushTimer = window.setTimeout(flushQueuedTranslations, 90);
+  }
 };
 
 const triggerMarianOfflineTranslation = (text: string, targetLanguage: string) => {
@@ -3469,7 +3766,23 @@ const UNIVERSAL_PHRASE_GLOSSARY: Partial<Record<LanguageCode, Record<string, str
     'loading': 'Kigenda...',
     'new consultation': 'Okwebuuza Okupya',
     'type your message': 'Wandiika obubaka bwo',
-    'ask medbot anything': 'Buuza Medbot Kyonna Ky’Oyagala'
+    'ask medbot anything': 'Buuza Medbot Kyonna Ky’Oyagala',
+    'log in': 'Yingira',
+    'register': 'Wewandiise',
+    'create account': 'Ggulawo Akawunti',
+    'sign up': 'Wewandiise',
+    'admin': 'Admin',
+    'password': 'Ekigambo ky’Ekyama',
+    'confirm password': 'Kakasa Ekigambo ky’Ekyama',
+    'full name': 'Amannya Go Gonna',
+    'phone number': 'Namba y’Essimu',
+    'email or phone number': 'Email oba Namba y’Essimu',
+    'remember me': 'Nzijukira',
+    'forgot password?': 'Weerabidde Ekigambo ky’Ekyama?',
+    'continue without account (guest clinical mode)': 'Weyongereyo awatali Akawunti (Omugenyi)',
+    'voice cmd': 'Eddoboozi',
+    'telemetry': 'Ebipimo',
+    'optical scan': 'Okukebera n’Amaaso'
   },
   'Swahili': {
     'medbot': 'Medbot (Daktari AI)',
@@ -3588,7 +3901,23 @@ const UNIVERSAL_PHRASE_GLOSSARY: Partial<Record<LanguageCode, Record<string, str
     'loading': 'Inapakia...',
     'new consultation': 'Ushauri Mpya',
     'type your message': 'Andika ujumbe wako',
-    'ask medbot anything': 'Uliza Medbot Chochote'
+    'ask medbot anything': 'Uliza Medbot Chochote',
+    'log in': 'Ingia',
+    'register': 'Jisajili',
+    'create account': 'Fungua Akaunti',
+    'sign up': 'Jisajili',
+    'admin': 'Msimamizi',
+    'password': 'Nenosiri',
+    'confirm password': 'Thibitisha Nenosiri',
+    'full name': 'Jina Kamili',
+    'phone number': 'Namba ya Simu',
+    'email or phone number': 'Barua pepe au Simu',
+    'remember me': 'Nikumbuke',
+    'forgot password?': 'Umesahau Nenosiri?',
+    'continue without account (guest clinical mode)': 'Endelea bila Akaunti (Hali ya Mgeni)',
+    'voice cmd': 'Amri ya Sauti',
+    'telemetry': 'Vipimo',
+    'optical scan': 'Uchunguzi wa Macho'
   },
   'Runyankole-Rukiga': {
     'medbot': 'Medbot (Omushaho AI)',
@@ -3952,6 +4281,31 @@ const UNIVERSAL_PHRASE_GLOSSARY: Partial<Record<LanguageCode, Record<string, str
   'French': {
     'medbot': 'Medbot',
     'care ai': 'Medbot',
+    'sign in': 'Se connecter',
+    'log in': 'Connexion',
+    'register': 'S’inscrire',
+    'create account': 'Créer un compte',
+    'sign up': 'S’inscrire',
+    'welcome back!': 'Bon retour !',
+    'sign in to your account': 'Connectez-vous à votre compte',
+    'smart healthcare. better life.': 'Santé intelligente. Vie meilleure.',
+    'patient': 'Patient',
+    'doctor': 'Médecin',
+    'admin': 'Admin',
+    'password': 'Mot de passe',
+    'confirm password': 'Confirmer le mot de passe',
+    'full name': 'Nom complet',
+    'phone number': 'Numéro de téléphone',
+    'email or phone number': 'E-mail ou téléphone',
+    'remember me': 'Se souvenir de moi',
+    'forgot password?': 'Mot de passe oublié ?',
+    'continue without account (guest clinical mode)': 'Continuer sans compte (Mode invité)',
+    'voice cmd': 'Voix',
+    'telemetry': 'Télémétrie',
+    'optical scan': 'Scan optique',
+    'account': 'Compte',
+    'ready': 'Prêt',
+    'install': 'Installer',
     'menu': 'Menu',
     'sms hub': 'Centre SMS',
     'install app': 'Installer l’app',
@@ -3972,6 +4326,31 @@ const UNIVERSAL_PHRASE_GLOSSARY: Partial<Record<LanguageCode, Record<string, str
   'Spanish': {
     'medbot': 'Medbot',
     'care ai': 'Medbot',
+    'sign in': 'Iniciar sesión',
+    'log in': 'Acceder',
+    'register': 'Registrarse',
+    'create account': 'Crear cuenta',
+    'sign up': 'Registrarse',
+    'welcome back!': '¡Bienvenido!',
+    'sign in to your account': 'Inicia sesión en tu cuenta',
+    'smart healthcare. better life.': 'Salud inteligente. Vida mejor.',
+    'patient': 'Paciente',
+    'doctor': 'Médico',
+    'admin': 'Admin',
+    'password': 'Contraseña',
+    'confirm password': 'Confirmar contraseña',
+    'full name': 'Nombre completo',
+    'phone number': 'Teléfono',
+    'email or phone number': 'Correo o teléfono',
+    'remember me': 'Recordarme',
+    'forgot password?': '¿Olvidaste tu contraseña?',
+    'continue without account (guest clinical mode)': 'Continuar sin cuenta (Modo invitado)',
+    'voice cmd': 'Voz',
+    'telemetry': 'Telemetría',
+    'optical scan': 'Escáner óptico',
+    'account': 'Cuenta',
+    'ready': 'Listo',
+    'install': 'Instalar',
     'menu': 'Menú',
     'sms hub': 'Centro SMS',
     'install app': 'Instalar app',
@@ -3992,6 +4371,31 @@ const UNIVERSAL_PHRASE_GLOSSARY: Partial<Record<LanguageCode, Record<string, str
   'Arabic': {
     'medbot': 'Medbot',
     'care ai': 'Medbot',
+    'sign in': 'تسجيل الدخول',
+    'log in': 'دخول',
+    'register': 'إنشاء حساب',
+    'create account': 'إنشاء حساب',
+    'sign up': 'تسجيل',
+    'welcome back!': 'مرحبًا بعودتك!',
+    'sign in to your account': 'سجّل الدخول إلى حسابك',
+    'smart healthcare. better life.': 'رعاية صحية ذكية. حياة أفضل.',
+    'patient': 'مريض',
+    'doctor': 'طبيب',
+    'admin': 'مسؤول',
+    'password': 'كلمة المرور',
+    'confirm password': 'تأكيد كلمة المرور',
+    'full name': 'الاسم الكامل',
+    'phone number': 'رقم الهاتف',
+    'email or phone number': 'البريد الإلكتروني أو الهاتف',
+    'remember me': 'تذكرني',
+    'forgot password?': 'هل نسيت كلمة المرور؟',
+    'continue without account (guest clinical mode)': 'المتابعة كضيف (الوضع السريري)',
+    'voice cmd': 'أمر صوتي',
+    'telemetry': 'القياس الحيوي',
+    'optical scan': 'فحص بصري',
+    'account': 'الحساب',
+    'ready': 'جاهز',
+    'install': 'تثبيت',
     'menu': 'القائمة',
     'sms hub': 'مركز الرسائل',
     'install app': 'تثبيت التطبيق',
@@ -4005,8 +4409,122 @@ const UNIVERSAL_PHRASE_GLOSSARY: Partial<Record<LanguageCode, Record<string, str
     'sign out': 'تسجيل الخروج',
     'end call': 'إنهاء المكالمة',
     'captions': 'الترجمة النصية'
+  },
+  'German': {
+    'medbot': 'Medbot',
+    'sign in': 'Anmelden',
+    'log in': 'Anmelden',
+    'register': 'Registrieren',
+    'create account': 'Konto erstellen',
+    'sign up': 'Registrieren',
+    'patient': 'Patient',
+    'doctor': 'Arzt',
+    'admin': 'Admin',
+    'password': 'Passwort',
+    'voice cmd': 'Sprachbefehl',
+    'telemetry': 'Telemetrie',
+    'optical scan': 'Optischer Scan',
+    'clinical lab': 'Klinisches Labor',
+    'account': 'Konto',
+    'settings': 'Einstellungen',
+    'sign out': 'Abmelden'
+  },
+  'Portuguese': {
+    'medbot': 'Medbot',
+    'sign in': 'Entrar',
+    'log in': 'Entrar',
+    'register': 'Registar',
+    'create account': 'Criar conta',
+    'sign up': 'Registar',
+    'patient': 'Paciente',
+    'doctor': 'Médico',
+    'admin': 'Admin',
+    'password': 'Senha',
+    'voice cmd': 'Voz',
+    'telemetry': 'Telemetria',
+    'optical scan': 'Leitura Óptica',
+    'clinical lab': 'Laboratório',
+    'account': 'Conta',
+    'settings': 'Definições',
+    'sign out': 'Sair'
+  },
+  'Hindi': {
+    'medbot': 'मेडबॉट',
+    'sign in': 'साइन इन करें',
+    'log in': 'लॉग इन',
+    'register': 'पंजीकरण करें',
+    'create account': 'खाता बनाएँ',
+    'sign up': 'पंजीकरण',
+    'patient': 'मरीज़',
+    'doctor': 'डॉक्टर',
+    'admin': 'एडमिन',
+    'password': 'पासवर्ड',
+    'voice cmd': 'वॉइस कमांड',
+    'telemetry': 'टेलीमेट्री',
+    'optical scan': 'ऑप्टिकल स्कैन',
+    'clinical lab': 'क्लिनिकल लैब',
+    'account': 'खाता',
+    'settings': 'सेटिंग्स',
+    'sign out': 'लॉग आउट'
+  },
+  'Chinese': {
+    'medbot': 'Medbot 医助',
+    'sign in': '登录',
+    'log in': '登录',
+    'register': '注册',
+    'create account': '创建账号',
+    'sign up': '注册',
+    'patient': '患者',
+    'doctor': '医生',
+    'admin': '管理员',
+    'password': '密码',
+    'voice cmd': '语音指令',
+    'telemetry': '生命体征',
+    'optical scan': '光学扫描',
+    'clinical lab': '临床实验室',
+    'account': '账户',
+    'settings': '设置',
+    'sign out': '退出登录'
   }
 };
+
+export function findEnglishSourceForTranslatedText(text: string, activeLanguage?: string): string | null {
+  const trimmed = (text || '').trim();
+  if (!trimmed || trimmed.length < 2) return null;
+  const candidateLangs: LanguageCode[] = activeLanguage
+    ? [normalizeLanguageCode(activeLanguage)]
+    : (Object.keys(UNIVERSAL_PHRASE_GLOSSARY) as LanguageCode[]);
+
+  const lower = trimmed.toLowerCase();
+  for (const lang of candidateLangs) {
+    if (lang.startsWith('English')) continue;
+    const screenDict = UI_SCREEN_DICTIONARY[lang];
+    if (screenDict) {
+      for (const [eng, trans] of Object.entries(screenDict)) {
+        if (trans && trans.trim().toLowerCase() === lower) return eng;
+      }
+    }
+    const simpDict = simplifiedOfflineTranslations[lang];
+    if (simpDict) {
+      for (const [eng, trans] of Object.entries(simpDict)) {
+        if (trans && trans.trim().toLowerCase() === lower) return eng;
+      }
+    }
+    const univDict = UNIVERSAL_PHRASE_GLOSSARY[lang];
+    if (univDict) {
+      for (const [eng, trans] of Object.entries(univDict)) {
+        if (trans && trans.trim().toLowerCase() === lower) return eng;
+      }
+    }
+    const sysDict = translations[lang];
+    if (sysDict) {
+      for (const [eng, trans] of Object.entries(sysDict)) {
+        if (trans && trans.trim().toLowerCase() === lower) return eng;
+      }
+    }
+  }
+  return null;
+}
 
 function lookupExactDictionaryTranslation(phrase: string, langKey: LanguageCode): string | null {
   const lower = phrase.toLowerCase();

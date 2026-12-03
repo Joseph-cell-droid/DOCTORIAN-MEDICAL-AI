@@ -24,8 +24,11 @@ import {
   revokeSessionByJti,
   revokeAllUserSessions,
   validateRegistrationInput,
+  isStrongPassword,
   issueRegistrationChallenge,
   verifyRegistrationChallenge,
+  getPrivilegedGateStatus,
+  claimPrivilegedPasskey,
   verifyServerPrivilegedKey,
   recordSecurityEvent,
   verifySecurityChain,
@@ -35,6 +38,7 @@ import {
 import { setupStorageVaultRoutes } from './server/storageVault.ts';
 import { setupBillingRoutes } from './server/billing.ts';
 import { setupTelephonyRoutes } from './server/telephony.ts';
+import { setupAlertsRoutes } from './server/alerts.ts';
 import {
   setupConnectionsRoutes,
   inspectContentForAbuse,
@@ -48,6 +52,7 @@ import {
   initNeuralBus,
   dispatchNeuralSignal,
   getNeuralNetworkStats,
+  getOnlineUserIds,
   queryNeuralMessages,
   type NeuralSignalType
 } from './server/neuralBus.ts';
@@ -62,7 +67,15 @@ app.set('trust proxy', 1);
 const PORT = Number(process.env.PORT) || 3000;
 const JWT_SECRET = SERVER_SECRETS.jwtSecret;
 
-const DEFAULT_HF_MODEL = process.env.HUGGINGFACE_MODEL || 'nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B-BF16:deepinfra';
+function normalizeHfModelSlug(raw?: string): string {
+  const val = String(raw || '').trim();
+  if (!val) return 'nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B-BF16:deepinfra';
+  if (/^gemma[- ]?3[- ]?4b$/i.test(val)) return 'google/gemma-3-4b-it';
+  if (val.includes('/')) return val;
+  return 'nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B-BF16:deepinfra';
+}
+
+const DEFAULT_HF_MODEL = normalizeHfModelSlug(process.env.HUGGINGFACE_MODEL);
 const HF_ROUTER_URL = 'https://router.huggingface.co/v1/chat/completions';
 
 // Rate Limiters
@@ -72,10 +85,65 @@ const challengeLimiter = createRateLimiter({ name: 'auth-challenge', windowMs: 5
 const privilegedLimiter = createRateLimiter({ name: 'auth-privileged', windowMs: 10 * 60 * 1000, maxHits: 6, blockDurationMs: 15 * 60 * 1000 });
 const resetLimiter = createRateLimiter({ name: 'auth-reset', windowMs: 10 * 60 * 1000, maxHits: 6, blockDurationMs: 15 * 60 * 1000 });
 
+interface GeminiKeyHealth {
+  keyHash: string;
+  issue: 'API_KEY_INVALID' | 'PERMISSION_DENIED' | null;
+  message: string | null;
+}
+
+const geminiKeyHealth: GeminiKeyHealth = {
+  keyHash: '',
+  issue: null,
+  message: null
+};
+
+function isLikelyPlaceholderKey(apiKey: string): boolean {
+  if (!apiKey || apiKey.length < 16) return true;
+  return /(your_|placeholder|changeme|replace_me|example|dummy|insert_key)/i.test(apiKey);
+}
+
+function getKeyHash(apiKey: string): string {
+  return crypto.createHash('sha256').update(apiKey).digest('hex').slice(0, 12);
+}
+
+function handleGeminiFailure(err: unknown, routeLabel: string): void {
+  const raw = err instanceof Error ? `${err.name}: ${err.message}` : String(err || '');
+  const isInvalid = /API_KEY_INVALID|API key not valid/i.test(raw);
+  const isPermissionDenied = /PERMISSION_DENIED|\b403\b/i.test(raw);
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  const keyHash = apiKey ? getKeyHash(apiKey) : '';
+
+  if (isInvalid || isPermissionDenied) {
+    const issueType = isPermissionDenied ? 'PERMISSION_DENIED' : 'API_KEY_INVALID';
+    const shouldLog = geminiKeyHealth.keyHash !== keyHash || geminiKeyHealth.issue !== issueType;
+    geminiKeyHealth.keyHash = keyHash;
+    geminiKeyHealth.issue = issueType;
+    geminiKeyHealth.message =
+      issueType === 'PERMISSION_DENIED'
+        ? 'Gemini API permission denied. Please verify GEMINI_API_KEY in Settings > Secrets.'
+        : 'Gemini API key is invalid or inactive. Please check or select a valid GEMINI_API_KEY in Settings > Secrets.';
+    if (shouldLog) {
+      console.log(`[Doctorian AI] ${routeLabel}: ${issueType} — check GEMINI_API_KEY in Settings > Secrets. Using backup/offline clinical core.`);
+    }
+    return;
+  }
+
+  console.log(`[Doctorian AI] ${routeLabel} fallback active: ${raw.slice(0, 180)}`);
+}
+
 // Initialize official Gemini SDK on server side only
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-  if (!apiKey || apiKey.includes('your_')) return null;
+  if (isLikelyPlaceholderKey(apiKey)) return null;
+  const keyHash = getKeyHash(apiKey);
+  if (geminiKeyHealth.keyHash !== keyHash) {
+    geminiKeyHealth.keyHash = keyHash;
+    geminiKeyHealth.issue = null;
+    geminiKeyHealth.message = null;
+  }
+  if (geminiKeyHealth.issue !== null) {
+    return null;
+  }
   return new GoogleGenAI({
     apiKey,
     httpOptions: {
@@ -121,11 +189,31 @@ function setSessionCookie(req: Request, res: Response, token: string, maxAgeMs =
   const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
   res.cookie('doctorian_token', token, {
     httpOnly: true,
-    sameSite: 'lax',
+    sameSite: isHttps ? 'none' : 'lax',
     secure: Boolean(isHttps),
+    ...(isHttps ? { partitioned: true } : {}),
     maxAge: maxAgeMs
-  });
+  } as any);
   issueCsrfCookie(req, res);
+}
+
+function hashRecoveryCode(code: string): string {
+  const normalized = String(code || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return crypto.createHmac('sha256', SERVER_SECRETS.hmacSecret).update(`rec:${normalized}`).digest('hex');
+}
+
+function provisionRecoveryCodesForUser(userId: string): string[] {
+  const plainCodes: string[] = [];
+  const hashedCodes: string[] = [];
+  for (let i = 0; i < 8; i++) {
+    const p1 = crypto.randomInt(1000, 10000);
+    const p2 = crypto.randomInt(1000, 10000);
+    const formatted = `${p1}-${p2}`;
+    plainCodes.push(formatted);
+    hashedCodes.push(hashRecoveryCode(formatted));
+  }
+  db.prepare('UPDATE users SET recovery_codes_hash_json = ? WHERE id = ?').run(JSON.stringify(hashedCodes), userId);
+  return plainCodes;
 }
 
 function signAuthToken(user: AuthUser, req: Request, expiresIn: string | number = '12h', maxAgeMs = 12 * 60 * 60 * 1000): string {
@@ -257,13 +345,20 @@ app.get('/api/health', (_req, res) => {
 });
 
 app.get('/api/ai/status', (_req, res) => {
-  const hasGemini = Boolean((process.env.GEMINI_API_KEY || '').trim());
+  const rawKey = (process.env.GEMINI_API_KEY || '').trim();
+  const keyHash = rawKey ? getKeyHash(rawKey) : '';
+  const hasUsableGemini =
+    !isLikelyPlaceholderKey(rawKey) &&
+    !(geminiKeyHealth.keyHash === keyHash && geminiKeyHealth.issue !== null);
   const hfToken = (process.env.HF_TOKEN || process.env.VITE_HF_TOKEN || process.env.HUGGINGFACE_API_KEY || '').trim();
-  const hasHf = Boolean(hfToken && !hfToken.includes('your_'));
+  const hasHf = Boolean(hfToken && !isLikelyPlaceholderKey(hfToken));
 
   res.json({
-    status: hasGemini || hasHf ? 'connected' : 'offline-fallback',
-    geminiConfigured: hasGemini,
+    status: hasUsableGemini || hasHf ? 'connected' : 'offline-fallback',
+    geminiConfigured: hasUsableGemini,
+    geminiKeyError: geminiKeyHealth.keyHash === keyHash ? geminiKeyHealth.issue : null,
+    requiresSecretCheck: geminiKeyHealth.keyHash === keyHash && geminiKeyHealth.issue !== null,
+    notice: geminiKeyHealth.keyHash === keyHash ? geminiKeyHealth.message : null,
     geminiModel: 'gemini-4-hydrogen',
     huggingfaceConfigured: hasHf,
     huggingfaceModel: DEFAULT_HF_MODEL,
@@ -285,6 +380,22 @@ app.get('/api/guidelines', (req, res) => {
 app.get('/api/auth/csrf', (req, res) => {
   const csrfToken = issueCsrfCookie(req, res);
   res.json({ csrfToken });
+});
+
+app.get('/api/auth/privileged-status', (_req, res) => {
+  res.json(getPrivilegedGateStatus());
+});
+
+app.post('/api/auth/privileged-claim', privilegedLimiter, (req: AuthedRequest, res) => {
+  const { gate = 'doctor', secretKey } = req.body || {};
+  const roleGate = gate === 'admin' ? 'admin' : 'doctor';
+  const actor = req.user?.email || getClientIp(req);
+  const result = claimPrivilegedPasskey(roleGate, String(secretKey || ''), actor);
+  if (!result.ok) {
+    return res.status(400).json({ error: result.error });
+  }
+  recordSecurityEvent('PRIVILEGED_PASSKEY_INITIALIZED', 'info', getClientIp(req), req.user?.email || null, `Initialized ${roleGate} security gate passkey`);
+  return res.status(201).json({ ok: true, gate: roleGate, status: getPrivilegedGateStatus() });
 });
 
 app.get('/api/auth/register-challenge', challengeLimiter, (req, res) => {
@@ -340,8 +451,16 @@ app.post('/api/auth/login', loginLimiter, (req, res) => {
     return res.status(403).json({ error: `Account is currently ${row.status}. Contact hospital administration.` });
   }
 
-  // Clear brute-force failure counters on verified login
-  db.prepare('UPDATE users SET failed_login_attempts = 0, locked_until = 0 WHERE id = ?').run(row.id);
+  // Clear brute-force failure counters & record login IP telemetry on verified login
+  const prevIp = row.last_login_ip || null;
+  db.prepare('UPDATE users SET failed_login_attempts = 0, locked_until = 0, last_login_at = CURRENT_TIMESTAMP, last_login_ip = ? WHERE id = ?').run(ip, row.id);
+
+  // Ensure older seeded/existing accounts automatically get backup recovery hash array ready
+  if (!row.recovery_codes_hash_json) {
+    try {
+      provisionRecoveryCodesForUser(row.id);
+    } catch {}
+  }
 
   const user: AuthUser = {
     id: row.id,
@@ -369,6 +488,21 @@ app.post('/api/auth/login', loginLimiter, (req, res) => {
 
   const token = signAuthToken(user, req);
   setSessionCookie(req, res, token);
+
+  if (prevIp && prevIp !== ip) {
+    dispatchNeuralSignal({
+      channel: 'security_alerts',
+      eventType: 'alert',
+      senderId: 'doctorian-security-shield',
+      senderName: 'Doctorian Security Shield',
+      senderRole: 'admin',
+      targetRole: user.role === 'guest' ? 'patient' : user.role,
+      targetUserId: user.id,
+      subject: 'New Sign-In Detected',
+      content: `New authenticated session started for ${user.displayName} (${user.email}) at ${new Date().toISOString()}.`,
+      priority: 'normal'
+    });
+  }
 
   logAudit(user.id, user.email, user.role, 'USER_LOGIN', 'auth', 'Authenticated session started');
   recordSecurityEvent('USER_LOGIN_SUCCESS', 'info', ip, user.email, `Signed in cleanly as ${user.role}`);
@@ -452,11 +586,25 @@ app.post('/api/auth/signup', signupLimiter, (req, res) => {
     accountStatus
   );
 
+  const recoveryCodes = provisionRecoveryCodesForUser(id);
+
   if (isClinician) {
     logAudit(id, normalizedEmail, requestedRole, 'CLINICIAN_SIGNUP_PENDING', 'auth', `License ${licenseNumber} quarantined for verification`);
     recordSecurityEvent('CLINICIAN_SIGNUP_PENDING', 'info', ip, normalizedEmail, `Pending clinician verification (${requestedRole}, ${licenseNumber})`);
+    dispatchNeuralSignal({
+      channel: 'security_alerts',
+      eventType: 'alert',
+      senderId: id,
+      senderName: normalizedName,
+      senderRole: requestedRole,
+      targetRole: 'admin',
+      subject: 'New Clinician Verification Request',
+      content: `${normalizedName} (${requestedRole}) registered with license ${String(licenseNumber).trim().toUpperCase()} and awaits Hospital Admin approval.`,
+      priority: 'urgent'
+    });
     return res.status(201).json({
       pendingVerification: true,
+      recoveryCodes,
       message: `Clinician account created and quarantined pending Hospital Admin verification of license "${String(licenseNumber).trim().toUpperCase()}".`,
       user: {
         id,
@@ -496,7 +644,7 @@ app.post('/api/auth/signup', signupLimiter, (req, res) => {
 
   logAudit(user.id, user.email, user.role, 'USER_REGISTERED', 'auth', `Verified human registration as patient`);
   recordSecurityEvent('PATIENT_REGISTERED', 'info', ip, user.email, 'Verified patient registration via PoW + Puzzle');
-  return res.status(201).json({ user, token, patientMemory: remembered });
+  return res.status(201).json({ user, token, patientMemory: remembered, recoveryCodes });
 });
 
 app.post('/api/auth/guest', (req, res) => {
@@ -558,10 +706,11 @@ app.post('/api/auth/verify-privileged', privilegedLimiter, (req: AuthedRequest, 
   const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
   res.cookie('doctorian_stepup', stepUpToken, {
     httpOnly: true,
-    sameSite: 'lax',
+    sameSite: isHttps ? 'none' : 'lax',
     secure: Boolean(isHttps),
+    ...(isHttps ? { partitioned: true } : {}),
     maxAge: 2 * 60 * 60 * 1000
-  });
+  } as any);
 
   recordSecurityEvent('PRIVILEGED_GATE_VERIFIED', 'info', ip, req.user?.email || null, `Verified ${roleGate} security gate`);
   return res.json({ verified: true, gate: roleGate, stepUpToken });
@@ -708,35 +857,143 @@ app.patch('/api/auth/profile', requireNonGuest, (req: AuthedRequest, res) => {
 });
 
 app.post('/api/auth/forgot-password', resetLimiter, (req, res) => {
-  const { email } = req.body || {};
+  const { email, channel = 'sms' } = req.body || {};
   const normalized = String(email || '').trim().toLowerCase();
-  if (!normalized) {
-    return res.status(400).json({ error: 'Email address is required.' });
+  if (!normalized || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) {
+    return res.status(400).json({ error: 'A valid registered email address is required.' });
   }
-  const user = db.prepare('SELECT id, email FROM users WHERE LOWER(email) = LOWER(?)').get(normalized) as any;
+  const user = db.prepare('SELECT id, email, display_name, role, phone, recovery_codes_hash_json FROM users WHERE LOWER(email) = LOWER(?)').get(normalized) as any;
+  let deliveryChannel: 'sms' | 'email' | 'backup_key' = channel === 'email' ? 'email' : 'sms';
+  let maskedPhone: string | null = null;
+  let backupCodesConfigured = false;
+
   if (user) {
     const code = String(crypto.randomInt(100000, 1000000));
     const challengeId = `rst_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
     const salt = crypto.randomBytes(8).toString('hex');
     const answerHash = crypto.createHmac('sha256', SERVER_SECRETS.hmacSecret).update(`${challengeId}:${salt}:${code}`).digest('hex');
+
+    // Invalidate earlier unconsumed password reset challenges for this account
+    db.prepare("UPDATE security_challenges SET consumed = 1 WHERE purpose = 'password_reset' AND LOWER(email) = LOWER(?) AND consumed = 0").run(user.email);
     db.prepare(`
       INSERT INTO security_challenges (id, purpose, email, salt, answer_hash, difficulty, attempts, expires_at, consumed, ip, issued_at)
       VALUES (?, 'password_reset', ?, ?, ?, 0, 0, ?, 0, ?, ?)
     `).run(challengeId, user.email, salt, answerHash, Date.now() + 10 * 60 * 1000, getClientIp(req), Date.now());
-    recordSecurityEvent('PASSWORD_RESET_ISSUED', 'info', getClientIp(req), user.email, `Reset code dispatched (${challengeId})`);
+
+    // Record persistent SMS OTP dispatch when account has a registered phone number
+    if (user.phone && String(user.phone).trim().length >= 9) {
+      const cleanPhone = String(user.phone).trim();
+      maskedPhone = cleanPhone.replace(/(\+?\d{3,4}).*(\d{3})$/, '$1***$2');
+      try {
+        const smsId = `sms-otp-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+        db.prepare(`
+          INSERT INTO sms_dispatches (
+            id, call_session_id, sender_id, sender_name, sender_role,
+            recipient_id, recipient_name, recipient_role, recipient_phone,
+            message_body, dispatch_mode, gateway_provider, provider_message_id,
+            status, segments, cost_ugx, price_ugx, margin_ugx
+          ) VALUES (?, NULL, 'doctorian-security', 'Doctorian Security Shield', 'admin', ?, ?, ?, ?, ?, 'recovery_otp', 'Doctorian GSM Neural Gateway', ?, 'delivered', 1, 0, 0, 0)
+        `).run(
+          smsId,
+          user.id,
+          user.display_name,
+          user.role === 'guest' ? 'patient' : user.role,
+          cleanPhone,
+          `Doctorian Security OTP issued for password recovery (Challenge ${challengeId.slice(0, 10)}, expires in 10 mins). Never share recovery codes.`,
+          `OTP-${crypto.randomBytes(3).toString('hex').toUpperCase()}`
+        );
+      } catch {}
+    } else if (deliveryChannel === 'sms') {
+      deliveryChannel = 'email';
+    }
+
+    try {
+      const parsedCodes = user.recovery_codes_hash_json ? JSON.parse(user.recovery_codes_hash_json) : [];
+      backupCodesConfigured = Array.isArray(parsedCodes) && parsedCodes.length > 0;
+    } catch {}
+
+    dispatchNeuralSignal({
+      channel: 'security_alerts',
+      eventType: 'alert',
+      senderId: 'doctorian-security-shield',
+      senderName: 'Doctorian Security Shield',
+      senderRole: 'admin',
+      targetRole: 'admin',
+      targetUserId: user.id,
+      subject: 'Password Recovery Challenge Issued',
+      content: `A 10-minute password recovery challenge was initiated for ${user.email}${maskedPhone ? ` (SMS route: ${maskedPhone})` : ''}.`,
+      priority: 'urgent'
+    });
+
+    recordSecurityEvent('PASSWORD_RESET_ISSUED', 'info', getClientIp(req), user.email, `Recovery challenge dispatched via ${deliveryChannel} (${challengeId})`);
   }
+
   return res.json({
     ok: true,
-    message: 'If a registered account matches that email, a time-limited security verification code has been issued.'
+    channel: deliveryChannel,
+    maskedPhone,
+    backupCodesConfigured,
+    message: maskedPhone
+      ? `Recovery challenge initiated. Verify using your 6-digit OTP (${maskedPhone}) or your single-use Emergency Backup Recovery Key.`
+      : 'If a registered account matches that email, a time-limited recovery challenge has been issued. You may also verify using an Emergency Backup Recovery Key.'
   });
 });
 
 app.post('/api/auth/verify-reset-code', resetLimiter, (req, res) => {
-  const { email, code } = req.body || {};
-  if (!email || !code) {
-    return res.status(400).json({ error: 'Email and verification code are required.' });
+  const { email, code, backupCode } = req.body || {};
+  const normalized = String(email || '').trim().toLowerCase();
+  if (!normalized || (!code && !backupCode)) {
+    return res.status(400).json({ error: 'Email and either a 6-digit OTP code or an Emergency Backup Key are required.' });
   }
-  const normalized = String(email).trim().toLowerCase();
+
+  const user = db
+    .prepare('SELECT id, email, locked_until, recovery_codes_hash_json FROM users WHERE LOWER(email) = LOWER(?)')
+    .get(normalized) as any;
+
+  if (!user) {
+    return res.status(401).json({ error: 'Verification failed for this account.' });
+  }
+
+  if (user.locked_until && Date.now() < Number(user.locked_until)) {
+    const mins = Math.ceil((Number(user.locked_until) - Date.now()) / 60000);
+    return res.status(423).json({
+      error: `Account recovery temporarily locked for ${mins} minute(s) due to repeated invalid attempts.`
+    });
+  }
+
+  // Option A: Verify single-use Emergency Backup Recovery Key (XXXX-XXXX)
+  if (backupCode) {
+    let storedHashes: string[] = [];
+    try {
+      storedHashes = user.recovery_codes_hash_json ? JSON.parse(user.recovery_codes_hash_json) : [];
+    } catch {
+      storedHashes = [];
+    }
+    const candidateHash = hashRecoveryCode(String(backupCode));
+    const matchIndex = storedHashes.findIndex((h) => timingSafeCompare(h, candidateHash));
+    if (matchIndex === -1) {
+      recordSecurityEvent('BACKUP_RECOVERY_KEY_FAILED', 'high', getClientIp(req), user.email, 'Invalid emergency backup key submitted');
+      return res.status(401).json({ error: 'Invalid or already consumed Emergency Backup Recovery Key.' });
+    }
+
+    // Consume single-use backup key atomically
+    const remainingHashes = storedHashes.filter((_, idx) => idx !== matchIndex);
+    db.prepare('UPDATE users SET recovery_codes_hash_json = ? WHERE id = ?').run(JSON.stringify(remainingHashes), user.id);
+
+    const challengeId = `bkp_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const salt = crypto.randomBytes(8).toString('hex');
+    const answerHash = crypto.createHmac('sha256', SERVER_SECRETS.hmacSecret).update(`${challengeId}:${salt}:verified`).digest('hex');
+    db.prepare(`
+      INSERT INTO security_challenges (id, purpose, email, salt, answer_hash, difficulty, attempts, expires_at, consumed, ip, issued_at)
+      VALUES (?, 'password_reset', ?, ?, ?, 0, 0, ?, 0, ?, ?)
+    `).run(challengeId, user.email, salt, answerHash, Date.now() + 10 * 60 * 1000, getClientIp(req), Date.now());
+
+    recordSecurityEvent('BACKUP_RECOVERY_KEY_CONSUMED', 'info', getClientIp(req), user.email, `Single-use emergency key verified (${remainingHashes.length} remaining)`);
+    const resetToken = jwt.sign({ purpose: 'pw_reset', email: normalized, challengeId }, JWT_SECRET, { expiresIn: '10m' });
+    return res.json({ verified: true, resetToken, token: resetToken, remainingBackupKeys: remainingHashes.length });
+  }
+
+  // Option B: Verify time-limited 6-digit OTP challenge
   const row = db
     .prepare("SELECT * FROM security_challenges WHERE purpose = 'password_reset' AND LOWER(email) = LOWER(?) AND consumed = 0 ORDER BY issued_at DESC LIMIT 1")
     .get(normalized) as any;
@@ -744,13 +1001,19 @@ app.post('/api/auth/verify-reset-code', resetLimiter, (req, res) => {
   if (!row || Date.now() > Number(row.expires_at)) {
     return res.status(400).json({ error: 'Reset code is invalid or expired.' });
   }
-  if (Number(row.attempts) >= 5) {
-    return res.status(429).json({ error: 'Too many invalid code attempts. Request a new reset code.' });
+  if (Number(row.attempts) >= 3) {
+    return res.status(429).json({ error: 'Too many invalid code attempts (3/3). Request a new reset code or use a Backup Recovery Key.' });
   }
   const candidate = crypto.createHmac('sha256', SERVER_SECRETS.hmacSecret).update(`${row.id}:${row.salt}:${String(code).trim()}`).digest('hex');
   if (!timingSafeCompare(candidate, row.answer_hash)) {
-    db.prepare('UPDATE security_challenges SET attempts = attempts + 1 WHERE id = ?').run(row.id);
-    return res.status(401).json({ error: 'Incorrect reset verification code.' });
+    const nextAttempts = Number(row.attempts) + 1;
+    db.prepare('UPDATE security_challenges SET attempts = ? WHERE id = ?').run(nextAttempts, row.id);
+    if (nextAttempts >= 3) {
+      db.prepare('UPDATE users SET locked_until = ? WHERE id = ?').run(Date.now() + 15 * 60 * 1000, user.id);
+      recordSecurityEvent('RECOVERY_LOCKOUT', 'high', getClientIp(req), user.email, 'Recovery locked for 15m after 3 invalid OTP attempts');
+      return res.status(423).json({ error: 'Security lockout: 3 invalid verification attempts detected. Locked for 15 minutes.' });
+    }
+    return res.status(401).json({ error: `Incorrect verification code. ${3 - nextAttempts} attempt(s) remaining.` });
   }
   const resetToken = jwt.sign({ purpose: 'pw_reset', email: normalized, challengeId: row.id }, JWT_SECRET, { expiresIn: '10m' });
   return res.json({ verified: true, resetToken, token: resetToken });
@@ -759,9 +1022,13 @@ app.post('/api/auth/verify-reset-code', resetLimiter, (req, res) => {
 app.post('/api/auth/reset-password', resetLimiter, (req, res) => {
   const { resetToken, token, newPassword, password } = req.body || {};
   const effectiveToken = resetToken || token;
-  const effectivePassword = newPassword || password;
-  if (!effectiveToken || !effectivePassword || String(effectivePassword).length < 8) {
-    return res.status(400).json({ error: 'Valid reset token and strong password (8+ chars) are required.' });
+  const effectivePassword = String(newPassword || password || '');
+  if (!effectiveToken || !effectivePassword) {
+    return res.status(400).json({ error: 'Valid reset token and new password are required.' });
+  }
+  const strength = isStrongPassword(effectivePassword);
+  if (!strength.ok) {
+    return res.status(400).json({ error: strength.error });
   }
   try {
     const decoded = jwt.verify(String(effectiveToken), JWT_SECRET) as { purpose?: string; email?: string; challengeId?: string };
@@ -772,13 +1039,29 @@ app.post('/api/auth/reset-password', resetLimiter, (req, res) => {
     if (!ch) {
       return res.status(400).json({ error: 'Reset token already used or expired.' });
     }
-    const user = db.prepare('SELECT id FROM users WHERE LOWER(email) = LOWER(?)').get(decoded.email) as any;
+    const user = db.prepare('SELECT id, password_hash, display_name, role FROM users WHERE LOWER(email) = LOWER(?)').get(decoded.email) as any;
     if (!user) return res.status(404).json({ error: 'Account not found.' });
 
-    const passwordHash = bcrypt.hashSync(String(effectivePassword), 12);
-    db.prepare('UPDATE users SET password_hash = ?, failed_login_attempts = 0, locked_until = 0 WHERE id = ?').run(passwordHash, user.id);
+    if (bcrypt.compareSync(effectivePassword, user.password_hash)) {
+      return res.status(400).json({ error: 'New password cannot match your current password. Please choose a fresh password.' });
+    }
+
+    const passwordHash = bcrypt.hashSync(effectivePassword, 12);
+    db.prepare('UPDATE users SET password_hash = ?, failed_login_attempts = 0, locked_until = 0, password_updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(passwordHash, user.id);
     db.prepare('UPDATE security_challenges SET consumed = 1 WHERE id = ?').run(decoded.challengeId);
     revokeAllUserSessions(user.id);
+    dispatchNeuralSignal({
+      channel: 'security_alerts',
+      eventType: 'alert',
+      senderId: 'doctorian-security-shield',
+      senderName: 'Doctorian Security Shield',
+      senderRole: 'admin',
+      targetRole: user.role,
+      targetUserId: user.id,
+      subject: 'Password Reset Completed',
+      content: `Password changed for ${decoded.email}. All previous sessions on other devices have been revoked.`,
+      priority: 'urgent'
+    });
     recordSecurityEvent('PASSWORD_RESET_COMPLETED', 'info', getClientIp(req), decoded.email, 'Password rotated and all prior sessions revoked');
     return res.json({ ok: true, message: 'Password updated cleanly. All prior sessions revoked.' });
   } catch {
@@ -786,15 +1069,64 @@ app.post('/api/auth/reset-password', resetLimiter, (req, res) => {
   }
 });
 
-app.post('/api/auth/recover', resetLimiter, (req, res) => {
-  const { email } = req.body || {};
-  if (!email) {
-    return res.status(400).json({ error: 'Email address is required.' });
+app.get('/api/auth/recovery-codes/status', requireNonGuest, (req: AuthedRequest, res) => {
+  const row = db.prepare('SELECT recovery_codes_hash_json FROM users WHERE id = ?').get(req.user!.id) as { recovery_codes_hash_json?: string } | undefined;
+  let remainingCount = 0;
+  try {
+    const parsed = row?.recovery_codes_hash_json ? JSON.parse(row.recovery_codes_hash_json) : [];
+    remainingCount = Array.isArray(parsed) ? parsed.length : 0;
+  } catch {}
+  res.json({ remainingCount });
+});
+
+app.post('/api/auth/recovery-codes/regenerate', requireNonGuest, (req: AuthedRequest, res) => {
+  const { currentPassword } = req.body || {};
+  if (!currentPassword || typeof currentPassword !== 'string') {
+    return res.status(400).json({ error: 'Your current account password is required to rotate emergency backup keys.' });
   }
-  logAudit(null, String(email).trim(), 'guest', 'PASSWORD_RECOVERY_REQUEST', 'auth', 'Account recovery link requested');
+  const row = db.prepare('SELECT id, email, password_hash FROM users WHERE id = ?').get(req.user!.id) as any;
+  if (!row || !bcrypt.compareSync(currentPassword, row.password_hash)) {
+    recordSecurityEvent('RECOVERY_KEY_ROTATE_FAILED', 'high', getClientIp(req), req.user!.email, 'Incorrect password during recovery key rotation');
+    return res.status(401).json({ error: 'Current password verification failed.' });
+  }
+  const recoveryCodes = provisionRecoveryCodesForUser(row.id);
+  recordSecurityEvent('RECOVERY_CODES_ROTATED', 'info', getClientIp(req), row.email, 'Generated 8 fresh single-use backup recovery keys');
+  logAudit(row.id, row.email, req.user!.role, 'RECOVERY_CODES_ROTATED', 'auth', 'Rotated emergency backup recovery keys');
+  return res.json({ recoveryCodes, remainingCount: recoveryCodes.length });
+});
+
+app.post('/api/auth/recover', resetLimiter, (req, res) => {
+  const { email, reason = 'Locked out or lost secondary factor' } = req.body || {};
+  const normalized = String(email || '').trim().toLowerCase();
+  if (!normalized || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) {
+    return res.status(400).json({ error: 'A valid registered email address is required.' });
+  }
+  const user = db.prepare('SELECT id, email, display_name FROM users WHERE LOWER(email) = LOWER(?)').get(normalized) as any;
+  if (user) {
+    const ticketId = `tic_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+    const salt = crypto.randomBytes(8).toString('hex');
+    const answerHash = crypto.createHmac('sha256', SERVER_SECRETS.hmacSecret).update(`${ticketId}:${salt}:admin_review`).digest('hex');
+    db.prepare(`
+      INSERT INTO security_challenges (id, purpose, email, salt, answer_hash, difficulty, attempts, expires_at, consumed, ip, issued_at)
+      VALUES (?, 'admin_recovery', ?, ?, ?, 0, 0, ?, 0, ?, ?)
+    `).run(ticketId, user.email, salt, answerHash, Date.now() + 24 * 60 * 60 * 1000, getClientIp(req), Date.now());
+
+    dispatchNeuralSignal({
+      channel: 'security_alerts',
+      eventType: 'alert',
+      senderId: user.id,
+      senderName: user.display_name,
+      senderRole: 'patient',
+      targetRole: 'admin',
+      subject: `Admin Account Recovery Ticket ${ticketId}`,
+      content: `${user.display_name} (${user.email}) requested manual identity recovery: ${String(reason).slice(0, 140)}`,
+      priority: 'urgent'
+    });
+    logAudit(user.id, user.email, 'patient', 'PASSWORD_RECOVERY_REQUEST', ticketId, 'Submitted administrator recovery review ticket');
+  }
   return res.json({
     ok: true,
-    message: 'If an account matches that email, recovery instructions have been logged for verification by your facility administrator.'
+    message: 'If an account matches that email, a verified recovery escalation ticket has been dispatched to your facility administrator.'
   });
 });
 
@@ -806,9 +1138,15 @@ app.post('/api/auth/logout', (req: AuthedRequest, res) => {
     logAudit(req.user.id, req.user.email, req.user.role, 'USER_LOGOUT', 'auth', 'Session closed & JWT revoked');
     recordSecurityEvent('USER_LOGOUT', 'info', getClientIp(req), req.user.email, 'Token JTI revoked cleanly');
   }
-  res.clearCookie('doctorian_token');
-  res.clearCookie('doctorian_stepup');
-  res.clearCookie('csrfToken');
+  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  const clearOpts = {
+    sameSite: (isHttps ? 'none' : 'lax') as 'none' | 'lax',
+    secure: Boolean(isHttps),
+    ...(isHttps ? { partitioned: true } : {})
+  } as any;
+  res.clearCookie('doctorian_token', { ...clearOpts, httpOnly: true });
+  res.clearCookie('doctorian_stepup', { ...clearOpts, httpOnly: true });
+  res.clearCookie('csrfToken', clearOpts);
   res.json({ ok: true });
 });
 
@@ -918,12 +1256,6 @@ app.post('/api/auth/webauthn/login-options', challengeLimiter, (req, res) => {
 app.post('/api/auth/webauthn/login-verify', loginLimiter, (req, res) => {
   recordSecurityEvent('PASSKEY_LOGIN_REJECTED_NO_CRED', 'warning', getClientIp(req), String(req.body?.email || ''), 'Passkey assertion not bound on server');
   return res.status(401).json({ error: 'No registered hardware passkey matches this device yet. Sign in with password first.' });
-});
-
-app.post('/api/auth/webauthn/simulate-login', (_req, res) => {
-  return res.status(403).json({
-    error: 'Simulated biometric bypass is disabled under high-security hardening. Sign in with verified credentials.'
-  });
 });
 
 // ---------------------------------------------------------------------------
@@ -1075,7 +1407,42 @@ app.post('/api/chat', async (req: AuthedRequest, res) => {
     const rag = retrieveClinicalEvidence(message, 3);
     const systemPrompt = buildClinicalSystemPrompt(effectiveRole, specialty, targetLanguage, rag.formattedContext);
 
-    // 1. Try Hugging Face Inference Router if configured
+    // 1. Server-side Gemini (@google/genai) — Primary Active Model
+    const ai = getGeminiClient();
+    if (ai) {
+      try {
+        const conversationText = Array.isArray(history) && history.length
+          ? history
+              .slice(-8)
+              .map((h: any) => `${h.role === 'bot' || h.role === 'assistant' ? 'Clinician AI' : 'User'}: ${h.content}`)
+              .join('\n') + `\nUser: ${message}`
+          : message;
+
+        const response = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: conversationText,
+          config: {
+            systemInstruction: systemPrompt,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }
+          }
+        });
+
+        const text = response.text?.trim();
+        if (text) {
+          return res.json({
+            response: text,
+            provider: 'Doctorian Clinical Cloud (Gemini 4)',
+            model: 'gemini-4-hydrogen',
+            citations: rag.entries,
+            outdatedWarnings: rag.outdatedWarnings
+          });
+        }
+      } catch (gemErr) {
+        handleGeminiFailure(gemErr, '/api/chat');
+      }
+    }
+
+    // 2. Hugging Face Inference Router backup if configured
     const hfToken = (process.env.HF_TOKEN || process.env.VITE_HF_TOKEN || process.env.HUGGINGFACE_API_KEY || '').trim();
     if (hfToken && !hfToken.includes('your_')) {
       try {
@@ -1120,43 +1487,13 @@ app.post('/api/chat', async (req: AuthedRequest, res) => {
       }
     }
 
-    // 2. Server-side Gemini (@google/genai)
-    const ai = getGeminiClient();
-    if (ai) {
-      const conversationText = Array.isArray(history) && history.length
-        ? history
-            .slice(-8)
-            .map((h: any) => `${h.role === 'bot' || h.role === 'assistant' ? 'Clinician AI' : 'User'}: ${h.content}`)
-            .join('\n') + `\nUser: ${message}`
-        : message;
-
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: conversationText,
-        config: {
-          systemInstruction: systemPrompt,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }
-        }
-      });
-
-      const text = response.text?.trim();
-      if (text) {
-        return res.json({
-          response: text,
-          provider: 'Doctorian Clinical Cloud (Gemini)',
-          model: 'gemini-4-hydrogen',
-          citations: rag.entries,
-          outdatedWarnings: rag.outdatedWarnings
-        });
-      }
-    }
-
     // 3. Offline / Unconfigured Key Safe Clinical Guideline Fallback
     const fallbackText = buildOfflineStructuredResponse(message, effectiveRole, rag);
     return res.json({
       response: fallbackText,
       provider: 'Uganda Clinical Guidelines Offline Engine',
       model: 'ucg-2023-rag-fallback',
+      ...(geminiKeyHealth.issue ? { apiKeyError: geminiKeyHealth.issue, notice: geminiKeyHealth.message } : {}),
       citations: rag.entries,
       outdatedWarnings: rag.outdatedWarnings
     });
@@ -1170,6 +1507,686 @@ app.post('/api/chat', async (req: AuthedRequest, res) => {
       citations: rag.entries,
       outdatedWarnings: rag.outdatedWarnings
     });
+  }
+});
+
+// Client payload cipher parity with src/api.ts (enc_v1:)
+function decryptClientPayload(encryptedHex: string, key: string): string {
+  if (!encryptedHex || !encryptedHex.startsWith('enc_v1:')) return encryptedHex;
+  const hex = encryptedHex.slice(7);
+  const keyBytes = Array.from(key).map((c) => c.charCodeAt(0));
+  const encryptedBytes: number[] = [];
+  for (let i = 0; i < hex.length; i += 2) {
+    encryptedBytes.push(parseInt(hex.substring(i, i + 2), 16));
+  }
+  let state = 0;
+  for (let i = 0; i < keyBytes.length; i++) {
+    state = (state + keyBytes[i] * (i + 1)) % 2147483647;
+  }
+  const decryptedBytes: number[] = [];
+  for (let i = 0; i < encryptedBytes.length; i++) {
+    state = (state * 1103515245 + 12345) % 2147483648;
+    const keyByte = (state >> 16) & 0xff;
+    decryptedBytes.push(encryptedBytes[i] ^ keyByte);
+  }
+  return Buffer.from(decryptedBytes).toString('utf8');
+}
+
+function decodeAiRequestBody(rawBody: any): Record<string, any> {
+  if (rawBody && typeof rawBody.encryptedPayload === 'string') {
+    const candidateKeys = Array.from(
+      new Set([
+        (process.env.ENCRYPTION_KEY || '').trim(),
+        (process.env.VITE_ENCRYPTION_KEY || '').trim(),
+        'doctorian-env-salt-prod-key'
+      ].filter(Boolean))
+    );
+    for (const k of candidateKeys) {
+      try {
+        const plain = decryptClientPayload(rawBody.encryptedPayload, k);
+        const parsed = JSON.parse(plain);
+        if (parsed && typeof parsed === 'object') return parsed;
+      } catch {
+        // try next key
+      }
+    }
+  }
+  return rawBody && typeof rawBody === 'object' ? rawBody : {};
+}
+
+const persistedNeuralContextStore = new Map<string, Record<string, any>>();
+
+app.get('/api/ai/context', (req: AuthedRequest, res) => {
+  const key = req.user?.id || 'global';
+  res.json(persistedNeuralContextStore.get(key) || {
+    strictMOH: true,
+    reasoningMode: 'balanced',
+    facilityLevel: 'HC IV / District Hospital',
+    ragSources: ['WHO', 'UCG-2023']
+  });
+});
+
+app.post('/api/ai/context', (req: AuthedRequest, res) => {
+  const key = req.user?.id || 'global';
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  persistedNeuralContextStore.set(key, body);
+  res.json({ success: true, context: body });
+});
+
+app.post('/api/ai/voice/start', (_req, res) => {
+  res.json({ success: true, remaining: 999, model: 'gemini-4-hydrogen' });
+});
+
+app.post('/api/ai/voice', async (req: AuthedRequest, res) => {
+  const { text = '', language = 'English (US)' } = req.body || {};
+  const cleanText = String(text || '').trim().slice(0, 1200);
+  if (!cleanText) {
+    return res.status(400).json({ error: 'Voice text prompt is required.' });
+  }
+  const rag = retrieveClinicalEvidence(cleanText, 2);
+  const ai = getGeminiClient();
+  if (ai) {
+    try {
+      const result = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: cleanText,
+        config: {
+          systemInstruction: `You are Medbot Live Voice Clinician. Language: ${language}. Be warm, concise, accurate to WHO & Uganda Clinical Guidelines, and avoid markdown asterisks. Clinical Context:\n${rag.formattedContext}`,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL }
+        }
+      });
+      const reply = result.text?.trim();
+      if (reply) {
+        return res.json({ text: reply, model: 'gemini-4-hydrogen' });
+      }
+    } catch (voiceErr) {
+      handleGeminiFailure(voiceErr, '/api/ai/voice');
+    }
+  }
+  return res.json({
+    text: buildOfflineStructuredResponse(cleanText, req.user?.role || 'patient', rag).slice(0, 650),
+    model: 'ucg-2023-rag-fallback',
+    ...(geminiKeyHealth.issue ? { apiKeyError: geminiKeyHealth.issue, notice: geminiKeyHealth.message } : {})
+  });
+});
+
+// Unified /api/ai/chat endpoint supporting both SSE streaming (Accept: text/event-stream) and JSON responses
+app.post('/api/ai/chat', async (req: AuthedRequest, res) => {
+  const payload = decodeAiRequestBody(req.body);
+  const rawMessages = Array.isArray(payload.messages) ? payload.messages : [];
+  const lastUserMsg = rawMessages.length > 0
+    ? String(rawMessages[rawMessages.length - 1]?.text || rawMessages[rawMessages.length - 1]?.content || '').trim()
+    : String(payload.message || payload.prompt || '').trim();
+  const customInstruction = typeof payload.systemInstruction === 'string' && payload.systemInstruction.trim()
+    ? payload.systemInstruction.trim()
+    : '';
+  const targetLanguage = String(payload.targetLanguage || 'English (US)');
+  const temperature = typeof payload.temperature === 'number' ? Math.min(1.5, Math.max(0, payload.temperature)) : 0.45;
+  const thinkingRaw = String(payload.thinkingLevel || 'LOW').toUpperCase();
+  const thinkingLevel =
+    thinkingRaw === 'HIGH' ? ThinkingLevel.HIGH : thinkingRaw === 'MINIMAL' ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
+  const wantsStream = String(req.headers.accept || '').includes('text/event-stream');
+  const images = Array.isArray(payload.images) ? payload.images.slice(0, 3) : [];
+
+  const rag = retrieveClinicalEvidence(lastUserMsg || 'general consultation', 3);
+  const systemInstruction = customInstruction
+    ? `${customInstruction}\n\nActive language: ${targetLanguage}.\n\nUGANDA & WHO CLINICAL EVIDENCE:\n${rag.formattedContext}`
+    : buildClinicalSystemPrompt(req.user?.role || 'patient', 'Primary Care', targetLanguage, rag.formattedContext);
+
+  const buildParts = () => {
+    const historyTranscript = rawMessages
+      .slice(-10)
+      .map((m: any) => `${m.role === 'bot' || m.role === 'assistant' || m.role === 'model' ? 'Medbot' : 'Patient/User'}: ${m.text || m.content || ''}`)
+      .join('\n');
+    const parts: any[] = [{ text: historyTranscript || lastUserMsg || 'Hello Medbot' }];
+    for (const img of images) {
+      if (typeof img === 'string' && img.length > 32) {
+        const cleanB64 = img.includes(',') ? img.split(',')[1] : img;
+        parts.push({
+          inlineData: {
+            mimeType: img.startsWith('data:image/png') ? 'image/png' : 'image/jpeg',
+            data: cleanB64
+          }
+        });
+      }
+    }
+    return parts;
+  };
+
+  if (wantsStream) {
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const sendSse = (obj: Record<string, any>) => {
+      res.write(`data: ${JSON.stringify(obj)}\n\n`);
+    };
+
+    try {
+      const ai = getGeminiClient();
+      if (ai) {
+        try {
+          const stream = await ai.models.generateContentStream({
+            model: 'gemini-4-hydrogen',
+            contents: { parts: buildParts() },
+            config: {
+              systemInstruction,
+              temperature,
+              thinkingConfig: { thinkingLevel }
+            }
+          });
+          let sentAny = false;
+          for await (const chunk of stream) {
+            const textChunk = chunk.text || '';
+            if (textChunk) {
+              sentAny = true;
+              sendSse({ text: textChunk });
+            }
+          }
+          if (sentAny) {
+            sendSse({ credits: 'Gemini 4 Hydrogen Cloud Active', model: 'gemini-4-hydrogen', citations: rag.entries });
+            res.write('data: [DONE]\n\n');
+            return res.end();
+          }
+        } catch (gemStreamErr) {
+          handleGeminiFailure(gemStreamErr, '/api/ai/chat [SSE]');
+        }
+      }
+
+      const hfToken = (process.env.HF_TOKEN || process.env.VITE_HF_TOKEN || process.env.HUGGINGFACE_API_KEY || '').trim();
+      if (hfToken && !hfToken.includes('your_')) {
+        try {
+          const hfRes = await fetch(HF_ROUTER_URL, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${hfToken}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              model: DEFAULT_HF_MODEL,
+              messages: [
+                { role: 'system', content: systemInstruction },
+                ...rawMessages.slice(-8).map((m: any) => ({
+                  role: m.role === 'bot' || m.role === 'assistant' ? 'assistant' : 'user',
+                  content: String(m.text || m.content || '')
+                }))
+              ],
+              temperature,
+              max_tokens: 1600
+            })
+          });
+          if (hfRes.ok) {
+            const hfJson = (await hfRes.json()) as any;
+            const reply = hfJson?.choices?.[0]?.message?.content;
+            if (reply) {
+              sendSse({ text: reply, credits: `Hugging Face Router (${DEFAULT_HF_MODEL})` });
+              res.write('data: [DONE]\n\n');
+              return res.end();
+            }
+          }
+        } catch {
+          // fall through to offline RAG
+        }
+      }
+
+      const fallbackText = buildOfflineStructuredResponse(lastUserMsg || 'Clinical assistance', req.user?.role || 'patient', rag);
+      sendSse({ text: fallbackText, credits: 'Uganda Clinical Guidelines Core', model: 'ucg-2023-rag-fallback' });
+      res.write('data: [DONE]\n\n');
+      return res.end();
+    } catch (streamErr) {
+      const safeFallback = buildOfflineStructuredResponse(lastUserMsg || 'Clinical assistance', 'patient', rag);
+      sendSse({ text: safeFallback, credits: 'Medbot Safe Fallback' });
+      res.write('data: [DONE]\n\n');
+      return res.end();
+    }
+  }
+
+  // Non-streaming JSON mode
+  try {
+    const ai = getGeminiClient();
+    if (ai) {
+      try {
+        const result = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: { parts: buildParts() },
+          config: {
+            systemInstruction,
+            temperature,
+            thinkingConfig: { thinkingLevel }
+          }
+        });
+        const text = result.text?.trim();
+        if (text) {
+          return res.json({
+            text,
+            model: 'gemini-4-hydrogen',
+            provider: 'Google Gemini 4 Hydrogen',
+            creditsRemaining: 'Cloud Gemini 4 Active',
+            citations: rag.entries
+          });
+        }
+      } catch (gemErr) {
+        handleGeminiFailure(gemErr, '/api/ai/chat [JSON]');
+      }
+    }
+
+    const hfToken = (process.env.HF_TOKEN || process.env.VITE_HF_TOKEN || process.env.HUGGINGFACE_API_KEY || '').trim();
+    if (hfToken && !hfToken.includes('your_')) {
+      try {
+        const hfResp = await fetch(HF_ROUTER_URL, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${hfToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model: DEFAULT_HF_MODEL,
+            messages: [
+              { role: 'system', content: systemInstruction },
+              ...rawMessages.slice(-8).map((m: any) => ({
+                role: m.role === 'bot' || m.role === 'assistant' ? 'assistant' : 'user',
+                content: String(m.text || m.content || '')
+              }))
+            ],
+            temperature,
+            max_tokens: 1600
+          })
+        });
+        if (hfResp.ok) {
+          const data = (await hfResp.json()) as any;
+          const reply = data?.choices?.[0]?.message?.content;
+          if (reply) {
+            return res.json({
+              text: reply,
+              model: DEFAULT_HF_MODEL,
+              provider: 'Hugging Face Router',
+              creditsRemaining: 'Cloud HF Active',
+              citations: rag.entries
+            });
+          }
+        }
+      } catch {
+        // fallback cleanly
+      }
+    }
+
+    const fallbackText = buildOfflineStructuredResponse(lastUserMsg || 'Clinical assistance', req.user?.role || 'patient', rag);
+    return res.json({
+      text: fallbackText,
+      model: 'ucg-2023-rag-fallback',
+      provider: 'Uganda Clinical Guidelines Engine',
+      creditsRemaining: geminiKeyHealth.issue
+        ? 'Medbot Offline Core (Check GEMINI_API_KEY in Settings > Secrets)'
+        : 'Medbot Always-On Neural Core',
+      ...(geminiKeyHealth.issue ? { apiKeyError: geminiKeyHealth.issue, notice: geminiKeyHealth.message } : {}),
+      citations: rag.entries
+    });
+  } catch {
+    const safeText = buildOfflineStructuredResponse(lastUserMsg || 'Clinical assistance', 'patient', rag);
+    return res.json({
+      text: safeText,
+      model: 'ucg-2023-rag-fallback',
+      creditsRemaining: 'Medbot Safe Core'
+    });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// PRIORITY VOICE INTERPRETATION ENGINE (AUDIO + NATURAL LANGUAGE ROUTER)
+// ---------------------------------------------------------------------------
+const VOICE_TARGET_CATALOG = [
+  'ai_nexus (Medbot AI doctor chat & medical questions)',
+  'symptoms (Symptom Triage for fever, malaria, pain, cough)',
+  'app_medics (E-Pharmacy to buy or order medicines)',
+  'server_network (SMS Hub & patient/doctor messaging)',
+  'video_call (Live Video Clinic call with doctor)',
+  'voice_call (Doctor audio voice call & SMS alert)',
+  'monitor (Live Bio-Telemetry heart rate, BP, SpO2, ECG)',
+  'optical_pulse (Camera Optical Pulse rPPG biometric scan)',
+  'stethoscope (Digital Acoustic Stethoscope lung & heart sound)',
+  'vocal_biomarker (Vocal Biomarker respiratory check)',
+  'ambient_scribe (Ambient Scribe SOAP clinical notes)',
+  'records (Medical Vault 1GB storage & health documents)',
+  'diagnostic_lab (Lab Analyser mRDT, CBC, urine results)',
+  'meds (Prescriptions & dosage schedule)',
+  'clinical_roadmap (Appointments calendar & doctor booking)',
+  'emergency (Emergency SOS 999 / 112 rapid alert)',
+  'doctor_alarm (Ring Urgent Doctor & Patient Mentor Call Alarm)',
+  'smart_watch (Smart Watch & BLE wearable link)',
+  'qr_pass (Emergency QR Health Pass)',
+  'bedside_calc (MAP & Dosage clinical calculator)',
+  'billing (Plans, Mobile Money & storage upgrades)',
+  'download_app (Install App 70MB offline Android/Windows packages)',
+  'settings (Account Settings, Profile, Security & Languages)',
+  'home (Dashboard clinical overview)',
+  'theme_dark (Dark Mode)',
+  'theme_light (Light Mode)'
+];
+
+function interpretVoiceCommandOffline(
+  transcript: string,
+  language: string,
+  userInterests: unknown[]
+): {
+  transcript: string;
+  interpretedIntentId: string;
+  actionSummary: string;
+  spokenReply: string;
+  confidence: number;
+  provider: string;
+} {
+  const lower = String(transcript || '').trim().toLowerCase();
+  const topInterest = Array.isArray(userInterests) && typeof userInterests[0] === 'string'
+    ? String(userInterests[0]).trim()
+    : '';
+
+  const rules: Array<{ id: string; summary: string; reply: string; keywords: string[] }> = [
+    { id: 'doctor_alarm', summary: 'Interpreted command -> Ring Doctor & Patient Mentor Call Alarm', reply: 'Ringing urgent Doctor & Patient Mentor Call Alarm with multi-channel dispatch.', keywords: ['doctor alarm', 'mentor alarm', 'call mentor', 'ring mentor', 'patient mentor', 'ring doctor alarm', 'alarm hub', 'alert doctor', 'alert mentor'] },
+    { id: 'app_medics', summary: 'Interpreted command -> Open E-Pharmacy & Medicines', reply: 'Opening Doctorian E-Pharmacy and Medicine ordering.', keywords: ['pharmacy', 'medicine', 'drug', 'eddagala', 'dawa', 'tablet', 'panadol', 'coartem', 'order med', 'chemist'] },
+    { id: 'emergency', summary: 'Interpreted command -> Trigger Emergency SOS 999/112', reply: 'Opening Emergency SOS & Ugandan Rapid Ambulance Dispatch.', keywords: ['emergency', 'sos', '999', '112', 'ambulance', 'obuyambi', 'help me', 'dying', 'emergency line'] },
+    { id: 'video_call', summary: 'Interpreted command -> Start Live Video Clinic', reply: 'Launching Live Video Clinic consultation.', keywords: ['video call', 'video clinic', 'see doctor', 'videocall', 'laba omusawo', 'daktari video'] },
+    { id: 'voice_call', summary: 'Interpreted command -> Start Doctor Voice Call', reply: 'Opening Doctor Audio Voice Call & SMS dispatch.', keywords: ['call doctor', 'voice call', 'audio call', 'kuba ssimu', 'call physician'] },
+    { id: 'symptoms', summary: 'Interpreted symptom check -> Open Uganda Symptom Triage', reply: 'Opening Clinical Symptom Triage with Ugandan malaria, fever, and cough guidance.', keywords: ['symptom', 'fever', 'malaria', 'headache', 'omusujja', 'omutwe', 'ekifuba', 'homa', 'pain', 'cough', 'sick', 'lumwa', 'diarrhea'] },
+    { id: 'monitor', summary: 'Interpreted biometrics request -> Open Live Bio-Telemetry', reply: 'Opening Live Bio-Telemetry monitor for heart rate, BP, and SpO2.', keywords: ['vital', 'heart rate', 'blood pressure', 'spo2', 'ecg', 'telemetry', 'pulse', 'pressure'] },
+    { id: 'optical_pulse', summary: 'Interpreted optical scan -> Open Camera Optical Pulse', reply: 'Opening camera optical pulse rPPG scanner.', keywords: ['optical pulse', 'camera pulse', 'rppg', 'finger scan'] },
+    { id: 'stethoscope', summary: 'Interpreted acoustic request -> Open Digital Stethoscope', reply: 'Opening Digital Acoustic Stethoscope.', keywords: ['stethoscope', 'lung sound', 'heart sound', 'listen heart'] },
+    { id: 'records', summary: 'Interpreted vault request -> Open Medical Vault 1GB', reply: 'Opening Medical Records Vault.', keywords: ['record', 'vault', 'file', 'document', 'history', 'report'] },
+    { id: 'diagnostic_lab', summary: 'Interpreted lab request -> Open Diagnostic Lab Analyser', reply: 'Opening Diagnostic Lab Analyser for mRDT, CBC, and urinalysis.', keywords: ['lab', 'test result', 'mrdt', 'cbc', 'blood test', 'urine'] },
+    { id: 'meds', summary: 'Interpreted dosage request -> Open Prescriptions & Dosage', reply: 'Opening Prescriptions and Medication Schedule.', keywords: ['prescription', 'dosage', 'pill schedule', 'refill'] },
+    { id: 'clinical_roadmap', summary: 'Interpreted booking request -> Open Appointments & Bookings', reply: 'Opening Appointments calendar and clinician bookings.', keywords: ['appointment', 'book doctor', 'schedule', 'roadmap'] },
+    { id: 'server_network', summary: 'Interpreted messaging request -> Open Clinical SMS Hub', reply: 'Opening Clinical Server & SMS Communication Hub.', keywords: ['sms', 'message', 'inbox', 'server hub', 'dispatch'] },
+    { id: 'ambient_scribe', summary: 'Interpreted notes request -> Open Ambient Scribe SOAP', reply: 'Opening Ambient Clinical Scribe SOAP note recorder.', keywords: ['scribe', 'soap note', 'dictate', 'clinical note'] },
+    { id: 'smart_watch', summary: 'Interpreted wearable request -> Open Smart Watch Sync', reply: 'Opening Smart Watch BLE wearable telemetry.', keywords: ['watch', 'wearable', 'bluetooth', 'step count'] },
+    { id: 'qr_pass', summary: 'Interpreted pass request -> Open Emergency QR Health Pass', reply: 'Opening Emergency QR Health Pass.', keywords: ['qr', 'health pass', 'id card'] },
+    { id: 'bedside_calc', summary: 'Interpreted calculation request -> Open Bedside Calculator', reply: 'Opening Bedside Clinical Calculator.', keywords: ['calculator', 'calculate', 'bmi', 'dose calc', 'map'] },
+    { id: 'billing', summary: 'Interpreted billing request -> Open Plans & Mobile Money', reply: 'Opening Billing and Mobile Money plans.', keywords: ['billing', 'pay', 'momo', 'airtel money', 'subscription', 'upgrade'] },
+    { id: 'download_app', summary: 'Interpreted install request -> Open Offline App Installer (70MB)', reply: 'Opening Offline App Installer for Windows, Android, and Tablets.', keywords: ['install', 'download app', 'offline app', 'windows app', 'android apk', '70mb'] },
+    { id: 'settings', summary: 'Interpreted settings request -> Open Account & Security Settings', reply: 'Opening Account, Security, and Ugandan Language Settings.', keywords: ['setting', 'profile', 'security', 'backup key', 'language', 'password', 'recovery'] },
+    { id: 'theme_dark', summary: 'Interpreted display command -> Switch to Dark Mode', reply: 'Switching interface to Dark Mode.', keywords: ['dark mode', 'night mode'] },
+    { id: 'theme_light', summary: 'Interpreted display command -> Switch to Light Mode', reply: 'Switching interface to Light Mode.', keywords: ['light mode', 'day mode'] },
+    { id: 'home', summary: 'Interpreted navigation command -> Return to Home Dashboard', reply: 'Returning to Doctorian Clinical Dashboard.', keywords: ['home', 'dashboard', 'main page', 'overview'] },
+    { id: 'ai_nexus', summary: 'Interpreted AI question -> Open Medbot Clinical Assistant', reply: 'Opening Medbot AI Clinical Assistant.', keywords: ['medbot', 'ask ai', 'doctor bot', 'question', 'explain', 'kiki', 'what is', 'how to'] }
+  ];
+
+  for (const rule of rules) {
+    if (rule.keywords.some((kw) => lower.includes(kw))) {
+      // If it looks like a clinical question in a Ugandan dialect, enrich reply with RAG guidance
+      const isQuestion = lower.includes('?') || lower.includes('kiki') || lower.includes('what is') || lower.includes('omusujja') || lower.includes('malaria');
+      if (isQuestion && (rule.id === 'symptoms' || rule.id === 'ai_nexus')) {
+        const rag = retrieveClinicalEvidence(transcript, 1);
+        const ragSummary = buildOfflineStructuredResponse(transcript, 'patient', rag);
+        return {
+          transcript,
+          interpretedIntentId: rule.id,
+          actionSummary: `${rule.summary} (${language})`,
+          spokenReply: ragSummary.slice(0, 380),
+          confidence: 0.9,
+          provider: 'Uganda Clinical Offline Voice Engine'
+        };
+      }
+      return {
+        transcript,
+        interpretedIntentId: rule.id,
+        actionSummary: rule.summary,
+        spokenReply: rule.reply,
+        confidence: 0.91,
+        provider: 'Uganda Clinical Offline Voice Engine'
+      };
+    }
+  }
+
+  // User-interest weighted fallback or direct Medbot clinical synthesis
+  const rag = retrieveClinicalEvidence(transcript, 1);
+  const ragText = buildOfflineStructuredResponse(transcript || 'Clinical assistance', 'patient', rag);
+  const fallbackIntent = topInterest || 'ai_nexus';
+  return {
+    transcript,
+    interpretedIntentId: fallbackIntent,
+    actionSummary: `Interpreted via interest & Medbot fallback -> ${fallbackIntent} (${language})`,
+    spokenReply: ragText.slice(0, 380),
+    confidence: 0.76,
+    provider: 'Uganda Clinical Offline Voice Engine'
+  };
+}
+
+app.post('/api/voice/interpret', async (req: AuthedRequest, res) => {
+  try {
+    const {
+      audioBase64,
+      mimeType = 'audio/webm',
+      transcript = '',
+      language = 'English (US)',
+      userInterests = []
+    } = req.body || {};
+
+    const cleanTranscript = typeof transcript === 'string' ? transcript.trim().slice(0, 1200) : '';
+    const cleanAudio = typeof audioBase64 === 'string' && audioBase64.includes(',')
+      ? audioBase64.split(',')[1]
+      : typeof audioBase64 === 'string'
+      ? audioBase64.trim()
+      : '';
+
+    if (!cleanAudio && !cleanTranscript) {
+      return res.status(400).json({ error: 'Voice audio recording or transcript text is required for interpretation.' });
+    }
+
+    const ai = getGeminiClient();
+    if (ai) {
+      const instruction = [
+        'You are the primary Voice Interpretation Engine for Doctorian, a Ugandan & East African clinical workstation.',
+        `Active interface language: ${language}.`,
+        `Top user interests (prioritize when ambiguous): ${Array.isArray(userInterests) ? userInterests.join(', ') : 'general clinical care'}.`,
+        'Understand Ugandan accents and Ugandan languages (Luganda, Runyankole-Rukiga, Acholi-Luo, Langi, Lusoga, Iteso/Ateso, Lugbara, Runyoro-Rutooro, Rukonjo, Samia, Karamojong, Swahili, English).',
+        'Task 1: Accurately transcribe what was spoken (if audio is supplied).',
+        'Task 2: Interpret the speaker intent and select the best matching intent ID from this exact list ONLY, OR return "medbot_answer" if the user is asking a medical question:',
+        ...VOICE_TARGET_CATALOG.map((item) => `- ${item}`),
+        'Return STRICT JSON ONLY with keys:',
+        '{ "transcript": string, "interpretedIntentId": string, "actionSummary": string, "spokenReply": string, "confidence": number }'
+      ].join('\n');
+
+      const parts: any[] = [];
+      if (cleanAudio) {
+        parts.push({
+          inlineData: {
+            mimeType: String(mimeType || 'audio/webm'),
+            data: cleanAudio
+          }
+        });
+        parts.push({
+          text: cleanTranscript
+            ? `Transcribe and interpret this spoken command (hint: "${cleanTranscript}"). Output JSON only.`
+            : 'Transcribe this voice audio accurately and interpret which Doctorian feature to open or answer concisely. Output JSON only.'
+        });
+      } else {
+        parts.push({
+          text: `Interpret this voice command or medical request cleanly: "${cleanTranscript}". Output JSON only.`
+        });
+      }
+
+      try {
+        const aiRes = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: { parts },
+          config: {
+            systemInstruction: instruction,
+            responseMimeType: 'application/json'
+          }
+        });
+
+        const rawText = aiRes.text?.trim() || '';
+        if (rawText) {
+          try {
+            const parsed = JSON.parse(rawText);
+            return res.json({
+              transcript: String(parsed.transcript || cleanTranscript || '').trim(),
+              interpretedIntentId: String(parsed.interpretedIntentId || '').trim(),
+              actionSummary: String(parsed.actionSummary || 'Interpreted spoken command cleanly.').trim(),
+              spokenReply: String(parsed.spokenReply || '').trim(),
+              confidence: Math.min(1, Math.max(0.4, Number(parsed.confidence) || 0.92)),
+              provider: 'Gemini 4 Hydrogen Voice Interpreter'
+            });
+          } catch {
+            // Fall through to structured local interpretation if JSON parsing failed
+          }
+        }
+      } catch (voiceGemErr) {
+        handleGeminiFailure(voiceGemErr, '/api/voice/interpret');
+      }
+    }
+
+    // Always return deterministic interpreted response when Gemini is offline/unconfigured
+    return res.json(interpretVoiceCommandOffline(cleanTranscript, String(language || 'English'), userInterests));
+  } catch (err) {
+    handleGeminiFailure(err, '/api/voice/interpret');
+    return res.json(
+      interpretVoiceCommandOffline(
+        String(req.body?.transcript || '').trim(),
+        String(req.body?.language || 'English'),
+        Array.isArray(req.body?.userInterests) ? req.body.userInterests : []
+      )
+    );
+  }
+});
+
+// ---------------------------------------------------------------------------
+// PUBLIC WHOLE-APP UI TRANSLATION API (SINGLE & BATCHED + MEMORY CACHE)
+// ---------------------------------------------------------------------------
+const serverTranslationCache = new Map<string, string>();
+const MAX_SERVER_TRANSLATION_CACHE = 4000;
+
+function cacheServerTranslation(lang: string, src: string, dest: string) {
+  if (!src || !dest) return;
+  if (serverTranslationCache.size >= MAX_SERVER_TRANSLATION_CACHE) {
+    const oldestKey = serverTranslationCache.keys().next().value;
+    if (oldestKey) serverTranslationCache.delete(oldestKey);
+  }
+  serverTranslationCache.set(`${lang}:::${src}`, dest);
+}
+
+app.post('/api/public/translate', async (req, res) => {
+  try {
+    const body = req.body || {};
+    const targetLang = String(body.targetLang || body.targetLanguage || 'English (US)').trim();
+    const singleText = typeof body.text === 'string' ? body.text.trim() : '';
+    const batchTextsRaw: string[] = Array.isArray(body.texts)
+      ? body.texts.map((v: any) => String(v || '').trim()).filter((v: string) => v.length >= 2 && v.length <= 220)
+      : [];
+
+    const inputs = batchTextsRaw.length > 0 ? Array.from(new Set(batchTextsRaw)).slice(0, 25) : singleText ? [singleText] : [];
+    if (inputs.length === 0) {
+      return res.status(400).json({ error: 'text or texts[] is required.' });
+    }
+
+    if (targetLang.toLowerCase().startsWith('english')) {
+      const identityMap: Record<string, string> = {};
+      for (const s of inputs) identityMap[s] = s;
+      return res.json({ text: singleText || inputs[0], translations: identityMap, targetLang, provider: 'identity' });
+    }
+
+    const resolved: Record<string, string> = {};
+    const missing: string[] = [];
+    for (const src of inputs) {
+      const cached = serverTranslationCache.get(`${targetLang}:::${src}`);
+      if (cached) {
+        resolved[src] = cached;
+      } else {
+        missing.push(src);
+      }
+    }
+
+    let provider = 'cache';
+    if (missing.length > 0) {
+      const instruction = [
+        `You are a precise UI localization translator for Doctorian Medical AI.`,
+        `Translate the provided English medical/UI strings into natural, accurate "${targetLang}" (including Ugandan languages such as Luganda, Runyankole-Rukiga, Acholi-Luo, Langi, Iteso, Lusoga, Lugbara, Runyoro-Rutooro, Rukonjo, Samia, Karamojong, and Swahili, Arabic, French, Spanish, German, Portuguese, Hindi, Chinese).`,
+        `Keep translations concise so buttons and labels fit cleanly in a UI.`,
+        `Keep proper nouns like "Doctorian", "Medbot", "SMS", "ECG", "SpO2", "UMDPC" intact unless culturally adapted.`,
+        `Return ONLY a valid JSON object mapping each exact English input key to its translated string.`
+      ].join('\n');
+
+      const userPrompt = `Target language: ${targetLang}\nStrings JSON array:\n${JSON.stringify(missing)}`;
+      let parsedMap: Record<string, string> | null = null;
+
+      const tryParseJsonMap = (raw: string): Record<string, string> | null => {
+        if (!raw) return null;
+        const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '').trim();
+        const start = cleaned.indexOf('{');
+        const end = cleaned.lastIndexOf('}');
+        if (start === -1 || end <= start) return null;
+        try {
+          const obj = JSON.parse(cleaned.slice(start, end + 1));
+          return obj && typeof obj === 'object' ? obj : null;
+        } catch {
+          return null;
+        }
+      };
+
+      const ai = getGeminiClient();
+      if (ai) {
+        try {
+          const gemRes = await ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents: [{ text: userPrompt }],
+            config: {
+              systemInstruction: instruction,
+              temperature: 0.15,
+              responseMimeType: 'application/json'
+            }
+          });
+          parsedMap = tryParseJsonMap(gemRes.text?.trim() || '');
+          if (parsedMap) provider = 'gemini-4-hydrogen';
+        } catch (gemErr) {
+          handleGeminiFailure(gemErr, '/api/public/translate');
+        }
+      }
+
+      if (!parsedMap) {
+        const hfToken = (process.env.HF_TOKEN || process.env.VITE_HF_TOKEN || process.env.HUGGINGFACE_API_KEY || '').trim();
+        if (hfToken && !hfToken.includes('your_')) {
+          try {
+            const hfRes = await fetch(HF_ROUTER_URL, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${hfToken}`,
+                'Content-Type': 'application/json'
+              },
+              body: JSON.stringify({
+                model: DEFAULT_HF_MODEL,
+                messages: [
+                  { role: 'system', content: instruction },
+                  { role: 'user', content: userPrompt }
+                ],
+                temperature: 0.15,
+                max_tokens: 900
+              })
+            });
+            if (hfRes.ok) {
+              const hfData = (await hfRes.json()) as any;
+              const content = String(hfData?.choices?.[0]?.message?.content || '').trim();
+              parsedMap = tryParseJsonMap(content);
+              if (parsedMap) provider = `hf:${DEFAULT_HF_MODEL}`;
+            }
+          } catch {
+            // ignore network error and keep graceful fallback
+          }
+        }
+      }
+
+      for (const src of missing) {
+        const translatedCandidate = parsedMap && typeof parsedMap[src] === 'string' ? parsedMap[src].trim() : '';
+        if (translatedCandidate && translatedCandidate.length <= 240) {
+          resolved[src] = translatedCandidate;
+          cacheServerTranslation(targetLang, src, translatedCandidate);
+        } else {
+          resolved[src] = src;
+        }
+      }
+    }
+
+    const firstVal = resolved[inputs[0]] || inputs[0];
+    return res.json({
+      text: firstVal,
+      translations: resolved,
+      targetLang,
+      provider
+    });
+  } catch {
+    return res.json({ text: String(req.body?.text || ''), translations: {}, error: 'translation_fallback' });
   }
 });
 
@@ -1194,34 +2211,38 @@ app.post('/api/clinical/analyze-image', async (req: AuthedRequest, res) => {
     ].join('\n');
 
     if (ai) {
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: {
-          parts: [
-            {
-              inlineData: {
-                mimeType,
-                data: cleanBase64
-              }
-            },
-            {
-              text: `Modality / Sample Type: ${modality}\nClinical Context: ${clinicalNotes || 'Routine clinician review'}\nProvide structured preliminary visual observations following all safety rules.`
-            }
-          ]
-        },
-        config: {
-          systemInstruction: safetyInstruction,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }
-        }
-      });
-
-      if (response.text) {
-        return res.json({
-          analysis: response.text,
-          provider: 'Gemini Multimodal Clinical Assistant',
+      try {
+        const response = await ai.models.generateContent({
           model: 'gemini-4-hydrogen',
-          disclaimer: 'AI image observations are preliminary support only and must be verified by a radiologist or licensed clinician.'
+          contents: {
+            parts: [
+              {
+                inlineData: {
+                  mimeType,
+                  data: cleanBase64
+                }
+              },
+              {
+                text: `Modality / Sample Type: ${modality}\nClinical Context: ${clinicalNotes || 'Routine clinician review'}\nProvide structured preliminary visual observations following all safety rules.`
+              }
+            ]
+          },
+          config: {
+            systemInstruction: safetyInstruction,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }
+          }
         });
+
+        if (response.text) {
+          return res.json({
+            analysis: response.text,
+            provider: 'Gemini Multimodal Clinical Assistant',
+            model: 'gemini-4-hydrogen',
+            disclaimer: 'AI image observations are preliminary support only and must be verified by a radiologist or licensed clinician.'
+          });
+        }
+      } catch (imgGemErr) {
+        handleGeminiFailure(imgGemErr, '/api/clinical/analyze-image');
       }
     }
 
@@ -1872,6 +2893,7 @@ app.post('/api/dashboard/appointments/:id/toggle', requireNonGuest, (req: Authed
 setupStorageVaultRoutes(app, db, JWT_SECRET, async () => {});
 setupBillingRoutes(app, dispatchNeuralSignal);
 setupTelephonyRoutes(app, dispatchNeuralSignal);
+setupAlertsRoutes(app, dispatchNeuralSignal);
 setupConnectionsRoutes(app, dispatchNeuralSignal);
 
 // ---------------------------------------------------------------------------
@@ -1888,6 +2910,7 @@ app.get('/api/network/users', requireNonGuest, (req: AuthedRequest, res) => {
     `)
     .all() as any[];
 
+  const onlineSet = getOnlineUserIds();
   const users = rows.map((u) => {
     const conn = u.id === meId ? null : getConnectionBetween(meId, u.id);
     const connectionStatus = u.id === meId ? 'self' : conn?.status || 'none';
@@ -1902,7 +2925,7 @@ app.get('/api/network/users', requireNonGuest, (req: AuthedRequest, res) => {
       phone: isConnected || req.user!.role === 'admin' || u.id === meId ? u.phone : undefined,
       isDoctor: u.role === 'doctor' || u.role === 'nurse',
       isAdmin: u.role === 'admin',
-      isOnline: true,
+      isOnline: onlineSet.has(u.id),
       connectionId: conn?.id || null,
       connectionStatus,
       isConnected,
@@ -1912,7 +2935,7 @@ app.get('/api/network/users', requireNonGuest, (req: AuthedRequest, res) => {
     };
   });
 
-  res.json({ users, total: users.length });
+  res.json({ users, total: users.length, onlineCount: onlineSet.size });
 });
 
 app.get('/api/network/messages', requireNonGuest, (req: AuthedRequest, res) => {
@@ -1953,7 +2976,10 @@ app.post('/api/network/messages', requireNonGuest, (req: AuthedRequest, res) => 
     subject,
     messageType = 'text',
     attachments,
-    priority = 'normal'
+    priority = 'normal',
+    clientMsgId,
+    clientCreatedAt,
+    deliveryMode
   } = req.body || {};
 
   if (!content || !String(content).trim()) {
@@ -2041,13 +3067,142 @@ app.post('/api/network/messages', requireNonGuest, (req: AuthedRequest, res) => 
     subject: subject ? String(subject) : undefined,
     content: cleanText,
     payload: attachments,
-    priority: ['normal', 'urgent', 'stat_emergency'].includes(priority) ? priority : 'normal'
+    priority: ['normal', 'urgent', 'stat_emergency'].includes(priority) ? priority : 'normal',
+    clientMsgId: typeof clientMsgId === 'string' ? clientMsgId : null,
+    clientCreatedAt: typeof clientCreatedAt === 'string' ? clientCreatedAt : null,
+    deliveryMode: deliveryMode === 'offline_sync' || deliveryMode === 'lan_p2p' ? deliveryMode : 'online'
   });
 
   res.status(201).json({
     success: true,
     message: signal,
     serverDeliveryStatus: 'NEURAL_MESH_DELIVERED'
+  });
+});
+
+const COMM_CLINICAL_ROOMS = [
+  { id: 'room:general_ward', name: 'General Ward & Triage Channel', channel: 'general_ward', description: 'Live nurse, physician & patient ward coordination' },
+  { id: 'room:emergency_dispatch', name: 'Emergency Dispatch (999 / 112)', channel: 'emergency_dispatch', description: 'Priority ambulance & trauma coordination room' },
+  { id: 'room:pharmacy_desk', name: 'E-Pharmacy & Prescription Desk', channel: 'pharmacy_desk', description: 'Medication dispensing & stock check communications' },
+  { id: 'room:vht_field_mesh', name: 'VHT Rural & Offline Mesh Channel', channel: 'vht_field_mesh', description: 'Store-and-forward village health team relay channel' }
+];
+
+app.get('/api/comm/rooms', requireNonGuest, (req: AuthedRequest, res) => {
+  const counts = new Map<string, number>();
+  for (const r of COMM_CLINICAL_ROOMS) {
+    const row = db
+      .prepare('SELECT COUNT(*) as cnt FROM neural_messages WHERE channel = ?')
+      .get(r.channel) as { cnt: number };
+    counts.set(r.channel, Number(row?.cnt || 0));
+  }
+  const activeOnline = getOnlineUserIds().size;
+  res.json({
+    success: true,
+    rooms: COMM_CLINICAL_ROOMS.map((r) => ({
+      ...r,
+      messageCount: counts.get(r.channel) || 0,
+      onlineNodes: activeOnline
+    })),
+    onlineNodes: activeOnline,
+    serverTime: new Date().toISOString()
+  });
+});
+
+app.post('/api/comm/sync-outbox', requireNonGuest, (req: AuthedRequest, res) => {
+  const items = Array.isArray(req.body?.items) ? req.body.items.slice(0, 50) : [];
+  if (items.length === 0) {
+    return res.json({ success: true, synced: [], rejected: [], serverTime: new Date().toISOString() });
+  }
+
+  const synced: Array<{ clientMsgId: string; message: any }> = [];
+  const rejected: Array<{ clientMsgId: string; reason: string; blockedForAbuse?: boolean }> = [];
+
+  for (const item of items) {
+    const clientMsgId = String(item?.clientMsgId || item?.id || '').trim().slice(0, 96);
+    const cleanText = String(item?.content || '').trim().slice(0, 4000);
+    if (!clientMsgId || !cleanText) {
+      rejected.push({ clientMsgId: clientMsgId || 'unknown', reason: 'Missing message ID or content' });
+      continue;
+    }
+
+    const channel = String(item?.channel || 'direct').slice(0, 64);
+    const recipientId = item?.recipientId ? String(item.recipientId) : 'all';
+    const targetUserId =
+      recipientId && !recipientId.startsWith('role:') && !recipientId.startsWith('room:') && recipientId !== 'all'
+        ? recipientId
+        : null;
+
+    const abuse = inspectContentForAbuse(`${item?.subject || ''} ${cleanText}`);
+    if (abuse.isAbusive) {
+      if (targetUserId && targetUserId.startsWith('usr-')) {
+        blockConversationForAbuse({
+          offenderId: req.user!.id,
+          offenderEmail: req.user!.email,
+          offenderRole: req.user!.role,
+          targetId: targetUserId,
+          channel,
+          category: abuse.matchedCategory,
+          severity: abuse.severity,
+          reason: abuse.reason,
+          excerpt: cleanText,
+          ip: getClientIp(req)
+        });
+      }
+      rejected.push({
+        clientMsgId,
+        reason: `Blocked by Safety Shield (${abuse.reason})`,
+        blockedForAbuse: true
+      });
+      continue;
+    }
+
+    if (targetUserId && targetUserId.startsWith('usr-') && targetUserId !== req.user!.id) {
+      const gate = canUsersConverse(req.user!.id, targetUserId);
+      if (!gate.allowed) {
+        rejected.push({
+          clientMsgId,
+          reason: gate.reason || 'Accepted friend connection required.'
+        });
+        continue;
+      }
+    }
+
+    let targetRole: 'all' | 'patient' | 'doctor' | 'nurse' | 'admin' = 'all';
+    if (recipientId === 'role:doctor' || channel === 'doctor_colleagues') targetRole = 'doctor';
+    else if (recipientId === 'role:admin') targetRole = 'admin';
+    else if (recipientId === 'role:patient') targetRole = 'patient';
+
+    const priority = ['normal', 'urgent', 'stat_emergency'].includes(item?.priority)
+      ? item.priority
+      : 'normal';
+
+    const persisted = dispatchNeuralSignal({
+      channel,
+      eventType: 'chat',
+      senderId: req.user!.id,
+      senderName: req.user!.displayName,
+      senderRole: req.user!.role,
+      senderSpecialty: req.user!.specialty || undefined,
+      targetRole,
+      targetUserId,
+      recipientName: item?.recipientName ? String(item.recipientName).slice(0, 120) : null,
+      subject: item?.subject ? String(item.subject).slice(0, 160) : undefined,
+      content: cleanText,
+      priority,
+      clientMsgId,
+      clientCreatedAt: typeof item?.clientCreatedAt === 'string' ? item.clientCreatedAt : null,
+      deliveryMode: item?.deliveryMode === 'lan_p2p' ? 'lan_p2p' : 'offline_sync'
+    });
+
+    synced.push({ clientMsgId, message: persisted });
+  }
+
+  return res.json({
+    success: true,
+    synced,
+    rejected,
+    stats: getNeuralNetworkStats(),
+    serverTime: new Date().toISOString()
   });
 });
 

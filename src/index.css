@@ -3,6 +3,12 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
+  :root {
+    --doctorian-font-display: 'Outfit', 'Plus Jakarta Sans', 'DM Sans', sans-serif;
+    --doctorian-font-body: 'DM Sans', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-sans: var(--doctorian-font-body);
+  }
+
   html, body {
     width: 100%;
     max-width: 100%;
@@ -13,6 +19,7 @@
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
+    font-family: var(--doctorian-font-body);
   }
 
   #root {
@@ -23,19 +30,32 @@
   }
 
   body {
-    font-family: 'DM Sans', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-family: var(--doctorian-font-body);
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
     padding-left: env(safe-area-inset-left, 0px);
     padding-right: env(safe-area-inset-right, 0px);
   }
 
+  button, input, select, textarea {
+    font-family: inherit;
+  }
+
   h1, h2, h3, h4, h5, h6 {
-    font-family: 'Outfit', 'Plus Jakarta Sans', 'DM Sans', sans-serif;
+    font-family: var(--doctorian-font-display);
   }
 
   .font-mono, .tabular-nums {
     font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
     font-variant-numeric: tabular-nums;
+  }
+}
+
+@layer utilities {
+  .font-sans {
+    font-family: var(--doctorian-font-body) !important;
+  }
+  .font-display {
+    font-family: var(--doctorian-font-display) !important;
   }
 }
 
@@ -214,7 +234,7 @@
 }
 
 .doctorian-greeting-prism {
-  font-family: 'Outfit', 'Plus Jakarta Sans', sans-serif;
+  font-family: var(--doctorian-font-display);
   background-image: linear-gradient(
     90deg,
     #0284c7 0%,
@@ -248,7 +268,7 @@
 }
 
 .doctorian-greeting-prism-sub {
-  font-family: 'Plus Jakarta Sans', 'Outfit', sans-serif;
+  font-family: var(--doctorian-font-body);
   background-image: linear-gradient(
     90deg,
     #0f766e 0%,

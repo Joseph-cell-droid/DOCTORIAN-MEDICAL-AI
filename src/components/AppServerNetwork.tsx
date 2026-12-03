@@ -24,10 +24,32 @@ import {
   Sparkles,
   CheckCircle2,
   X,
-  Megaphone
+  Megaphone,
+  Wifi,
+  WifiOff,
+  Clock,
+  Link2,
+  Hash,
+  Copy,
+  Smartphone,
+  QrCode
 } from 'lucide-react';
+import { QRCodeSVG } from 'qrcode.react';
 import { api, User, NetworkMessage } from '../api';
-import { reconnectNeuralMeshClient } from '../utils/neuralClient';
+import { reconnectNeuralMeshClient, getLiveOnlineUserIds } from '../utils/neuralClient';
+import {
+  DEFAULT_COMM_ROOMS,
+  getCommOutbox,
+  getOfflineP2PPeers,
+  createOfflinePeerOffer,
+  acceptOfflinePeerOfferAndCreateAnswer,
+  completeOfflinePeerAnswer,
+  disconnectOfflinePeer,
+  buildNativeSmsLink,
+  type CommRoomSummary,
+  type CommOutboxItem,
+  type OfflineCommMessage
+} from '../utils/offlineCommServer';
 
 interface AppServerNetworkProps {
   currentUser: User | null;
@@ -36,7 +58,7 @@ interface AppServerNetworkProps {
   onShowToast?: (msg: string, type: 'success' | 'error' | 'info') => void;
 }
 
-type HubTab = 'chat' | 'requests' | 'broadcast' | 'memory';
+type HubTab = 'chat' | 'requests' | 'broadcast' | 'offline_relay' | 'memory';
 
 export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
   currentUser,
@@ -126,21 +148,88 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
     data?: any;
   }>({ open: false, loading: false });
 
+  const [rooms, setRooms] = useState<CommRoomSummary[]>(DEFAULT_COMM_ROOMS);
+  const [onlineUserIds, setOnlineUserIds] = useState<string[]>(() => getLiveOnlineUserIds());
+  const [isNetworkOnline, setIsNetworkOnline] = useState<boolean>(
+    typeof navigator !== 'undefined'
+      ? navigator.onLine && localStorage.getItem('medical_forced_offline') !== 'true'
+      : true
+  );
+  const [wsConnected, setWsConnected] = useState<boolean>(false);
+  const [outboxItems, setOutboxItems] = useState<CommOutboxItem[]>(() => getCommOutbox());
+  const [isSyncingOutbox, setIsSyncingOutbox] = useState(false);
+
+  // Zero-Internet Direct LAN P2P WebRTC state
+  const [p2pPeers, setP2pPeers] = useState<Array<{ id: string; label: string; state: string; connectedAt?: string }>>(() => getOfflineP2PPeers());
+  const [p2pHostPeerId, setP2pHostPeerId] = useState<string | null>(null);
+  const [p2pOfferCode, setP2pOfferCode] = useState('');
+  const [p2pRemoteOfferInput, setP2pRemoteOfferInput] = useState('');
+  const [p2pAnswerCode, setP2pAnswerCode] = useState('');
+  const [p2pRemoteAnswerInput, setP2pRemoteAnswerInput] = useState('');
+  const [p2pBusy, setP2pBusy] = useState(false);
+
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const isGuestOrLoggedOut = !currentUser || currentUser.role === 'guest';
+
+  const refreshOfflineTelemetry = useCallback(() => {
+    const netOk =
+      typeof navigator !== 'undefined' &&
+      navigator.onLine &&
+      localStorage.getItem('medical_forced_offline') !== 'true';
+    setIsNetworkOnline(netOk);
+    setOutboxItems(getCommOutbox());
+    setP2pPeers(getOfflineP2PPeers());
+  }, []);
+
+  const handleManualSyncOutbox = useCallback(async () => {
+    if (!isNetworkOnline) {
+      onShowToast?.(
+        `Offline mode: ${getCommOutbox().length} message(s) remain queued safely and will sync when signal returns.`,
+        'info'
+      );
+      return;
+    }
+    setIsSyncingOutbox(true);
+    try {
+      const res = await api.comm.syncOutbox();
+      refreshOfflineTelemetry();
+      if (res.synced > 0) {
+        onShowToast?.(`Synced ${res.synced} offline message(s) to Communication Server!`, 'success');
+      } else if (res.rejected > 0) {
+        onShowToast?.(`${res.rejected} message(s) blocked by safety/connection policy.`, 'error');
+      } else {
+        onShowToast?.('Communication outbox is already up to date.', 'info');
+      }
+      await loadDirectoryAndAnalytics();
+    } finally {
+      setIsSyncingOutbox(false);
+    }
+  }, [isNetworkOnline, onShowToast, refreshOfflineTelemetry]);
 
   const loadDirectoryAndAnalytics = useCallback(async () => {
     if (isGuestOrLoggedOut) return;
     try {
-      const [dirRes, analyticsRes] = await Promise.all([
+      const [dirRes, roomsRes, analyticsRes] = await Promise.all([
         api.connections.getDirectory(),
-        api.sms.getAnalytics()
+        api.comm.getRooms(),
+        api.sms.getAnalytics().catch(() => null)
       ]);
 
       const nextAccounts = dirRes.accounts || [];
       setAccounts(nextAccounts);
-      if (dirRes.summary) setSummary(dirRes.summary);
+      if (dirRes.summary) {
+        const s: any = dirRes.summary;
+        setSummary({
+          totalAccounts: s.totalAccounts ?? s.totalRegistered ?? nextAccounts.length,
+          connectedCount: s.connectedCount ?? s.accepted ?? 0,
+          pendingIncoming: s.pendingIncoming ?? 0,
+          blockedCount: s.blockedCount ?? s.blocked ?? 0
+        });
+      }
       setModerationIncidents(dirRes.moderationIncidents || []);
+      if (Array.isArray(roomsRes?.rooms)) {
+        setRooms(roomsRes.rooms);
+      }
 
       if (analyticsRes) {
         setSmsStats(analyticsRes);
@@ -149,12 +238,15 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
         }
       }
 
-      if (nextAccounts.length > 0 && !selectedPeerId) {
+      if (!selectedPeerId) {
         const firstAccepted = nextAccounts.find((a) => a.connectionStatus === 'accepted');
-        setSelectedPeerId((firstAccepted || nextAccounts[0]).id);
+        setSelectedPeerId((firstAccepted || roomsRes?.rooms?.[0] || nextAccounts[0])?.id || 'room:general_ward');
       }
     } catch (err: any) {
-      onShowToast?.(err?.message || 'Unable to load registered accounts', 'error');
+      onShowToast?.(err?.message || 'Loaded cached offline directory', 'info');
+      if (!selectedPeerId) {
+        setSelectedPeerId('room:general_ward');
+      }
     }
   }, [isGuestOrLoggedOut, selectedPeerId]);
 
@@ -183,7 +275,10 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
   const loadMessages = useCallback(async () => {
     if (isGuestOrLoggedOut || !selectedPeerId) return;
     try {
-      const res = await api.network.getMessages({ peerId: selectedPeerId });
+      const isRoom = selectedPeerId.startsWith('room:');
+      const res = isRoom
+        ? await api.network.getMessages({ channel: selectedPeerId.slice(5) })
+        : await api.network.getMessages({ peerId: selectedPeerId });
       setMessages(res.messages || []);
       setThreadBlockedInfo({
         blocked: Boolean(res.blocked),
@@ -191,21 +286,66 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
         reason: res.blockReason
       });
     } catch {
-      setMessages([]);
+      // Keep current cached messages intact instead of wiping on transient network drop
     }
   }, [isGuestOrLoggedOut, selectedPeerId]);
 
   useEffect(() => {
     void loadDirectoryAndAnalytics();
     void loadMyPatientMemory();
-  }, [loadDirectoryAndAnalytics, loadMyPatientMemory]);
+    refreshOfflineTelemetry();
+  }, [loadDirectoryAndAnalytics, loadMyPatientMemory, refreshOfflineTelemetry]);
+
+  useEffect(() => {
+    if (isGuestOrLoggedOut) return;
+    const onPresence = (ev: any) => {
+      if (Array.isArray(ev?.detail)) setOnlineUserIds(ev.detail);
+    };
+    const onWsStatus = (ev: any) => {
+      setWsConnected(Boolean(ev?.detail?.connected));
+    };
+    const onCommActivity = () => {
+      refreshOfflineTelemetry();
+      void loadMessages();
+    };
+    const onNetChange = () => {
+      refreshOfflineTelemetry();
+      if (navigator.onLine && localStorage.getItem('medical_forced_offline') !== 'true') {
+        void handleManualSyncOutbox();
+      }
+    };
+
+    window.addEventListener('doctorian-presence-update', onPresence);
+    window.addEventListener('doctorian-neural-status', onWsStatus);
+    window.addEventListener('doctorian-comm-message', onCommActivity);
+    window.addEventListener('doctorian-comm-synced', onCommActivity);
+    window.addEventListener('doctorian-comm-outbox-changed', refreshOfflineTelemetry);
+    window.addEventListener('doctorian-p2p-changed', refreshOfflineTelemetry);
+    window.addEventListener('online', onNetChange);
+    window.addEventListener('offline', onNetChange);
+    window.addEventListener('offline_forced_changed', onNetChange);
+
+    return () => {
+      window.removeEventListener('doctorian-presence-update', onPresence);
+      window.removeEventListener('doctorian-neural-status', onWsStatus);
+      window.removeEventListener('doctorian-comm-message', onCommActivity);
+      window.removeEventListener('doctorian-comm-synced', onCommActivity);
+      window.removeEventListener('doctorian-comm-outbox-changed', refreshOfflineTelemetry);
+      window.removeEventListener('doctorian-p2p-changed', refreshOfflineTelemetry);
+      window.removeEventListener('online', onNetChange);
+      window.removeEventListener('offline', onNetChange);
+      window.removeEventListener('offline_forced_changed', onNetChange);
+    };
+  }, [isGuestOrLoggedOut, loadMessages, refreshOfflineTelemetry, handleManualSyncOutbox]);
 
   useEffect(() => {
     if (!selectedPeerId || isGuestOrLoggedOut) return;
     void loadMessages();
     const interval = setInterval(() => {
-      void loadMessages();
-      void loadDirectoryAndAnalytics();
+      if (navigator.onLine && localStorage.getItem('medical_forced_offline') !== 'true') {
+        void loadMessages();
+        void loadDirectoryAndAnalytics();
+      }
     }, 6000);
 
     const onSignal = () => {
@@ -227,7 +367,8 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length]);
 
-  const selectedPeer = accounts.find((a) => a.id === selectedPeerId) || null;
+  const selectedRoom = rooms.find((r) => r.id === selectedPeerId) || null;
+  const selectedPeer = !selectedRoom ? accounts.find((a) => a.id === selectedPeerId) || null : null;
   const connectedAccounts = accounts.filter((a) => a.connectionStatus === 'accepted');
 
   const handleSendFriendRequest = async (targetUserId: string) => {
@@ -287,13 +428,38 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
 
   const handleSendChatOrSms = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!messageText.trim() || !selectedPeer) return;
+    if (!messageText.trim() || (!selectedPeer && !selectedRoom)) return;
     setIsSending(true);
     const cleanText = messageText.trim();
 
     try {
+      if (selectedRoom) {
+        const roomRes = await api.network.sendMessage({
+          recipientId: selectedRoom.id,
+          recipientName: selectedRoom.name,
+          channel: selectedRoom.channel,
+          content: cleanText,
+          subject: messageSubject.trim() || undefined,
+          messageType: 'text',
+          priority: selectedRoom.channel === 'emergency_dispatch' ? 'stat_emergency' : 'normal'
+        });
+        setMessageText('');
+        setMessageSubject('');
+        refreshOfflineTelemetry();
+        await loadMessages();
+        onShowToast?.(
+          roomRes.offlineQueued
+            ? `Queued offline for ${selectedRoom.name} & pushed to local tabs/P2P peers.`
+            : `Delivered to ${selectedRoom.name}.`,
+          roomRes.offlineQueued ? 'info' : 'success'
+        );
+        return;
+      }
+
+      if (!selectedPeer) return;
+
       if (deliveryChannel !== 'sms_only') {
-        await api.network.sendMessage({
+        const msgRes = await api.network.sendMessage({
           recipientId: selectedPeer.id,
           recipientName: selectedPeer.displayName,
           channel: 'direct',
@@ -302,6 +468,17 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
           messageType: 'text',
           priority: 'normal'
         });
+        if (msgRes.offlineQueued) {
+          setMessageText('');
+          setMessageSubject('');
+          refreshOfflineTelemetry();
+          await loadMessages();
+          onShowToast?.(
+            `Message queued offline for ${selectedPeer.displayName}. Auto-syncs on reconnect (or send via Phone SMS below).`,
+            'info'
+          );
+          return;
+        }
       }
 
       if (deliveryChannel === 'mesh_and_sms' || deliveryChannel === 'sms_only') {
@@ -445,8 +622,8 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
   }
 
   return (
-    <div className="w-full max-w-7xl mx-auto px-2 sm:px-4 py-4 sm:py-6 space-y-5 font-sans">
-      {/* 1. PROFITABLE SMS & PRIVACY CONTROL HEADER */}
+    <div className="w-full max-w-[1640px] mx-auto px-2 sm:px-6 lg:px-8 py-4 sm:py-6 space-y-5 font-sans">
+      {/* 1. COMMUNICATION SERVER & OFFLINE RESILIENCE CONTROL HEADER */}
       <div className="bg-slate-900 text-white border border-slate-800 rounded-3xl p-5 sm:p-6 shadow-2xl space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex items-start sm:items-center gap-3.5">
@@ -454,16 +631,51 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
               <Radio size={24} className="text-white" />
             </div>
             <div>
-              <h1 className="text-lg sm:text-2xl font-black tracking-tight text-white">
-                SMS Hub &amp; Connected Care Mesh
-              </h1>
-              <p className="text-xs text-slate-300 mt-0.5">
-                Friend-request gated conversations · Abuse auto-blocking · Commercial SMS billing · Remembered patient privacy
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-lg sm:text-2xl font-black tracking-tight text-white">
+                  Doctorian Communication Server
+                </h1>
+                <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 border ${
+                  isNetworkOnline
+                    ? wsConnected
+                      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                      : 'bg-sky-500/20 text-sky-300 border-sky-500/40'
+                    : 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                }`}>
+                  {isNetworkOnline ? <Wifi size={11} /> : <WifiOff size={11} />}
+                  <span>
+                    {isNetworkOnline
+                      ? wsConnected
+                        ? `Live WebSocket (${onlineUserIds.length} active)`
+                        : 'Online HTTP + Auto-Reconnect'
+                      : 'Offline Store-and-Forward + Local P2P'}
+                  </span>
+                </span>
+                {p2pPeers.some((p) => p.state === 'connected') && (
+                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-teal-500/20 text-teal-300 border border-teal-500/40 flex items-center gap-1">
+                    <Link2 size={10} />
+                    <span>{p2pPeers.filter((p) => p.state === 'connected').length} LAN P2P</span>
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-300 mt-1">
+                Real-time WebSocket mesh · Offline outbox store-and-forward · Zero-internet LAN WebRTC relay · Commercial GSM SMS
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {outboxItems.length > 0 && (
+              <button
+                type="button"
+                disabled={isSyncingOutbox}
+                onClick={() => void handleManualSyncOutbox()}
+                className="px-4 py-2.5 rounded-2xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black uppercase tracking-wider flex items-center gap-1.5 shadow-md cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw size={14} className={isSyncingOutbox ? 'animate-spin' : ''} />
+                <span>Sync Outbox ({outboxItems.length})</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -537,13 +749,18 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
         {/* Clean Hub Navigation Tabs */}
         <div className="flex flex-wrap gap-2 pt-2">
           {[
-            { id: 'chat', label: 'Connected Chat & SMS', icon: MessageSquare },
+            { id: 'chat', label: 'Channels & Direct Chat', icon: MessageSquare },
             {
               id: 'requests',
               label: `Friend Requests (${summary.pendingIncoming})`,
               icon: UserPlus
             },
             { id: 'broadcast', label: 'Server Multi-User SMS', icon: Megaphone },
+            {
+              id: 'offline_relay',
+              label: `Offline P2P & Outbox (${outboxItems.length})`,
+              icon: Link2
+            },
             { id: 'memory', label: 'Patient Memory & Safety', icon: FileHeart }
           ].map((tab) => {
             const Icon = tab.icon;
@@ -600,10 +817,50 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
               ))}
             </div>
 
-            <div className="space-y-1.5 max-h-[450px] overflow-y-auto pr-0.5">
+            <div className="space-y-2">
+              <p className="text-[10px] font-black uppercase tracking-wider text-slate-400 px-1">
+                Offline-Ready Clinical Rooms
+              </p>
+              <div className="space-y-1">
+                {rooms.map((rm) => {
+                  const isSelected = selectedPeerId === rm.id;
+                  return (
+                    <button
+                      key={rm.id}
+                      type="button"
+                      onClick={() => setSelectedPeerId(rm.id)}
+                      className={`w-full px-3 py-2.5 rounded-2xl border text-left transition-all cursor-pointer flex items-center justify-between gap-2 ${
+                        isSelected
+                          ? 'bg-cyan-50 dark:bg-cyan-950/50 border-cyan-500 shadow-xs'
+                          : 'border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/70'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Hash size={13} className="text-cyan-500 shrink-0" />
+                        <div className="min-w-0">
+                          <p className="text-xs font-extrabold text-slate-900 dark:text-white truncate">{rm.name}</p>
+                          <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">{rm.description}</p>
+                        </div>
+                      </div>
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-cyan-500/10 text-cyan-600 dark:text-cyan-300 shrink-0">
+                        Room
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="space-y-1.5 max-h-[360px] overflow-y-auto pr-0.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <p className="text-[10px] font-black uppercase tracking-wider text-slate-400 px-1">
+                Registered Network Peers
+              </p>
               {filteredAccounts.map((acc) => {
                 const isSelected = selectedPeerId === acc.id;
                 const status = acc.connectionStatus;
+                const peerLiveOnline = Boolean(acc.isOnline || onlineUserIds.includes(acc.id));
+                const isIncomingPending = status === 'pending_incoming' || (status === 'pending' && !acc.initiatedByMe);
+                const isOutgoingPending = status === 'pending_outgoing' || (status === 'pending' && acc.initiatedByMe);
                 return (
                   <button
                     key={acc.id}
@@ -616,10 +873,16 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                     }`}
                   >
                     <div className="min-w-0">
-                      <p className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
-                        {acc.displayName}
+                      <p className="text-xs font-extrabold text-slate-900 dark:text-white truncate flex items-center gap-1.5">
+                        <span
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            peerLiveOnline ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
+                          }`}
+                          title={peerLiveOnline ? 'Online right now' : 'Offline (Store-and-forward active)'}
+                        />
+                        <span className="truncate">{acc.displayName}</span>
                       </p>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate pl-3.5">
                         {acc.role} · {acc.specialty || acc.facility || 'Doctorian Network'}
                       </p>
                     </div>
@@ -627,19 +890,19 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                       className={`text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-lg shrink-0 ${
                         status === 'accepted'
                           ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                          : status === 'pending'
+                          : isIncomingPending || isOutgoingPending
                           ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
-                          : status === 'blocked_abuse' || status === 'blocked_manual'
+                          : status.startsWith('blocked')
                           ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
                           : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
                       }`}
                     >
                       {status === 'accepted'
                         ? 'Friend'
-                        : status === 'pending'
-                        ? acc.initiatedByMe
-                          ? 'Sent'
-                          : 'Accept?'
+                        : isOutgoingPending
+                        ? 'Sent'
+                        : isIncomingPending
+                        ? 'Accept?'
                         : status.startsWith('blocked')
                         ? 'Blocked'
                         : 'Locked'}
@@ -651,12 +914,36 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
           </div>
 
           {/* Right Thread Workspace */}
-          <div className="lg:col-span-8 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-lg overflow-hidden flex flex-col min-h-[540px]">
-            {selectedPeer ? (
+          <div className="lg:col-span-8 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-lg overflow-hidden flex flex-col min-h-[560px]">
+            {selectedRoom ? (
               <>
                 <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-50/70 dark:bg-slate-800/50">
                   <div>
                     <h3 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
+                      <Hash size={15} className="text-cyan-500" />
+                      <span>{selectedRoom.name}</span>
+                    </h3>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {selectedRoom.description} · Messages auto-queue offline &amp; relay across local tabs/P2P peers
+                    </p>
+                  </div>
+                  <span className="text-[11px] font-bold px-3 py-1 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                    {isNetworkOnline ? 'Live + Offline Cache Active' : 'Offline Relay Active'}
+                  </span>
+                </div>
+              </>
+            ) : selectedPeer ? (
+              <>
+                <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-50/70 dark:bg-slate-800/50">
+                  <div>
+                    <h3 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
+                      <span
+                        className={`w-2.5 h-2.5 rounded-full ${
+                          selectedPeer.isOnline || onlineUserIds.includes(selectedPeer.id)
+                            ? 'bg-emerald-500'
+                            : 'bg-slate-400'
+                        }`}
+                      />
                       <span>{selectedPeer.displayName}</span>
                       <span className="text-[11px] font-bold uppercase text-cyan-600 dark:text-cyan-400">
                         · {selectedPeer.role}
@@ -664,7 +951,11 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                     </h3>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
                       {selectedPeer.connectionStatus === 'accepted'
-                        ? `Connected · ${selectedPeer.phone || 'Verified Peer'} · ${selectedPeer.facility || 'Care Node'}`
+                        ? `Connected · ${selectedPeer.phone || 'Verified Peer'} · ${
+                            selectedPeer.isOnline || onlineUserIds.includes(selectedPeer.id)
+                              ? 'Online Now'
+                              : 'Offline (Messages auto-queued)'
+                          }`
                         : 'Private contact details hidden until friend request is accepted'}
                     </p>
                   </div>
@@ -696,145 +987,174 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                 </div>
 
                 {/* Thread Feed */}
-                <div className="flex-1 p-4 sm:p-5 overflow-y-auto max-h-[340px] space-y-3 bg-slate-50/40 dark:bg-slate-950/30">
-                  {threadBlockedInfo.blocked || selectedPeer.connectionStatus.startsWith('blocked') ? (
-                    <div className="p-6 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-center space-y-2 my-6">
-                      <ShieldAlert className="w-9 h-9 text-rose-500 mx-auto" />
-                      <h4 className="text-sm font-black text-rose-700 dark:text-rose-300">
-                        Conversation Locked Between Accounts
-                      </h4>
-                      <p className="text-xs text-rose-600 dark:text-rose-400 max-w-md mx-auto">
-                        {selectedPeer.blockReason || threadBlockedInfo.reason || 'Blocked due to abusive content or safety policy.'}
-                      </p>
-                      {selectedPeer.canUnblock && selectedPeer.connectionId && (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await api.connections.unblock(selectedPeer.connectionId);
-                            onShowToast?.('Connection restored.', 'success');
-                            await loadDirectoryAndAnalytics();
-                            await loadMessages();
-                          }}
-                          className="mt-2 px-4 py-2 rounded-xl bg-rose-600 text-white text-xs font-bold cursor-pointer"
-                        >
-                          Restore Connection
-                        </button>
-                      )}
-                    </div>
-                  ) : selectedPeer.connectionStatus !== 'accepted' ? (
-                    <div className="p-6 rounded-2xl bg-amber-50/70 dark:bg-slate-900 border border-amber-200 dark:border-slate-700 text-center space-y-3 my-6">
-                      <Lock className="w-9 h-9 text-amber-500 mx-auto" />
-                      <h4 className="text-sm font-black text-slate-900 dark:text-white">
-                        {selectedPeer.connectionStatus === 'pending'
-                          ? selectedPeer.initiatedByMe
-                            ? 'Friend Request Sent — Awaiting Acceptance'
-                            : 'Incoming Friend Request From This Account'
-                          : 'Friend Request Required Before Messaging'}
-                      </h4>
-                      <p className="text-xs text-slate-600 dark:text-slate-400 max-w-md mx-auto">
-                        {selectedPeer.connectionStatus === 'pending' && !selectedPeer.initiatedByMe
-                          ? `${selectedPeer.displayName} sent you a connection request${selectedPeer.requestNote ? `: "${selectedPeer.requestNote}"` : '.'}`
-                          : 'Interested accounts must send and accept a friend request first to unlock direct chat, SMS, and shared care records.'}
-                      </p>
-
-                      {selectedPeer.connectionStatus === 'pending' && !selectedPeer.initiatedByMe ? (
-                        <div className="flex items-center justify-center gap-2">
+                {(selectedRoom || selectedPeer) && (
+                  <div className="flex-1 p-4 sm:p-5 overflow-y-auto max-h-[360px] space-y-3 bg-slate-50/40 dark:bg-slate-950/30">
+                    {selectedPeer && (threadBlockedInfo.blocked || selectedPeer.connectionStatus.startsWith('blocked')) ? (
+                      <div className="p-6 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-center space-y-2 my-6">
+                        <ShieldAlert className="w-9 h-9 text-rose-500 mx-auto" />
+                        <h4 className="text-sm font-black text-rose-700 dark:text-rose-300">
+                          Conversation Locked Between Accounts
+                        </h4>
+                        <p className="text-xs text-rose-600 dark:text-rose-400 max-w-md mx-auto">
+                          {selectedPeer.blockReason || threadBlockedInfo.reason || 'Blocked due to abusive content or safety policy.'}
+                        </p>
+                        {selectedPeer.canUnblock && selectedPeer.connectionId && (
                           <button
                             type="button"
-                            onClick={() => void handleAcceptRequest(selectedPeer.connectionId)}
-                            className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black cursor-pointer flex items-center gap-1.5"
+                            onClick={async () => {
+                              await api.connections.unblock(selectedPeer.connectionId);
+                              onShowToast?.('Connection restored.', 'success');
+                              await loadDirectoryAndAnalytics();
+                              await loadMessages();
+                            }}
+                            className="mt-2 px-4 py-2 rounded-xl bg-rose-600 text-white text-xs font-bold cursor-pointer"
                           >
-                            <Check size={14} />
-                            <span>Accept Friend Request</span>
+                            Restore Connection
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDeclineRequest(selectedPeer.connectionId)}
-                            className="px-4 py-2 rounded-xl bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-bold cursor-pointer"
-                          >
-                            Decline
-                          </button>
-                        </div>
-                      ) : selectedPeer.connectionStatus === 'none' || selectedPeer.connectionStatus === 'declined' ? (
-                        <div className="max-w-sm mx-auto space-y-2">
-                          <input
-                            type="text"
-                            value={requestNoteMap[selectedPeer.id] || ''}
-                            onChange={(e) =>
-                              setRequestNoteMap((prev) => ({ ...prev, [selectedPeer.id]: e.target.value }))
-                            }
-                            placeholder="Optional intro note (e.g. Consultation follow-up)..."
-                            className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
-                          />
-                          <button
-                            type="button"
-                            disabled={actionLoadingId === selectedPeer.id}
-                            onClick={() => void handleSendFriendRequest(selectedPeer.id)}
-                            className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-black uppercase tracking-wider cursor-pointer inline-flex items-center gap-1.5"
-                          >
-                            <UserPlus size={14} />
-                            <span>Send Friend Request</span>
-                          </button>
-                        </div>
-                      ) : null}
-                    </div>
-                  ) : messages.length === 0 ? (
-                    <div className="text-center py-12 text-xs text-slate-400">
-                      Connected with {selectedPeer.displayName}. Start an encrypted conversation or send a GSM SMS below.
-                    </div>
-                  ) : (
-                    messages.map((m) => {
-                      const isMine = currentUser && m.senderId === currentUser.id;
-                      return (
-                        <div key={m.id} className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}>
-                          <span className="text-[10px] font-semibold text-slate-400 mb-1 px-1">
-                            {m.senderName} · {new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                          </span>
-                          <div
-                            className={`max-w-md px-4 py-3 rounded-2xl text-xs leading-relaxed ${
-                              isMine
-                                ? 'bg-blue-600 text-white rounded-tr-none'
-                                : 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white border border-slate-200 dark:border-slate-700 rounded-tl-none'
-                            }`}
-                          >
-                            {m.subject && <p className="font-black text-[11px] uppercase mb-1 opacity-85">{m.subject}</p>}
-                            <p className="whitespace-pre-wrap">{m.content}</p>
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
-                  <div ref={messagesEndRef} />
-                </div>
-
-                {/* Composer (Enabled only if accepted and unblocked) */}
-                {selectedPeer.connectionStatus === 'accepted' && !threadBlockedInfo.blocked && (
-                  <form onSubmit={handleSendChatOrSms} className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5">
-                        {[
-                          { id: 'mesh_only', label: 'Mesh Chat (Free)' },
-                          { id: 'mesh_and_sms', label: `Chat + SMS (${estSegments * 150} UGX)` },
-                          { id: 'sms_only', label: `GSM SMS (${estSegments} seg)` }
-                        ].map((mode) => (
-                          <button
-                            key={mode.id}
-                            type="button"
-                            onClick={() => setDeliveryChannel(mode.id as any)}
-                            className={`px-3 py-1 rounded-xl text-[11px] font-bold cursor-pointer ${
-                              deliveryChannel === mode.id
-                                ? 'bg-sky-600 text-white'
-                                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                            }`}
-                          >
-                            {mode.label}
-                          </button>
-                        ))}
+                        )}
                       </div>
-                      <span className="text-[11px] font-semibold text-slate-400">
-                        Abuse Shield Active
-                      </span>
-                    </div>
+                    ) : selectedPeer && selectedPeer.connectionStatus !== 'accepted' ? (
+                      <div className="p-6 rounded-2xl bg-amber-50/70 dark:bg-slate-900 border border-amber-200 dark:border-slate-700 text-center space-y-3 my-6">
+                        <Lock className="w-9 h-9 text-amber-500 mx-auto" />
+                        <h4 className="text-sm font-black text-slate-900 dark:text-white">
+                          {selectedPeer.connectionStatus === 'pending_outgoing' || (selectedPeer.connectionStatus === 'pending' && selectedPeer.initiatedByMe)
+                            ? 'Friend Request Sent — Awaiting Acceptance'
+                            : selectedPeer.connectionStatus === 'pending_incoming' || (selectedPeer.connectionStatus === 'pending' && !selectedPeer.initiatedByMe)
+                            ? 'Incoming Friend Request From This Account'
+                            : 'Friend Request Required Before Messaging'}
+                        </h4>
+                        <p className="text-xs text-slate-600 dark:text-slate-400 max-w-md mx-auto">
+                          {(selectedPeer.connectionStatus === 'pending_incoming' || (selectedPeer.connectionStatus === 'pending' && !selectedPeer.initiatedByMe))
+                            ? `${selectedPeer.displayName} sent you a connection request${selectedPeer.requestNote ? `: "${selectedPeer.requestNote}"` : '.'}`
+                            : 'Interested accounts must send and accept a friend request first to unlock direct chat, SMS, and shared care records.'}
+                        </p>
+
+                        {(selectedPeer.connectionStatus === 'pending_incoming' || (selectedPeer.connectionStatus === 'pending' && !selectedPeer.initiatedByMe)) ? (
+                          <div className="flex items-center justify-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => void handleAcceptRequest(selectedPeer.connectionId)}
+                              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black cursor-pointer flex items-center gap-1.5"
+                            >
+                              <Check size={14} />
+                              <span>Accept Friend Request</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDeclineRequest(selectedPeer.connectionId)}
+                              className="px-4 py-2 rounded-xl bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-bold cursor-pointer"
+                            >
+                              Decline
+                            </button>
+                          </div>
+                        ) : selectedPeer.connectionStatus === 'none' || selectedPeer.connectionStatus === 'declined' ? (
+                          <div className="max-w-sm mx-auto space-y-2">
+                            <input
+                              type="text"
+                              value={requestNoteMap[selectedPeer.id] || ''}
+                              onChange={(e) =>
+                                setRequestNoteMap((prev) => ({ ...prev, [selectedPeer.id]: e.target.value }))
+                              }
+                              placeholder="Optional intro note (e.g. Consultation follow-up)..."
+                              className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
+                            />
+                            <button
+                              type="button"
+                              disabled={actionLoadingId === selectedPeer.id}
+                              onClick={() => void handleSendFriendRequest(selectedPeer.id)}
+                              className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-black uppercase tracking-wider cursor-pointer inline-flex items-center gap-1.5"
+                            >
+                              <UserPlus size={14} />
+                              <span>Send Friend Request</span>
+                            </button>
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : messages.length === 0 ? (
+                      <div className="text-center py-12 text-xs text-slate-400">
+                        {selectedRoom
+                          ? `Channel ${selectedRoom.name} ready — send messages online or offline (auto-syncs when reconnected).`
+                          : `Connected with ${selectedPeer?.displayName}. Start an encrypted conversation online or offline below.`}
+                      </div>
+                    ) : (
+                      messages.map((m) => {
+                        const msgAny = m as OfflineCommMessage;
+                        const isMine = currentUser && m.senderId === currentUser.id;
+                        const isQueuedOffline = Boolean(msgAny.offlineQueued || msgAny.deliveryStatus === 'QUEUED_OFFLINE');
+                        const isLocalP2P = msgAny.deliveryMode === 'lan_p2p' || msgAny.deliveryStatus === 'DELIVERED_LOCAL_P2P';
+                        return (
+                          <div key={m.id} className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}>
+                            <span className="text-[10px] font-semibold text-slate-400 mb-1 px-1 flex items-center gap-1.5">
+                              <span>{m.senderName}</span>
+                              <span>·</span>
+                              <span>{new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+                              {isLocalP2P ? (
+                                <span className="text-emerald-500 font-bold">· LAN P2P</span>
+                              ) : isQueuedOffline ? (
+                                <span className="text-amber-500 font-bold flex items-center gap-0.5">
+                                  <Clock size={10} /> Queued Offline
+                                </span>
+                              ) : null}
+                            </span>
+                            <div
+                              className={`max-w-lg px-4 py-3 rounded-2xl text-xs leading-relaxed ${
+                                isMine
+                                  ? isQueuedOffline
+                                    ? 'bg-amber-600 text-white rounded-tr-none'
+                                    : 'bg-blue-600 text-white rounded-tr-none'
+                                  : 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white border border-slate-200 dark:border-slate-700 rounded-tl-none'
+                              }`}
+                            >
+                              {m.subject && <p className="font-black text-[11px] uppercase mb-1 opacity-85">{m.subject}</p>}
+                              <p className="whitespace-pre-wrap">{m.content}</p>
+                              {isQueuedOffline && selectedPeer?.phone && (
+                                <a
+                                  href={buildNativeSmsLink(selectedPeer.phone, m.content)}
+                                  className="mt-2 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-950/30 hover:bg-slate-950/50 text-[10px] font-bold text-white"
+                                >
+                                  <Smartphone size={11} />
+                                  <span>Send Now via Device SMS ({selectedPeer.phone})</span>
+                                </a>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                    <div ref={messagesEndRef} />
+                  </div>
+                )}
+
+                {/* Composer (Enabled for rooms anytime, or accepted & unblocked peers) */}
+                {(selectedRoom || (selectedPeer && selectedPeer.connectionStatus === 'accepted' && !threadBlockedInfo.blocked)) && (
+                  <form onSubmit={handleSendChatOrSms} className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+                    {!selectedRoom && (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5">
+                          {[
+                            { id: 'mesh_only', label: isNetworkOnline ? 'Mesh Chat (Free)' : 'Offline Store & P2P (Free)' },
+                            { id: 'mesh_and_sms', label: `Chat + SMS (${estSegments * 150} UGX)` },
+                            { id: 'sms_only', label: `GSM SMS (${estSegments} seg)` }
+                          ].map((mode) => (
+                            <button
+                              key={mode.id}
+                              type="button"
+                              onClick={() => setDeliveryChannel(mode.id as any)}
+                              className={`px-3 py-1 rounded-xl text-[11px] font-bold cursor-pointer ${
+                                deliveryChannel === mode.id
+                                  ? 'bg-sky-600 text-white'
+                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                              }`}
+                            >
+                              {mode.label}
+                            </button>
+                          ))}
+                        </div>
+                        <span className="text-[11px] font-semibold text-slate-400">
+                          {isNetworkOnline ? 'Abuse Shield Active' : 'Offline Store-and-Forward Active'}
+                        </span>
+                      </div>
+                    )}
 
                     <div className="flex items-center gap-2">
                       <input
@@ -842,7 +1162,11 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                         required
                         value={messageText}
                         onChange={(e) => setMessageText(e.target.value)}
-                        placeholder={`Message ${selectedPeer.displayName}...`}
+                        placeholder={
+                          selectedRoom
+                            ? `Message #${selectedRoom.name} (${isNetworkOnline ? 'Live' : 'Queued Offline + Local P2P'})...`
+                            : `Message ${selectedPeer?.displayName}...`
+                        }
                         className="flex-1 px-4 py-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
                       />
                       <button
@@ -851,7 +1175,15 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                         className="px-5 py-2.5 rounded-2xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-black uppercase tracking-wider flex items-center gap-1.5 cursor-pointer shrink-0"
                       >
                         <Send size={14} />
-                        <span>{isSending ? 'Sending...' : deliveryChannel === 'mesh_only' ? 'Send' : 'Dispatch'}</span>
+                        <span>
+                          {isSending
+                            ? 'Sending...'
+                            : !isNetworkOnline
+                            ? 'Queue / Relay'
+                            : selectedRoom || deliveryChannel === 'mesh_only'
+                            ? 'Send'
+                            : 'Dispatch'}
+                        </span>
                       </button>
                     </div>
                   </form>
@@ -859,7 +1191,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
               </>
             ) : (
               <div className="flex-1 flex items-center justify-center p-8 text-xs text-slate-400">
-                Select a registered account to connect or view messages.
+                Select a room channel or registered account to communicate online or offline.
               </div>
             )}
           </div>
@@ -900,7 +1232,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
               </div>
 
               <div className="space-y-2">
-                {acc.connectionStatus === 'pending' && !acc.initiatedByMe ? (
+                {acc.connectionStatus === 'pending_incoming' || (acc.connectionStatus === 'pending' && !acc.initiatedByMe) ? (
                   <div className="flex gap-2">
                     <button
                       type="button"
@@ -928,7 +1260,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                   >
                     Open Connected Thread
                   </button>
-                ) : acc.connectionStatus === 'pending' ? (
+                ) : acc.connectionStatus === 'pending_outgoing' || acc.connectionStatus === 'pending' ? (
                   <div className="w-full py-2.5 rounded-xl bg-amber-500/15 text-amber-700 dark:text-amber-300 text-xs font-bold text-center">
                     Pending Peer Acceptance
                   </div>
@@ -1094,7 +1426,229 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
         </div>
       )}
 
-      {/* TAB 4: REMEMBERED PATIENT PROFILE & ABUSE MODERATION LOGS */}
+      {/* TAB 4: ZERO-INTERNET DIRECT LAN P2P RELAY & OFFLINE OUTBOX SYNC */}
+      {hubTab === 'offline_relay' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          {/* Left: Direct WebRTC LAN/Hotspot Peer Pairing */}
+          <div className="lg:col-span-7 p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-lg space-y-5">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-black text-slate-900 dark:text-white flex items-center gap-2">
+                  <Link2 size={18} className="text-teal-500" />
+                  <span>Zero-Internet Direct LAN / Hotspot P2P Relay</span>
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  Connect two Windows PCs, Android phones, or clinic tablets on the same Wi-Fi/hotspot with zero internet—messages stream live between rooms &amp; threads over WebRTC DataChannel.
+                </p>
+              </div>
+              <span className="px-3 py-1 rounded-xl bg-teal-500/15 text-teal-600 dark:text-teal-300 text-[11px] font-black shrink-0">
+                {p2pPeers.filter((p) => p.state === 'connected').length} Connected
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {/* Step A: Host creates invite */}
+              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-3">
+                <p className="text-xs font-black text-slate-900 dark:text-white uppercase tracking-wider">
+                  1. Host Device (Create Link Code)
+                </p>
+                <button
+                  type="button"
+                  disabled={p2pBusy}
+                  onClick={async () => {
+                    setP2pBusy(true);
+                    try {
+                      const res = await createOfflinePeerOffer(currentUser?.displayName || 'Doctorian Host');
+                      setP2pHostPeerId(res.peerId);
+                      setP2pOfferCode(res.offerCode);
+                      onShowToast?.('Offline LAN P2P Offer generated. Share code or QR with nearby peer.', 'success');
+                    } catch (err: any) {
+                      onShowToast?.(err?.message || 'Unable to initialize P2P offer', 'error');
+                    } finally {
+                      setP2pBusy(false);
+                    }
+                  }}
+                  className="w-full py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-black cursor-pointer"
+                >
+                  Generate Offline Link Offer
+                </button>
+
+                {p2pOfferCode && (
+                  <div className="space-y-2">
+                    <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 flex flex-col items-center gap-2 border border-slate-200 dark:border-slate-700">
+                      <QRCodeSVG value={p2pOfferCode.slice(0, 1200)} size={116} />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard.writeText(p2pOfferCode);
+                          onShowToast?.('Offer code copied to clipboard.', 'info');
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                      >
+                        <Copy size={12} /> Copy Full Offer Code
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      value={p2pRemoteAnswerInput}
+                      onChange={(e) => setP2pRemoteAnswerInput(e.target.value)}
+                      placeholder="Paste Peer Answer Code (DOCP2P1:...)"
+                      className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white font-mono"
+                    />
+                    <button
+                      type="button"
+                      disabled={!p2pHostPeerId || !p2pRemoteAnswerInput.trim() || p2pBusy}
+                      onClick={async () => {
+                        if (!p2pHostPeerId) return;
+                        setP2pBusy(true);
+                        try {
+                          await completeOfflinePeerAnswer(p2pHostPeerId, p2pRemoteAnswerInput);
+                          setP2pRemoteAnswerInput('');
+                          refreshOfflineTelemetry();
+                          onShowToast?.('Offline LAN P2P tunnel connected!', 'success');
+                        } catch (err: any) {
+                          onShowToast?.(err?.message || 'Failed to complete P2P answer', 'error');
+                        } finally {
+                          setP2pBusy(false);
+                        }
+                      }}
+                      className="w-full py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-black cursor-pointer"
+                    >
+                      Complete Direct Link
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Step B: Peer joins offer */}
+              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-3">
+                <p className="text-xs font-black text-slate-900 dark:text-white uppercase tracking-wider">
+                  2. Join Nearby Peer Device
+                </p>
+                <textarea
+                  rows={3}
+                  value={p2pRemoteOfferInput}
+                  onChange={(e) => setP2pRemoteOfferInput(e.target.value)}
+                  placeholder="Paste Host Offer Code (DOCP2P1:...)"
+                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white font-mono"
+                />
+                <button
+                  type="button"
+                  disabled={!p2pRemoteOfferInput.trim() || p2pBusy}
+                  onClick={async () => {
+                    setP2pBusy(true);
+                    try {
+                      const res = await acceptOfflinePeerOfferAndCreateAnswer(
+                        p2pRemoteOfferInput,
+                        currentUser?.displayName || 'Doctorian Peer'
+                      );
+                      setP2pAnswerCode(res.answerCode);
+                      setP2pRemoteOfferInput('');
+                      refreshOfflineTelemetry();
+                      onShowToast?.('Answer code ready — send back to Host device.', 'success');
+                    } catch (err: any) {
+                      onShowToast?.(err?.message || 'Invalid offer code', 'error');
+                    } finally {
+                      setP2pBusy(false);
+                    }
+                  }}
+                  className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-black cursor-pointer"
+                >
+                  Generate Answer Code
+                </button>
+
+                {p2pAnswerCode && (
+                  <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-2 text-center">
+                    <p className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
+                      Share this Answer back to Host:
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard.writeText(p2pAnswerCode);
+                        onShowToast?.('Answer code copied to clipboard.', 'info');
+                      }}
+                      className="w-full py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <Copy size={12} /> Copy Full Answer Code
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {p2pPeers.length > 0 && (
+              <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                <p className="text-xs font-black text-slate-700 dark:text-slate-300">Active P2P Sessions</p>
+                {p2pPeers.map((peer) => (
+                  <div key={peer.id} className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800 flex items-center justify-between gap-2 text-xs">
+                    <div>
+                      <span className="font-black text-slate-900 dark:text-white">{peer.label}</span>
+                      <span className="ml-2 text-[10px] font-mono uppercase text-teal-600 dark:text-teal-400">
+                        {peer.state}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => disconnectOfflinePeer(peer.id)}
+                      className="px-2.5 py-1 rounded-lg bg-rose-500/15 text-rose-600 dark:text-rose-400 font-bold text-[11px] cursor-pointer"
+                    >
+                      Disconnect
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Right: Store-and-Forward Pending Outbox */}
+          <div className="lg:col-span-5 p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-lg space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h4 className="text-base font-black text-slate-900 dark:text-white">
+                  Offline Store-and-Forward Outbox
+                </h4>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Auto-flushes to server in chronological order when reconnected.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isSyncingOutbox}
+                onClick={() => void handleManualSyncOutbox()}
+                className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-black cursor-pointer flex items-center gap-1.5"
+              >
+                <RefreshCw size={13} className={isSyncingOutbox ? 'animate-spin' : ''} />
+                <span>Sync</span>
+              </button>
+            </div>
+
+            <div className="space-y-2 max-h-[360px] overflow-y-auto pr-1">
+              {outboxItems.length === 0 ? (
+                <div className="py-10 text-center text-xs text-slate-400 space-y-2">
+                  <CheckCircle2 size={28} className="mx-auto text-emerald-500" />
+                  <p>All offline messages have synced with the server cleanly.</p>
+                </div>
+              ) : (
+                outboxItems.map((item) => (
+                  <div key={item.clientMsgId} className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 space-y-1 text-xs">
+                    <div className="flex items-center justify-between font-bold text-amber-800 dark:text-amber-300">
+                      <span>To: {item.recipientName || item.channel}</span>
+                      <span className="font-mono text-[10px]">{new Date(item.clientCreatedAt).toLocaleTimeString()}</span>
+                    </div>
+                    <p className="text-slate-700 dark:text-slate-200 line-clamp-2">{item.content}</p>
+                    <p className="text-[10px] font-mono text-amber-600 dark:text-amber-400">
+                      ID: {item.clientMsgId} · Channel: {item.channel}
+                    </p>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 5: REMEMBERED PATIENT PROFILE & ABUSE MODERATION LOGS */}
       {hubTab === 'memory' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           <div className="lg:col-span-6 p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-lg space-y-4">

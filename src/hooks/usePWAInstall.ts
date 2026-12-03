@@ -9,9 +9,26 @@ import {
 } from '../utils/offlinePackageBuilder';
 
 export type DevicePlatformFamily = 'windows' | 'android' | 'tablet' | 'ios' | 'desktop';
+export type SmartInstallAccountStatus =
+  | 'installed_and_registered'
+  | 'installed_guest'
+  | 'registered_not_installed'
+  | 'uninstalled_guest';
+
+export interface SmartInstallUserContext {
+  id?: string;
+  email?: string;
+  role?: string;
+  isGuest?: boolean;
+  displayName?: string;
+}
 
 export interface AppDownloadState {
   isInstalled: boolean;
+  isAccountRegistered: boolean;
+  registeredAccountCount: number;
+  registeredEmailHint: string | null;
+  smartStatus: SmartInstallAccountStatus;
   hasSeenOnce: boolean;
   canPromptNatively: boolean;
   isIOS: boolean;
@@ -27,6 +44,65 @@ export interface AppDownloadState {
 
 const INSTALLED_STORAGE_KEY = 'doctorian_pwa_installed_flag';
 const INSTALL_SEEN_ONCE_KEY = 'doctorian_install_icon_seen_once_v1';
+const ACCOUNT_HISTORY_KEY = 'doctorian_saved_accounts';
+const INSTALL_IDB_NAME = 'doctorian_pwa_state_db';
+const INSTALL_IDB_STORE = 'device_state';
+
+function writeInstallMarkerToIdb(installed: boolean, pkgId: string) {
+  if (typeof indexedDB === 'undefined') return;
+  try {
+    const req = indexedDB.open(INSTALL_IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(INSTALL_IDB_STORE)) {
+        db.createObjectStore(INSTALL_IDB_STORE);
+      }
+    };
+    req.onsuccess = () => {
+      try {
+        const db = req.result;
+        const tx = db.transaction(INSTALL_IDB_STORE, 'readwrite');
+        tx.objectStore(INSTALL_IDB_STORE).put(
+          { installed, pkgId, updatedAt: Date.now() },
+          'install_status'
+        );
+      } catch {
+        // ignore IDB write errors
+      }
+    };
+  } catch {
+    // ignore
+  }
+}
+
+function readInstallMarkerFromIdb(): Promise<boolean> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(false);
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(INSTALL_IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(INSTALL_IDB_STORE)) {
+          db.createObjectStore(INSTALL_IDB_STORE);
+        }
+      };
+      req.onsuccess = () => {
+        try {
+          const db = req.result;
+          const tx = db.transaction(INSTALL_IDB_STORE, 'readonly');
+          const getReq = tx.objectStore(INSTALL_IDB_STORE).get('install_status');
+          getReq.onsuccess = () => resolve(Boolean(getReq.result?.installed));
+          getReq.onerror = () => resolve(false);
+        } catch {
+          resolve(false);
+        }
+      };
+      req.onerror = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
+}
 
 function detectInstalledShell(): boolean {
   if (typeof window === 'undefined') return false;
@@ -59,7 +135,56 @@ function detectPlatformFamily(): DevicePlatformFamily {
   return 'desktop';
 }
 
-export function usePWAInstall(): AppDownloadState {
+function inspectRegisteredAccounts(user?: SmartInstallUserContext | null): {
+  isAccountRegistered: boolean;
+  registeredAccountCount: number;
+  registeredEmailHint: string | null;
+} {
+  if (typeof window === 'undefined') {
+    return { isAccountRegistered: false, registeredAccountCount: 0, registeredEmailHint: null };
+  }
+
+  let savedAccounts: any[] = [];
+  try {
+    const raw = localStorage.getItem(ACCOUNT_HISTORY_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    if (Array.isArray(parsed)) {
+      savedAccounts = parsed.filter((a) => a && a.email && !a.isGuest && a.role !== 'guest');
+    }
+  } catch {
+    savedAccounts = [];
+  }
+
+  let storedUser: SmartInstallUserContext | null = user || null;
+  if (!storedUser) {
+    try {
+      const rawUser = localStorage.getItem('medical_user');
+      if (rawUser) storedUser = JSON.parse(rawUser);
+    } catch {
+      storedUser = null;
+    }
+  }
+
+  const activeIsRegistered = Boolean(
+    storedUser &&
+      storedUser.email &&
+      !storedUser.isGuest &&
+      storedUser.role !== 'guest' &&
+      storedUser.email !== 'guest.clinical@doctorian.org'
+  );
+
+  const count = savedAccounts.length > 0 ? savedAccounts.length : activeIsRegistered ? 1 : 0;
+  const emailHint =
+    (activeIsRegistered ? storedUser?.email : savedAccounts[0]?.email) || null;
+
+  return {
+    isAccountRegistered: activeIsRegistered || savedAccounts.length > 0,
+    registeredAccountCount: count,
+    registeredEmailHint: emailHint
+  };
+}
+
+export function usePWAInstall(user?: SmartInstallUserContext | null): AppDownloadState {
   const [deferredPrompt, setDeferredPrompt] = useState<any>(() =>
     typeof window !== 'undefined' ? (window as any).deferredPWAInstallPrompt || null : null
   );
@@ -78,6 +203,7 @@ export function usePWAInstall(): AppDownloadState {
   const [installedPackage, setInstalledPackage] = useState<AppInstallPackageSpec>(
     () => getInstalledPackageSummary().pkg
   );
+  const [accountMeta, setAccountMeta] = useState(() => inspectRegisteredAccounts(user));
 
   const recommendedPackage = PACKAGE_BY_ID[detectRecommendedPackageId()] || APP_INSTALL_PACKAGES[0];
 
@@ -91,11 +217,16 @@ export function usePWAInstall(): AppDownloadState {
   const platformLabel = `${recommendedPackage.shortLabel} · ${recommendedPackage.sizeLabel}`;
 
   useEffect(() => {
+    setAccountMeta(inspectRegisteredAccounts(user));
+  }, [user?.id, user?.email, user?.role, user?.isGuest]);
+
+  useEffect(() => {
     let mounted = true;
 
     const evaluateInstallStatus = async () => {
       if (detectInstalledShell()) {
         persistInstalledPackageState(recommendedPackage);
+        writeInstallMarkerToIdb(true, recommendedPackage.id);
         if (mounted) {
           setIsInstalled(true);
           setHasSeenOnce(true);
@@ -104,12 +235,21 @@ export function usePWAInstall(): AppDownloadState {
         return;
       }
 
+      const idbInstalled = await readInstallMarkerFromIdb();
+      if (idbInstalled && mounted) {
+        persistInstalledPackageState(recommendedPackage);
+        setIsInstalled(true);
+        setHasSeenOnce(true);
+        setInstalledPackage(getInstalledPackageSummary().pkg);
+      }
+
       try {
         const getRelated = (navigator as any).getInstalledRelatedApps;
         if (typeof getRelated === 'function') {
           const apps = await getRelated.call(navigator);
           if (Array.isArray(apps) && apps.length > 0) {
             persistInstalledPackageState(recommendedPackage);
+            writeInstallMarkerToIdb(true, recommendedPackage.id);
             if (mounted) {
               setIsInstalled(true);
               setHasSeenOnce(true);
@@ -134,6 +274,7 @@ export function usePWAInstall(): AppDownloadState {
 
     const onAppInstalled = () => {
       persistInstalledPackageState(recommendedPackage);
+      writeInstallMarkerToIdb(true, recommendedPackage.id);
       (window as any).deferredPWAInstallPrompt = null;
       if (mounted) {
         setIsInstalled(true);
@@ -148,20 +289,33 @@ export function usePWAInstall(): AppDownloadState {
         const summary = getInstalledPackageSummary();
         setIsInstalled(summary.isInstalled);
         setInstalledPackage(summary.pkg);
+        setAccountMeta(inspectRegisteredAccounts(user));
+      }
+    };
+
+    const onAuthOrStorageUpdated = () => {
+      if (mounted) {
+        setAccountMeta(inspectRegisteredAccounts(user));
+        const summary = getInstalledPackageSummary();
+        if (summary.isInstalled) setIsInstalled(true);
       }
     };
 
     window.addEventListener('beforeinstallprompt', onBeforeInstall);
     window.addEventListener('appinstalled', onAppInstalled);
     window.addEventListener('doctorian-install-updated', onInstallMetaUpdated);
+    window.addEventListener('doctorian-auth-updated', onAuthOrStorageUpdated);
+    window.addEventListener('storage', onAuthOrStorageUpdated);
 
     return () => {
       mounted = false;
       window.removeEventListener('beforeinstallprompt', onBeforeInstall);
       window.removeEventListener('appinstalled', onAppInstalled);
       window.removeEventListener('doctorian-install-updated', onInstallMetaUpdated);
+      window.removeEventListener('doctorian-auth-updated', onAuthOrStorageUpdated);
+      window.removeEventListener('storage', onAuthOrStorageUpdated);
     };
-  }, [recommendedPackage]);
+  }, [recommendedPackage, user]);
 
   const markSeenOnce = useCallback((hideImmediately = false) => {
     try {
@@ -175,6 +329,7 @@ export function usePWAInstall(): AppDownloadState {
   const markInstalled = useCallback((pkg?: AppInstallPackageSpec) => {
     const targetPkg = pkg || recommendedPackage;
     persistInstalledPackageState(targetPkg);
+    writeInstallMarkerToIdb(true, targetPkg.id);
     setInstalledPackage(targetPkg);
     setIsInstalled(true);
     setHasSeenOnce(true);
@@ -201,8 +356,21 @@ export function usePWAInstall(): AppDownloadState {
     return 'manual_guide';
   }, [deferredPrompt, isInIframe, markInstalled, markSeenOnce, recommendedPackage]);
 
+  const smartStatus: SmartInstallAccountStatus =
+    isInstalled && accountMeta.isAccountRegistered
+      ? 'installed_and_registered'
+      : isInstalled
+      ? 'installed_guest'
+      : accountMeta.isAccountRegistered
+      ? 'registered_not_installed'
+      : 'uninstalled_guest';
+
   return {
     isInstalled,
+    isAccountRegistered: accountMeta.isAccountRegistered,
+    registeredAccountCount: accountMeta.registeredAccountCount,
+    registeredEmailHint: accountMeta.registeredEmailHint,
+    smartStatus,
     hasSeenOnce,
     canPromptNatively: Boolean(deferredPrompt && !isInIframe),
     isIOS,

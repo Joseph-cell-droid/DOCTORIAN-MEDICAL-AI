@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import type express from 'express';
 import { db, logAudit } from './db.ts';
 import { getClientIp, recordSecurityEvent } from './security.ts';
+import { getOnlineUserIds } from './neuralBus.ts';
 
 export interface AbuseInspectionResult {
   isAbusive: boolean;
@@ -364,6 +365,7 @@ export function setupConnectionsRoutes(
       connByPeer.set(peerId, c);
     }
 
+    const onlineSet = getOnlineUserIds();
     const accounts = users.map((u) => {
       const c = connByPeer.get(u.id);
       let uiStatus: 'none' | 'pending_outgoing' | 'pending_incoming' | 'accepted' | 'declined' | 'blocked_abuse' | 'blocked_manual' = 'none';
@@ -382,15 +384,19 @@ export function setupConnectionsRoutes(
         specialty: u.specialty || (u.role === 'patient' ? 'Registered Patient' : 'Healthcare Staff'),
         facility: u.facility || 'Doctorian Network',
         licenseVerified: Boolean(u.license_verified),
+        isOnline: onlineSet.has(u.id),
         // Restrict phone & patient details unless accepted friend/care connection or admin
         phone: isConnected || req.user.role === 'admin' ? u.phone : undefined,
         email: isConnected || req.user.role === 'admin' ? u.email : undefined,
+        patientId: isConnected || req.user.role === 'admin' ? u.patient_id : undefined,
         patientRecordId: isConnected || req.user.role === 'admin' ? u.patient_id : undefined,
         patientMrn: isConnected || req.user.role === 'admin' ? u.patient_mrn : undefined,
         patientDistrict: isConnected || req.user.role === 'admin' ? u.patient_district : undefined,
         patientRiskTier: isConnected || req.user.role === 'admin' ? u.patient_risk_tier : undefined,
         connectionId: c?.id || null,
         connectionStatus: uiStatus,
+        initiatedByMe: Boolean(c && c.requester_id === meId),
+        canUnblock: Boolean(c && c.status === 'blocked_manual' && (c.blocked_by === meId || req.user.role === 'admin')),
         requestNote: c?.request_note || null,
         blockReason: c?.block_reason || null,
         blockedByMe: c?.blocked_by === meId,
@@ -402,15 +408,21 @@ export function setupConnectionsRoutes(
       .prepare('SELECT * FROM moderation_incidents WHERE offender_id = ? OR target_id = ? ORDER BY created_at DESC LIMIT 20')
       .all(meId, meId) as any[];
 
+    const acceptedCount = accounts.filter((a) => a.connectionStatus === 'accepted').length;
+    const blockedCount = accounts.filter((a) => a.connectionStatus === 'blocked_abuse' || a.connectionStatus === 'blocked_manual').length;
+
     return res.json({
       success: true,
       accounts,
       summary: {
         totalRegistered: accounts.length,
-        accepted: accounts.filter((a) => a.connectionStatus === 'accepted').length,
+        totalAccounts: accounts.length,
+        accepted: acceptedCount,
+        connectedCount: acceptedCount,
         pendingIncoming: accounts.filter((a) => a.connectionStatus === 'pending_incoming').length,
         pendingOutgoing: accounts.filter((a) => a.connectionStatus === 'pending_outgoing').length,
-        blocked: accounts.filter((a) => a.connectionStatus === 'blocked_abuse' || a.connectionStatus === 'blocked_manual').length
+        blocked: blockedCount,
+        blockedCount
       },
       moderationIncidents: incidents
     });

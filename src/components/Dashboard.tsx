@@ -476,8 +476,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const labAbnormalPct = liveCounts && liveCounts.totalLabs > 0 ? Math.max(0, 100 - labNormalPct) : 0;
 
   return (
-    <div className="w-full doctorian-canvas text-slate-900 dark:text-slate-100 font-sans p-3.5 sm:p-5 lg:p-6 space-y-5 transition-colors duration-300">
-      <main className="w-full space-y-5 max-w-6xl mx-auto">
+    <div className="w-full doctorian-canvas text-slate-900 dark:text-slate-100 font-sans p-3 sm:p-5 lg:p-6 xl:p-8 space-y-5 transition-colors duration-300">
+      <main className="w-full space-y-5 max-w-[1640px] mx-auto">
 
         {/* Reactive Click Toast Banner */}
         <AnimatePresence>

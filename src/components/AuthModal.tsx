@@ -4,9 +4,10 @@ import {
   Mail, Lock, User, LogIn, UserPlus, X, Loader2, Stethoscope, 
   Fingerprint, ShieldCheck, ArrowLeft, CheckCircle2, 
   AlertCircle, Eye, EyeOff, KeyRound, Shield,
-  Check, ChevronRight, Sparkles, RefreshCw, Phone
+  Check, ChevronRight, Sparkles, RefreshCw, Phone,
+  Copy, Download, MessageSquare, ShieldAlert
 } from 'lucide-react';
-import { api, User as UserType } from '../api';
+import { api, User as UserType, setInMemoryAuthToken } from '../api';
 import { startAuthentication } from '@simplewebauthn/browser';
 import { signInWithSocial, googleProvider, githubProvider, facebookProvider } from '../firebase';
 import { PasswordStrengthIndicator } from './PasswordStrengthIndicator';
@@ -17,6 +18,7 @@ import {
   isValidClinicianLicense
 } from '../utils/security';
 import { Logo } from './Logo';
+import { useAppLanguage } from '../utils/translations';
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -27,7 +29,7 @@ interface AuthModalProps {
   onAuthorizeSuccess?: () => void;
 }
 
-type AuthView = 'login' | 'signup' | 'forgot-password' | 'verify-code' | 'reset-password' | 'authorize';
+type AuthView = 'login' | 'signup' | 'forgot-password' | 'verify-code' | 'reset-password' | 'authorize' | 'recovery-keys';
 
 export const AuthModal: React.FC<AuthModalProps> = ({ 
   isOpen, 
@@ -37,6 +39,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   actionToAuthorize = null,
   onAuthorizeSuccess
 }) => {
+  const [, , t] = useAppLanguage();
   const [view, setView] = useState<AuthView>(initialView);
   const isIframe = typeof window !== 'undefined' && window.self !== window.top;
   const [authMethod, setAuthMethod] = useState<'password' | 'biometric'>('password');
@@ -66,7 +69,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [biometricSuccess, setBiometricSuccess] = useState(false);
   const [resetToken, setResetToken] = useState<string | null>(null);
   const [resetCode, setResetCode] = useState('');
-  const [secondarySecurityPin, setSecondarySecurityPin] = useState('');
+  const [recoveryChannel, setRecoveryChannel] = useState<'sms' | 'email'>('sms');
+  const [recoveryVerifyMode, setRecoveryVerifyMode] = useState<'otp' | 'backup_code'>('otp');
+  const [backupKeyInput, setBackupKeyInput] = useState('');
+  const [maskedPhoneNotice, setMaskedPhoneNotice] = useState<string | null>(null);
+  const [backupKeysAvailable, setBackupKeysAvailable] = useState<boolean>(true);
+  const [issuedRecoveryCodes, setIssuedRecoveryCodes] = useState<string[] | null>(null);
+  const [pendingSignedUpUser, setPendingSignedUpUser] = useState<UserType | null>(null);
+  const [savedBackupKeysAck, setSavedBackupKeysAck] = useState(false);
+  const [copiedBackupKeys, setCopiedBackupKeys] = useState(false);
   const [resetAttempts, setResetAttempts] = useState(0);
   const [isResetLockedOut, setIsResetLockedOut] = useState(false);
   const [agreedToTerms, setAgreedToTerms] = useState(false);
@@ -87,31 +98,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       loadRegistrationChallenge();
     }
   }, [isOpen, view]);
-
-  const fillDemo = (type: 'doctor-nakitto' | 'doctor-aaron' | 'doctor-sarah' | 'patient-sarah' | 'admin') => {
-    if (type === 'doctor-nakitto') {
-      setEmail('dr.nakitto@doctorian.org');
-      setPassword('');
-      setPortalType('doctor');
-    } else if (type === 'doctor-aaron') {
-      setEmail('aaron.neuro@doctorian.org');
-      setPassword('');
-      setPortalType('doctor');
-    } else if (type === 'doctor-sarah') {
-      setEmail('doctor@doctorian.org');
-      setPassword('');
-      setPortalType('doctor');
-    } else if (type === 'patient-sarah') {
-      setEmail('patient@doctorian.org');
-      setPassword('');
-      setPortalType('user');
-    } else if (type === 'admin') {
-      setEmail('admin@doctorian.org');
-      setPassword('');
-      setPortalType('admin');
-    }
-    setError(null);
-  };
 
   useEffect(() => {
     if (isOpen && initialView) {
@@ -282,6 +268,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           return;
         }
 
+        if (Array.isArray((user as any).recoveryCodes) && (user as any).recoveryCodes.length > 0) {
+          setIssuedRecoveryCodes((user as any).recoveryCodes);
+          setPendingSignedUpUser(user);
+          setSavedBackupKeysAck(false);
+          setCopiedBackupKeys(false);
+          setSuccessMessage('Account provisioned! Save your 8 Emergency Backup Recovery Keys now.');
+          setView('recovery-keys');
+          return;
+        }
+
         setSuccessMessage('Account provisioned and verified! Welcome to Doctorian.');
         await new Promise(resolve => setTimeout(resolve, 700));
         onSuccess(user, true);
@@ -289,35 +285,45 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       } else if (view === 'forgot-password') {
         setResetAttempts(0);
         setIsResetLockedOut(false);
-        const res = await api.auth.forgotPassword(email);
-        setSuccessMessage(res.message || `2-Factor verification code sent to ${email}`);
-        setTimeout(() => setView('verify-code'), 1000);
+        setResetCode('');
+        setBackupKeyInput('');
+        const res = await api.auth.forgotPassword(email.trim(), recoveryChannel);
+        setMaskedPhoneNotice(res.maskedPhone || null);
+        setBackupKeysAvailable(Boolean(res.backupCodesConfigured ?? true));
+        setSuccessMessage(res.message || `2-Factor recovery challenge issued for ${email}`);
+        setTimeout(() => setView('verify-code'), 700);
       } else if (view === 'verify-code') {
         if (isResetLockedOut) {
-          throw new Error("Account recovery is locked due to 3 failed verification attempts. Please contact support.");
+          throw new Error("Account recovery is temporarily locked. Use an Emergency Backup Key or escalate to your Facility Administrator.");
         }
-        if (!resetCode || resetCode.length < 6) {
+        const credentialValue = recoveryVerifyMode === 'backup_code' ? backupKeyInput.trim() : resetCode.trim();
+        if (recoveryVerifyMode === 'otp' && (!credentialValue || credentialValue.length < 6)) {
           throw new Error("Please enter the complete 6-digit verification code.");
         }
-        if (!secondarySecurityPin || secondarySecurityPin.length < 4) {
-          throw new Error("Please enter your 4-digit security PIN.");
+        if (recoveryVerifyMode === 'backup_code' && credentialValue.length < 8) {
+          throw new Error("Please enter your complete single-use Emergency Backup Key (e.g. 4821-9304).");
         }
 
         try {
-          const res = await api.auth.verifyResetCode(email, resetCode);
+          const res = await api.auth.verifyResetCode(email.trim(), credentialValue, recoveryVerifyMode);
           if (!res?.token) throw new Error("Invalid recovery token received.");
           setResetToken(res.token);
-          setSuccessMessage("Two-factor verification confirmed!");
-          setTimeout(() => setView('reset-password'), 800);
+          setPassword('');
+          setConfirmPassword('');
+          setSuccessMessage(
+            recoveryVerifyMode === 'backup_code'
+              ? `Emergency Backup Key verified (${res.remainingBackupKeys ?? 0} key(s) left). Create your strong new password.`
+              : "Verification code confirmed! Create your strong new password."
+          );
+          setTimeout(() => setView('reset-password'), 600);
         } catch (verErr: any) {
-          const nextAttempts = resetAttempts + 1;
-          setResetAttempts(nextAttempts);
-          if (nextAttempts >= 3) {
+          const msg = String(verErr?.message || '');
+          if (msg.toLowerCase().includes('locked') || msg.toLowerCase().includes('too many')) {
             setIsResetLockedOut(true);
-            throw new Error("Security lockout triggered: 3 failed attempts. Account recovery locked.");
-          } else {
-            throw new Error(`Invalid credentials for ${email}. ${3 - nextAttempts} attempt(s) remaining.`);
+          } else if (recoveryVerifyMode === 'otp') {
+            setResetAttempts((prev) => Math.min(3, prev + 1));
           }
+          throw verErr;
         }
       } else if (view === 'reset-password') {
         if (password !== confirmPassword) {
@@ -329,8 +335,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         }
         if (!resetToken) throw new Error("Reset session expired. Please request a new verification code.");
         await api.auth.resetPassword(resetToken, password);
-        setSuccessMessage("Password reset successfully. You can now sign in.");
-        setTimeout(() => setView('login'), 2000);
+        setPassword('');
+        setConfirmPassword('');
+        setResetToken(null);
+        setSuccessMessage("Password rotated securely and previous device sessions revoked. Please sign in.");
+        setTimeout(() => setView('login'), 1500);
       }
     } catch (err: any) {
       let errorMessage = err instanceof Error ? err.message : 'Operation failed';
@@ -355,7 +364,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
       if (event.data?.type === 'OAUTH_AUTH_SUCCESS') {
         if (event.data?.token) {
-          localStorage.setItem("doctorian_token", event.data.token);
+          setInMemoryAuthToken(String(event.data.token));
         }
         const checkUser = async () => {
           try {
@@ -492,7 +501,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       }`}
                     >
                       <LogIn size={14} />
-                      <span>Sign In</span>
+                      <span>{t('Sign In')}</span>
                     </button>
                     <button
                       type="button"
@@ -510,7 +519,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       }`}
                     >
                       <UserPlus size={14} />
-                      <span>Create Account</span>
+                      <span>{t('Register')}</span>
                     </button>
                   </div>
                 </div>
@@ -519,12 +528,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               {/* Title & Description */}
               <div className="text-center mb-5">
                 <h2 id="auth-modal-title" className="text-xl font-bold text-slate-900 dark:text-white tracking-tight">
-                  {view === 'login' && 'Sign in to your account'}
-                  {view === 'signup' && 'Create your Doctorian account'}
-                  {view === 'forgot-password' && 'Reset your password'}
-                  {view === 'verify-code' && 'Two-Factor Verification'}
-                  {view === 'reset-password' && 'Create new password'}
+                  {view === 'login' && t('Sign in to your account')}
+                  {view === 'signup' && t('Create Account')}
+                  {view === 'forgot-password' && t('Account Recovery')}
+                  {view === 'verify-code' && 'Verify Identity'}
+                  {view === 'reset-password' && 'Create strong new password'}
                   {view === 'authorize' && 'Security Verification'}
+                  {view === 'recovery-keys' && 'Save Emergency Backup Keys'}
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-sm mx-auto leading-relaxed">
                   {view === 'login' && (
@@ -533,59 +543,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     'Access your personal encrypted health records & vitals'
                   )}
                   {view === 'signup' && 'Sign up for intelligent clinical analysis & secure health vaults'}
-                  {view === 'forgot-password' && 'Enter your account email to receive a secure recovery code'}
-                  {view === 'verify-code' && `Enter the 6-digit code sent to ${email || 'your email'}`}
-                  {view === 'reset-password' && 'Enter a strong new password for your account'}
+                  {view === 'forgot-password' && 'Choose SMS OTP, Security Challenge, or Backup Recovery Key'}
+                  {view === 'verify-code' && (maskedPhoneNotice ? `Recovery dispatched for ${email} (${maskedPhoneNotice})` : `Verify using OTP or Backup Key for ${email || 'your account'}`)}
+                  {view === 'reset-password' && 'Choose a strong unused password — old sessions will be revoked'}
                   {view === 'authorize' && 'Passkey or biometric authorization required for this action'}
+                  {view === 'recovery-keys' && 'Store these 8 single-use keys offline. They are shown only once.'}
                 </p>
               </div>
-
-              {/* Quick 1-Click Demo Accounts Bar (Login Mode) */}
-              {view === 'login' && (
-                <div className="mb-4 p-3 bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-950/40 dark:to-indigo-950/30 rounded-2xl border border-blue-200/80 dark:border-blue-900/60 text-left">
-                  <div className="flex items-center justify-between mb-2">
-                    <span className="text-[10px] font-black uppercase text-blue-700 dark:text-cyan-400 tracking-wider flex items-center gap-1">
-                      <Sparkles size={11} className="text-amber-500 animate-pulse" />
-                      1-Click Realistic Accounts (Instant Access)
-                    </span>
-                    <span className="text-[9px] text-slate-500 font-mono">Verified Credentials</span>
-                  </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => fillDemo('doctor-nakitto')}
-                      className="px-2 py-1.5 bg-white dark:bg-slate-800 hover:border-emerald-500 border border-slate-200 dark:border-slate-700 rounded-xl text-left transition-all shadow-xs cursor-pointer group"
-                    >
-                      <div className="text-[10px] font-bold text-slate-900 dark:text-white truncate group-hover:text-emerald-500">Dr. Nakitto</div>
-                      <div className="text-[8px] text-emerald-600 dark:text-emerald-400 font-medium">Clinician</div>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => fillDemo('doctor-aaron')}
-                      className="px-2 py-1.5 bg-white dark:bg-slate-800 hover:border-blue-500 border border-slate-200 dark:border-slate-700 rounded-xl text-left transition-all shadow-xs cursor-pointer group"
-                    >
-                      <div className="text-[10px] font-bold text-slate-900 dark:text-white truncate group-hover:text-blue-500">Dr. Aaron S.</div>
-                      <div className="text-[8px] text-blue-600 dark:text-blue-400 font-medium">Medical Officer</div>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => fillDemo('patient-sarah')}
-                      className="px-2 py-1.5 bg-white dark:bg-slate-800 hover:border-indigo-500 border border-slate-200 dark:border-slate-700 rounded-xl text-left transition-all shadow-xs cursor-pointer group"
-                    >
-                      <div className="text-[10px] font-bold text-slate-900 dark:text-white truncate group-hover:text-indigo-500">Sarah N.</div>
-                      <div className="text-[8px] text-indigo-600 dark:text-indigo-400 font-medium">Patient</div>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => fillDemo('admin')}
-                      className="px-2 py-1.5 bg-white dark:bg-slate-800 hover:border-purple-500 border border-slate-200 dark:border-slate-700 rounded-xl text-left transition-all shadow-xs cursor-pointer group"
-                    >
-                      <div className="text-[10px] font-bold text-slate-900 dark:text-white truncate group-hover:text-purple-500">Hospital Admin</div>
-                      <div className="text-[8px] text-purple-600 dark:text-purple-400 font-medium">Administrator</div>
-                    </button>
-                  </div>
-                </div>
-              )}
 
               {/* Portal Selector (In Login and In Signup) */}
               {(view === 'login' || view === 'signup') && (
@@ -957,61 +921,177 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     </>
                   )}
 
-                  {/* 2FA VERIFY CODE FORM */}
+                  {/* RECOVERY CHANNEL SELECTOR (Forgot Password view) */}
+                  {view === 'forgot-password' && (
+                    <div className="space-y-2 text-left">
+                      <label className="text-xs font-medium text-slate-700 dark:text-slate-300 block">
+                        Recovery Verification Channel
+                      </label>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setRecoveryChannel('sms')}
+                          className={`p-2.5 rounded-xl border text-left text-xs font-semibold flex items-center gap-2 transition-all cursor-pointer ${
+                            recoveryChannel === 'sms'
+                              ? 'bg-blue-50 dark:bg-blue-950/50 border-blue-500 text-blue-700 dark:text-cyan-300'
+                              : 'bg-slate-50 dark:bg-slate-850 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
+                          }`}
+                        >
+                          <MessageSquare size={14} />
+                          <span>Registered SMS</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setRecoveryChannel('email')}
+                          className={`p-2.5 rounded-xl border text-left text-xs font-semibold flex items-center gap-2 transition-all cursor-pointer ${
+                            recoveryChannel === 'email'
+                              ? 'bg-blue-50 dark:bg-blue-950/50 border-blue-500 text-blue-700 dark:text-cyan-300'
+                              : 'bg-slate-50 dark:bg-slate-850 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
+                          }`}
+                        >
+                          <ShieldCheck size={14} />
+                          <span>Security Challenge</span>
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRecoveryVerifyMode('backup_code');
+                          setError(null);
+                          setView('verify-code');
+                        }}
+                        className="text-[11px] font-semibold text-blue-600 dark:text-cyan-400 hover:underline cursor-pointer"
+                      >
+                        Already have a single-use Emergency Backup Key (XXXX-XXXX)? Verify directly →
+                      </button>
+                    </div>
+                  )}
+
+                  {/* 2FA VERIFY CODE / BACKUP KEY FORM */}
                   {view === 'verify-code' && (
                     <div className="space-y-3.5 text-left">
+                      <div className="grid grid-cols-2 p-1 bg-slate-100 dark:bg-slate-850 rounded-xl border border-slate-200/80 dark:border-slate-800">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRecoveryVerifyMode('otp');
+                            setError(null);
+                          }}
+                          className={`py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-all ${
+                            recoveryVerifyMode === 'otp'
+                              ? 'bg-white dark:bg-slate-750 text-blue-600 dark:text-cyan-300 shadow-xs'
+                              : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          6-Digit OTP
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRecoveryVerifyMode('backup_code');
+                            setError(null);
+                          }}
+                          className={`py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-all ${
+                            recoveryVerifyMode === 'backup_code'
+                              ? 'bg-white dark:bg-slate-750 text-blue-600 dark:text-cyan-300 shadow-xs'
+                              : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          Backup Recovery Key
+                        </button>
+                      </div>
+
                       <div className="p-3 bg-blue-50/70 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/60 rounded-xl text-xs space-y-1">
-                        <div className="flex items-center gap-1.5 text-blue-700 dark:text-blue-300 font-semibold">
-                          <ShieldCheck size={14} />
-                          <span>Two-Factor Authentication</span>
+                        <div className="flex items-center justify-between text-blue-700 dark:text-blue-300 font-semibold">
+                          <span className="flex items-center gap-1.5">
+                            <ShieldCheck size={14} />
+                            <span>Strong Identity Recovery</span>
+                          </span>
+                          {backupKeysAvailable && (
+                            <span className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400">Backup keys active</span>
+                          )}
                         </div>
                         <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                          Verification code dispatched to: <strong className="text-slate-800 dark:text-slate-200">{email}</strong>
+                          Target account: <strong className="text-slate-800 dark:text-slate-200">{email}</strong>
+                          {maskedPhoneNotice ? ` · SMS: ${maskedPhoneNotice}` : ''}
                         </p>
-                        {resetAttempts > 0 && (
+                        {resetAttempts > 0 && recoveryVerifyMode === 'otp' && (
                           <p className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
-                            Attempts remaining: {3 - resetAttempts}
+                            Failed attempts: {resetAttempts}/3
                           </p>
                         )}
                       </div>
 
-                      <div className="space-y-1.5">
-                        <label htmlFor="auth-reset-code" className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                          6-Digit Verification Code (OTP)
-                        </label>
-                        <div className="relative">
-                          <KeyRound size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-                          <input
-                            id="auth-reset-code"
-                            type="text"
-                            required
-                            disabled={isResetLockedOut}
-                            value={resetCode}
-                            onChange={(e) => setResetCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                            placeholder="000000"
-                            className="w-full pl-10 pr-3.5 py-2.5 bg-slate-50 dark:bg-slate-850 border border-slate-250 dark:border-slate-750 rounded-xl text-base font-mono tracking-[0.3em] text-center text-slate-900 dark:text-white focus:bg-white dark:focus:bg-slate-800 focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 transition-all outline-none"
-                          />
+                      {recoveryVerifyMode === 'otp' ? (
+                        <div className="space-y-1.5">
+                          <label htmlFor="auth-reset-code" className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                            6-Digit Verification Code (OTP)
+                          </label>
+                          <div className="relative">
+                            <KeyRound size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                            <input
+                              id="auth-reset-code"
+                              type="text"
+                              required
+                              disabled={isResetLockedOut}
+                              value={resetCode}
+                              onChange={(e) => setResetCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                              placeholder="000000"
+                              className="w-full pl-10 pr-3.5 py-2.5 bg-slate-50 dark:bg-slate-850 border border-slate-250 dark:border-slate-750 rounded-xl text-base font-mono tracking-[0.3em] text-center text-slate-900 dark:text-white focus:bg-white dark:focus:bg-slate-800 focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 transition-all outline-none"
+                            />
+                          </div>
                         </div>
-                      </div>
+                      ) : (
+                        <div className="space-y-1.5">
+                          <label htmlFor="auth-backup-key" className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                            Single-Use Emergency Backup Key (XXXX-XXXX)
+                          </label>
+                          <div className="relative">
+                            <KeyRound size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                            <input
+                              id="auth-backup-key"
+                              type="text"
+                              required
+                              value={backupKeyInput}
+                              onChange={(e) => setBackupKeyInput(e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 12))}
+                              placeholder="4821-9304"
+                              className="w-full pl-10 pr-3.5 py-2.5 bg-slate-50 dark:bg-slate-850 border border-slate-250 dark:border-slate-750 rounded-xl text-base font-mono tracking-widest text-center text-slate-900 dark:text-white focus:bg-white dark:focus:bg-slate-800 focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 transition-all outline-none"
+                            />
+                          </div>
+                        </div>
+                      )}
 
-                      <div className="space-y-1.5">
-                        <label htmlFor="auth-security-pin" className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                          Secondary 4-Digit Security PIN
-                        </label>
-                        <div className="relative">
-                          <Lock size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-                          <input
-                            id="auth-security-pin"
-                            type="password"
-                            required
-                            disabled={isResetLockedOut}
-                            maxLength={6}
-                            value={secondarySecurityPin}
-                            onChange={(e) => setSecondarySecurityPin(e.target.value.replace(/\D/g, ''))}
-                            placeholder="PIN (Default: 2026)"
-                            className="w-full pl-10 pr-3.5 py-2.5 bg-slate-50 dark:bg-slate-850 border border-slate-250 dark:border-slate-750 rounded-xl text-sm font-mono tracking-widest text-center text-slate-900 dark:text-white focus:bg-white dark:focus:bg-slate-800 focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 transition-all outline-none"
-                          />
-                        </div>
+                      <div className="pt-1 flex items-center justify-between text-[11px]">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (!email.trim()) return;
+                            setIsLoading(true);
+                            setError(null);
+                            try {
+                              const r = await api.auth.escalateAdminRecovery(email.trim(), 'Lost OTP / Secondary factor escalation');
+                              setSuccessMessage(r.message || 'Recovery escalation ticket sent to facility administrator.');
+                            } catch (e: any) {
+                              setError(e?.message || 'Could not submit admin escalation.');
+                            } finally {
+                              setIsLoading(false);
+                            }
+                          }}
+                          className="text-amber-600 dark:text-amber-400 hover:underline font-semibold flex items-center gap-1 cursor-pointer"
+                        >
+                          <ShieldAlert size={13} />
+                          <span>Escalate to Facility Admin</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setError(null);
+                            setView('forgot-password');
+                          }}
+                          className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                        >
+                          Re-send Challenge
+                        </button>
                       </div>
                     </div>
                   )}
@@ -1276,6 +1356,80 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   )}
 
                 </form>
+              )}
+
+              {/* ONE-TIME SIGNUP EMERGENCY BACKUP RECOVERY KEYS DISPLAY */}
+              {view === 'recovery-keys' && issuedRecoveryCodes && (
+                <div className="space-y-4 text-left">
+                  <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200 leading-relaxed">
+                    <strong>Important:</strong> Each key works <strong>once</strong> to recover your account if you lose access to your device or phone. Doctorian hashes these keys and cannot show them again.
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 p-3 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 font-mono text-xs font-bold text-slate-800 dark:text-cyan-300">
+                    {issuedRecoveryCodes.map((code, idx) => (
+                      <div key={code} className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                        <span className="text-[10px] text-slate-400">{idx + 1}.</span>
+                        <span>{code}</span>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(issuedRecoveryCodes.join('\n')).catch(() => {});
+                        setCopiedBackupKeys(true);
+                      }}
+                      className="py-2 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-850 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      {copiedBackupKeys ? <Check size={14} className="text-emerald-500" /> : <Copy size={14} />}
+                      <span>{copiedBackupKeys ? 'Copied Keys' : 'Copy Keys'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const blob = new Blob([
+                          `Doctorian Medical AI — Emergency Backup Recovery Keys\nAccount: ${email}\nGenerated: ${new Date().toISOString()}\n\n${issuedRecoveryCodes.join('\n')}\n`
+                        ], { type: 'text/plain' });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = `doctorian-backup-keys.txt`;
+                        a.click();
+                        URL.revokeObjectURL(url);
+                      }}
+                      className="py-2 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-850 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Download size={14} />
+                      <span>Download .TXT</span>
+                    </button>
+                  </div>
+
+                  <label className="flex items-start gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={savedBackupKeysAck}
+                      onChange={(e) => setSavedBackupKeysAck(e.target.checked)}
+                      className="mt-0.5 w-4 h-4 rounded border-slate-300 text-blue-600 cursor-pointer"
+                    />
+                    <span>I have securely stored these 8 emergency backup keys offline.</span>
+                  </label>
+
+                  <button
+                    type="button"
+                    disabled={!savedBackupKeysAck}
+                    onClick={() => {
+                      if (pendingSignedUpUser) {
+                        onSuccess(pendingSignedUpUser, true);
+                      }
+                      onClose();
+                    }}
+                    className="w-full py-3 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs transition-all cursor-pointer disabled:opacity-50"
+                  >
+                    Continue to Doctorian Workstation
+                  </button>
+                </div>
               )}
 
               {/* Bottom Footer View Switcher */}

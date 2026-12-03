@@ -6,6 +6,18 @@
  */
 
 import { enqueueOutboxItem, getOutboxItems, replaceOutboxItems } from './offlineVault';
+import { flushCommOutbox, getCommBroadcastChannel } from './offlineCommServer';
+
+let liveOnlineUserIds: string[] = [];
+let tokenResolver: (() => string | null) | null = null;
+
+export function registerNeuralAuthTokenResolver(fn: () => string | null) {
+  tokenResolver = fn;
+}
+
+export function getLiveOnlineUserIds(): string[] {
+  return liveOnlineUserIds;
+}
 
 export type ClientSignalType =
   | 'signal'
@@ -101,14 +113,17 @@ function connectSocket() {
   if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) return;
 
   try {
+    const rawToken = tokenResolver ? tokenResolver() : null;
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const token = localStorage.getItem('doctorian_token');
-    const url = `${proto}//${window.location.host}/ws/neural${token ? `?token=${encodeURIComponent(token)}` : ''}`;
+    const url = rawToken
+      ? `${proto}//${window.location.host}/ws/neural?token=${encodeURIComponent(rawToken)}`
+      : `${proto}//${window.location.host}/ws/neural`;
     socket = new WebSocket(url);
 
     socket.onopen = () => {
       window.dispatchEvent(new CustomEvent('doctorian-neural-status', { detail: { connected: true } }));
       void flushNeuralOutbox();
+      void flushCommOutbox(tokenResolver ? tokenResolver() : null);
       if (heartbeatTimer) window.clearInterval(heartbeatTimer);
       heartbeatTimer = window.setInterval(() => {
         if (socket?.readyState === WebSocket.OPEN) {
@@ -120,9 +135,18 @@ function connectSocket() {
     socket.onmessage = (event) => {
       try {
         const data = JSON.parse(event.data);
-        if (data?.type === 'neural:connected' && Array.isArray(data.recentSignals)) {
-          data.recentSignals.forEach((sig: NeuralSignalPacket) => persistLocalSignal(sig));
-          window.dispatchEvent(new CustomEvent('doctorian-neural-hydrated', { detail: data.recentSignals }));
+        if (data?.type === 'neural:connected') {
+          if (Array.isArray(data.onlineUserIds)) {
+            liveOnlineUserIds = data.onlineUserIds;
+            window.dispatchEvent(new CustomEvent('doctorian-presence-update', { detail: liveOnlineUserIds }));
+          }
+          if (Array.isArray(data.recentSignals)) {
+            data.recentSignals.forEach((sig: NeuralSignalPacket) => persistLocalSignal(sig));
+            window.dispatchEvent(new CustomEvent('doctorian-neural-hydrated', { detail: data.recentSignals }));
+          }
+        } else if (data?.type === 'presence:update' && Array.isArray(data.onlineUserIds)) {
+          liveOnlineUserIds = data.onlineUserIds;
+          window.dispatchEvent(new CustomEvent('doctorian-presence-update', { detail: liveOnlineUserIds }));
         } else if (typeof data?.type === 'string' && data.type.startsWith('call:')) {
           window.dispatchEvent(new CustomEvent('doctorian-call-signal', { detail: data }));
         } else if (data?.signal) {
@@ -163,16 +187,19 @@ export function startNeuralMeshClient() {
   if (typeof window === 'undefined' || started) return;
   started = true;
   getBroadcastChannel();
+  getCommBroadcastChannel();
   connectSocket();
 
   window.addEventListener('online', () => {
     connectSocket();
     void flushNeuralOutbox();
+    void flushCommOutbox(tokenResolver ? tokenResolver() : null);
   });
   window.addEventListener('offline_forced_changed', () => {
     if (localStorage.getItem('medical_forced_offline') !== 'true' && navigator.onLine) {
       connectSocket();
       void flushNeuralOutbox();
+      void flushCommOutbox(tokenResolver ? tokenResolver() : null);
     } else if (socket) {
       try { socket.close(); } catch {}
     }
@@ -311,11 +338,19 @@ export async function flushNeuralOutbox(): Promise<number> {
   const remaining = [];
   let synced = 0;
 
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  const authTok = tokenResolver ? tokenResolver() : null;
+  if (authTok) headers['Authorization'] = `Bearer ${authTok}`;
+  if (typeof document !== 'undefined') {
+    const match = document.cookie.match(/(?:^|; )csrfToken=([^;]*)/);
+    if (match) headers['X-CSRF-Token'] = decodeURIComponent(match[1]);
+  }
+
   for (const item of items) {
     try {
       const res = await fetch(item.endpoint, {
         method: item.method,
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify(item.payload),
         credentials: 'include'
       });

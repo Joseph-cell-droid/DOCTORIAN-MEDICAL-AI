@@ -3108,6 +3108,7 @@ export const PatientMonitor: React.FC<{ arduino: any; user?: User | null; onUpda
             ) : activeTab === 'alarms' ? (
               <div className="max-w-7xl mx-auto px-4 py-8">
                 <AlarmHubView 
+                  user={user}
                   vitals={vitals}
                   thresholds={thresholds}
                   setThresholds={setThresholds}

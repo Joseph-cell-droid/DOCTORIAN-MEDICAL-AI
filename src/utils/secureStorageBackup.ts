@@ -121,17 +121,31 @@ const deriveCryptoKey = async (passphrase: string, salt: Uint8Array): Promise<Cr
 /**
  * Retrieves or generates a persistent device master secret for default zero-knowledge encryption
  */
+let ephemeralDeviceMasterSecret: string | null = null;
+
 const getOrCreateDeviceMasterSecret = (): string => {
-  if (typeof localStorage === 'undefined') return 'doctorian_default_fallback_secret_2026';
+  const createEphemeral = (): string => {
+    const randomArray = new Uint8Array(32);
+    if (typeof globalThis !== 'undefined' && globalThis.crypto && globalThis.crypto.getRandomValues) {
+      globalThis.crypto.getRandomValues(randomArray);
+      return bufferToBase64(randomArray);
+    }
+    if (typeof globalThis !== 'undefined' && globalThis.crypto && typeof globalThis.crypto.randomUUID === 'function') {
+      return `${globalThis.crypto.randomUUID()}-${globalThis.crypto.randomUUID()}`;
+    }
+    throw new Error('Secure random generator unavailable for zero-knowledge backup key');
+  };
+
+  if (typeof localStorage === 'undefined') {
+    if (!ephemeralDeviceMasterSecret) {
+      ephemeralDeviceMasterSecret = createEphemeral();
+    }
+    return ephemeralDeviceMasterSecret;
+  }
+
   let secret = localStorage.getItem(DEVICE_KEY_STORAGE_KEY);
   if (!secret) {
-    const randomArray = new Uint8Array(32);
-    if (typeof window !== 'undefined' && window.crypto && window.crypto.getRandomValues) {
-      window.crypto.getRandomValues(randomArray);
-      secret = bufferToBase64(randomArray);
-    } else {
-      secret = 'doc_sec_' + Math.random().toString(36).slice(2) + Date.now().toString(36);
-    }
+    secret = createEphemeral();
     try {
       localStorage.setItem(DEVICE_KEY_STORAGE_KEY, secret);
     } catch (e) {

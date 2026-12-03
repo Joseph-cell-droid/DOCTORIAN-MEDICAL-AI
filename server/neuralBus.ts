@@ -34,10 +34,15 @@ export interface NeuralSignalInput {
   payload?: Record<string, any>;
   priority?: 'normal' | 'urgent' | 'stat_emergency';
   skipSelfLoop?: boolean;
+  clientMsgId?: string | null;
+  clientCreatedAt?: string | null;
+  deliveryMode?: 'online' | 'offline_sync' | 'lan_p2p';
 }
 
 export interface PersistedNeuralMessage {
   id: string;
+  clientMsgId?: string;
+  deliveryMode?: string;
   channel: string;
   eventType: NeuralSignalType;
   senderId: string;
@@ -67,6 +72,33 @@ interface NeuralSocketMeta {
 
 const activeClients = new Set<NeuralSocketMeta>();
 let wssInstance: WebSocketServer | null = null;
+
+export function getOnlineUserIds(): Set<string> {
+  const online = new Set<string>();
+  for (const c of activeClients) {
+    if (c.ws.readyState === WebSocket.OPEN && c.userId && !c.userId.startsWith('anon-')) {
+      online.add(c.userId);
+    }
+  }
+  return online;
+}
+
+function broadcastPresenceSnapshot() {
+  const onlineIds = Array.from(getOnlineUserIds());
+  const frame = JSON.stringify({
+    type: 'presence:update',
+    onlineUserIds: onlineIds,
+    connectedSockets: activeClients.size,
+    ts: Date.now()
+  });
+  for (const client of activeClients) {
+    if (client.ws.readyState === WebSocket.OPEN) {
+      try {
+        client.ws.send(frame);
+      } catch {}
+    }
+  }
+}
 
 function parseCookies(cookieHeader?: string): Record<string, string> {
   const out: Record<string, string> = {};
@@ -126,6 +158,8 @@ function mapRowToSignal(row: any): PersistedNeuralMessage {
   }
   return {
     id: row.id,
+    clientMsgId: row.client_msg_id || undefined,
+    deliveryMode: row.delivery_mode || 'online',
     channel: row.channel,
     eventType: row.event_type,
     senderId: row.sender_id,
@@ -184,20 +218,43 @@ function broadcastToSockets(signal: PersistedNeuralMessage) {
  * (e.g. sensor/alarm spike -> notify doctors & admin; pharmacy order -> ledger & dispatch alert).
  */
 export function dispatchNeuralSignal(input: NeuralSignalInput): PersistedNeuralMessage {
+  const cleanClientMsgId =
+    typeof input.clientMsgId === 'string' && input.clientMsgId.trim()
+      ? input.clientMsgId.trim().slice(0, 96)
+      : null;
+
+  if (cleanClientMsgId) {
+    const existingRow = db
+      .prepare('SELECT * FROM neural_messages WHERE client_msg_id = ?')
+      .get(cleanClientMsgId) as any;
+    if (existingRow) {
+      return mapRowToSignal(existingRow);
+    }
+  }
+
   const id = `nsig-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const channel = input.channel || 'neural_mesh';
   const targetRole = input.targetRole || 'all';
   const priority = input.priority || 'normal';
+  const deliveryMode = input.deliveryMode || (cleanClientMsgId ? 'offline_sync' : 'online');
   const payloadJson = input.payload ? JSON.stringify(input.payload) : null;
-  const createdAt = new Date().toISOString();
+  let createdAt = new Date().toISOString();
+  if (input.clientCreatedAt) {
+    const parsedTime = Date.parse(input.clientCreatedAt);
+    if (!Number.isNaN(parsedTime)) {
+      createdAt = new Date(parsedTime).toISOString();
+    }
+  }
 
   db.prepare(`
     INSERT INTO neural_messages (
-      id, channel, event_type, sender_id, sender_name, sender_role, sender_specialty,
+      id, client_msg_id, delivery_mode, channel, event_type, sender_id, sender_name, sender_role, sender_specialty,
       target_role, target_user_id, recipient_name, subject, content, payload_json, priority, is_read, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
   `).run(
     id,
+    cleanClientMsgId,
+    deliveryMode,
     channel,
     input.eventType,
     input.senderId,
@@ -216,6 +273,8 @@ export function dispatchNeuralSignal(input: NeuralSignalInput): PersistedNeuralM
 
   const persisted: PersistedNeuralMessage = {
     id,
+    clientMsgId: cleanClientMsgId || undefined,
+    deliveryMode,
     channel,
     eventType: input.eventType,
     senderId: input.senderId,
@@ -401,6 +460,7 @@ export function initNeuralBus(httpServer: http.Server) {
       connectedAt: Date.now()
     };
     activeClients.add(meta);
+    broadcastPresenceSnapshot();
 
     // Send initial connection acknowledgement & recent mesh signals
     try {
@@ -409,6 +469,7 @@ export function initNeuralBus(httpServer: http.Server) {
         JSON.stringify({
           type: 'neural:connected',
           node: { userId: auth.userId, role: auth.role, displayName: auth.displayName },
+          onlineUserIds: Array.from(getOnlineUserIds()),
           stats: getNeuralNetworkStats(),
           recentSignals: recent
         })
@@ -490,10 +551,12 @@ export function initNeuralBus(httpServer: http.Server) {
 
     ws.on('close', () => {
       activeClients.delete(meta);
+      broadcastPresenceSnapshot();
     });
 
     ws.on('error', () => {
       activeClients.delete(meta);
+      broadcastPresenceSnapshot();
     });
   });
 

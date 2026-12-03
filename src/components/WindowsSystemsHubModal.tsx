@@ -9,6 +9,8 @@ import {
   Search, ExternalLink, Power, Terminal
 } from 'lucide-react';
 import { isMarianMTModeActive } from '../utils/marianMT';
+import { api } from '../api';
+import { getTopUserInterestIds, getVoiceIntentById, resolveSmartVoiceCommand } from '../utils/smartVoiceRouter';
 
 export interface WindowsSystemsHubModalProps {
   isOpen: boolean;
@@ -156,75 +158,108 @@ export const WindowsSystemsHubModal: React.FC<WindowsSystemsHubModalProps> = ({
     if (navigator.vibrate) navigator.vibrate(30);
   };
 
-  // Voice Command Handler
-  const handleToggleVoice = () => {
-    if (!('webkitSpeechRecognition' in window) && !('SpeechRecognition' in window)) {
-      if ('speechSynthesis' in window) {
-        const utter = new SpeechSynthesisUtterance("Voice recognition active. Launching clinical triage.");
-        window.speechSynthesis.speak(utter);
+  // Priority #1 Voice Interpretation Handler (Cloud + Offline Ugandan Dialects)
+  const executeVoiceInterpretation = async (rawPhrase: string) => {
+    const clean = rawPhrase.trim();
+    if (!clean) return;
+    setVoiceTranscript(clean);
+
+    let intent = null;
+    let clinicalReply: string | undefined;
+
+    if (!isOffline && (typeof navigator === 'undefined' || navigator.onLine)) {
+      try {
+        const remote = await api.voice.interpret({
+          transcript: clean,
+          language: currentLanguage,
+          userInterests: getTopUserInterestIds(5)
+        });
+        if (remote.interpretedIntentId && remote.interpretedIntentId !== 'none') {
+          intent = getVoiceIntentById(remote.interpretedIntentId) || null;
+        }
+        clinicalReply = remote.spokenReply || remote.actionSummary;
+      } catch {
+        // Seamless offline fallback below
       }
-      addToast("Voice recognition ready. Say a node name to launch.", "info");
+    }
+
+    if (!intent) {
+      const local = resolveSmartVoiceCommand(clean, currentLanguage);
+      if (local.matched && local.intent) {
+        intent = local.intent;
+      } else {
+        clinicalReply = local.offlineAnswer;
+      }
+    }
+
+    if (intent) {
+      if (intent.actionType === 'view') {
+        onNavigate(intent.target);
+        onClose();
+        addToast(`Voice Interpreted -> Opened ${intent.label}`, 'success');
+        return;
+      }
+      if (intent.actionType === 'event') {
+        window.dispatchEvent(new CustomEvent(intent.target));
+        onClose();
+        addToast(`Voice Interpreted -> ${intent.label}`, 'success');
+        return;
+      }
+      if (intent.actionType === 'theme') {
+        setIsDarkMode(intent.target === 'dark');
+        addToast(`Voice Interpreted -> ${intent.label}`, 'info');
+        return;
+      }
+      if (intent.actionType === 'language' && onChangeLanguage) {
+        onChangeLanguage(intent.target);
+        setActiveGroup('languages');
+        addToast(`Voice Interpreted -> ${intent.label}`, 'success');
+        return;
+      }
+      if (intent.actionType === 'nextgen') {
+        onNavigate('nextgen_tech');
+        onClose();
+        addToast(`Voice Interpreted -> Opened ${intent.label}`, 'success');
+        return;
+      }
+    }
+
+    if (clinicalReply) {
+      addToast(`Medbot Interpretation: ${clinicalReply.slice(0, 140)}`, 'info');
+    } else {
+      addToast(`Voice interpreted: "${clean}". Tap any command tile to launch.`, 'info');
+    }
+  };
+
+  const handleToggleVoice = () => {
+    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRecognition || isOffline) {
+      addToast('Offline Voice Interpretation ready. Opening Smart Voice Command Hub...', 'info');
+      onClose();
+      window.dispatchEvent(new CustomEvent('doctorian-open-voice-cmd'));
       return;
     }
 
     try {
-      const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
       const recognition = new SpeechRecognition();
       recognition.continuous = false;
       recognition.interimResults = false;
-      recognition.lang = 'en-US';
+      recognition.lang = 'en-UG';
 
       recognition.onstart = () => {
         setIsListening(true);
-        addToast("Listening for clinical voice command...", "info");
+        addToast('Listening for priority voice interpretation...', 'info');
       };
 
       recognition.onresult = (event: any) => {
-        const transcript = event.results[0][0].transcript.toLowerCase();
-        setVoiceTranscript(transcript);
+        const transcript = event.results?.[0]?.[0]?.transcript || '';
         setIsListening(false);
-
-        if (transcript.includes('dashboard') || transcript.includes('home')) {
-          onNavigate('home');
-          onClose();
-          addToast("Voice Command: Opened Dashboard", "success");
-        } else if (transcript.includes('ai') || transcript.includes('consult') || transcript.includes('doctor')) {
-          onNavigate('ai_nexus');
-          onClose();
-          addToast("Voice Command: Opened AI Consultation", "success");
-        } else if (transcript.includes('monitor') || transcript.includes('telemetry') || transcript.includes('vital')) {
-          onNavigate('monitor');
-          onClose();
-          addToast("Voice Command: Opened Bio-Monitor", "success");
-        } else if (transcript.includes('lab') || transcript.includes('analyser')) {
-          onNavigate('diagnostic_lab');
-          onClose();
-          addToast("Voice Command: Opened Lab Analyser", "success");
-        } else if (transcript.includes('settings')) {
-          if (onOpenSettings) {
-            onClose();
-            onOpenSettings();
-          } else {
-            setActiveGroup('settings');
-          }
-          addToast("Voice Command: Opened App Settings", "success");
-        } else if (transcript.includes('language') || transcript.includes('dialect')) {
-          setActiveGroup('languages');
-          addToast("Voice Command: Opened Dialect Switcher", "success");
-        } else if (transcript.includes('dark')) {
-          setIsDarkMode(true);
-          addToast("Voice Command: Dark Mode Activated", "info");
-        } else if (transcript.includes('light')) {
-          setIsDarkMode(false);
-          addToast("Voice Command: Light Mode Activated", "info");
-        } else {
-          addToast(`Voice parsed: "${transcript}". No direct view match.`, "info");
-        }
+        void executeVoiceInterpretation(transcript);
       };
 
       recognition.onerror = () => {
         setIsListening(false);
-        addToast("Voice input timed out or microphone inaccessible", "info");
+        addToast('Voice input switched to Smart Voice Interpretation Hub.', 'info');
       };
 
       recognition.onend = () => {
@@ -234,7 +269,7 @@ export const WindowsSystemsHubModal: React.FC<WindowsSystemsHubModalProps> = ({
       recognition.start();
     } catch {
       setIsListening(false);
-      addToast("Voice speech engine uninitialized", "info");
+      addToast('Voice interpretation engine uninitialized', 'info');
     }
   };
 
@@ -468,7 +503,7 @@ export const WindowsSystemsHubModal: React.FC<WindowsSystemsHubModalProps> = ({
           exit={{ opacity: 0, scale: 0.96, y: 14 }}
           transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
           onClick={(e) => e.stopPropagation()}
-          className="w-full max-w-4xl bg-white dark:bg-slate-950 border border-slate-200/90 dark:border-slate-800 rounded-[2.2rem] shadow-[0_25px_60px_rgba(16,43,117,0.35)] overflow-hidden relative my-auto flex flex-col"
+          className="w-full max-w-6xl bg-white dark:bg-slate-950 border border-slate-200/90 dark:border-slate-800 rounded-[2.2rem] shadow-[0_25px_60px_rgba(16,43,117,0.35)] overflow-hidden relative my-auto flex flex-col"
           id="doctorian-windows-systems-hub"
         >
           {/* Header Bar with quick access to Relocated Settings & Languages */}

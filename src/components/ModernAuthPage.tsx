@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import {
   Mail,
   Lock,
+  LogIn,
   User,
   UserPlus,
   Phone,
@@ -26,7 +27,12 @@ import {
   ArrowLeft,
   UserCheck,
   Globe,
-  ChevronDown
+  ChevronDown,
+  Copy,
+  Download,
+  MessageSquare,
+  ShieldAlert,
+  Check
 } from 'lucide-react';
 import { startAuthentication } from '@simplewebauthn/browser';
 import { api, User as UserType } from '../api';
@@ -42,6 +48,7 @@ import {
   isDisposableEmail,
   isValidClinicianLicense
 } from '../utils/security';
+import { PasswordStrengthIndicator } from './PasswordStrengthIndicator';
 import { getRememberedAccounts, type RememberedAccount } from '../utils/offlineVault';
 
 interface ModernAuthPageProps {
@@ -59,11 +66,11 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
   onContinueAsGuest,
   isDarkMode,
   onToggleTheme,
-  initialMode = 'none'
+  initialMode = 'login'
 }) => {
-  // Card visibility state: 'none' (backdrop hero), 'signin', or 'signup'
-  const [activeCard, setActiveCard] = useState<'none' | 'signin' | 'signup'>(
-    initialMode === 'signup' ? 'signup' : initialMode === 'login' ? 'signin' : 'none'
+  // Direct clinical workstation mode: 'signin', 'signup', or 'none' (modal close / hero view)
+  const [activeCard, setActiveCard] = useState<'signin' | 'signup' | 'none'>(
+    initialMode === 'signup' ? 'signup' : 'signin'
   );
 
   // Clinical access role
@@ -100,8 +107,29 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
   const [forgotEmail, setForgotEmail] = useState('');
   const [forgotStep, setForgotStep] = useState<'request' | 'verify' | 'reset'>('request');
   const [resetCode, setResetCode] = useState('');
+  const [recoveryChannel, setRecoveryChannel] = useState<'sms' | 'email'>('sms');
+  const [recoveryVerifyMode, setRecoveryVerifyMode] = useState<'otp' | 'backup_code'>('otp');
+  const [backupKeyInput, setBackupKeyInput] = useState('');
+  const [maskedPhoneNotice, setMaskedPhoneNotice] = useState<string | null>(null);
+  const [recoveryModalError, setRecoveryModalError] = useState<string | null>(null);
+  const [recoveryLockedOut, setRecoveryLockedOut] = useState(false);
   const [newPassword, setNewPassword] = useState('');
+  const [newPasswordConfirm, setNewPasswordConfirm] = useState('');
   const [resetToken, setResetToken] = useState<string | null>(null);
+
+  // Privileged First-Run Security Passkey Status & Claim UI
+  const [privilegedStatus, setPrivilegedStatus] = useState<{ adminConfigured: boolean; doctorConfigured: boolean }>({
+    adminConfigured: true,
+    doctorConfigured: true
+  });
+  const [claimPasskeyInput, setClaimPasskeyInput] = useState('');
+  const [isClaimingPasskey, setIsClaimingPasskey] = useState(false);
+
+  // One-time Signup Emergency Backup Keys Modal
+  const [signupRecoveryCodes, setSignupRecoveryCodes] = useState<string[] | null>(null);
+  const [pendingSignedUpUser, setPendingSignedUpUser] = useState<UserType | null>(null);
+  const [ackRecoverySaved, setAckRecoverySaved] = useState(false);
+  const [copiedSignupCodes, setCopiedSignupCodes] = useState(false);
 
   // Operations settings modal state
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -135,6 +163,10 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
     }
   }, [activeCard]);
 
+  useEffect(() => {
+    api.auth.getPrivilegedStatus().then(setPrivilegedStatus).catch(() => {});
+  }, []);
+
   // Listen to operations config events
   useEffect(() => {
     const handleOpsUpdate = () => {
@@ -144,30 +176,19 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
     return () => window.removeEventListener(OPERATIONS_CONFIG_EVENT, handleOpsUpdate);
   }, []);
 
-  // Strict role selector: Clears credentials and enforces verification gates
+  // Strict role selector: Clears credentials and enforces verification gates without prefilling sensitive identifiers
   const handleSelectRole = (role: ClinicalRole) => {
     setPortalRole(role);
     setError(null);
     setSuccessMessage(null);
-    if (role === 'doctor') {
-      setLoginIdentifier('doctor@doctorian.org');
-      setLoginPassword('');
-      setMedicalLicenseId('UMDPC-MD-94021');
-      setClinicalPin('');
-      setSignupFullName('Dr. Sarah Johnson, MD');
-      setSignupEmail('doctor@doctorian.org');
-    } else if (role === 'admin') {
-      setLoginIdentifier('admin@doctorian.org');
-      setLoginPassword('');
-      setAdminMasterKey('');
-      setSignupFullName('System Administrator');
-      setSignupEmail('admin@doctorian.org');
-    } else {
-      setLoginIdentifier('user@doctorian.org');
-      setLoginPassword('');
-      setSignupFullName('Alex Johnson');
-      setSignupEmail('user@doctorian.org');
-    }
+    setLoginPassword('');
+    setMedicalLicenseId('');
+    setClinicalPin('');
+    setAdminMasterKey('');
+    setClaimPasskeyInput('');
+    setSignupFullName('');
+    setSignupEmail('');
+    setSignupLicenseId('');
   };
 
   // Launch sign in with specific role
@@ -226,7 +247,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
     setError("Microsoft Entra ID federation requires tenant SSO provisioning. Please sign in with verified email credentials or Google OAuth.");
   };
 
-  // Continue without Account (Guest Clinical Mode - Sandbox Only)
+  // Continue without Account (Guest Clinical Mode - Server-Verified Read-Only Sandbox)
   const handleContinueWithoutAccount = async () => {
     if (rememberMe) {
       trustDevice(true);
@@ -241,15 +262,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
           onSuccess(data.user);
         }
       } catch {
-        const guestUser: any = {
-          id: `guest-${Date.now()}`,
-          email: 'guest.demo@doctorian.org',
-          displayName: 'Guest Explorer (Demo Mode)',
-          role: 'guest',
-          isGuest: true,
-          isDoctor: false
-        };
-        onSuccess(guestUser);
+        setError('Guest sandbox requires an active local server or offline cache.');
       }
     }
     setActiveCard('none');
@@ -429,8 +442,18 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
       if (rememberMe) {
         trustDevice(true);
       }
-      setSuccessMessage("Verified human registration complete! Welcome to Doctorian AI.");
       notifyLoginInGmail(user).catch(() => {});
+
+      if (Array.isArray((user as any).recoveryCodes) && (user as any).recoveryCodes.length > 0) {
+        setSignupRecoveryCodes((user as any).recoveryCodes);
+        setPendingSignedUpUser(user);
+        setAckRecoverySaved(false);
+        setCopiedSignupCodes(false);
+        setSuccessMessage("Verified registration complete! Save your 8 Emergency Backup Keys.");
+        return;
+      }
+
+      setSuccessMessage("Verified human registration complete! Welcome to Doctorian AI.");
       await new Promise(r => setTimeout(r, 600));
       setActiveCard('none');
       onSuccess(user, true);
@@ -442,22 +465,27 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
     }
   };
 
-  // Forgot password flow
+  // Multi-factor Account Recovery flow (SMS OTP / Security Challenge / Emergency Backup Key / Admin Escalation)
   const handleForgotSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setRecoveryModalError(null);
     setSuccessMessage(null);
+    setRecoveryLockedOut(false);
     if (!forgotEmail.trim()) {
-      setError("Please provide your registered email address.");
+      setRecoveryModalError("Please provide your registered email address.");
       return;
     }
     setIsLoading(true);
     try {
-      const res = await api.auth.forgotPassword(forgotEmail.trim());
-      setSuccessMessage(res.message || "Verification code dispatched to your email.");
+      const res = await api.auth.forgotPassword(forgotEmail.trim(), recoveryChannel);
+      setMaskedPhoneNotice(res.maskedPhone || null);
+      setResetCode('');
+      setBackupKeyInput('');
+      setSuccessMessage(res.message || "Recovery challenge issued.");
       setForgotStep('verify');
     } catch (err: any) {
-      setError(err.message || "Failed to dispatch recovery code.");
+      setRecoveryModalError(err.message || "Failed to dispatch recovery challenge.");
     } finally {
       setIsLoading(false);
     }
@@ -466,19 +494,35 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
   const handleVerifyCodeSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (!resetCode.trim()) {
-      setError("Please enter the 6-digit recovery code.");
+    setRecoveryModalError(null);
+    const credentialValue = recoveryVerifyMode === 'backup_code' ? backupKeyInput.trim() : resetCode.trim();
+    if (recoveryVerifyMode === 'otp' && credentialValue.length < 6) {
+      setRecoveryModalError("Please enter the complete 6-digit verification code.");
+      return;
+    }
+    if (recoveryVerifyMode === 'backup_code' && credentialValue.length < 8) {
+      setRecoveryModalError("Please enter your complete single-use Emergency Backup Key (XXXX-XXXX).");
       return;
     }
     setIsLoading(true);
     try {
-      const res = await api.auth.verifyResetCode(forgotEmail.trim(), resetCode.trim());
+      const res = await api.auth.verifyResetCode(forgotEmail.trim(), credentialValue, recoveryVerifyMode);
       if (!res?.token) throw new Error("Invalid recovery token received.");
       setResetToken(res.token);
-      setSuccessMessage("Code verified. Please set your new secure password.");
+      setNewPassword('');
+      setNewPasswordConfirm('');
+      setSuccessMessage(
+        recoveryVerifyMode === 'backup_code'
+          ? `Backup Recovery Key verified (${res.remainingBackupKeys ?? 0} remaining). Create a strong new password.`
+          : "Verification confirmed. Create a strong new password."
+      );
       setForgotStep('reset');
     } catch (err: any) {
-      setError(err.message || "Invalid or expired recovery code.");
+      const msg = String(err?.message || 'Verification failed.');
+      if (msg.toLowerCase().includes('locked') || msg.toLowerCase().includes('too many')) {
+        setRecoveryLockedOut(true);
+      }
+      setRecoveryModalError(msg);
     } finally {
       setIsLoading(false);
     }
@@ -487,21 +531,34 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
   const handleResetPasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (!newPassword.trim() || newPassword.length < 6) {
-      setError("Password must be at least 6 characters.");
+    setRecoveryModalError(null);
+    const strength = validatePasswordStrength(newPassword);
+    if (!strength.isStrong) {
+      setRecoveryModalError(`Password must meet security rules: ${strength.missingRequirements.join(', ')}.`);
+      return;
+    }
+    if (newPassword !== newPasswordConfirm) {
+      setRecoveryModalError("Passwords do not match. Please verify both entries.");
+      return;
+    }
+    if (!resetToken) {
+      setRecoveryModalError("Reset session expired. Request a new recovery challenge.");
       return;
     }
     setIsLoading(true);
     try {
-      await api.auth.resetPassword(resetToken!, newPassword);
-      setSuccessMessage("Password reset successfully! Please sign in with your new password.");
+      await api.auth.resetPassword(resetToken, newPassword);
+      setSuccessMessage("Password updated and all prior sessions revoked. Sign in with your new credentials.");
+      setLoginPassword('');
+      setNewPassword('');
+      setNewPasswordConfirm('');
+      setResetToken(null);
       setTimeout(() => {
         setShowForgotModal(false);
         setForgotStep('request');
-        setLoginPassword(newPassword);
-      }, 1000);
+      }, 1100);
     } catch (err: any) {
-      setError(err.message || "Failed to update password.");
+      setRecoveryModalError(err.message || "Failed to update password.");
     } finally {
       setIsLoading(false);
     }
@@ -527,31 +584,17 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
       {/* TOP HEADER SECTION (Matches Photo Screen 2 Layout)                        */}
       {/* ========================================================================= */}
       <header className="relative z-10 w-full pt-5 pb-2 px-4 sm:px-8 max-w-6xl mx-auto flex flex-col items-center">
-        {/* Top Control Bar: Back button, Role Tiers, Language Pill & Passkey */}
+        {/* Top Control Bar: Role Tiers, Language Selector & Passkey */}
         <div className="w-full flex flex-wrap items-center justify-between gap-2.5 mb-5 text-xs">
           <div className="flex items-center gap-2">
-            {activeCard !== 'none' && (
-              <button
-                type="button"
-                onClick={() => {
-                  setError(null);
-                  setActiveCard('none');
-                }}
-                className="w-9 h-9 rounded-full bg-[#09183a]/90 border border-cyan-500/35 text-slate-200 hover:text-white hover:border-cyan-400 flex items-center justify-center transition-all cursor-pointer shadow-lg"
-                title="Back to Workstation Portal"
-              >
-                <ChevronDown size={17} className="rotate-90" />
-              </button>
-            )}
-
-            {/* Clinical Real Role Selector */}
-            <div className="flex items-center gap-1 p-1 rounded-full bg-[#081534]/95 border-2 border-cyan-500/35 backdrop-blur-md shadow-lg">
+            {/* Clinical Role Selector */}
+            <div className="flex items-center gap-1 p-1 rounded-xl bg-[#081534]/95 border border-cyan-500/35 backdrop-blur-md shadow-lg">
               <button
                 type="button"
                 onClick={() => handleSelectRole('user')}
-                className={`px-3 py-1 rounded-full font-bold transition-all cursor-pointer ${
+                className={`px-3 py-1.5 rounded-lg font-bold transition-all cursor-pointer ${
                   portalRole === 'user'
-                    ? 'bg-gradient-to-r from-cyan-500 to-blue-600 text-white shadow-[0_0_12px_rgba(6,182,212,0.5)]'
+                    ? 'bg-gradient-to-r from-cyan-500 to-blue-600 text-white shadow-md'
                     : 'text-slate-300 hover:text-white'
                 }`}
               >
@@ -560,9 +603,9 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
               <button
                 type="button"
                 onClick={() => handleSelectRole('doctor')}
-                className={`px-3 py-1 rounded-full font-bold transition-all cursor-pointer ${
+                className={`px-3 py-1.5 rounded-lg font-bold transition-all cursor-pointer ${
                   portalRole === 'doctor'
-                    ? 'bg-gradient-to-r from-cyan-500 to-blue-600 text-white shadow-[0_0_12px_rgba(6,182,212,0.5)]'
+                    ? 'bg-gradient-to-r from-cyan-500 to-blue-600 text-white shadow-md'
                     : 'text-slate-300 hover:text-white'
                 }`}
               >
@@ -571,9 +614,9 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
               <button
                 type="button"
                 onClick={() => handleSelectRole('admin')}
-                className={`px-3 py-1 rounded-full font-bold transition-all cursor-pointer ${
+                className={`px-3 py-1.5 rounded-lg font-bold transition-all cursor-pointer ${
                   portalRole === 'admin'
-                    ? 'bg-gradient-to-r from-cyan-500 to-blue-600 text-white shadow-[0_0_12px_rgba(6,182,212,0.5)]'
+                    ? 'bg-gradient-to-r from-cyan-500 to-blue-600 text-white shadow-md'
                     : 'text-slate-300 hover:text-white'
                 }`}
               >
@@ -582,7 +625,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
             </div>
           </div>
 
-          {/* Right controls: Interactive Language Pill (English v) + Passkey + Settings */}
+          {/* Right controls: Interactive Language Selector + Passkey + Settings */}
           <div className="flex items-center gap-2">
             <div className="relative flex items-center" data-no-translate>
               <Globe size={13} className="absolute left-3 text-cyan-400 pointer-events-none" />
@@ -590,7 +633,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                 aria-label={t('Language')}
                 value={authLang}
                 onChange={(e) => setAuthLang(e.target.value)}
-                className="pl-8 pr-3 py-1.5 rounded-full bg-[#09183a]/95 border-2 border-cyan-500/40 text-white hover:border-cyan-400 text-xs font-bold transition-all cursor-pointer shadow-lg focus:outline-none max-w-[140px] truncate"
+                className="pl-8 pr-3 py-1.5 rounded-xl bg-[#09183a]/95 border border-cyan-500/40 text-white hover:border-cyan-400 text-xs font-bold transition-all cursor-pointer shadow-lg focus:outline-none max-w-[150px] truncate"
                 title={t('Language')}
               >
                 {SUPPORTED_LANGUAGES.map((lang) => (
@@ -606,7 +649,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
               onClick={handleBiometricAuth}
               disabled={isBiometricLoading}
               title="Hardware WebAuthn Passkey"
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-cyan-950/80 border-2 border-cyan-500/40 text-cyan-300 hover:bg-cyan-900/60 hover:border-cyan-400 text-xs font-bold transition-all cursor-pointer shadow-[0_0_10px_rgba(6,182,212,0.2)]"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-950/80 border border-cyan-500/40 text-cyan-300 hover:bg-cyan-900/60 hover:border-cyan-400 text-xs font-bold transition-all cursor-pointer shadow-sm"
             >
               <Fingerprint size={13} className="text-cyan-400" />
               <span className="hidden sm:inline">Passkey</span>
@@ -616,7 +659,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
               type="button"
               onClick={() => setIsSettingsOpen(true)}
               title="AES-256 Enclave Configuration"
-              className="p-2 rounded-full bg-[#09183a]/90 border-2 border-slate-700/80 hover:border-cyan-500 text-slate-300 hover:text-cyan-300 transition-colors cursor-pointer"
+              className="p-2 rounded-xl bg-[#09183a]/90 border border-slate-700/80 hover:border-cyan-500 text-slate-300 hover:text-cyan-300 transition-colors cursor-pointer"
             >
               <Sliders size={14} />
             </button>
@@ -817,17 +860,45 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
             </motion.div>
           )}
 
-          {/* VIEW B: SIGN IN CARD (Exact Screen 2 from Reference Photo) */}
+          {/* VIEW B: SIGN IN CARD */}
           {activeCard === 'signin' && (
             <motion.div
               key="signin-card-view"
-              initial={{ opacity: 0, y: 18, scale: 0.97 }}
+              initial={{ opacity: 0, y: 14, scale: 0.98 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: -18, scale: 0.97 }}
-              transition={{ duration: 0.25 }}
+              exit={{ opacity: 0, y: -14, scale: 0.98 }}
+              transition={{ duration: 0.2 }}
               className="max-w-md mx-auto w-full"
             >
               <div className="doctorian-thick-card p-6 sm:p-8 relative">
+                {/* Segmented Auth Switcher (Register brought into Login Page) */}
+                <div className="grid grid-cols-2 p-1 mb-5 bg-[#081534]/95 rounded-xl border border-cyan-500/35">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError(null);
+                      setSuccessMessage(null);
+                      setActiveCard('signin');
+                    }}
+                    className="py-2.5 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-2 bg-gradient-to-r from-blue-600 to-cyan-500 text-white shadow-md"
+                  >
+                    <LogIn size={15} />
+                    <span>{t('Log In')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError(null);
+                      setSuccessMessage(null);
+                      setActiveCard('signup');
+                    }}
+                    className="py-2.5 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-2 text-slate-400 hover:text-white"
+                  >
+                    <UserPlus size={15} />
+                    <span>{t('Register')}</span>
+                  </button>
+                </div>
+
                 {/* Card Header: Welcome Back! / Sign in to your account */}
                 <div className="text-center mb-5">
                   <h2 className="text-2xl font-black tracking-tight text-white">{t('Welcome Back!')}</h2>
@@ -838,7 +909,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
 
                 {/* Restricted Role Alert Badge (Doctor / Admin) */}
                 {portalRole !== 'user' && (
-                  <div className={`mb-4 px-3.5 py-2.5 rounded-2xl text-xs flex items-center gap-2.5 border ${
+                  <div className={`mb-4 px-3.5 py-2.5 rounded-xl text-xs flex items-center gap-2.5 border ${
                     portalRole === 'doctor'
                       ? 'bg-cyan-950/60 border-cyan-500/40 text-cyan-200'
                       : 'bg-amber-950/60 border-amber-500/40 text-amber-200'
@@ -846,8 +917,8 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                     <ShieldCheck size={16} className={`shrink-0 ${portalRole === 'doctor' ? 'text-cyan-400' : 'text-amber-400'}`} />
                     <span className="text-[11px] leading-tight font-medium">
                       {portalRole === 'doctor'
-                        ? '100% Restricted: Uganda Medical Council (UMDPC) License ID & PIN required.'
-                        : '100% Restricted: System Administrator Master Authorization Key required.'}
+                        ? 'Clinician Access: Uganda Medical Council (UMDPC) License ID & PIN required.'
+                        : 'System Administrator Master Authorization Key required.'}
                     </span>
                   </div>
                 )}
@@ -944,6 +1015,44 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                   {/* RESTRICTED: Doctor License & PIN Verification */}
                   {portalRole === 'doctor' && (
                     <div className="space-y-3 pt-1 border-t border-cyan-500/20">
+                      {!privilegedStatus.doctorConfigured && (
+                        <div className="p-3 rounded-2xl bg-cyan-950/60 border border-cyan-400/40 space-y-2 text-left">
+                          <p className="text-[11px] font-bold text-cyan-200">
+                            First-Run Facility Setup: No Clinical Gate PIN configured yet. Initialize it now:
+                          </p>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="password"
+                              value={claimPasskeyInput}
+                              onChange={(e) => setClaimPasskeyInput(e.target.value)}
+                              placeholder="Set 4–12 char Facility Clinical PIN"
+                              className="flex-1 px-3 py-2 bg-[#061533] border border-cyan-400/40 rounded-xl text-xs text-white font-mono focus:outline-none focus:border-cyan-300"
+                            />
+                            <button
+                              type="button"
+                              disabled={isClaimingPasskey || claimPasskeyInput.trim().length < 4}
+                              onClick={async () => {
+                                setIsClaimingPasskey(true);
+                                setError(null);
+                                try {
+                                  const res = await api.auth.claimPrivilegedPasskey('doctor', claimPasskeyInput.trim());
+                                  setPrivilegedStatus(res.status);
+                                  setClinicalPin(claimPasskeyInput.trim());
+                                  setClaimPasskeyInput('');
+                                  setSuccessMessage('Facility Clinical Gate PIN provisioned cleanly.');
+                                } catch (err: any) {
+                                  setError(err?.message || 'Failed to initialize Clinical PIN.');
+                                } finally {
+                                  setIsClaimingPasskey(false);
+                                }
+                              }}
+                              className="px-3 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                            >
+                              {isClaimingPasskey ? 'Saving...' : 'Initialize'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
                       <div className="relative">
                         <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none text-cyan-400">
                           <Stethoscope size={16} />
@@ -953,7 +1062,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                           required
                           value={medicalLicenseId}
                           onChange={(e) => setMedicalLicenseId(e.target.value)}
-                          placeholder="UMDPC License ID (e.g. UMDPC-MD-94021)"
+                          placeholder="UMDPC License ID (e.g. UMDPC-MD-12345)"
                           className="w-full pl-11 pr-4 py-3 bg-cyan-950/50 border border-cyan-500/50 rounded-2xl text-xs text-white placeholder-cyan-200/50 focus:outline-none focus:border-cyan-400 font-mono"
                         />
                       </div>
@@ -966,7 +1075,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                           required
                           value={clinicalPin}
                           onChange={(e) => setClinicalPin(e.target.value)}
-                          placeholder="4-digit Clinical PIN"
+                          placeholder="Facility Clinical PIN"
                           className="w-full pl-11 pr-4 py-3 bg-cyan-950/50 border border-cyan-500/50 rounded-2xl text-xs text-white placeholder-cyan-200/50 focus:outline-none focus:border-cyan-400 font-mono"
                         />
                       </div>
@@ -975,7 +1084,45 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
 
                   {/* RESTRICTED: Admin Master Authorization Key */}
                   {portalRole === 'admin' && (
-                    <div className="pt-1 border-t border-amber-500/20">
+                    <div className="space-y-3 pt-1 border-t border-amber-500/20">
+                      {!privilegedStatus.adminConfigured && (
+                        <div className="p-3 rounded-2xl bg-amber-950/60 border border-amber-400/40 space-y-2 text-left">
+                          <p className="text-[11px] font-bold text-amber-200">
+                            First-Run Admin Gate Setup: Set your Facility Admin Master Key (8+ chars):
+                          </p>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="password"
+                              value={claimPasskeyInput}
+                              onChange={(e) => setClaimPasskeyInput(e.target.value)}
+                              placeholder="Set strong Master Passkey"
+                              className="flex-1 px-3 py-2 bg-[#061533] border border-amber-400/40 rounded-xl text-xs text-white font-mono focus:outline-none focus:border-amber-300"
+                            />
+                            <button
+                              type="button"
+                              disabled={isClaimingPasskey || claimPasskeyInput.trim().length < 8}
+                              onClick={async () => {
+                                setIsClaimingPasskey(true);
+                                setError(null);
+                                try {
+                                  const res = await api.auth.claimPrivilegedPasskey('admin', claimPasskeyInput.trim());
+                                  setPrivilegedStatus(res.status);
+                                  setAdminMasterKey(claimPasskeyInput.trim());
+                                  setClaimPasskeyInput('');
+                                  setSuccessMessage('Administrator Master Passkey provisioned cleanly.');
+                                } catch (err: any) {
+                                  setError(err?.message || 'Failed to initialize Admin Master Key.');
+                                } finally {
+                                  setIsClaimingPasskey(false);
+                                }
+                              }}
+                              className="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold cursor-pointer disabled:opacity-50"
+                            >
+                              {isClaimingPasskey ? 'Saving...' : 'Initialize'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
                       <div className="relative">
                         <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none text-amber-400">
                           <KeyRound size={16} />
@@ -985,7 +1132,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                           required
                           value={adminMasterKey}
                           onChange={(e) => setAdminMasterKey(e.target.value)}
-                          placeholder="Master Passkey (Level 7 Root)"
+                          placeholder="Master Passkey (Facility Admin)"
                           className="w-full pl-11 pr-4 py-3 bg-amber-950/50 border border-amber-500/50 rounded-2xl text-xs text-white placeholder-amber-200/50 focus:outline-none focus:border-amber-400 font-mono"
                         />
                       </div>
@@ -1122,52 +1269,54 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
             </motion.div>
           )}
 
-          {/* VIEW C: SIGN UP CARD (Shown when user clicks Create Account / Sign Up) */}
+          {/* VIEW C: SIGN UP CARD */}
           {activeCard === 'signup' && (
             <motion.div
               key="signup-card-view"
-              initial={{ opacity: 0, y: 20, scale: 0.96 }}
+              initial={{ opacity: 0, y: 14, scale: 0.98 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: -20, scale: 0.96 }}
-              transition={{ duration: 0.25 }}
+              exit={{ opacity: 0, y: -14, scale: 0.98 }}
+              transition={{ duration: 0.2 }}
               className="max-w-md mx-auto w-full"
             >
-              <div className="doctorian-thick-card !rounded-[2.5rem] p-6 sm:p-8 !bg-[#06122e]/95 backdrop-blur-2xl relative">
-                {/* Close Button: Returns to landing view */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setError(null);
-                    setActiveCard('none');
-                  }}
-                  className="absolute top-5 right-5 p-2 rounded-full text-slate-400 hover:text-white hover:bg-slate-800/80 transition-colors cursor-pointer"
-                  title="Close and return to landing"
-                >
-                  <X size={18} />
-                </button>
-
-                {/* Back button */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setError(null);
-                    setActiveCard('none');
-                  }}
-                  className="inline-flex items-center gap-1.5 text-xs text-cyan-400 hover:text-cyan-300 mb-3 transition-colors cursor-pointer font-medium"
-                >
-                  <ArrowLeft size={14} />
-                  <span>Back to Portal</span>
-                </button>
+              <div className="doctorian-thick-card p-6 sm:p-8 relative">
+                {/* Segmented Auth Switcher (Register brought into Login Page) */}
+                <div className="grid grid-cols-2 p-1 mb-5 bg-[#081534]/95 rounded-xl border border-cyan-500/35">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError(null);
+                      setSuccessMessage(null);
+                      setActiveCard('signin');
+                    }}
+                    className="py-2.5 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-2 text-slate-400 hover:text-white"
+                  >
+                    <LogIn size={15} />
+                    <span>{t('Log In')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError(null);
+                      setSuccessMessage(null);
+                      setActiveCard('signup');
+                    }}
+                    className="py-2.5 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-2 bg-gradient-to-r from-blue-600 to-cyan-500 text-white shadow-md"
+                  >
+                    <UserPlus size={15} />
+                    <span>{t('Register')}</span>
+                  </button>
+                </div>
 
                 {/* Card Header: UserPlus Icon + Title */}
                 <div className="flex items-center gap-3.5 mb-2">
-                  <div className="w-12 h-12 rounded-full bg-blue-600/20 border border-cyan-400/50 flex items-center justify-center text-cyan-400 shadow-[0_0_15px_rgba(6,182,212,0.4)] shrink-0">
+                  <div className="w-12 h-12 rounded-xl bg-blue-600/20 border border-cyan-400/50 flex items-center justify-center text-cyan-400 shadow-[0_0_15px_rgba(6,182,212,0.4)] shrink-0">
                     <UserPlus size={22} strokeWidth={2.4} />
                   </div>
                   <div>
-                    <h2 className="text-2xl font-bold tracking-tight text-white">Create Account</h2>
+                    <h2 className="text-2xl font-bold tracking-tight text-white">{t('Create Account')}</h2>
                     <p className="text-xs text-slate-300 mt-0.5">
-                      Register your real medical workstation identity.
+                      {t('Register your real medical workstation identity.')}
                     </p>
                   </div>
                 </div>
@@ -1181,7 +1330,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                       portalRole === 'user' ? 'bg-cyan-500 text-slate-950 font-bold shadow-xs' : 'text-slate-400 hover:text-white'
                     }`}
                   >
-                    Patient
+                    {t('Patient')}
                   </button>
                   <button
                     type="button"
@@ -1190,7 +1339,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                       portalRole === 'doctor' ? 'bg-cyan-500 text-slate-950 font-bold shadow-xs' : 'text-slate-400 hover:text-white'
                     }`}
                   >
-                    Doctor
+                    {t('Doctor')}
                   </button>
                   <button
                     type="button"
@@ -1199,7 +1348,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                       portalRole === 'admin' ? 'bg-cyan-500 text-slate-950 font-bold shadow-xs' : 'text-slate-400 hover:text-white'
                     }`}
                   >
-                    Admin
+                    {t('Admin')}
                   </button>
                 </div>
 
@@ -1215,7 +1364,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                       required
                       value={signupFullName}
                       onChange={(e) => setSignupFullName(e.target.value)}
-                      placeholder="Full name"
+                      placeholder={t('Full name')}
                       className="w-full pl-10 pr-4 py-2.5 bg-[#061533]/80 border border-cyan-600/30 rounded-xl text-sm text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400 focus:ring-2 focus:ring-cyan-500/20 transition-all"
                     />
                   </div>
@@ -1230,7 +1379,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                       required
                       value={signupEmail}
                       onChange={(e) => setSignupEmail(e.target.value)}
-                      placeholder="Email address"
+                      placeholder={t('Email address')}
                       className="w-full pl-10 pr-4 py-2.5 bg-[#061533]/80 border border-cyan-600/30 rounded-xl text-sm text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400 focus:ring-2 focus:ring-cyan-500/20 transition-all"
                     />
                   </div>
@@ -1244,7 +1393,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                       type="tel"
                       value={signupPhone}
                       onChange={(e) => setSignupPhone(e.target.value)}
-                      placeholder="Phone number"
+                      placeholder={t('Phone number')}
                       className="w-full pl-10 pr-4 py-2.5 bg-[#061533]/80 border border-cyan-600/30 rounded-xl text-sm text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400 focus:ring-2 focus:ring-cyan-500/20 transition-all"
                     />
                   </div>
@@ -1259,7 +1408,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                       required
                       value={signupPassword}
                       onChange={(e) => setSignupPassword(e.target.value)}
-                      placeholder="Password (min 6 characters)"
+                      placeholder={t('Password')}
                       className="w-full pl-10 pr-10 py-2.5 bg-[#061533]/80 border border-cyan-600/30 rounded-xl text-sm text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400 focus:ring-2 focus:ring-cyan-500/20 transition-all"
                     />
                     <button
@@ -1281,7 +1430,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                       required
                       value={signupConfirmPassword}
                       onChange={(e) => setSignupConfirmPassword(e.target.value)}
-                      placeholder="Confirm password"
+                      placeholder={t('Confirm password')}
                       className="w-full pl-10 pr-10 py-2.5 bg-[#061533]/80 border border-cyan-600/30 rounded-xl text-sm text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400 focus:ring-2 focus:ring-cyan-500/20 transition-all"
                     />
                     <button
@@ -1338,14 +1487,14 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                       <div className="flex items-center justify-between text-[11px]">
                         <span className="font-bold text-cyan-300 flex items-center gap-1.5">
                           <ShieldCheck size={14} className="text-emerald-400" />
-                          <span>Anti-Bot Human Shield</span>
+                          <span>{t('Anti-Bot Human Shield')}</span>
                         </span>
                         <button
                           type="button"
                           onClick={loadRegistrationChallenge}
                           className="text-[10px] text-cyan-400 hover:underline cursor-pointer"
                         >
-                          New Challenge
+                          {t('New Challenge')}
                         </button>
                       </div>
                       <div className="flex items-center gap-2">
@@ -1376,7 +1525,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                     ) : (
                       <>
                         <UserPlus size={18} />
-                        <span>Create Account</span>
+                        <span>{t('Create Account')}</span>
                       </>
                     )}
                   </button>
@@ -1390,13 +1539,13 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                     className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-emerald-600/20 to-teal-600/20 hover:from-emerald-600/30 hover:to-teal-600/30 border border-emerald-500/40 text-emerald-300 font-semibold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer"
                   >
                     <Stethoscope size={15} className="text-emerald-400" />
-                    <span>Continue without Account (Guest Clinical Mode)</span>
+                    <span>{t('Continue without Account (Guest Clinical Mode)')}</span>
                   </button>
                 </div>
 
                 {/* Card Footer: Switch to Sign In */}
                 <div className="mt-5 pt-3 border-t border-slate-800 text-center text-xs text-slate-400">
-                  <span>Already have an account? </span>
+                  <span>{t('Already have an account?')} </span>
                   <button
                     type="button"
                     onClick={() => {
@@ -1405,7 +1554,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                     }}
                     className="text-cyan-400 hover:text-cyan-300 font-bold hover:underline transition-colors cursor-pointer"
                   >
-                    Sign In
+                    {t('Sign In')}
                   </button>
                 </div>
               </div>
@@ -1480,7 +1629,103 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
       </footer>
 
       {/* ========================================================================= */}
-      {/* FORGOT PASSWORD MODAL                                                     */}
+      {/* ONE-TIME SIGNUP EMERGENCY BACKUP RECOVERY KEYS MODAL                      */}
+      {/* ========================================================================= */}
+      <AnimatePresence>
+        {signupRecoveryCodes && pendingSignedUpUser && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="w-full max-w-md bg-[#030d24] border border-cyan-500/40 rounded-3xl p-6 shadow-2xl space-y-4"
+            >
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-400/40 flex items-center justify-center text-amber-300">
+                  <ShieldCheck size={20} />
+                </div>
+                <div>
+                  <h3 className="text-lg font-bold text-white">Save Emergency Backup Keys</h3>
+                  <p className="text-xs text-slate-400">Shown once — use any key to recover locked accounts</p>
+                </div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-amber-950/40 border border-amber-500/40 text-xs text-amber-200 leading-relaxed">
+                Each key is hashed on the server and works <strong>once</strong> if you ever lose your phone or passkey device.
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 p-3 rounded-2xl bg-[#061533] border border-cyan-500/30 font-mono text-xs font-bold text-cyan-300">
+                {signupRecoveryCodes.map((code, idx) => (
+                  <div key={code} className="px-2.5 py-1.5 rounded-lg bg-[#040d21] border border-slate-800 flex items-center justify-between">
+                    <span className="text-[10px] text-slate-500">{idx + 1}.</span>
+                    <span>{code}</span>
+                  </div>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(signupRecoveryCodes.join('\n')).catch(() => {});
+                    setCopiedSignupCodes(true);
+                  }}
+                  className="py-2.5 px-3 rounded-xl bg-[#061533] border border-cyan-500/30 hover:border-cyan-400 text-xs font-bold text-white flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  {copiedSignupCodes ? <Check size={14} className="text-emerald-400" /> : <Copy size={14} />}
+                  <span>{copiedSignupCodes ? 'Copied' : 'Copy Keys'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const blob = new Blob([
+                      `Doctorian Medical AI — Emergency Backup Recovery Keys\nAccount: ${pendingSignedUpUser.email}\nGenerated: ${new Date().toISOString()}\n\n${signupRecoveryCodes.join('\n')}\n`
+                    ], { type: 'text/plain' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = 'doctorian-backup-keys.txt';
+                    a.click();
+                    URL.revokeObjectURL(url);
+                  }}
+                  className="py-2.5 px-3 rounded-xl bg-[#061533] border border-cyan-500/30 hover:border-cyan-400 text-xs font-bold text-white flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Download size={14} />
+                  <span>Download .TXT</span>
+                </button>
+              </div>
+
+              <label className="flex items-start gap-2 text-xs text-slate-300 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={ackRecoverySaved}
+                  onChange={(e) => setAckRecoverySaved(e.target.checked)}
+                  className="mt-0.5 w-4 h-4 rounded accent-cyan-500 cursor-pointer"
+                />
+                <span>I have securely stored these 8 single-use recovery keys offline.</span>
+              </label>
+
+              <button
+                type="button"
+                disabled={!ackRecoverySaved}
+                onClick={() => {
+                  const finishedUser = pendingSignedUpUser;
+                  setSignupRecoveryCodes(null);
+                  setPendingSignedUpUser(null);
+                  setActiveCard('none');
+                  onSuccess(finishedUser, true);
+                }}
+                className="w-full py-3 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 font-bold text-sm text-white hover:from-cyan-400 hover:to-blue-500 transition-all cursor-pointer disabled:opacity-50"
+              >
+                Enter Doctorian Workstation
+              </button>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* ========================================================================= */}
+      {/* STRONG MULTI-FACTOR ACCOUNT RECOVERY MODAL                                */}
       {/* ========================================================================= */}
       <AnimatePresence>
         {showForgotModal && (
@@ -1496,6 +1741,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                 onClick={() => {
                   setShowForgotModal(false);
                   setForgotStep('request');
+                  setRecoveryModalError(null);
                 }}
                 className="absolute top-4 right-4 p-2 rounded-full text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
               >
@@ -1507,15 +1753,22 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                   <KeyRound size={20} />
                 </div>
                 <div>
-                  <h3 className="text-lg font-bold text-white">Password Recovery</h3>
-                  <p className="text-xs text-slate-400">Restore your clinical portal credentials</p>
+                  <h3 className="text-lg font-bold text-white">Account Recovery</h3>
+                  <p className="text-xs text-slate-400">SMS OTP, Backup Recovery Key, or Admin Escalation</p>
                 </div>
               </div>
+
+              {recoveryModalError && (
+                <div className="mb-3 p-3 rounded-xl bg-rose-500/20 border border-rose-500/50 text-rose-200 text-xs flex items-start gap-2">
+                  <AlertCircle size={15} className="shrink-0 mt-0.5 text-rose-400" />
+                  <span>{recoveryModalError}</span>
+                </div>
+              )}
 
               {forgotStep === 'request' && (
                 <form onSubmit={handleForgotSubmit} className="space-y-4">
                   <p className="text-xs text-slate-300">
-                    Enter your registered email address. We'll send a 6-digit recovery code.
+                    Enter your registered email and select how you want to verify your identity.
                   </p>
                   <input
                     type="email"
@@ -1525,49 +1778,187 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                     placeholder="Registered email address"
                     className="w-full px-4 py-3 bg-[#061533] border border-cyan-500/30 rounded-xl text-sm text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400"
                   />
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setRecoveryChannel('sms')}
+                      className={`p-2.5 rounded-xl border text-left text-xs font-semibold flex items-center gap-2 cursor-pointer ${
+                        recoveryChannel === 'sms'
+                          ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                          : 'bg-[#061533] border-slate-700 text-slate-400'
+                      }`}
+                    >
+                      <MessageSquare size={14} />
+                      <span>Registered SMS</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRecoveryChannel('email')}
+                      className={`p-2.5 rounded-xl border text-left text-xs font-semibold flex items-center gap-2 cursor-pointer ${
+                        recoveryChannel === 'email'
+                          ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                          : 'bg-[#061533] border-slate-700 text-slate-400'
+                      }`}
+                    >
+                      <ShieldCheck size={14} />
+                      <span>Security Challenge</span>
+                    </button>
+                  </div>
                   <button
                     type="submit"
                     disabled={isLoading}
                     className="w-full py-3 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 font-bold text-sm text-white hover:from-cyan-400 hover:to-blue-500 transition-all flex items-center justify-center gap-2 cursor-pointer"
                   >
-                    {isLoading ? <Loader2 size={16} className="animate-spin" /> : 'Send Recovery Code'}
+                    {isLoading ? <Loader2 size={16} className="animate-spin" /> : 'Issue Recovery Challenge'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRecoveryVerifyMode('backup_code');
+                      setRecoveryModalError(null);
+                      setForgotStep('verify');
+                    }}
+                    className="w-full text-center text-xs font-semibold text-cyan-400 hover:underline cursor-pointer"
+                  >
+                    Verify directly with a Backup Recovery Key (XXXX-XXXX) →
                   </button>
                 </form>
               )}
 
               {forgotStep === 'verify' && (
                 <form onSubmit={handleVerifyCodeSubmit} className="space-y-4">
+                  <div className="grid grid-cols-2 p-1 rounded-xl bg-[#061533] border border-cyan-500/25">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRecoveryVerifyMode('otp');
+                        setRecoveryModalError(null);
+                      }}
+                      className={`py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                        recoveryVerifyMode === 'otp' ? 'bg-cyan-500/30 text-white' : 'text-slate-400'
+                      }`}
+                    >
+                      6-Digit OTP
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRecoveryVerifyMode('backup_code');
+                        setRecoveryModalError(null);
+                      }}
+                      className={`py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                        recoveryVerifyMode === 'backup_code' ? 'bg-cyan-500/30 text-white' : 'text-slate-400'
+                      }`}
+                    >
+                      Backup Key
+                    </button>
+                  </div>
+
+                  {!forgotEmail.trim() && (
+                    <input
+                      type="email"
+                      required
+                      value={forgotEmail}
+                      onChange={(e) => setForgotEmail(e.target.value)}
+                      placeholder="Registered email address"
+                      className="w-full px-4 py-2.5 bg-[#061533] border border-cyan-500/30 rounded-xl text-sm text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400"
+                    />
+                  )}
+
                   <p className="text-xs text-slate-300">
-                    Enter the 6-digit verification code sent to <span className="text-cyan-300">{forgotEmail}</span>.
+                    {recoveryVerifyMode === 'otp'
+                      ? `Enter your 6-digit recovery code for ${forgotEmail || 'your account'}${maskedPhoneNotice ? ` (SMS: ${maskedPhoneNotice})` : ''}.`
+                      : `Enter one single-use Emergency Backup Key (XXXX-XXXX) for ${forgotEmail || 'your account'}.`}
                   </p>
-                  <input
-                    type="text"
-                    required
-                    maxLength={6}
-                    value={resetCode}
-                    onChange={(e) => setResetCode(e.target.value)}
-                    placeholder="e.g. 123456"
-                    className="w-full text-center tracking-widest text-lg font-mono px-4 py-3 bg-[#061533] border border-cyan-500/30 rounded-xl text-white focus:outline-none focus:border-cyan-400"
-                  />
+
+                  {recoveryVerifyMode === 'otp' ? (
+                    <input
+                      type="text"
+                      required
+                      disabled={recoveryLockedOut}
+                      maxLength={6}
+                      value={resetCode}
+                      onChange={(e) => setResetCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="000000"
+                      className="w-full text-center tracking-widest text-lg font-mono px-4 py-3 bg-[#061533] border border-cyan-500/30 rounded-xl text-white focus:outline-none focus:border-cyan-400"
+                    />
+                  ) : (
+                    <input
+                      type="text"
+                      required
+                      value={backupKeyInput}
+                      onChange={(e) => setBackupKeyInput(e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 12))}
+                      placeholder="4821-9304"
+                      className="w-full text-center tracking-widest text-lg font-mono px-4 py-3 bg-[#061533] border border-cyan-500/30 rounded-xl text-white focus:outline-none focus:border-cyan-400"
+                    />
+                  )}
+
                   <button
                     type="submit"
-                    disabled={isLoading}
-                    className="w-full py-3 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 font-bold text-sm text-white hover:from-cyan-400 hover:to-blue-500 transition-all flex items-center justify-center gap-2 cursor-pointer"
+                    disabled={isLoading || (recoveryVerifyMode === 'otp' && recoveryLockedOut)}
+                    className="w-full py-3 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 font-bold text-sm text-white hover:from-cyan-400 hover:to-blue-500 transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                   >
-                    {isLoading ? <Loader2 size={16} className="animate-spin" /> : 'Verify Code'}
+                    {isLoading ? <Loader2 size={16} className="animate-spin" /> : 'Verify Identity'}
                   </button>
+
+                  <div className="flex items-center justify-between text-[11px] pt-1">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!forgotEmail.trim()) {
+                          setRecoveryModalError('Enter your account email first to escalate recovery.');
+                          return;
+                        }
+                        setIsLoading(true);
+                        setRecoveryModalError(null);
+                        try {
+                          const r = await api.auth.escalateAdminRecovery(forgotEmail.trim(), 'Lost OTP / Device access escalation');
+                          setSuccessMessage(r.message || 'Recovery escalation sent to administrator.');
+                        } catch (err: any) {
+                          setRecoveryModalError(err?.message || 'Escalation failed.');
+                        } finally {
+                          setIsLoading(false);
+                        }
+                      }}
+                      className="text-amber-300 hover:underline font-semibold flex items-center gap-1 cursor-pointer"
+                    >
+                      <ShieldAlert size={13} />
+                      <span>Escalate to Admin</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRecoveryModalError(null);
+                        setForgotStep('request');
+                      }}
+                      className="text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      Re-issue Code
+                    </button>
+                  </div>
                 </form>
               )}
 
               {forgotStep === 'reset' && (
                 <form onSubmit={handleResetPasswordSubmit} className="space-y-4">
-                  <p className="text-xs text-slate-300">Create a new secure password for your account.</p>
+                  <p className="text-xs text-slate-300">
+                    Choose a strong password you have not used before. Active sessions on other devices will be revoked.
+                  </p>
                   <input
                     type="password"
                     required
                     value={newPassword}
                     onChange={(e) => setNewPassword(e.target.value)}
-                    placeholder="New password (min 6 characters)"
+                    placeholder="Strong new password (8+ chars, A-Z, 0-9, !@#)"
+                    className="w-full px-4 py-3 bg-[#061533] border border-cyan-500/30 rounded-xl text-sm text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400"
+                  />
+                  <PasswordStrengthIndicator password={newPassword} />
+                  <input
+                    type="password"
+                    required
+                    value={newPasswordConfirm}
+                    onChange={(e) => setNewPasswordConfirm(e.target.value)}
+                    placeholder="Confirm new password"
                     className="w-full px-4 py-3 bg-[#061533] border border-cyan-500/30 rounded-xl text-sm text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400"
                   />
                   <button
@@ -1575,7 +1966,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                     disabled={isLoading}
                     className="w-full py-3 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 font-bold text-sm text-white hover:from-cyan-400 hover:to-blue-500 transition-all flex items-center justify-center gap-2 cursor-pointer"
                   >
-                    {isLoading ? <Loader2 size={16} className="animate-spin" /> : 'Update Password & Sign In'}
+                    {isLoading ? <Loader2 size={16} className="animate-spin" /> : 'Update Password & Revoke Old Sessions'}
                   </button>
                 </form>
               )}

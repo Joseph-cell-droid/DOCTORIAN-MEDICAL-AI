@@ -1564,7 +1564,7 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
       const response = await api.ai.aiChat(
         chatPayload,
         clinicalSystemInstruction,
-        "gemini-3.8-flash",
+        "gemini-4-hydrogen",
         activeAiModel.temperature
       );
 

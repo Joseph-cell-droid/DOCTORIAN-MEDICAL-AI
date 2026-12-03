@@ -8,7 +8,19 @@ import {
   getLocalPharmacyOrders,
   enqueueOutboxItem
 } from './utils/offlineVault';
-import { sendNeuralSignal, flushNeuralOutbox } from './utils/neuralClient';
+import { sendNeuralSignal, flushNeuralOutbox, registerNeuralAuthTokenResolver } from './utils/neuralClient';
+import {
+  cacheDirectorySnapshot,
+  loadCachedDirectorySnapshot,
+  cacheRoomList,
+  loadCachedRoomList,
+  enqueueOfflineCommMessage,
+  flushCommOutbox,
+  mergeServerAndOutboxMessages,
+  loadCachedThreadMessages,
+  resolveThreadKeyForPeerOrRoom,
+  type CommRoomSummary
+} from './utils/offlineCommServer';
 export { cleanAiResponse } from './utils/cleanAiResponse';
 
 export interface User {
@@ -135,7 +147,26 @@ function decryptText(encryptedHex: string, key: string = SHARED_CRYPT_KEY): stri
 }
 
 // --- JWT AND AUTHORIZATION INTERCEPTOR ---
-// To handle situations where the app runs in an iframe and session cookies get blocked
+// Session JWTs are held exclusively in-memory (never persisted to localStorage) alongside HttpOnly cookies.
+let inMemoryAuthToken: string | null = null;
+
+export function setInMemoryAuthToken(token: string | null) {
+  inMemoryAuthToken = token;
+}
+
+export function getInMemoryAuthToken(): string | null {
+  return inMemoryAuthToken;
+}
+
+registerNeuralAuthTokenResolver(() => inMemoryAuthToken);
+
+if (typeof window !== "undefined") {
+  try {
+    // Purge any legacy client-stored bearer tokens so XSS cannot harvest persisted credentials
+    localStorage.removeItem("doctorian_token");
+  } catch {}
+}
+
 const originalBrowserFetch = typeof window !== "undefined" ? window.fetch.bind(window) : (typeof globalThis !== "undefined" && (globalThis as any).fetch ? (globalThis as any).fetch : undefined);
 
 let isServerUnreachable = false;
@@ -172,15 +203,14 @@ const customFetch = async function (input: RequestInfo | URL, init?: RequestInit
     url = (input as any).url || "";
   }
 
-  // Capture token and include in outgoing authorization headers and CSRF protections
+  // Capture in-memory token and include in outgoing authorization headers and CSRF protections
   if (url.startsWith("/api/") || url.includes("/api/")) {
     init = init || {};
-    init.credentials = init.credentials || "include"; // enforce cookie transmission
+    init.credentials = init.credentials || "include"; // enforce HttpOnly cookie transmission
     const headers = new Headers(init.headers || {});
     
-    const token = typeof window !== "undefined" ? localStorage.getItem("doctorian_token") : null;
-    if (token && !headers.has("Authorization")) {
-      headers.set("Authorization", `Bearer ${token}`);
+    if (inMemoryAuthToken && !headers.has("Authorization")) {
+      headers.set("Authorization", `Bearer ${inMemoryAuthToken}`);
     }
 
     // Read CSRF Token from cookie
@@ -203,7 +233,7 @@ const customFetch = async function (input: RequestInfo | URL, init?: RequestInit
       isServerUnreachable = false; // Server responded, so it's reachable!
     }
 
-    // If login, signup, guest, or social endpoints return successfully, extract token and store it
+    // Capture auth token in JS memory only (never localStorage)
     if (
       url.includes("/api/auth/login") ||
       url.includes("/api/auth/signup") ||
@@ -213,10 +243,10 @@ const customFetch = async function (input: RequestInfo | URL, init?: RequestInit
       try {
         const clone = response.clone();
         const data = await clone.json();
-        if (data && data.token && typeof window !== "undefined") {
-          localStorage.setItem("doctorian_token", data.token);
+        if (data && data.token) {
+          inMemoryAuthToken = String(data.token);
         }
-      } catch (err) {
+      } catch {
         // Safe lock
       }
     }
@@ -496,11 +526,11 @@ export async function detectIntelligentBrainStatus(): Promise<IntelligentBrainSt
         return {
           mode: 'gemini-online',
           isOnline: true,
-          providerName: 'Google Gemini AI',
-          modelName: 'gemini-3.8-flash',
-          badgeText: 'Online • Gemini Pro',
+          providerName: 'Google Gemini 4 AI',
+          modelName: 'gemini-4-hydrogen',
+          badgeText: 'Online · Gemini 4',
           latencyMs: latency,
-          details: 'Primary Online Intelligence active with high-precision multimodal clinical reasoning'
+          details: 'Primary Online Intelligence active with fast multimodal clinical reasoning'
         };
       }
     } catch (e) {
@@ -721,7 +751,7 @@ const SEEDS_KNOWLEDGE = [
 interface SyncAction {
   id: string;
   type: 'create' | 'update' | 'delete' | 'take';
-  endpoint: 'records' | 'workouts' | 'medications' | 'notifications' | 'tasks' | 'ai/knowledge' | 'chat/sessions';
+  endpoint: 'records' | 'workouts' | 'medications' | 'notifications' | 'tasks' | 'ai/knowledge' | 'chat/sessions' | 'alerts/doctor-mentor-alarm';
   payload: any;
   targetId?: string;
 }
@@ -1042,6 +1072,24 @@ export const api = {
       if (!res.ok) throw new Error(data.error || "Failed to load human security challenge");
       return data;
     },
+    async getPrivilegedStatus(): Promise<{ adminConfigured: boolean; doctorConfigured: boolean }> {
+      const res = await fetch(`${API_BASE}/auth/privileged-status`, {
+        credentials: "include",
+      });
+      if (!res.ok) return { adminConfigured: true, doctorConfigured: true };
+      return res.json();
+    },
+    async claimPrivilegedPasskey(gate: 'doctor' | 'admin', secretKey: string): Promise<{ ok: boolean; status: { adminConfigured: boolean; doctorConfigured: boolean } }> {
+      const res = await fetch(`${API_BASE}/auth/privileged-claim`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ gate, secretKey }),
+        credentials: "include",
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to initialize security passkey");
+      return data;
+    },
     async verifyPrivileged(gate: 'doctor' | 'admin', secretKey: string, email?: string): Promise<{
       verified: boolean;
       gate: string;
@@ -1055,6 +1103,25 @@ export const api = {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Privileged security verification failed");
+      return data;
+    },
+    async getRecoveryCodesStatus(): Promise<{ remainingCount: number }> {
+      const res = await fetch(`${API_BASE}/auth/recovery-codes/status`, {
+        credentials: "include",
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to check recovery codes");
+      return data;
+    },
+    async regenerateRecoveryCodes(currentPassword: string): Promise<{ recoveryCodes: string[]; remainingCount: number }> {
+      const res = await fetch(`${API_BASE}/auth/recovery-codes/regenerate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ currentPassword }),
+        credentials: "include",
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to regenerate backup keys");
       return data;
     },
     async signup(
@@ -1104,16 +1171,20 @@ export const api = {
           ...(data.user || {}),
           status: 'pending_verification',
           pendingMessage: data.message,
-        } as User;
+          recoveryCodes: Array.isArray(data.recoveryCodes) ? data.recoveryCodes : undefined,
+        } as User & { recoveryCodes?: string[] };
       }
 
-      if (data.token && typeof window !== "undefined") {
-        localStorage.setItem("doctorian_token", data.token);
+      if (data.token) {
+        inMemoryAuthToken = String(data.token);
       }
-      // Cache profile metadata ONLY (never store password in localStorage)
+      // Cache profile metadata ONLY (never store password or tokens in localStorage)
       setStorageItem("medical_user", data.user);
       saveRememberedAccount(data.user);
-      return data.user as User;
+      return {
+        ...(data.user as User),
+        recoveryCodes: Array.isArray(data.recoveryCodes) ? data.recoveryCodes : undefined,
+      } as User & { recoveryCodes?: string[] };
     },
     async login(email: string, password: string) {
       if (isOffline()) {
@@ -1129,18 +1200,20 @@ export const api = {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Login failed");
 
-      if (data.token && typeof window !== "undefined") {
-        localStorage.setItem("doctorian_token", data.token);
+      if (data.token) {
+        inMemoryAuthToken = String(data.token);
       }
-      // Clean up any legacy insecure password cache if present
+      // Clean up any legacy insecure password/token cache if present
       if (typeof window !== "undefined") {
         localStorage.removeItem("medical_offline_users");
+        localStorage.removeItem("doctorian_token");
       }
       setStorageItem("medical_user", data.user);
       saveRememberedAccount(data.user);
       return data.user as User;
     },
     async logout() {
+      inMemoryAuthToken = null;
       setStorageItem("medical_user", null);
       if (typeof window !== "undefined") {
         localStorage.removeItem("doctorian_token");
@@ -1172,6 +1245,7 @@ export const api = {
         clearTimeout(timeoutId);
         if (res.status === 401 || res.status === 403) {
           // Authoritative server rejected session -> clear any spoofed or stale client user
+          inMemoryAuthToken = null;
           setStorageItem("medical_user", null);
           if (typeof window !== "undefined") {
             localStorage.removeItem("doctorian_token");
@@ -1373,20 +1447,6 @@ export const api = {
           setStorageItem("medical_user", data.user);
         }
         return data as { verified: boolean; user: User; token?: string };
-      },
-      async simulateLogin(email?: string) {
-        const res = await fetch(`${API_BASE}/auth/webauthn/simulate-login`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ email: email || undefined }),
-          credentials: "include",
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || "Simulated login failed");
-        if (data.user) {
-          setStorageItem("medical_user", data.user);
-        }
-        return data as { verified: boolean; user: User; token?: string };
       }
     },
     async sendMfaToken(email?: string) {
@@ -1443,25 +1503,46 @@ export const api = {
       const data = await res.json();
       return data as { verified: boolean; expired?: boolean; error?: string };
     },
-    async forgotPassword(email: string) {
+    async forgotPassword(email: string, channel: 'sms' | 'email' = 'sms') {
       const res = await fetch(`${API_BASE}/auth/forgot-password`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email }),
+        body: JSON.stringify({ email, channel }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to request password reset");
-      return data;
+      return data as {
+        ok: boolean;
+        channel?: 'sms' | 'email' | 'backup_key';
+        maskedPhone?: string | null;
+        backupCodesConfigured?: boolean;
+        message: string;
+      };
     },
-    async verifyResetCode(email: string, code: string) {
+    async verifyResetCode(email: string, codeOrBackup: string, mode: 'otp' | 'backup_code' = 'otp') {
+      const payload = mode === 'backup_code' ? { email, backupCode: codeOrBackup } : { email, code: codeOrBackup };
       const res = await fetch(`${API_BASE}/auth/verify-reset-code`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, code }),
+        body: JSON.stringify(payload),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Invalid or expired code");
-      return { success: true, token: data?.resetToken || data?.token || '' };
+      if (!res.ok) throw new Error(data.error || "Invalid or expired recovery credential");
+      return {
+        success: true,
+        token: data?.resetToken || data?.token || '',
+        remainingBackupKeys: data?.remainingBackupKeys,
+      };
+    },
+    async escalateAdminRecovery(email: string, reason?: string) {
+      const res = await fetch(`${API_BASE}/auth/recover`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, reason }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to escalate recovery ticket");
+      return data;
     },
     async resetPassword(token: string, password: string) {
       const res = await fetch(`${API_BASE}/auth/reset-password`, {
@@ -1487,8 +1568,8 @@ export const api = {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Social login failed");
-      if (data.token && typeof window !== "undefined") {
-        localStorage.setItem("doctorian_token", data.token);
+      if (data.token) {
+        inMemoryAuthToken = String(data.token);
       }
       setStorageItem("medical_user", data.user);
       saveRememberedAccount(data.user);
@@ -1520,6 +1601,33 @@ export const api = {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Generation failed");
       return data as { idea: string; creditsRemaining?: number };
+    }
+  },
+  voice: {
+    async interpret(payload: {
+      audioBase64?: string;
+      mimeType?: string;
+      transcript?: string;
+      language?: string;
+      userInterests?: string[];
+    }): Promise<{
+      transcript: string;
+      interpretedIntentId: string;
+      actionSummary: string;
+      spokenReply: string;
+      confidence: number;
+      provider: string;
+    }> {
+      const res = await fetch(`${API_BASE}/voice/interpret`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        credentials: "include",
+      });
+      if (!res.ok) {
+        throw new Error("Voice interpretation fallback triggered");
+      }
+      return res.json();
     }
   },
   security: {
@@ -2512,6 +2620,116 @@ export const api = {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to trigger SOS");
       return data as { success: boolean; message: string; results?: any[] };
+    },
+    async triggerDoctorMentorAlarm(payload: {
+      targetRole: 'doctor' | 'patient_mentor' | 'both';
+      doctorName?: string;
+      doctorPhone?: string;
+      doctorUserId?: string | null;
+      mentorName?: string;
+      mentorPhone?: string;
+      mentorUserId?: string | null;
+      priority?: 'high' | 'stat_emergency';
+      reason: string;
+      vitals?: any;
+      roomId?: string;
+    }) {
+      const offlineAlarm = {
+        id: `alm-local-${Date.now()}`,
+        roomId: payload.roomId || `ROOM-${Math.random().toString(36).slice(2, 8).toUpperCase()}`,
+        senderId: null,
+        senderName: 'Current Patient',
+        senderRole: 'patient',
+        targetRole: payload.targetRole,
+        doctorName: payload.doctorName || 'Attending Doctor',
+        doctorPhone: payload.doctorPhone || null,
+        mentorName: payload.mentorName || 'Patient Mentor',
+        mentorPhone: payload.mentorPhone || null,
+        priority: payload.priority || 'stat_emergency',
+        reason: payload.reason,
+        vitals: payload.vitals || null,
+        status: 'ringing',
+        voiceCallProvider: 'Offline Local Ring + Native Phone/SMS',
+        createdAt: new Date().toISOString()
+      };
+
+      const saveLocalAlarm = (rec: any) => {
+        try {
+          const existing = getStorageItem<any[]>('doctorian_call_alarms_history_v1', []);
+          const next = [rec, ...existing.filter((x) => x.id !== rec.id)].slice(0, 30);
+          localStorage.setItem('doctorian_call_alarms_history_v1', JSON.stringify(next));
+        } catch {}
+      };
+
+      if (isOffline()) {
+        queueSyncAction({ type: 'create', endpoint: 'alerts/doctor-mentor-alarm', payload });
+        saveLocalAlarm(offlineAlarm);
+        return { success: true, offline: true, alarm: offlineAlarm, smsDispatches: [] };
+      }
+
+      try {
+        const res = await fetchWithRetry(`${API_BASE}/alerts/doctor-mentor-alarm`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+          credentials: "include",
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Failed to dispatch call alarm");
+        if (data?.alarm) saveLocalAlarm(data.alarm);
+        return data as {
+          success: boolean;
+          offline?: boolean;
+          alarm: any;
+          smsDispatches: any[];
+          voiceProvider?: string;
+        };
+      } catch {
+        queueSyncAction({ type: 'create', endpoint: 'alerts/doctor-mentor-alarm', payload });
+        saveLocalAlarm(offlineAlarm);
+        return { success: true, offline: true, alarm: offlineAlarm, smsDispatches: [] };
+      }
+    },
+    async listDoctorMentorAlarms() {
+      const localList = getStorageItem<any[]>('doctorian_call_alarms_history_v1', []);
+      if (isOffline()) return localList;
+      try {
+        const res = await fetchWithRetry(`${API_BASE}/alerts/doctor-mentor-alarms`, {
+          method: "GET",
+          credentials: "include"
+        });
+        if (!res.ok) return localList;
+        const data = await res.json();
+        if (Array.isArray(data?.alarms)) {
+          try {
+            localStorage.setItem('doctorian_call_alarms_history_v1', JSON.stringify(data.alarms.slice(0, 30)));
+          } catch {}
+          return data.alarms;
+        }
+        return localList;
+      } catch {
+        return localList;
+      }
+    },
+    async updateDoctorMentorAlarm(id: string, status: 'ringing' | 'answered' | 'snoozed' | 'escalated' | 'dismissed') {
+      try {
+        const existing = getStorageItem<any[]>('doctorian_call_alarms_history_v1', []);
+        const updatedLocal = existing.map((a) => (a.id === id ? { ...a, status } : a));
+        localStorage.setItem('doctorian_call_alarms_history_v1', JSON.stringify(updatedLocal));
+      } catch {}
+
+      if (isOffline() || id.startsWith('alm-local-')) {
+        return { success: true, offline: true };
+      }
+      const res = await fetchWithRetry(`${API_BASE}/alerts/doctor-mentor-alarm/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status }),
+        credentials: "include"
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Failed to update call alarm status");
+      return data as { success: boolean; alarm?: any };
     }
   },
   ai: {
@@ -4205,44 +4423,110 @@ export const api = {
       blocked?: boolean;
       connectionStatus?: string;
       blockReason?: string | null;
+      offlineCached?: boolean;
     }> {
+      let myId: string | undefined;
+      try {
+        const rawUser = localStorage.getItem("medical_user");
+        myId = rawUser ? JSON.parse(rawUser)?.id : undefined;
+      } catch {}
+      const targetId = params?.peerId || (params?.channel ? `room:${params.channel}` : 'global');
+      const threadKey = resolveThreadKeyForPeerOrRoom(targetId, myId);
+
+      if (isOffline()) {
+        const merged = mergeServerAndOutboxMessages(
+          threadKey,
+          loadCachedThreadMessages(threadKey) as any,
+          targetId,
+          myId
+        );
+        return { messages: merged as any, count: merged.length, offlineCached: true };
+      }
+
       try {
         const query = new URLSearchParams();
         if (params?.channel) query.set("channel", params.channel);
         if (params?.peerId) query.set("peerId", params.peerId);
         const res = await fetch(`${API_BASE}/network/messages?${query.toString()}`, { credentials: "include" });
         if (!res.ok) throw new Error("Failed to load network messages");
-        return await res.json();
+        const data = await res.json();
+        const serverMsgs = Array.isArray(data?.messages) ? data.messages : [];
+        const merged = mergeServerAndOutboxMessages(threadKey, serverMsgs, targetId, myId);
+        return { ...data, messages: merged as any, count: merged.length };
       } catch (err: any) {
-        console.warn("[API NETWORK] Fallback for getMessages:", err);
-        return { messages: [], count: 0 };
+        console.warn("[API NETWORK] Serving offline cached thread for getMessages:", err);
+        const merged = mergeServerAndOutboxMessages(
+          threadKey,
+          loadCachedThreadMessages(threadKey) as any,
+          targetId,
+          myId
+        );
+        return { messages: merged as any, count: merged.length, offlineCached: true };
       }
     },
     async sendMessage(data: {
       recipientId: string;
       recipientName?: string;
-      channel: 'direct' | 'doctor_colleagues' | 'consultation';
+      channel: 'direct' | 'doctor_colleagues' | 'consultation' | string;
       content: string;
       subject?: string;
       messageType?: 'text' | 'clinical_note' | 'prescription' | 'vitals_alert' | 'referral' | 'lab_order';
       attachments?: any;
       priority?: 'normal' | 'urgent' | 'stat_emergency';
-    }): Promise<{ success: boolean; message: NetworkMessage; serverDeliveryStatus?: string }> {
-      const res = await fetch(`${API_BASE}/network/messages`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(data),
-        credentials: "include"
-      });
-      const json = await res.json();
-      if (!res.ok) {
-        const err: any = new Error(json.error || "Failed to transmit message over server network");
-        err.blockedForAbuse = Boolean(json.blockedForAbuse);
-        err.connectionRequired = Boolean(json.connectionRequired);
-        err.connectionStatus = json.connectionStatus;
-        throw err;
+    }): Promise<{ success: boolean; message: NetworkMessage; serverDeliveryStatus?: string; offlineQueued?: boolean }> {
+      let senderMeta: any = null;
+      try {
+        const rawUser = localStorage.getItem("medical_user");
+        senderMeta = rawUser ? JSON.parse(rawUser) : null;
+      } catch {}
+
+      const queueOffline = () => {
+        const queued = enqueueOfflineCommMessage({
+          recipientId: data.recipientId,
+          recipientName: data.recipientName,
+          channel: data.channel || 'direct',
+          subject: data.subject,
+          content: data.content,
+          priority: data.priority || 'normal',
+          senderId: senderMeta?.id || 'local-node',
+          senderName: senderMeta?.displayName || 'Local Clinician/Patient',
+          senderRole: senderMeta?.role || 'patient'
+        });
+        return {
+          success: true,
+          offlineQueued: true,
+          message: queued as any,
+          serverDeliveryStatus: 'QUEUED_OFFLINE_OUTBOX'
+        };
+      };
+
+      if (isOffline()) {
+        return queueOffline();
       }
-      return json;
+
+      const clientMsgId = `cmsg-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const clientCreatedAt = new Date().toISOString();
+      try {
+        const res = await fetch(`${API_BASE}/network/messages`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...data, clientMsgId, clientCreatedAt }),
+          credentials: "include"
+        });
+        const json = await res.json();
+        if (!res.ok) {
+          const err: any = new Error(json.error || "Failed to transmit message over server network");
+          err.blockedForAbuse = Boolean(json.blockedForAbuse);
+          err.connectionRequired = Boolean(json.connectionRequired);
+          err.connectionStatus = json.connectionStatus;
+          throw err;
+        }
+        return json;
+      } catch (err: any) {
+        if (err?.blockedForAbuse || err?.connectionRequired) throw err;
+        // Network/server outage fallback -> queue safely in store-and-forward outbox
+        return queueOffline();
+      }
     },
     async markAsRead(id: string): Promise<void> {
       try {
@@ -4261,16 +4545,66 @@ export const api = {
       }
     }
   },
+  comm: {
+    async getRooms(): Promise<{ rooms: CommRoomSummary[]; onlineNodes: number; offlineCached?: boolean }> {
+      if (isOffline()) {
+        return { rooms: loadCachedRoomList(), onlineNodes: 0, offlineCached: true };
+      }
+      try {
+        const res = await fetch(`${API_BASE}/comm/rooms`, { credentials: "include" });
+        if (!res.ok) throw new Error("Rooms fetch failed");
+        const data = await res.json();
+        if (Array.isArray(data?.rooms)) cacheRoomList(data.rooms);
+        return data;
+      } catch {
+        return { rooms: loadCachedRoomList(), onlineNodes: 0, offlineCached: true };
+      }
+    },
+    async syncOutbox() {
+      return await flushCommOutbox(inMemoryAuthToken);
+    }
+  },
   connections: {
     async getDirectory(): Promise<{
       accounts: any[];
       summary: { totalAccounts: number; connectedCount: number; pendingIncoming: number; blockedCount: number };
       moderationIncidents: any[];
+      offlineCached?: boolean;
     }> {
-      const res = await fetch(`${API_BASE}/connections/directory`, { credentials: "include" });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Sign in with a registered account to view network accounts.");
-      return data;
+      let myId = "";
+      try {
+        const rawUser = localStorage.getItem("medical_user");
+        myId = rawUser ? JSON.parse(rawUser)?.id || "" : "";
+      } catch {}
+
+      if (isOffline()) {
+        const cached = myId ? loadCachedDirectorySnapshot(myId) : null;
+        if (cached) return { ...cached, offlineCached: true };
+        return {
+          accounts: [],
+          summary: { totalAccounts: 0, connectedCount: 0, pendingIncoming: 0, blockedCount: 0 },
+          moderationIncidents: [],
+          offlineCached: true
+        };
+      }
+
+      try {
+        const res = await fetch(`${API_BASE}/connections/directory`, { credentials: "include" });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Sign in with a registered account to view network accounts.");
+        if (myId) {
+          cacheDirectorySnapshot(myId, {
+            accounts: data.accounts || [],
+            summary: data.summary || { totalAccounts: 0, connectedCount: 0, pendingIncoming: 0, blockedCount: 0 },
+            moderationIncidents: data.moderationIncidents || []
+          });
+        }
+        return data;
+      } catch (err: any) {
+        const cached = myId ? loadCachedDirectorySnapshot(myId) : null;
+        if (cached) return { ...cached, offlineCached: true };
+        throw err;
+      }
     },
     async sendRequest(targetUserId: string, note?: string, sharePatientData?: boolean) {
       const res = await fetch(`${API_BASE}/connections/request`, {

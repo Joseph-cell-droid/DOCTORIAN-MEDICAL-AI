@@ -19,16 +19,25 @@ import {
   Copy,
   Check,
   Bot,
-  Sparkles
+  Sparkles,
+  Brain,
+  Volume2,
+  VolumeX,
+  CheckCircle2,
+  Loader2,
+  Square
 } from 'lucide-react';
 import type { NextGenTechTab } from './NextGenTechSuiteModal';
-import type { User } from '../api';
+import { api, type User } from '../api';
 import { getInstalledPackageSummary } from '../utils/offlinePackageBuilder';
 import { setAppLanguage, useAppLanguage } from '../utils/translations';
+import { SmartInstallButton } from './SmartInstallButton';
 import {
   getInterestRankedCommands,
   getSmartVoiceSuggestions,
   getSpeechRecognitionLocale,
+  getTopUserInterestIds,
+  getVoiceIntentById,
   recordUserInterest,
   resolveSmartVoiceCommand,
   type SmartVoiceIntent
@@ -53,6 +62,8 @@ export interface SmartAppTopBarProps {
   isSensorConnected?: boolean;
   isOffline?: boolean;
   onOpenNextGenTech: (tab: NextGenTechTab) => void;
+  onOpenInstallModal?: () => void;
+  onOpenAuth?: () => void;
   onConnectSensor?: () => void;
   onNotify?: (msg: string, type?: 'success' | 'info' | 'error') => void;
 }
@@ -135,6 +146,8 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = ({
   isSensorConnected = false,
   isOffline = false,
   onOpenNextGenTech,
+  onOpenInstallModal,
+  onOpenAuth,
   onConnectSensor,
   onNotify
 }) => {
@@ -142,13 +155,27 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = ({
   const [openPopover, setOpenPopover] = useState<'telemetry' | 'voice' | 'clinical_lab' | null>(null);
   const [isBarOffscreen, setIsBarOffscreen] = useState(false);
 
-  // Voice & Offline Acoustic Command states
+  // Voice & Offline Acoustic Command states (Priority #1: Voice Interpretation)
   const [isListening, setIsListening] = useState(false);
   const [isOfflineVoiceActive, setIsOfflineVoiceActive] = useState(false);
+  const [isInterpretingVoice, setIsInterpretingVoice] = useState(false);
+  const [autoOpenAccurate, setAutoOpenAccurate] = useState(true);
+  const [speakConfirmation, setSpeakConfirmation] = useState(true);
   const [acousticLevels, setAcousticLevels] = useState<number[]>([22, 34, 48, 36, 54, 40, 28, 20]);
+  const [voicePeakRms, setVoicePeakRms] = useState(0);
   const [commandInput, setCommandInput] = useState('');
   const [transcriptPreview, setTranscriptPreview] = useState('');
   const [inlineVoiceAnswer, setInlineVoiceAnswer] = useState<string | null>(null);
+  const [interpretationResult, setInterpretationResult] = useState<{
+    heardText: string;
+    interpretedSummary: string;
+    outputSummary: string;
+    confidence: number;
+    provider: string;
+    matchedIntent?: SmartVoiceIntent;
+    clinicalAnswer?: string;
+    executed?: boolean;
+  } | null>(null);
 
   // Border colorful sweep runs strictly for 2.8s every 30 seconds
   const [sweepKey, setSweepKey] = useState<number | null>(null);
@@ -163,9 +190,13 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = ({
   const [isSyncingEdge, setIsSyncingEdge] = useState(false);
 
   const recognitionRef = useRef<any>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordedChunksRef = useRef<BlobPart[]>([]);
+  const recordAutoStopRef = useRef<number | null>(null);
   const acousticStreamRef = useRef<MediaStream | null>(null);
   const acousticCtxRef = useRef<AudioContext | null>(null);
   const acousticRafRef = useRef<number | null>(null);
+  const peakRmsRef = useRef<number>(0);
   const barRef = useRef<HTMLDivElement>(null);
   const headerRef = useRef<HTMLElement>(null);
   const scrollStateRef = useRef<TopBarScrollState>(createInitialTopBarScrollState(0));
@@ -179,6 +210,10 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = ({
   const spo2Value = vitals?.spo2 && vitals.spo2 > 0 ? Math.round(vitals.spo2) : 98;
 
   const stopVoiceListening = useCallback(() => {
+    if (recordAutoStopRef.current) {
+      window.clearTimeout(recordAutoStopRef.current);
+      recordAutoStopRef.current = null;
+    }
     if (recognitionRef.current) {
       try {
         recognitionRef.current.stop();
@@ -186,6 +221,13 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = ({
         // ignore
       }
       recognitionRef.current = null;
+    }
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      try {
+        mediaRecorderRef.current.stop();
+      } catch {
+        // ignore
+      }
     }
     if (acousticRafRef.current) {
       cancelAnimationFrame(acousticRafRef.current);
@@ -358,11 +400,17 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = ({
         setOpenPopover((prev) => (prev === 'voice' ? null : 'voice'));
       }
     };
+    const handleOpenVoiceHub = () => {
+      revealTopBarSmoothly();
+      setOpenPopover('voice');
+    };
     document.addEventListener('mousedown', handleOutside);
     window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('doctorian-open-voice-cmd', handleOpenVoiceHub);
     return () => {
       document.removeEventListener('mousedown', handleOutside);
       window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('doctorian-open-voice-cmd', handleOpenVoiceHub);
     };
   }, [stopVoiceListening, revealTopBarSmoothly]);
 
@@ -411,7 +459,20 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = ({
     return null;
   }
 
-  const dispatchIntent = (intent: SmartVoiceIntent) => {
+  const speakOut = (phrase: string) => {
+    if (!speakConfirmation || typeof window === 'undefined' || !('speechSynthesis' in window) || !phrase) return;
+    try {
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(phrase.slice(0, 180));
+      utter.rate = 1.05;
+      utter.volume = 0.75;
+      window.speechSynthesis.speak(utter);
+    } catch {
+      // ignore speech synthesis restrictions
+    }
+  };
+
+  const dispatchIntent = (intent: SmartVoiceIntent, keepPopoverOpen = false) => {
     recordUserInterest(intent.id);
     setInlineVoiceAnswer(null);
 
@@ -419,12 +480,12 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = ({
       onNavigate(intent.target);
       onNotify?.(`${t('Opened')} ${t(intent.label)}`, 'success');
       setCommandInput('');
-      setOpenPopover(null);
+      if (!keepPopoverOpen) setOpenPopover(null);
       return;
     }
     if (intent.actionType === 'nextgen') {
       setCommandInput('');
-      setOpenPopover(null);
+      if (!keepPopoverOpen) setOpenPopover(null);
       onOpenNextGenTech(intent.target as NextGenTechTab);
       return;
     }
@@ -436,53 +497,209 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = ({
     }
     if (intent.actionType === 'event') {
       setCommandInput('');
-      setOpenPopover(null);
+      if (!keepPopoverOpen) setOpenPopover(null);
       window.dispatchEvent(new CustomEvent(intent.target));
       onNotify?.(t(intent.label), 'success');
       return;
     }
     if (intent.actionType === 'theme') {
       setCommandInput('');
-      setOpenPopover(null);
+      if (!keepPopoverOpen) setOpenPopover(null);
       window.dispatchEvent(new CustomEvent('doctorian-set-theme', { detail: { dark: intent.target === 'dark' } }));
       onNotify?.(t(intent.label), 'success');
       return;
     }
     if (intent.actionType === 'language') {
       setCommandInput('');
-      setOpenPopover(null);
+      if (!keepPopoverOpen) setOpenPopover(null);
       setAppLanguage(intent.target);
       onNotify?.(`${intent.label}`, 'success');
+    }
+  };
+
+  const interpretAndGenerateOutput = async (opts: {
+    transcript?: string;
+    audioBase64?: string;
+    mimeType?: string;
+  }) => {
+    const cleanText = (opts.transcript || '').trim();
+    if (!cleanText && !opts.audioBase64) return;
+
+    setIsInterpretingVoice(true);
+    setInlineVoiceAnswer(null);
+
+    try {
+      // Priority 1: Interpret audio or text via cloud/LAN AI interpreter when server is reachable
+      if (!isOffline) {
+        try {
+          const remote = await api.voice.interpret({
+            audioBase64: opts.audioBase64,
+            mimeType: opts.mimeType,
+            transcript: cleanText,
+            language: appLang,
+            userInterests: getTopUserInterestIds(5)
+          });
+
+          const heard = remote.transcript || cleanText || '[Audio Speech Captured]';
+          setTranscriptPreview(heard);
+          if (heard && !heard.startsWith('[')) setCommandInput(heard);
+
+          const matchedIntent =
+            remote.interpretedIntentId && remote.interpretedIntentId !== 'none'
+              ? getVoiceIntentById(remote.interpretedIntentId)
+              : undefined;
+
+          if (matchedIntent && remote.confidence >= 0.45) {
+            const shouldExec = autoOpenAccurate && remote.confidence >= 0.55;
+            setInterpretationResult({
+              heardText: heard,
+              interpretedSummary: remote.actionSummary || `Interpreted command: Open ${matchedIntent.label}`,
+              outputSummary: shouldExec
+                ? `Executed & opened ${matchedIntent.label}`
+                : `Ready to open ${matchedIntent.label} — tap Launch below`,
+              confidence: remote.confidence,
+              provider: remote.provider || 'Neural Voice Interpreter',
+              matchedIntent,
+              executed: shouldExec
+            });
+            speakOut(remote.spokenReply || `Opening ${matchedIntent.label}`);
+            if (shouldExec) {
+              dispatchIntent(matchedIntent, true);
+            }
+            return;
+          }
+
+          if (remote.spokenReply || remote.actionSummary) {
+            const answer = remote.spokenReply || remote.actionSummary;
+            setInlineVoiceAnswer(answer);
+            setInterpretationResult({
+              heardText: heard,
+              interpretedSummary: remote.actionSummary || 'Clinical interpretation generated',
+              outputSummary: answer,
+              confidence: remote.confidence || 0.85,
+              provider: remote.provider || 'Neural Voice Interpreter',
+              clinicalAnswer: answer,
+              executed: true
+            });
+            speakOut(answer);
+            return;
+          }
+        } catch {
+          // Seamless fallback to offline interpretation engine below
+        }
+      }
+
+      // Guaranteed Offline Voice & Interest Interpretation Fallback (Always produces output)
+      const effectiveText = cleanText || 'medbot';
+      const localRes = resolveSmartVoiceCommand(effectiveText, appLang);
+      if (localRes.matched && localRes.intent) {
+        const shouldExec = autoOpenAccurate && localRes.confidence >= 0.55;
+        setInterpretationResult({
+          heardText: cleanText || '[Offline Acoustic Trigger]',
+          interpretedSummary: localRes.interpretedSummary || `Interpreted as: Open ${localRes.intent.label}`,
+          outputSummary: shouldExec
+            ? `Executed & opened ${localRes.intent.label}`
+            : `Ready to open ${localRes.intent.label}`,
+          confidence: localRes.confidence,
+          provider: 'Offline Ugandan Voice Core',
+          matchedIntent: localRes.intent,
+          executed: shouldExec
+        });
+        speakOut(`Opening ${localRes.intent.label}`);
+        if (shouldExec) {
+          dispatchIntent(localRes.intent, true);
+        }
+        return;
+      }
+
+      const fallbackReply = localRes.offlineAnswer || `Interpreted "${effectiveText}". Select a matching action below or ask Medbot.`;
+      setInlineVoiceAnswer(fallbackReply);
+      setInterpretationResult({
+        heardText: effectiveText,
+        interpretedSummary: localRes.interpretedSummary || `Interpreted clinical request in ${appLang}`,
+        outputSummary: fallbackReply,
+        confidence: localRes.confidence || 0.72,
+        provider: 'Offline Ugandan Voice Core',
+        clinicalAnswer: fallbackReply,
+        executed: true
+      });
+      speakOut(fallbackReply);
+    } finally {
+      setIsInterpretingVoice(false);
     }
   };
 
   const executeSmartCommand = (raw: string) => {
     const trimmed = raw.trim();
     if (!trimmed) return;
-
-    const resolution = resolveSmartVoiceCommand(trimmed, appLang);
-    if (resolution.matched && resolution.intent) {
-      dispatchIntent(resolution.intent);
-      return;
-    }
-
-    if (resolution.offlineAnswer) {
-      setInlineVoiceAnswer(resolution.offlineAnswer);
-      return;
-    }
-
-    onNotify?.(`Select a suggested action below or ask Medbot directly.`, 'info');
+    void interpretAndGenerateOutput({ transcript: trimmed });
   };
 
-  const startOfflineAcousticMic = async () => {
-    setIsOfflineVoiceActive(true);
+  const finishRecordedAudioAndInterpret = () => {
+    const chunks = recordedChunksRef.current;
+    const rec = mediaRecorderRef.current;
+    mediaRecorderRef.current = null;
+    if (!chunks || chunks.length === 0) return;
+
+    const mimeType = rec?.mimeType || 'audio/webm';
+    const blob = new Blob(chunks, { type: mimeType });
+    recordedChunksRef.current = [];
+    if (blob.size < 400) return;
+
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const dataUrl = String(reader.result || '');
+      const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : '';
+      if (base64) {
+        void interpretAndGenerateOutput({
+          audioBase64: base64,
+          mimeType,
+          transcript: commandInput.trim() || transcriptPreview.trim() || undefined
+        });
+      }
+    };
+    reader.readAsDataURL(blob);
+  };
+
+  const startAcousticAndAudioCapture = async (offlineMode: boolean) => {
+    setIsOfflineVoiceActive(offlineMode);
     setIsListening(true);
-    setTranscriptPreview('Offline acoustic listener ready — speak or type to launch...');
+    setTranscriptPreview(
+      offlineMode
+        ? 'Acoustic microphone active — speak cleanly, then tap Stop & Interpret...'
+        : 'Listening & recording for priority voice interpretation...'
+    );
 
     try {
       if (!navigator.mediaDevices?.getUserMedia) return;
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       acousticStreamRef.current = stream;
+
+      // Capture compressed audio stream so Voice Interpretation ALWAYS has audio input even if browser SpeechRecognition drops
+      if (typeof MediaRecorder !== 'undefined') {
+        try {
+          recordedChunksRef.current = [];
+          const recorder = new MediaRecorder(stream);
+          recorder.ondataavailable = (ev) => {
+            if (ev.data && ev.data.size > 0) {
+              recordedChunksRef.current.push(ev.data);
+            }
+          };
+          recorder.onstop = () => {
+            finishRecordedAudioAndInterpret();
+          };
+          mediaRecorderRef.current = recorder;
+          recorder.start(300);
+          recordAutoStopRef.current = window.setTimeout(() => {
+            if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+              stopVoiceListening();
+            }
+          }, 5500);
+        } catch {
+          // ignore if codec unavailable
+        }
+      }
+
       const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
       if (!AudioCtx) return;
 
@@ -494,19 +711,28 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = ({
       source.connect(analyser);
 
       const buf = new Uint8Array(analyser.frequencyBinCount);
+      peakRmsRef.current = 0;
+      setVoicePeakRms(0);
       const tick = () => {
         if (!acousticCtxRef.current) return;
         analyser.getByteFrequencyData(buf);
+        let sqSum = 0;
         const bars = Array.from({ length: 8 }, (_, idx) => {
           const val = buf[idx] || 0;
+          sqSum += val * val;
           return Math.max(16, Math.min(100, Math.round((val / 255) * 100) + 14));
         });
+        const rmsPct = Math.min(100, Math.round((Math.sqrt(sqSum / 8) / 255) * 140));
+        if (rmsPct > peakRmsRef.current) {
+          peakRmsRef.current = rmsPct;
+          setVoicePeakRms(rmsPct);
+        }
         setAcousticLevels(bars);
         acousticRafRef.current = requestAnimationFrame(tick);
       };
       acousticRafRef.current = requestAnimationFrame(tick);
     } catch {
-      // Keep interactive offline command bar running even without mic permission
+      // Keep interactive interpretation console running cleanly if mic is blocked
     }
   };
 
@@ -527,9 +753,12 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = ({
         : null;
 
     if (isOffline || (typeof navigator !== 'undefined' && !navigator.onLine) || !SpeechRec) {
-      void startOfflineAcousticMic();
+      void startAcousticAndAudioCapture(true);
       return;
     }
+
+    // Start MediaRecorder alongside Web Speech so both transcript & audio interpretation work seamlessly
+    void startAcousticAndAudioCapture(false);
 
     try {
       const recognition = new SpeechRec();
@@ -539,7 +768,6 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = ({
 
       recognition.onstart = () => {
         setIsListening(true);
-        setIsOfflineVoiceActive(false);
       };
       recognition.onresult = (event: any) => {
         const result = event.results?.[event.results.length - 1];
@@ -547,8 +775,10 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = ({
         setTranscriptPreview(spoken);
         setCommandInput(spoken);
         if (result?.isFinal && spoken.trim()) {
+          // Clear MediaRecorder chunks first so onstop doesn't duplicate the call
+          recordedChunksRef.current = [];
           stopVoiceListening();
-          executeSmartCommand(spoken);
+          void interpretAndGenerateOutput({ transcript: spoken });
         }
       };
       recognition.onerror = (ev: any) => {
@@ -561,22 +791,18 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = ({
           }
           recognitionRef.current = null;
         }
-        // Seamless failover into Offline Acoustic + Interest Matcher when cloud speech fails offline
         if (errCode === 'network' || errCode === 'service-not-allowed' || !navigator.onLine) {
-          void startOfflineAcousticMic();
-        } else {
-          stopVoiceListening();
+          setIsOfflineVoiceActive(true);
         }
       };
       recognition.onend = () => {
-        setIsListening(false);
         recognitionRef.current = null;
       };
 
       recognitionRef.current = recognition;
       recognition.start();
     } catch {
-      void startOfflineAcousticMic();
+      setIsOfflineVoiceActive(true);
     }
   };
 
@@ -613,9 +839,9 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = ({
   return (
     <div
       ref={barRef}
-      className="relative z-[58] w-full h-[80px] sm:h-[88px] pt-2 sm:pt-3 px-2 sm:px-6 pointer-events-none shrink-0 flex items-start"
+      className="relative z-[58] w-full h-[80px] sm:h-[88px] pt-2 sm:pt-3 px-2 sm:px-6 lg:px-8 pointer-events-none shrink-0 flex items-start"
     >
-      <div className="w-full max-w-6xl mx-auto flex justify-center items-center">
+      <div className="w-full max-w-[1640px] mx-auto flex justify-center items-center">
         {/* FLOATING SMART TOP BAR (Scroll-reactive smooth upward glide & return) */}
         <header
           ref={headerRef}
@@ -725,8 +951,22 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = ({
               </button>
             </div>
 
-            {/* ZONE 3: Optical Scan & Clinical QR / Edge Lab */}
-            <div className="relative z-10 flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {/* ZONE 3: Smart Relevant Icons (Uncrowded 1-Row Control Strip) */}
+            <div className="relative z-10 flex items-center gap-1 sm:gap-1.5 shrink-0">
+
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenPopover(null);
+                  onNavigate('ai_nexus');
+                }}
+                aria-label="Open Medbot AI"
+                title="Medbot AI (Online Gemini 4 & Offline Ugandan Core)"
+                className="h-9 sm:h-10 w-9 sm:w-10 rounded-xl bg-blue-600/10 dark:bg-cyan-500/15 hover:bg-blue-600 hover:text-white border border-blue-500/30 dark:border-cyan-400/35 text-blue-700 dark:text-cyan-300 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+              >
+                <Bot size={16} />
+              </button>
+
               <button
                 type="button"
                 onClick={() => {
@@ -735,10 +975,10 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = ({
                 }}
                 aria-label={t('Optical Scan')}
                 title="Contactless Camera rPPG Pulse & Biometric Suite"
-                className="min-h-[42px] px-2.5 sm:px-3.5 rounded-xl bg-slate-900 dark:bg-slate-800 hover:bg-blue-600 dark:hover:bg-cyan-500 text-white dark:hover:text-slate-950 border border-slate-800 dark:border-slate-700 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                className="h-9 sm:h-10 w-9 sm:w-auto sm:px-2.5 rounded-xl bg-slate-900 dark:bg-slate-800 hover:bg-blue-600 dark:hover:bg-cyan-500 text-white dark:hover:text-slate-950 border border-slate-800 dark:border-slate-700 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 <ScanLine size={15} />
-                <span className="hidden md:inline">{t('Optical Scan')}</span>
+                <span className="hidden lg:inline">{t('Optical Scan')}</span>
               </button>
 
               <button
@@ -747,15 +987,22 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = ({
                 aria-expanded={openPopover === 'clinical_lab'}
                 aria-label={t('QR & Edge Lab')}
                 title="Emergency QR Pass, Bedside Calculator & Edge Sync"
-                className={`min-h-[42px] px-2.5 sm:px-3.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`h-9 sm:h-10 w-9 sm:w-auto sm:px-2.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   openPopover === 'clinical_lab'
                     ? 'bg-blue-600 border-blue-500 text-white shadow-sm'
                     : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 hover:border-blue-500/50 dark:hover:border-cyan-400/50'
                 }`}
               >
                 <QrCode size={15} className={openPopover === 'clinical_lab' ? 'text-white' : 'text-blue-600 dark:text-cyan-400'} />
-                <span className="hidden sm:inline">{t('QR & Edge Lab')}</span>
+                <span className="hidden xl:inline">{t('QR & Edge Lab')}</span>
               </button>
+
+              <SmartInstallButton
+                variant="compact"
+                user={user}
+                onOpenFullModal={onOpenInstallModal}
+                onOpenAuth={onOpenAuth}
+              />
             </div>
         </header>
       </div>
@@ -876,25 +1123,20 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = ({
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -6 }}
             transition={{ duration: 0.15 }}
-            className="pointer-events-auto absolute left-1/2 -translate-x-1/2 top-[80px] sm:top-[88px] w-[calc(100vw-1rem)] max-w-[460px] max-h-[calc(100dvh-110px)] overflow-y-auto rounded-2xl bg-white dark:bg-[#08142e] border-2 border-slate-200 dark:border-cyan-500/35 shadow-2xl p-4 space-y-3 text-slate-900 dark:text-slate-100"
+            className="pointer-events-auto absolute left-1/2 -translate-x-1/2 top-[80px] sm:top-[88px] w-[calc(100vw-1rem)] max-w-[500px] max-h-[calc(100dvh-110px)] overflow-y-auto rounded-2xl bg-white dark:bg-[#08142e] border-2 border-slate-200 dark:border-cyan-500/35 shadow-2xl p-4 space-y-3 text-slate-900 dark:text-slate-100"
           >
+            {/* Header */}
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
-                {isListening ? (
-                  <Mic className="w-4 h-4 text-rose-500 animate-pulse shrink-0" />
-                ) : (
-                  <MicOff className="w-4 h-4 text-slate-400 shrink-0" />
-                )}
+                <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-blue-600 to-cyan-500 text-white flex items-center justify-center shrink-0 shadow-sm">
+                  <Brain size={16} />
+                </div>
                 <div className="min-w-0">
-                  <h3 className="text-sm font-bold truncate">
-                    {isOfflineVoiceActive
-                      ? 'Offline Acoustic & Smart Command Hub'
-                      : isListening
-                      ? 'Listening for voice command...'
-                      : 'Smart Offline & Voice Quick Launcher'}
+                  <h3 className="text-sm font-extrabold truncate">
+                    Voice Interpretation Hub
                   </h3>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                    Ranked by your interests · Works offline &amp; in Ugandan languages
+                    Priority #1 interpretation engine · Opens anything accurate online &amp; offline
                   </p>
                 </div>
               </div>
@@ -911,23 +1153,157 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = ({
               </button>
             </div>
 
-            {isOfflineVoiceActive && (
-              <div className="p-2.5 rounded-xl bg-cyan-500/10 border border-cyan-500/25 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-1.5 h-6">
+            {/* PRIORITY #1: LIVE VOICE INTERPRETATION CONTROL & 3-STAGE PIPELINE */}
+            <div className="p-3 rounded-2xl bg-gradient-to-br from-blue-50/90 to-cyan-50/70 dark:from-[#0b1f48] dark:to-[#071636] border-2 border-blue-200/80 dark:border-cyan-500/35 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <span className="px-2 py-0.5 rounded-md bg-blue-600 text-white text-[10px] font-black uppercase tracking-wider">
+                    Priority 1
+                  </span>
+                  <span className="text-xs font-bold text-slate-800 dark:text-cyan-200">
+                    Speech &amp; Intent Interpreter
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setAutoOpenAccurate((v) => !v)}
+                    className={`px-2 py-1 rounded-lg text-[10px] font-bold border transition-colors cursor-pointer ${
+                      autoOpenAccurate
+                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-500'
+                    }`}
+                    title="Automatically open feature when spoken voice is accurate"
+                  >
+                    Auto-Open: {autoOpenAccurate ? 'ON' : 'OFF'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSpeakConfirmation((v) => !v)}
+                    className={`p-1 rounded-lg border cursor-pointer ${
+                      speakConfirmation
+                        ? 'bg-blue-500/15 border-blue-500/40 text-blue-600 dark:text-cyan-300'
+                        : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-400'
+                    }`}
+                    title="Toggle spoken confirmation"
+                  >
+                    {speakConfirmation ? <Volume2 size={13} /> : <VolumeX size={13} />}
+                  </button>
+                </div>
+              </div>
+
+              {/* Acoustic Waveform & Primary Speak / Stop & Interpret Controls */}
+              <div className="flex items-center justify-between gap-2.5 p-2 rounded-xl bg-white/80 dark:bg-slate-950/65 border border-slate-200 dark:border-slate-800">
+                <div className="flex items-center gap-1 h-6 pl-1">
                   {acousticLevels.map((lvl, i) => (
                     <div
                       key={i}
-                      className="w-1.5 rounded-full bg-gradient-to-t from-blue-500 to-cyan-400 transition-all duration-75"
-                      style={{ height: `${Math.max(5, Math.round(lvl * 0.22))}px` }}
+                      className={`w-1.5 rounded-full transition-all duration-75 ${
+                        isListening
+                          ? 'bg-gradient-to-t from-rose-500 to-cyan-400'
+                          : 'bg-slate-300 dark:bg-slate-700'
+                      }`}
+                      style={{ height: isListening ? `${Math.max(6, Math.round(lvl * 0.22))}px` : '6px' }}
                     />
                   ))}
                 </div>
-                <span className="text-[11px] font-semibold text-cyan-700 dark:text-cyan-300 text-right leading-tight">
-                  Offline Ready — type a keyword or tap your top interest below
-                </span>
-              </div>
-            )}
 
+                {isListening ? (
+                  <button
+                    type="button"
+                    onClick={stopVoiceListening}
+                    className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0 shadow-sm"
+                  >
+                    <Square size={12} className="fill-current" />
+                    <span>Stop &amp; Interpret</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={toggleVoiceRecognition}
+                    className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0 shadow-sm"
+                  >
+                    <Mic size={13} />
+                    <span>Tap &amp; Speak</span>
+                  </button>
+                )}
+              </div>
+
+              {/* Live Stage Readout: Heard -> Interpreted -> Output */}
+              {isInterpretingVoice ? (
+                <div className="p-2.5 rounded-xl bg-white/90 dark:bg-slate-900/90 border border-blue-200 dark:border-cyan-500/30 flex items-center gap-2 text-xs text-blue-700 dark:text-cyan-300 font-semibold">
+                  <Loader2 size={14} className="animate-spin shrink-0" />
+                  <span>Interpreting speech &amp; generating clinical output...</span>
+                </div>
+              ) : interpretationResult ? (
+                <div className="p-2.5 rounded-xl bg-white/95 dark:bg-slate-900/95 border border-emerald-300/70 dark:border-emerald-500/35 space-y-1.5 text-xs">
+                  <div className="flex items-center justify-between gap-2 text-[10px]">
+                    <span className="font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400 flex items-center gap-1">
+                      <CheckCircle2 size={12} />
+                      <span>Voice Interpreted ({Math.round(interpretationResult.confidence * 100)}%)</span>
+                    </span>
+                    <span className="font-mono text-slate-400">{interpretationResult.provider}</span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    <strong className="text-slate-700 dark:text-slate-200">1. Heard:</strong> "{interpretationResult.heardText}"
+                  </p>
+                  <p className="text-[11px] text-blue-700 dark:text-cyan-300 font-semibold">
+                    <strong className="text-slate-700 dark:text-slate-200">2. Interpreted:</strong> {interpretationResult.interpretedSummary}
+                  </p>
+                  <p className="text-[11px] text-emerald-700 dark:text-emerald-300 font-semibold line-clamp-3">
+                    <strong className="text-slate-700 dark:text-slate-200">3. Output:</strong> {interpretationResult.outputSummary}
+                  </p>
+                  {interpretationResult.matchedIntent && (
+                    <button
+                      type="button"
+                      onClick={() => dispatchIntent(interpretationResult.matchedIntent!)}
+                      className="mt-1 px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <span>Open {t(interpretationResult.matchedIntent.label)}</span>
+                      <ArrowRight size={12} />
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
+                    <span>
+                      {isListening && transcriptPreview
+                        ? `Hearing: "${transcriptPreview}"`
+                        : 'Tap & Speak (or tap an offline quick-phrase below) — works online & offline.'}
+                    </span>
+                    {isListening && voicePeakRms > 0 && (
+                      <span className="font-mono text-[10px] text-emerald-600 dark:text-emerald-300 shrink-0 ml-2">
+                        RMS {voicePeakRms}%
+                      </span>
+                    )}
+                  </div>
+                  {(isOffline || isOfflineVoiceActive) && (
+                    <div className="flex flex-wrap gap-1 pt-0.5">
+                      {[
+                        { label: 'Ring Doctor Alarm', cmd: 'ring doctor alarm' },
+                        { label: 'Ring Mentor Alarm', cmd: 'patient mentor alarm' },
+                        { label: 'Malaria / Fever', cmd: 'malaria fever dosage' },
+                        { label: 'Medbot AI', cmd: 'medbot' },
+                        { label: 'E-Pharmacy', cmd: 'pharmacy' },
+                        { label: 'SMS Hub', cmd: 'sms hub' }
+                      ].map((chip) => (
+                        <button
+                          key={chip.cmd}
+                          type="button"
+                          onClick={() => executeSmartCommand(chip.cmd)}
+                          className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-blue-500 text-[10px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                        >
+                          {chip.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Spoken / Manual Phrase Console */}
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -947,29 +1323,24 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = ({
                   setCommandInput(e.target.value);
                   if (inlineVoiceAnswer) setInlineVoiceAnswer(null);
                 }}
-                placeholder="Speak or type: medbot, malaria, sms, video call, omusujja..."
+                placeholder="Speak or type anything: 'open pharmacy', 'video clinic', 'omusujja'..."
                 className="flex-1 min-h-[42px] px-3 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
               />
               <button
                 type="submit"
-                className="min-h-[42px] px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer shrink-0"
+                disabled={isInterpretingVoice}
+                className="min-h-[42px] px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer shrink-0 disabled:opacity-50"
               >
-                Open
+                {isInterpretingVoice ? 'Working...' : 'Interpret & Run'}
               </button>
             </form>
-
-            {transcriptPreview && (
-              <p className="text-xs text-cyan-600 dark:text-cyan-400 font-medium">
-                {transcriptPreview}
-              </p>
-            )}
 
             {inlineVoiceAnswer && (
               <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-cyan-500/30 space-y-2">
                 <div className="flex items-center justify-between text-xs font-bold text-blue-600 dark:text-cyan-300">
                   <span className="flex items-center gap-1.5">
                     <Bot size={14} />
-                    <span>Medbot Instant Answer</span>
+                    <span>Medbot Interpreted Output</span>
                   </span>
                   <button
                     type="button"
@@ -993,9 +1364,9 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = ({
               <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                 <span className="flex items-center gap-1">
                   <Sparkles size={12} className="text-cyan-500" />
-                  <span>{commandInput.trim() ? 'Best Matching Actions' : 'Quick Open · Based on Your Interests'}</span>
+                  <span>{commandInput.trim() ? 'Best Interpreted Targets' : 'Quick Open · Based on Your Interests'}</span>
                 </span>
-                <span>{isOffline ? 'Offline Core' : 'Sync Ready'}</span>
+                <span>{isOffline ? 'Offline Core' : 'Cloud + Offline Ready'}</span>
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">

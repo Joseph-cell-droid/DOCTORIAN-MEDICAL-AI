@@ -1,7 +1,7 @@
-// Doctorian Service Worker v6 — Fast Online Loading + Full Offline App Shell, Chunks & API Resilience
-const SHELL_CACHE = 'doctorian-shell-v6';
-const RUNTIME_CACHE = 'doctorian-runtime-v6';
-const API_CACHE = 'doctorian-api-v6';
+// Doctorian Service Worker v9 — Fast Online Loading + Full Offline App Shell, Call Alarms, Fonts & API Resilience
+const SHELL_CACHE = 'doctorian-shell-v9';
+const RUNTIME_CACHE = 'doctorian-runtime-v9';
+const API_CACHE = 'doctorian-api-v9';
 
 const PRECACHE_ASSETS = [
   '/',
@@ -36,7 +36,10 @@ const CACHEABLE_API_PREFIXES = [
   '/api/network/users',
   '/api/network/messages',
   '/api/network/stats',
+  '/api/comm/',
   '/api/connections/',
+  '/api/alerts/doctor-mentor-alarms',
+  '/api/emergency/logs',
   '/api/patient-memory/',
   '/api/sms/analytics',
   '/api/telephony/directory',
@@ -93,6 +96,24 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
 
   const url = new URL(event.request.url);
+  if (url.origin === 'https://fonts.googleapis.com' || url.origin === 'https://fonts.gstatic.com') {
+    event.respondWith(
+      caches.match(event.request).then((cached) => {
+        const net = fetch(event.request)
+          .then((res) => {
+            if (res && res.status === 200) {
+              const copy = res.clone();
+              caches.open(RUNTIME_CACHE).then((cache) => cache.put(event.request, copy));
+            }
+            return res;
+          })
+          .catch(() => cached || new Response('', { status: 404 }));
+        return cached || net;
+      })
+    );
+    return;
+  }
+
   if (url.origin !== self.location.origin) return;
 
   if (url.pathname.includes('/ws') || url.pathname.includes('/live')) {
@@ -128,10 +149,10 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 2. SPA Navigation -> Fast Network (1.8s cap) with Instant Offline Shell Fallback
+  // 2. SPA Navigation -> Fast Network (6s cap) with Instant Offline Shell Fallback
   if (event.request.mode === 'navigate') {
     event.respondWith(
-      fetchWithTimeout(event.request, 1800)
+      fetchWithTimeout(event.request, 6000)
         .then((networkRes) => {
           if (networkRes && networkRes.status === 200) {
             const copy = networkRes.clone();
@@ -172,7 +193,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 5. Vite dev modules (/src/, /@vite/, /node_modules/) -> NetworkFirst with Offline Backup
+  // 5. Vite dev modules (/src/, /@vite/, /node_modules/) -> Full Network fetch (no artificial short abort), with offline cache fallback
   if (
     url.pathname.startsWith('/src/') ||
     url.pathname.startsWith('/node_modules/') ||
@@ -181,9 +202,9 @@ self.addEventListener('fetch', (event) => {
     url.pathname.endsWith('.ts')
   ) {
     event.respondWith(
-      fetchWithTimeout(event.request, 2500)
+      fetch(event.request)
         .then((networkRes) => {
-          if (networkRes && networkRes.status === 200) {
+          if (networkRes && networkRes.ok) {
             const copy = networkRes.clone();
             caches.open(RUNTIME_CACHE).then((cache) => cache.put(event.request, copy));
           }
@@ -192,7 +213,7 @@ self.addEventListener('fetch', (event) => {
         .catch(async () => {
           const cached = await caches.match(event.request);
           if (cached) return cached;
-          throw new Error('Offline source module not yet cached');
+          return Response.error();
         })
     );
     return;
@@ -223,7 +244,7 @@ self.addEventListener('message', (event) => {
     return;
   }
   if (event.data.type === 'PRECACHE_URLS' && Array.isArray(event.data.urls)) {
-    const urls = event.data.urls.filter((u) => typeof u === 'string' && !u.includes('/downloads/Doctorian-') || u.endsWith('.json'));
+    const urls = event.data.urls.filter((u) => typeof u === 'string' && (!u.includes('/downloads/Doctorian-') || u.endsWith('.json')));
     event.waitUntil(
       caches.open(RUNTIME_CACHE).then((cache) =>
         Promise.allSettled(

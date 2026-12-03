@@ -1,39 +1,47 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { motion } from 'motion/react';
-import { Download, Smartphone, Monitor, Tablet, X } from 'lucide-react';
-import { usePWAInstall } from '../hooks/usePWAInstall';
+import {
+  Download,
+  Smartphone,
+  Monitor,
+  Tablet,
+  CheckCircle2,
+  UserCheck,
+  X
+} from 'lucide-react';
+import { usePWAInstall, type SmartInstallUserContext } from '../hooks/usePWAInstall';
 
 interface SmartInstallButtonProps {
   onOpenFullModal?: () => void;
+  onOpenAuth?: () => void;
   onInstalledToast?: (msg: string) => void;
+  user?: SmartInstallUserContext | null;
+  variant?: 'compact' | 'floating';
   hidden?: boolean;
 }
 
 export const SmartInstallButton: React.FC<SmartInstallButtonProps> = ({
   onOpenFullModal,
+  onOpenAuth,
+  user,
+  variant = 'floating',
   hidden = false
 }) => {
   const {
     isInstalled,
+    isAccountRegistered,
+    registeredEmailHint,
+    smartStatus,
     hasSeenOnce,
     platformFamily,
     recommendedPackage,
+    installedPackage,
     markSeenOnce
-  } = usePWAInstall();
+  } = usePWAInstall(user);
+
   const [isDismissed, setIsDismissed] = useState<boolean>(false);
 
-  // Persist first impression so page refreshes never repeatedly show this floating trigger
-  useEffect(() => {
-    if (isInstalled || hasSeenOnce || isDismissed || hidden) return;
-    const timer = window.setTimeout(() => {
-      markSeenOnce(false);
-    }, 1500);
-    return () => window.clearTimeout(timer);
-  }, [isInstalled, hasSeenOnce, isDismissed, hidden, markSeenOnce]);
-
-  if (isInstalled || hasSeenOnce || isDismissed || hidden) {
-    return null;
-  }
+  if (hidden) return null;
 
   const PlatformIcon =
     platformFamily === 'windows' || platformFamily === 'desktop'
@@ -41,6 +49,64 @@ export const SmartInstallButton: React.FC<SmartInstallButtonProps> = ({
       : platformFamily === 'tablet'
       ? Tablet
       : Smartphone;
+
+  // Compact smart button designed cleanly for the top bar (small, non-crowding, account + install aware)
+  if (variant === 'compact') {
+    if (smartStatus === 'installed_and_registered') {
+      return (
+        <button
+          type="button"
+          onClick={() => onOpenFullModal?.()}
+          title={`App Installed (${installedPackage.shortLabel}) · Registered as ${registeredEmailHint || 'Verified Account'}`}
+          aria-label="App Installed and Account Registered"
+          className="h-9 sm:h-10 w-9 sm:w-auto sm:px-2.5 rounded-xl bg-emerald-500/12 dark:bg-emerald-500/15 hover:bg-emerald-500/20 border border-emerald-500/35 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+        >
+          <CheckCircle2 size={15} className="shrink-0" />
+          <span className="hidden xl:inline whitespace-nowrap">Ready</span>
+        </button>
+      );
+    }
+
+    if (smartStatus === 'installed_guest') {
+      return (
+        <button
+          type="button"
+          onClick={() => onOpenFullModal?.()}
+          title={`App Installed (${installedPackage.shortLabel}) · Offline Package Active`}
+          aria-label="App Installed (Offline Active)"
+          className="h-9 sm:h-10 w-9 sm:w-auto sm:px-2.5 rounded-xl bg-emerald-500/12 dark:bg-emerald-500/15 hover:bg-emerald-500/20 border border-emerald-500/35 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+        >
+          <CheckCircle2 size={15} className="shrink-0" />
+          <span className="hidden xl:inline whitespace-nowrap">Ready</span>
+        </button>
+      );
+    }
+
+    return (
+      <button
+        type="button"
+        onClick={() => {
+          markSeenOnce(true);
+          onOpenFullModal?.();
+        }}
+        title={
+          isAccountRegistered
+            ? `Account Registered (${registeredEmailHint || 'Verified'}) · Install Offline App (${recommendedPackage.sizeLabel})`
+            : `Install Offline App (${recommendedPackage.shortLabel} · ${recommendedPackage.sizeLabel})`
+        }
+        aria-label={`Install Doctorian App (${recommendedPackage.sizeLabel})`}
+        className="h-9 sm:h-10 px-2 sm:px-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer shrink-0 shadow-xs transition-colors"
+      >
+        <Download size={14} className="shrink-0" />
+        <span className="hidden lg:inline whitespace-nowrap">Install</span>
+      </button>
+    );
+  }
+
+  // Compact floating pill on pre-auth splash page only; automatically disappears once installed+registered or dismissed
+  if (smartStatus === 'installed_and_registered' || isInstalled || hasSeenOnce || isDismissed) {
+    return null;
+  }
 
   const handleOpenInstaller = () => {
     markSeenOnce(true);
@@ -56,26 +122,30 @@ export const SmartInstallButton: React.FC<SmartInstallButtonProps> = ({
 
   return (
     <motion.div
-      initial={{ opacity: 0, scale: 0.9, y: 12 }}
+      initial={{ opacity: 0, scale: 0.92, y: 10 }}
       animate={{ opacity: 1, scale: 1, y: 0 }}
-      exit={{ opacity: 0, scale: 0.9, y: 12 }}
-      transition={{ duration: 0.2 }}
-      className="fixed right-3 sm:right-5 bottom-[74px] sm:bottom-6 z-40 flex items-center gap-1.5"
+      exit={{ opacity: 0, scale: 0.92, y: 10 }}
+      transition={{ duration: 0.18 }}
+      className="fixed right-3 sm:right-5 bottom-4 z-40 flex items-center gap-1"
       aria-label="Install Doctorian App"
     >
       <button
         type="button"
         onClick={handleOpenInstaller}
-        title={`Install Doctorian (${recommendedPackage.shortLabel} · ${recommendedPackage.sizeLabel})`}
-        aria-label={`Install Doctorian (${recommendedPackage.shortLabel} · ${recommendedPackage.sizeLabel})`}
-        className="min-h-[44px] pl-3.5 pr-4 rounded-2xl bg-slate-900 dark:bg-cyan-400 text-white dark:text-slate-950 border border-slate-700/60 dark:border-cyan-300 shadow-[0_12px_28px_rgba(2,12,35,0.28)] flex items-center gap-2.5 cursor-pointer active:scale-95 transition-transform whitespace-nowrap shrink-0"
+        title={
+          isAccountRegistered
+            ? `Registered (${registeredEmailHint}) · Install ${recommendedPackage.shortLabel} (${recommendedPackage.sizeLabel})`
+            : `Install Doctorian (${recommendedPackage.shortLabel} · ${recommendedPackage.sizeLabel})`
+        }
+        aria-label={`Install Doctorian (${recommendedPackage.shortLabel})`}
+        className="h-9 px-3 rounded-xl bg-slate-900 dark:bg-cyan-400 text-white dark:text-slate-950 border border-slate-700/60 dark:border-cyan-300 shadow-lg flex items-center gap-1.5 cursor-pointer active:scale-95 transition-transform whitespace-nowrap shrink-0 text-xs font-bold"
       >
-        <PlatformIcon className="w-4 h-4 shrink-0" />
-        <span className="text-xs font-bold tracking-tight">Install App</span>
-        <span className="text-[11px] font-semibold font-mono tabular-nums opacity-85">
+        <PlatformIcon className="w-3.5 h-3.5 shrink-0" />
+        <span>{isAccountRegistered ? 'Get App' : 'Install'}</span>
+        <span className="text-[10px] font-mono tabular-nums opacity-80 hidden sm:inline">
           {recommendedPackage.sizeLabel}
         </span>
-        <Download className="w-3.5 h-3.5 shrink-0" />
+        <Download className="w-3 h-3 shrink-0" />
       </button>
 
       <button
@@ -83,7 +153,7 @@ export const SmartInstallButton: React.FC<SmartInstallButtonProps> = ({
         onClick={handleDismiss}
         title="Dismiss install button"
         aria-label="Dismiss install button"
-        className="w-9 h-9 min-h-[36px] min-w-[36px] rounded-xl bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white flex items-center justify-center shadow-md cursor-pointer shrink-0"
+        className="w-8 h-9 rounded-xl bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white flex items-center justify-center shadow-md cursor-pointer shrink-0"
       >
         <X className="w-3.5 h-3.5" />
       </button>

@@ -573,9 +573,12 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
             initial={{ opacity: 0, scale: 0.9, y: 15 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.9, y: 15 }}
-            className="absolute top-14 left-1/2 -translate-x-1/2 md:translate-x-0 md:left-auto md:right-0 z-[150] w-[310px] bg-white dark:bg-slate-950 rounded-2xl border border-slate-150 dark:border-slate-850 p-4 shadow-xl text-left font-sans text-xs space-y-3"
+            className="absolute top-14 left-1/2 -translate-x-1/2 md:translate-x-0 md:left-auto md:right-0 z-[150] w-[315px] bg-white/95 dark:bg-[#07132e]/95 backdrop-blur-2xl rounded-2xl border border-cyan-400/40 dark:border-cyan-500/40 p-4 shadow-2xl text-left font-sans text-xs space-y-3 ring-1 ring-cyan-500/20"
           >
-            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-855 pb-2">
+            {/* Smart Speech Bubble Arrow Pointer */}
+            <div className="absolute -top-2 right-8 w-4 h-4 rotate-45 bg-white/95 dark:bg-[#07132e]/95 border-t border-l border-cyan-400/40 dark:border-cyan-500/40 pointer-events-none" />
+
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800/80 pb-2 relative z-10">
               <span className="flex items-center gap-1.5 text-[10px] font-black text-rose-500 uppercase tracking-widest">
                 {isListening ? (
                   <>

@@ -25,7 +25,8 @@ import {
   VolumeX,
   CheckCircle2,
   Loader2,
-  Square
+  Square,
+  Radio
 } from 'lucide-react';
 import type { NextGenTechTab } from './NextGenTechSuiteModal';
 import { api, type User } from '../api';
@@ -958,13 +959,17 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = ({
                 type="button"
                 onClick={() => {
                   setOpenPopover(null);
-                  onNavigate('ai_nexus');
+                  onNavigate('emergency_sms');
                 }}
-                aria-label="Open Medbot AI"
-                title="Medbot AI (Online Gemini 4 & Offline Ugandan Core)"
-                className="h-9 sm:h-10 w-9 sm:w-10 rounded-xl bg-blue-600/10 dark:bg-cyan-500/15 hover:bg-blue-600 hover:text-white border border-blue-500/30 dark:border-cyan-400/35 text-blue-700 dark:text-cyan-300 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                aria-label="Doctorian Live Group & Offline Mesh Platform"
+                title="Doctorian Group App Platform (Online & Offline WhatsApp-style Mesh)"
+                className="h-9 sm:h-10 px-3 rounded-xl bg-gradient-to-r from-emerald-600 via-teal-600 to-cyan-600 hover:from-emerald-500 hover:to-cyan-500 text-white border border-emerald-400/50 flex items-center justify-center gap-2 transition-all cursor-pointer shrink-0 shadow-md group"
               >
-                <Bot size={16} />
+                <div className="relative flex items-center justify-center">
+                  <Radio size={16} className="text-white animate-pulse" />
+                  <span className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-emerald-300 ring-2 ring-emerald-900" />
+                </div>
+                <span className="text-xs font-black tracking-wide hidden md:inline">Group Chat</span>
               </button>
 
               <button

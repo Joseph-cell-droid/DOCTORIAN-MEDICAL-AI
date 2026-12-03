@@ -68,6 +68,7 @@ import { HospitalLocationGuideModal } from './HospitalLocationGuideModal';
 import { useNearestHospital } from '../hooks/useNearestHospital';
 import { useLiveDashboardSummary } from '../hooks/useLiveDashboardSummary';
 import { useAppLanguage } from '../utils/translations';
+import { ShapeMorphingBubbles } from './ShapeMorphingBubbles';
 
 interface DashboardProps {
   onNavigate: (view: any) => void;
@@ -102,6 +103,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
   // Search query state
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearchActive, setIsSearchActive] = useState(false);
+  const [bubbleMode, setBubbleMode] = useState<'crystal' | 'morphing' | 'duo'>('duo');
+  const [bubbleFeedback, setBubbleFeedback] = useState<string | null>(null);
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
   const [isVideoModalOpen, setIsVideoModalOpen] = useState(false);
   const [isVoiceModalOpen, setIsVoiceModalOpen] = useState(false);
@@ -505,43 +508,113 @@ export const Dashboard: React.FC<DashboardProps> = ({
               className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_80%_70%_at_50%_0%,rgba(56,189,248,0.14),transparent_70%)] dark:bg-[radial-gradient(ellipse_80%_70%_at_50%_0%,rgba(34,211,238,0.16),transparent_70%)]"
             />
 
-            {/* Moving Small Crystal Bubbles Layer */}
-            <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
-              {[
-                { left: '6%', bottom: '-6px', size: 11, duration: '6.8s', delay: '0s', drift: '14px' },
-                { left: '13%', bottom: '8px', size: 7, duration: '5.4s', delay: '1.2s', drift: '-10px' },
-                { left: '20%', bottom: '-4px', size: 15, duration: '8.2s', delay: '0.6s', drift: '16px' },
-                { left: '28%', bottom: '4px', size: 9, duration: '6.1s', delay: '2.1s', drift: '-14px' },
-                { left: '36%', bottom: '-8px', size: 13, duration: '7.5s', delay: '0.9s', drift: '12px' },
-                { left: '44%', bottom: '6px', size: 6, duration: '5.2s', delay: '2.8s', drift: '-8px' },
-                { left: '52%', bottom: '-5px', size: 16, duration: '8.6s', delay: '1.7s', drift: '15px' },
-                { left: '60%', bottom: '2px', size: 8, duration: '5.9s', delay: '0.4s', drift: '-12px' },
-                { left: '68%', bottom: '-6px', size: 14, duration: '7.8s', delay: '2.4s', drift: '11px' },
-                { left: '75%', bottom: '10px', size: 7, duration: '5.6s', delay: '1.1s', drift: '-13px' },
-                { left: '83%', bottom: '-4px', size: 12, duration: '6.9s', delay: '3.1s', drift: '14px' },
-                { left: '91%', bottom: '4px', size: 9, duration: '6.4s', delay: '0.7s', drift: '-11px' },
-                { left: '16%', bottom: '24%', size: 8, duration: '7.2s', delay: '3.5s', drift: '10px' },
-                { left: '48%', bottom: '22%', size: 10, duration: '6.7s', delay: '2.6s', drift: '-12px' },
-                { left: '79%', bottom: '26%', size: 8, duration: '7.4s', delay: '1.9s', drift: '9px' },
-                { left: '95%', bottom: '18%', size: 6, duration: '5.5s', delay: '2.9s', drift: '-9px' }
-              ].map((b, idx) => (
-                <span
-                  key={idx}
-                  className="doctorian-crystal-bubble"
-                  style={
-                    {
-                      left: b.left,
-                      bottom: b.bottom,
-                      width: `${b.size}px`,
-                      height: `${b.size}px`,
-                      '--bubble-duration': b.duration,
-                      '--bubble-delay': b.delay,
-                      '--drift-x': b.drift
-                    } as React.CSSProperties
-                  }
-                />
-              ))}
+            {/* Smart Bio-Morphing Formations Canvas (DNA, Heart Pulse, ECG, Synapse) */}
+            {(bubbleMode === 'morphing' || bubbleMode === 'duo') && (
+              <div className="absolute inset-0 pointer-events-auto opacity-55 dark:opacity-70 z-0">
+                <ShapeMorphingBubbles className="w-full h-full" bubbleCount={36} />
+              </div>
+            )}
+
+            {/* Moving Interactive Crystal Bubbles Layer with Hover Glints */}
+            {(bubbleMode === 'crystal' || bubbleMode === 'duo') && (
+              <div aria-hidden="true" className="pointer-events-auto absolute inset-0 overflow-hidden z-[1]">
+                {[
+                  { left: '5%', bottom: '-4px', size: 13, duration: '6.8s', delay: '0s', drift: '14px', label: 'Vital Oxygen Bubble · 99% SpO2' },
+                  { left: '12%', bottom: '10px', size: 8, duration: '5.4s', delay: '1.2s', drift: '-10px', label: 'Neural Synapse · Active Flow' },
+                  { left: '19%', bottom: '-2px', size: 16, duration: '8.2s', delay: '0.6s', drift: '16px', label: 'Cellular ATP Matrix · Optimal' },
+                  { left: '26%', bottom: '6px', size: 10, duration: '6.1s', delay: '2.1s', drift: '-14px', label: 'Cardiac Rhythm · 72 BPM Sinus' },
+                  { left: '34%', bottom: '-6px', size: 14, duration: '7.5s', delay: '0.9s', drift: '12px', label: 'Hydration Carrier · Bio-Saline' },
+                  { left: '42%', bottom: '8px', size: 7, duration: '5.2s', delay: '2.8s', drift: '-8px', label: 'Immune Defense · Lymphatic Guard' },
+                  { left: '50%', bottom: '-3px', size: 18, duration: '8.6s', delay: '1.7s', drift: '15px', label: 'Core Guardian Orb · Protected' },
+                  { left: '58%', bottom: '4px', size: 9, duration: '5.9s', delay: '0.4s', drift: '-12px', label: 'Metabolic Balance · Regulated' },
+                  { left: '66%', bottom: '-4px', size: 15, duration: '7.8s', delay: '2.4s', drift: '11px', label: 'Genomic Longevity · Telomere Stable' },
+                  { left: '74%', bottom: '12px', size: 8, duration: '5.6s', delay: '1.1s', drift: '-13px', label: 'Electrolyte Micro-Drop · Balanced' },
+                  { left: '82%', bottom: '-2px', size: 13, duration: '6.9s', delay: '3.1s', drift: '14px', label: 'Pulmonary Vitality · Clear Flow' },
+                  { left: '90%', bottom: '6px', size: 10, duration: '6.4s', delay: '0.7s', drift: '-11px', label: 'Neuro-Transmitter Node · Serene' },
+                  { left: '15%', bottom: '26%', size: 9, duration: '7.2s', delay: '3.5s', drift: '10px', label: 'Micro-Nutrient Depot · Absorbed' },
+                  { left: '47%', bottom: '24%', size: 12, duration: '6.7s', delay: '2.6s', drift: '-12px', label: 'Bio-Magnetic Resonance · Coherent' },
+                  { left: '78%', bottom: '28%', size: 9, duration: '7.4s', delay: '1.9s', drift: '9px', label: 'Physiological Harmony · Synced' },
+                  { left: '94%', bottom: '20%', size: 7, duration: '5.5s', delay: '2.9s', drift: '-9px', label: 'Cellular Renewal · Active' }
+                ].map((b, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => {
+                      setBubbleFeedback(b.label);
+                      window.setTimeout(() => setBubbleFeedback(null), 1900);
+                    }}
+                    className="doctorian-crystal-bubble transition-transform active:scale-90"
+                    title={`${b.label} • Click to activate vitality pulse`}
+                    style={
+                      {
+                        left: b.left,
+                        bottom: b.bottom,
+                        width: `${b.size}px`,
+                        height: `${b.size}px`,
+                        '--bubble-duration': b.duration,
+                        '--bubble-delay': b.delay,
+                        '--drift-x': b.drift
+                      } as React.CSSProperties
+                    }
+                  />
+                ))}
+              </div>
+            )}
+
+            {/* Smart Bubble Mode Switcher */}
+            <div className="absolute top-2.5 right-3 z-20 hidden sm:flex items-center gap-1 p-1 rounded-xl bg-slate-900/70 dark:bg-slate-950/80 border border-cyan-500/35 backdrop-blur-md shadow-md">
+              <button
+                type="button"
+                onClick={() => setBubbleMode('crystal')}
+                className={`px-2 py-0.5 rounded-lg text-[10px] font-bold transition-all cursor-pointer ${
+                  bubbleMode === 'crystal'
+                    ? 'bg-gradient-to-r from-blue-600 to-cyan-500 text-white shadow-sm'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+                title="Crystalline Floating Bubbles"
+              >
+                🫧 {t('Crystals')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setBubbleMode('morphing')}
+                className={`px-2 py-0.5 rounded-lg text-[10px] font-bold transition-all cursor-pointer ${
+                  bubbleMode === 'morphing'
+                    ? 'bg-gradient-to-r from-blue-600 to-cyan-500 text-white shadow-sm'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+                title="Smart Bio-Morphing Formations (DNA, Heart, ECG, Synapse)"
+              >
+                🧬 {t('Morphing')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setBubbleMode('duo')}
+                className={`px-2 py-0.5 rounded-lg text-[10px] font-bold transition-all cursor-pointer ${
+                  bubbleMode === 'duo'
+                    ? 'bg-gradient-to-r from-blue-600 to-cyan-500 text-white shadow-sm'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+                title="Combined Smart Duo Bubbles"
+              >
+                ✨ {t('Duo')}
+              </button>
             </div>
+
+            {/* Micro Floating Bubble Interaction Feedback */}
+            <AnimatePresence>
+              {bubbleFeedback && (
+                <motion.div
+                  initial={{ opacity: 0, y: -8, scale: 0.95 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: -8, scale: 0.95 }}
+                  className="absolute top-12 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-xl bg-slate-950/90 border border-cyan-400 text-cyan-200 text-xs font-bold shadow-xl backdrop-blur-md flex items-center gap-1.5"
+                >
+                  <Sparkles size={13} className="text-cyan-400 animate-spin" />
+                  <span>{bubbleFeedback}</span>
+                </motion.div>
+              )}
+            </AnimatePresence>
 
             {/* Foreground Greeting Content */}
             <div className="relative z-10 flex flex-col items-center justify-center text-center mx-auto max-w-2xl space-y-2">

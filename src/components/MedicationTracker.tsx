@@ -154,6 +154,14 @@ export const MedicationTracker: React.FC<MedicationTrackerProps> = ({
   const adherencePercent = Math.round((takenDosesCount / totalDosesCount) * 100);
   const progressOffset = 226.2 * (1 - adherencePercent / 100);
 
+  // Cross-Account Linked Profiles & Offline Expiry Alerts State
+  const [linkedAccounts, setLinkedAccounts] = useState([
+    { id: 'acc-1', name: 'Akora Joseph (Primary)', relation: 'Self', expiringRx: 'Amoxicillin 500mg', expiresAt: 'Tomorrow', status: 'Urgent' },
+    { id: 'acc-2', name: 'Gloria Ayakullo', relation: 'Spouse / Co-Member', expiringRx: 'Metformin 850mg', expiresAt: 'In 2 Days', status: 'Attention' },
+    { id: 'acc-3', name: 'Junior Akora', relation: 'Dependent', expiringRx: 'Paracetamol Syrup', expiresAt: 'Valid (12 Days)', status: 'Normal' }
+  ]);
+  const [dismissedCrossAlerts, setDismissedCrossAlerts] = useState(false);
+
   return (
     <div className="w-full max-w-6xl mx-auto py-3 sm:py-5 px-3 sm:px-5 space-y-5 text-slate-800 dark:text-slate-100 font-sans">
 
@@ -168,6 +176,44 @@ export const MedicationTracker: React.FC<MedicationTrackerProps> = ({
               {t('Active clinical regimens & daily dose compliance')}
             </p>
           </div>
+
+          {/* Cross-Account Offline Expiry Alert Banner */}
+          {!dismissedCrossAlerts && (
+            <div className="w-full rounded-2xl bg-gradient-to-r from-amber-500/15 via-rose-500/15 to-cyan-500/15 dark:from-amber-950/40 dark:via-rose-950/40 dark:to-cyan-950/40 border border-amber-400/40 dark:border-amber-500/30 p-4 shadow-md space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-black text-amber-700 dark:text-amber-300 uppercase tracking-wider">
+                  <Bell size={15} className="text-amber-500 animate-bounce shrink-0" />
+                  <span>Cross-Account Prescription Alert (Offline Mesh Active)</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDismissedCrossAlerts(true)}
+                  className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1 cursor-pointer"
+                  title="Dismiss cross-account alert"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                {linkedAccounts.map((acc) => (
+                  <div key={acc.id} className="p-2.5 rounded-xl bg-white/85 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
+                    <div className="min-w-0">
+                      <p className="font-extrabold text-slate-900 dark:text-white truncate">{acc.name}</p>
+                      <p className="text-[11px] text-slate-500 truncate">{acc.expiringRx} · <span className="font-bold text-rose-600 dark:text-rose-400">{acc.expiresAt}</span></p>
+                    </div>
+                    <span className={`px-2 py-0.5 rounded-full text-[9px] font-black uppercase shrink-0 ${
+                      acc.status === 'Urgent' ? 'bg-rose-500/20 text-rose-600 dark:text-rose-300 border border-rose-400/40' :
+                      acc.status === 'Attention' ? 'bg-amber-500/20 text-amber-600 dark:text-amber-300 border border-amber-400/40' :
+                      'bg-emerald-500/20 text-emerald-600 dark:text-emerald-300 border border-emerald-400/40'
+                    }`}>
+                      {acc.status}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div className="inline-flex p-1.5 rounded-full bg-slate-200/85 dark:bg-[#06112d] border-[2.5px] border-cyan-500/35 shadow-inner self-start gap-1">
             <button

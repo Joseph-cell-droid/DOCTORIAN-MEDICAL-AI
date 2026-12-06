@@ -497,7 +497,8 @@ export function initDatabase() {
     "ALTER TABLE sms_dispatches ADD COLUMN price_ugx INTEGER NOT NULL DEFAULT 150",
     "ALTER TABLE sms_dispatches ADD COLUMN margin_ugx INTEGER NOT NULL DEFAULT 90",
     "ALTER TABLE neural_messages ADD COLUMN client_msg_id TEXT",
-    "ALTER TABLE neural_messages ADD COLUMN delivery_mode TEXT NOT NULL DEFAULT 'online'"
+    "ALTER TABLE neural_messages ADD COLUMN delivery_mode TEXT NOT NULL DEFAULT 'online'",
+    "ALTER TABLE security_challenges ADD COLUMN payload_json TEXT"
   ];
   for (const sql of migrations) {
     try {
@@ -516,6 +517,23 @@ export function initDatabase() {
     db.exec("UPDATE users SET storageQuotaBytes = 1073741824 WHERE storageQuotaBytes IS NULL OR storageQuotaBytes <= 0");
     db.exec("UPDATE users SET sms_credits = 25 WHERE sms_credits IS NULL");
   } catch {}
+
+  // Ensure josephhaxzy@gmail.com is configured as Super Admin
+  try {
+    const existingAdmin = db.prepare("SELECT id FROM users WHERE LOWER(email) = 'josephhaxzy@gmail.com'").get();
+    if (!existingAdmin) {
+      const defaultHash = bcrypt.hashSync('Doctorian@Admin2026!', 10);
+      db.prepare(`
+        INSERT INTO users (id, email, password_hash, display_name, role, specialty, facility, phone, license_number, status, license_verified, mfa_enabled)
+        VALUES ('usr-admin-joseph', 'josephhaxzy@gmail.com', ?, 'Akora Joseph (Super Admin)', 'admin', 'Lead Architect & Super Admin', 'Doctorian Health Operations', '+256 700 000 000', 'ADMIN-MASTER-001', 'active', 1, 1)
+      `).run(defaultHash);
+      console.log('[DB] Seeded official Super Admin: josephhaxzy@gmail.com');
+    } else {
+      db.prepare("UPDATE users SET role = 'admin', status = 'active', license_verified = 1 WHERE LOWER(email) = 'josephhaxzy@gmail.com'").run();
+    }
+  } catch (err) {
+    console.warn('[DB] Super admin check error:', err);
+  }
 
   seedInitialClinicalData();
   ensureHospitalBeds('mulago-national');

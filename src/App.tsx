@@ -1479,6 +1479,7 @@ export default function App() {
       !isGuestUser &&
       (user.role === 'admin' ||
         user.role === 'doctor_admin' ||
+        user.email?.toLowerCase() === 'josephhaxzy@gmail.com' ||
         user.email?.toLowerCase() === 'gloriajayakullo@gmail.com')
   );
   const isDoctor = Boolean(
@@ -2936,16 +2937,19 @@ export default function App() {
               trustDevice(true);
               setHasEnteredApp(true);
               setIsAuthModalOpen(false);
-              if (authenticatedUser.role === 'doctor' || (authenticatedUser as any).isDoctor) {
-                setIsDoctorAuthenticated(true);
-              }
-              if (authenticatedUser.role === 'admin' || (authenticatedUser as any).isAdmin) {
+              if (authenticatedUser.role === 'admin' || (authenticatedUser as any).isAdmin || authenticatedUser.email?.toLowerCase() === 'josephhaxzy@gmail.com') {
                 setIsAdminAuthenticated(true);
+                setCurrentView('admin');
+              } else if (authenticatedUser.role === 'doctor' || (authenticatedUser as any).isDoctor) {
+                setIsDoctorAuthenticated(true);
+                setCurrentView('doctors_dashboard');
+              } else {
+                setCurrentView('home');
               }
               if (isSignUp) {
-                addToast(`Welcome to Doctorian! Workstation initialized & confirmation sent to Gmail (${authenticatedUser.email}).`, "success");
+                addToast(`Welcome to Doctorian! Workstation initialized & confirmation sent to ${authenticatedUser.email}.`, "success");
               } else {
-                addToast(`Welcome back, ${authenticatedUser.displayName || 'User'}! Login security alert sent to Gmail (${authenticatedUser.email}).`, "success");
+                addToast(`Welcome back, ${authenticatedUser.displayName || 'User'}! Login security alert sent to ${authenticatedUser.email}.`, "success");
               }
             }}
           />

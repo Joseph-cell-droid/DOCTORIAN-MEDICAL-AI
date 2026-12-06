@@ -1164,6 +1164,8 @@ export const api = {
         licenseNumber?: string;
         facility?: string;
         specialty?: string;
+        securityPin?: string;
+        adminMasterKey?: string;
         challengeId?: string;
         powNonce?: string;
         puzzleAnswer?: string;
@@ -1186,6 +1188,8 @@ export const api = {
           licenseNumber: extra?.licenseNumber,
           facility: extra?.facility,
           specialty: extra?.specialty,
+          securityPin: extra?.securityPin,
+          adminMasterKey: extra?.adminMasterKey,
           challengeId: extra?.challengeId,
           powNonce: extra?.powNonce,
           puzzleAnswer: extra?.puzzleAnswer,
@@ -1195,6 +1199,18 @@ export const api = {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Signup failed");
+
+      if (data.requireTwoWayVerification) {
+        return {
+          requireTwoWayVerification: true,
+          challengeId: data.challengeId as string,
+          email: data.email as string,
+          role: data.role as string,
+          displayName: data.displayName as string,
+          previewCode: data.previewCode as string,
+          message: data.message as string,
+        };
+      }
 
       if (data.pendingVerification) {
         return {
@@ -1208,7 +1224,7 @@ export const api = {
       if (data.token) {
         inMemoryAuthToken = String(data.token);
       }
-      // Cache profile metadata ONLY (never store password or tokens in localStorage)
+      // Cache profile metadata ONLY
       setStorageItem("medical_user", data.user);
       saveRememberedAccount(data.user);
       return {
@@ -1230,10 +1246,21 @@ export const api = {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Login failed");
 
+      if (data.requireTwoWayVerification) {
+        return {
+          requireTwoWayVerification: true,
+          challengeId: data.challengeId as string,
+          email: data.email as string,
+          role: data.role as string,
+          displayName: data.displayName as string,
+          previewCode: data.previewCode as string,
+          message: data.message as string,
+        };
+      }
+
       if (data.token) {
         inMemoryAuthToken = String(data.token);
       }
-      // Clean up any legacy insecure password/token cache if present
       if (typeof window !== "undefined") {
         localStorage.removeItem("medical_offline_users");
         localStorage.removeItem("doctorian_token");
@@ -1241,6 +1268,65 @@ export const api = {
       setStorageItem("medical_user", data.user);
       saveRememberedAccount(data.user);
       return data.user as User;
+    },
+    async verify2FA(challengeId: string, code: string): Promise<{
+      user?: User;
+      pendingVerification?: boolean;
+      recoveryCodes?: string[];
+      message?: string;
+    }> {
+      if (isOffline()) {
+        throw new Error("Two-Way Verification requires an active server connection.");
+      }
+      const res = await fetch(`${API_BASE}/auth/verify-2fa`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ challengeId, code }),
+        credentials: "include",
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Verification failed");
+
+      if (data.pendingVerification) {
+        return {
+          pendingVerification: true,
+          user: data.user,
+          message: data.message,
+          recoveryCodes: Array.isArray(data.recoveryCodes) ? data.recoveryCodes : undefined,
+        };
+      }
+
+      if (data.token) {
+        inMemoryAuthToken = String(data.token);
+      }
+      if (data.user) {
+        setStorageItem("medical_user", data.user);
+        saveRememberedAccount(data.user);
+      }
+      return {
+        user: data.user as User,
+        recoveryCodes: Array.isArray(data.recoveryCodes) ? data.recoveryCodes : undefined,
+      };
+    },
+    async notifyLogin(payload: { email: string; displayName?: string; role?: string }): Promise<void> {
+      try {
+        await fetch(`${API_BASE}/notifications/notify-login`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+          credentials: "include"
+        });
+      } catch {}
+    },
+    async notifyAdmin(payload: { event?: string; email?: string; name?: string; role?: string; details?: string }): Promise<void> {
+      try {
+        await fetch(`${API_BASE}/notifications/notify-admin`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+          credentials: "include"
+        });
+      } catch {}
     },
     async logout() {
       inMemoryAuthToken = null;

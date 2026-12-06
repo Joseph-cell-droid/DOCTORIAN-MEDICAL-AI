@@ -68,8 +68,8 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
   onToggleTheme,
   initialMode = 'login'
 }) => {
-  // Direct clinical workstation mode: 'signin', 'signup', or 'none' (modal close / hero view)
-  const [activeCard, setActiveCard] = useState<'signin' | 'signup' | 'none'>(
+  // Direct clinical workstation mode: 'signin', 'signup', 'two_way_verification', or 'none'
+  const [activeCard, setActiveCard] = useState<'signin' | 'signup' | 'two_way_verification' | 'none'>(
     initialMode === 'signup' ? 'signup' : 'signin'
   );
 
@@ -95,6 +95,32 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
   const [signupConfirmPassword, setSignupConfirmPassword] = useState('');
   const [showSignupPassword, setShowSignupPassword] = useState(false);
   const [showSignupConfirmPassword, setShowSignupConfirmPassword] = useState(false);
+
+  // Role-specific Registration Formats & Confirmation Security PINs
+  const [patientSecurityPin, setPatientSecurityPin] = useState('');
+  const [showPatientSecurityPin, setShowPatientSecurityPin] = useState(false);
+  const [doctorSpecialty, setDoctorSpecialty] = useState('General Medicine');
+  const [doctorFacility, setDoctorFacility] = useState('Mulago National Referral Hospital');
+  const [doctorClinicalPin, setDoctorClinicalPin] = useState('');
+  const [showDoctorClinicalPin, setShowDoctorClinicalPin] = useState(false);
+  const [adminSignupMasterKey, setAdminSignupMasterKey] = useState('');
+  const [showAdminSignupMasterKey, setShowAdminSignupMasterKey] = useState(false);
+  const [adminSignupPin, setAdminSignupPin] = useState('');
+  const [showAdminSignupPin, setShowAdminSignupPin] = useState(false);
+
+  // Two-Way Verification (Email 2FA) State
+  const [twoWayChallenge, setTwoWayChallenge] = useState<{
+    challengeId: string;
+    email: string;
+    role: string;
+    displayName?: string;
+    previewCode?: string;
+    message?: string;
+    flow: 'login' | 'signup';
+  } | null>(null);
+  const [twoWayCodeInput, setTwoWayCodeInput] = useState('');
+  const [isVerifying2FA, setIsVerifying2FA] = useState(false);
+  const [resendCooldown, setResendCooldown] = useState(0);
 
   // Feedback states
   const [isLoading, setIsLoading] = useState(false);
@@ -176,6 +202,15 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
     return () => window.removeEventListener(OPERATIONS_CONFIG_EVENT, handleOpsUpdate);
   }, []);
 
+  // Countdown timer for 2-Way Verification code resend
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const timer = setInterval(() => {
+      setResendCooldown((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [resendCooldown]);
+
   // Strict role selector: Clears credentials and enforces verification gates without prefilling sensitive identifiers
   const handleSelectRole = (role: ClinicalRole) => {
     setPortalRole(role);
@@ -189,6 +224,10 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
     setSignupFullName('');
     setSignupEmail('');
     setSignupLicenseId('');
+    setPatientSecurityPin('');
+    setDoctorClinicalPin('');
+    setAdminSignupMasterKey('');
+    setAdminSignupPin('');
   };
 
   // Launch sign in with specific role
@@ -333,11 +372,30 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
 
     setIsLoading(true);
     try {
-      const user = await api.auth.login(loginIdentifier.trim(), loginPassword);
+      const result: any = await api.auth.login(loginIdentifier.trim(), loginPassword);
+
+      if (result?.requireTwoWayVerification) {
+        setTwoWayChallenge({
+          challengeId: result.challengeId,
+          email: result.email,
+          role: result.role,
+          displayName: result.displayName,
+          previewCode: result.previewCode,
+          message: result.message,
+          flow: 'login'
+        });
+        setTwoWayCodeInput('');
+        setResendCooldown(60);
+        setActiveCard('two_way_verification');
+        setSuccessMessage(`Two-Way Verification Code dispatched to ${result.email}. Admin tracking alert forwarded to josephhaxzy@gmail.com.`);
+        return;
+      }
+
+      const user = result;
 
       // Verify privileged role & server-side step-up key when entering clinical/admin portal
       if (portalRole === 'admin') {
-        if (user.role !== 'admin') {
+        if (user.role !== 'admin' && user.email?.toLowerCase() !== 'josephhaxzy@gmail.com') {
           await api.auth.logout();
           throw new Error("SECURITY VIOLATION: This account does not hold verified Administrator privileges.");
         }
@@ -371,11 +429,6 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
     setError(null);
     setSuccessMessage(null);
 
-    if (portalRole === 'admin') {
-      setError("SECURITY POLICY: Administrator accounts cannot be created via public signup. Contact an active System Administrator.");
-      return;
-    }
-
     if (!signupFullName.trim() || signupFullName.trim().length < 3) {
       setError("Please enter your real full legal name (minimum 3 characters).");
       return;
@@ -397,9 +450,30 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
       return;
     }
 
-    if (portalRole === 'doctor' && !isValidClinicianLicense(signupLicenseId)) {
-      setError("Valid Medical Council License ID required for Doctor signup (e.g. UMDPC-MD-12345).");
-      return;
+    // Strict Role-Specific Format Validations
+    if (portalRole === 'user') {
+      if (!patientSecurityPin.trim() || !/^\d{6}$/.test(patientSecurityPin.trim())) {
+        setError("Patient Registration Format requires a 6-digit Confirmation Security PIN for bedside telemetry & health records access.");
+        return;
+      }
+    } else if (portalRole === 'doctor') {
+      if (!isValidClinicianLicense(signupLicenseId)) {
+        setError("Doctor Registration Format requires a valid Medical Council License ID (e.g. UMDPC-MD-12345).");
+        return;
+      }
+      if (!doctorClinicalPin.trim() || !/^\d{6}$/.test(doctorClinicalPin.trim())) {
+        setError("Doctor Registration Format requires a 6-digit Clinical Confirmation Security PIN to authorize digital prescriptions.");
+        return;
+      }
+    } else if (portalRole === 'admin') {
+      if (!adminSignupMasterKey.trim()) {
+        setError("Administrator Registration Format requires a valid Master Admin Security Authorization Key.");
+        return;
+      }
+      if (!adminSignupPin.trim() || !/^\d{6}$/.test(adminSignupPin.trim())) {
+        setError("Administrator Registration Format requires a 6-digit Admin Confirmation Security PIN.");
+        return;
+      }
     }
 
     if (!regChallenge || !puzzleAnswer.trim()) {
@@ -415,14 +489,35 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
         regChallenge.difficulty
       );
 
-      const user = await api.auth.signup(
+      let pin = patientSecurityPin.trim();
+      let licenseNumber: string | undefined = undefined;
+      let facility: string | undefined = undefined;
+      let specialty: string | undefined = undefined;
+      let masterKey: string | undefined = undefined;
+
+      if (portalRole === 'doctor') {
+        pin = doctorClinicalPin.trim();
+        licenseNumber = signupLicenseId.trim().toUpperCase();
+        facility = doctorFacility.trim() || 'Mulago National Referral Hospital';
+        specialty = doctorSpecialty.trim() || 'General Medicine';
+      } else if (portalRole === 'admin') {
+        pin = adminSignupPin.trim();
+        masterKey = adminSignupMasterKey.trim();
+        facility = 'Doctorian National Medical Headquarters';
+      }
+
+      const result: any = await api.auth.signup(
         signupEmail.trim(),
         signupPassword,
         signupFullName.trim(),
-        portalRole === 'doctor' ? 'doctor' : 'patient',
+        portalRole === 'doctor' ? 'doctor' : (portalRole === 'admin' ? 'admin' : 'patient'),
         signupPhone.trim() || undefined,
         {
-          licenseNumber: portalRole === 'doctor' ? signupLicenseId.trim().toUpperCase() : undefined,
+          licenseNumber,
+          facility,
+          specialty,
+          securityPin: pin,
+          adminMasterKey: masterKey,
           challengeId: regChallenge.challengeId,
           powNonce,
           puzzleAnswer: puzzleAnswer.trim(),
@@ -430,6 +525,24 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
         }
       );
 
+      if (result?.requireTwoWayVerification) {
+        setTwoWayChallenge({
+          challengeId: result.challengeId,
+          email: result.email,
+          role: result.role,
+          displayName: result.displayName,
+          previewCode: result.previewCode,
+          message: result.message,
+          flow: 'signup'
+        });
+        setTwoWayCodeInput('');
+        setResendCooldown(60);
+        setActiveCard('two_way_verification');
+        setSuccessMessage(`Two-Way Verification Code dispatched to ${result.email}. Admin tracking alert sent to josephhaxzy@gmail.com.`);
+        return;
+      }
+
+      const user = result;
       if (user.status === 'pending_verification') {
         setSuccessMessage(
           user.pendingMessage ||
@@ -453,13 +566,86 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
         return;
       }
 
-      setSuccessMessage("Verified human registration complete! Welcome to Doctorian AI.");
+      setSuccessMessage("Registration complete! Welcome to Doctorian AI.");
       await new Promise(r => setTimeout(r, 600));
       setActiveCard('none');
       onSuccess(user, true);
     } catch (err: any) {
       setError(err.message || "Failed to create account.");
       loadRegistrationChallenge();
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  // Two-Way Verification Code Submission Handler
+  const handleTwoWayVerificationSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!twoWayChallenge) return;
+    setError(null);
+    setSuccessMessage(null);
+
+    const clean = twoWayCodeInput.trim().replace(/\D/g, '');
+    if (clean.length !== 6) {
+      setError("Please enter the complete 6-digit Two-Way Verification Code.");
+      return;
+    }
+
+    setIsVerifying2FA(true);
+    try {
+      const res = await api.auth.verify2FA(twoWayChallenge.challengeId, clean);
+
+      if (res.pendingVerification) {
+        setSuccessMessage(res.message || "Clinician account verified and awaiting Hospital Admin approval.");
+        setActiveCard('signin');
+        setTwoWayChallenge(null);
+        return;
+      }
+
+      if (res.user) {
+        if (rememberMe) {
+          trustDevice(true);
+        }
+        notifyLoginInGmail(res.user).catch(() => {});
+
+        if (Array.isArray(res.recoveryCodes) && res.recoveryCodes.length > 0) {
+          setSignupRecoveryCodes(res.recoveryCodes);
+          setPendingSignedUpUser(res.user);
+          setAckRecoverySaved(false);
+          setActiveCard('none');
+          return;
+        }
+
+        setSuccessMessage(`Two-Way Verification verified! Welcome, ${res.user.displayName || res.user.email}!`);
+        await new Promise(r => setTimeout(r, 550));
+        setActiveCard('none');
+        onSuccess(res.user, twoWayChallenge.flow === 'signup');
+      }
+    } catch (err: any) {
+      setError(err?.message || "Invalid or expired verification code. Please check your email and try again.");
+    } finally {
+      setIsVerifying2FA(false);
+    }
+  };
+
+  const handleResendTwoWayCode = async () => {
+    if (!twoWayChallenge || resendCooldown > 0) return;
+    setError(null);
+    setIsLoading(true);
+    try {
+      if (twoWayChallenge.flow === 'login') {
+        const result: any = await api.auth.login(loginIdentifier.trim(), loginPassword);
+        if (result?.challengeId) {
+          setTwoWayChallenge((prev) => prev ? { ...prev, challengeId: result.challengeId, previewCode: result.previewCode } : null);
+          setResendCooldown(60);
+          setSuccessMessage(`Fresh Two-Way Verification Code dispatched to ${twoWayChallenge.email}.`);
+        }
+      } else {
+        setSuccessMessage(`Please resubmit registration to obtain a fresh verification code.`);
+        setActiveCard('signup');
+      }
+    } catch (err: any) {
+      setError(err?.message || "Failed to resend verification code.");
     } finally {
       setIsLoading(false);
     }
@@ -1269,7 +1455,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
             </motion.div>
           )}
 
-          {/* VIEW C: SIGN UP CARD */}
+          {/* VIEW C: SIGN UP CARD WITH 3 DISTINCT REGISTRATION FORMATS */}
           {activeCard === 'signup' && (
             <motion.div
               key="signup-card-view"
@@ -1310,46 +1496,92 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
 
                 {/* Card Header: UserPlus Icon + Title */}
                 <div className="flex items-center gap-3.5 mb-2">
-                  <div className="w-12 h-12 rounded-xl bg-blue-600/20 border border-cyan-400/50 flex items-center justify-center text-cyan-400 shadow-[0_0_15px_rgba(6,182,212,0.4)] shrink-0">
-                    <UserPlus size={22} strokeWidth={2.4} />
+                  <div className={`w-12 h-12 rounded-xl flex items-center justify-center shrink-0 border shadow-md ${
+                    portalRole === 'admin'
+                      ? 'bg-purple-950/50 border-purple-400/50 text-purple-400 shadow-[0_0_15px_rgba(168,85,247,0.4)]'
+                      : portalRole === 'doctor'
+                      ? 'bg-emerald-950/50 border-emerald-400/50 text-emerald-400 shadow-[0_0_15px_rgba(16,185,129,0.4)]'
+                      : 'bg-blue-600/20 border-cyan-400/50 text-cyan-400 shadow-[0_0_15px_rgba(6,182,212,0.4)]'
+                  }`}>
+                    {portalRole === 'admin' ? (
+                      <ShieldAlert size={22} strokeWidth={2.4} />
+                    ) : portalRole === 'doctor' ? (
+                      <Stethoscope size={22} strokeWidth={2.4} />
+                    ) : (
+                      <UserPlus size={22} strokeWidth={2.4} />
+                    )}
                   </div>
                   <div>
                     <h2 className="text-2xl font-bold tracking-tight text-white">{t('Create Account')}</h2>
                     <p className="text-xs text-slate-300 mt-0.5">
-                      {t('Register your real medical workstation identity.')}
+                      {portalRole === 'admin'
+                        ? 'Super Administrator Security Format'
+                        : portalRole === 'doctor'
+                        ? 'Licensed Clinician Registration Format'
+                        : 'Patient Health Identity Format'}
                     </p>
                   </div>
                 </div>
 
-                {/* Role Selector in Sign Up */}
+                {/* Role Identity Selector for the 3 Formats */}
                 <div className="flex items-center gap-1 p-1 rounded-xl bg-[#061533] border border-slate-700/60 my-4 text-xs">
                   <button
                     type="button"
                     onClick={() => setPortalRole('user')}
-                    className={`flex-1 py-1.5 rounded-lg font-semibold transition-all cursor-pointer ${
+                    className={`flex-1 py-1.5 rounded-lg font-semibold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
                       portalRole === 'user' ? 'bg-cyan-500 text-slate-950 font-bold shadow-xs' : 'text-slate-400 hover:text-white'
                     }`}
                   >
-                    {t('Patient')}
+                    <User size={13} />
+                    <span>{t('Patient')}</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setPortalRole('doctor')}
-                    className={`flex-1 py-1.5 rounded-lg font-semibold transition-all cursor-pointer ${
-                      portalRole === 'doctor' ? 'bg-cyan-500 text-slate-950 font-bold shadow-xs' : 'text-slate-400 hover:text-white'
+                    className={`flex-1 py-1.5 rounded-lg font-semibold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                      portalRole === 'doctor' ? 'bg-emerald-500 text-slate-950 font-bold shadow-xs' : 'text-slate-400 hover:text-white'
                     }`}
                   >
-                    {t('Doctor')}
+                    <Stethoscope size={13} />
+                    <span>{t('Doctor')}</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setPortalRole('admin')}
-                    className={`flex-1 py-1.5 rounded-lg font-semibold transition-all cursor-pointer ${
-                      portalRole === 'admin' ? 'bg-cyan-500 text-slate-950 font-bold shadow-xs' : 'text-slate-400 hover:text-white'
+                    className={`flex-1 py-1.5 rounded-lg font-semibold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                      portalRole === 'admin' ? 'bg-purple-500 text-slate-950 font-bold shadow-xs' : 'text-slate-400 hover:text-white'
                     }`}
                   >
-                    {t('Admin')}
+                    <ShieldAlert size={13} />
+                    <span>{t('Admin')}</span>
                   </button>
+                </div>
+
+                {/* Identity Format Informational Badge */}
+                <div className={`p-3 rounded-xl border mb-3.5 text-xs ${
+                  portalRole === 'admin'
+                    ? 'bg-purple-950/40 border-purple-500/40 text-purple-200'
+                    : portalRole === 'doctor'
+                    ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-200'
+                    : 'bg-cyan-950/40 border-cyan-500/40 text-cyan-200'
+                }`}>
+                  <div className="flex items-center gap-2 font-bold mb-1">
+                    <ShieldCheck size={14} />
+                    <span className="uppercase tracking-wider text-[11px]">
+                      {portalRole === 'admin'
+                        ? 'Format 3: Super Administrator'
+                        : portalRole === 'doctor'
+                        ? 'Format 2: Licensed Clinician'
+                        : 'Format 1: User / Patient'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] leading-relaxed opacity-90">
+                    {portalRole === 'admin'
+                      ? 'Requires Master Admin Security Authorization Key and a 6-digit confirmation PIN for root access.'
+                      : portalRole === 'doctor'
+                      ? 'Requires Uganda Medical Council (UMDPC) License ID and 6-digit Clinical Confirmation PIN for prescription signing.'
+                      : 'Personal health profile with 6-digit Confirmation Security PIN for bedside telemetry locking.'}
+                  </p>
                 </div>
 
                 {/* Sign Up Form */}
@@ -1364,7 +1596,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                       required
                       value={signupFullName}
                       onChange={(e) => setSignupFullName(e.target.value)}
-                      placeholder={t('Full name')}
+                      placeholder={portalRole === 'doctor' ? 'Full Name & Title (e.g. Dr. Sarah Namubiru)' : t('Full name')}
                       className="w-full pl-10 pr-4 py-2.5 bg-[#061533]/80 border border-cyan-600/30 rounded-xl text-sm text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400 focus:ring-2 focus:ring-cyan-500/20 transition-all"
                     />
                   </div>
@@ -1379,7 +1611,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                       required
                       value={signupEmail}
                       onChange={(e) => setSignupEmail(e.target.value)}
-                      placeholder={t('Email address')}
+                      placeholder={portalRole === 'admin' ? 'Official Admin Email (receives 2FA code)' : portalRole === 'doctor' ? 'Official Medical Email (receives 2FA code)' : t('Email address')}
                       className="w-full pl-10 pr-4 py-2.5 bg-[#061533]/80 border border-cyan-600/30 rounded-xl text-sm text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400 focus:ring-2 focus:ring-cyan-500/20 transition-all"
                     />
                   </div>
@@ -1393,10 +1625,171 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                       type="tel"
                       value={signupPhone}
                       onChange={(e) => setSignupPhone(e.target.value)}
-                      placeholder={t('Phone number')}
+                      placeholder={t('Phone number (e.g. +256 7XX XXX XXX)')}
                       className="w-full pl-10 pr-4 py-2.5 bg-[#061533]/80 border border-cyan-600/30 rounded-xl text-sm text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400 focus:ring-2 focus:ring-cyan-500/20 transition-all"
                     />
                   </div>
+
+                  {/* DOCTOR SPECIFIC FIELDS */}
+                  {portalRole === 'doctor' && (
+                    <>
+                      {/* Clinician License ID */}
+                      <div className="relative">
+                        <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-emerald-400">
+                          <Stethoscope size={16} />
+                        </div>
+                        <input
+                          type="text"
+                          required
+                          value={signupLicenseId}
+                          onChange={(e) => setSignupLicenseId(e.target.value)}
+                          placeholder="Medical Council License ID (e.g. UMDPC-MD-12345)"
+                          className="w-full pl-10 pr-4 py-2.5 bg-emerald-950/40 border border-emerald-500/50 rounded-xl text-xs text-white placeholder-emerald-200/50 focus:outline-none focus:border-emerald-400 font-mono"
+                        />
+                      </div>
+
+                      {/* Hospital / Facility */}
+                      <div className="relative">
+                        <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-emerald-400">
+                          <Activity size={16} />
+                        </div>
+                        <input
+                          type="text"
+                          value={doctorFacility}
+                          onChange={(e) => setDoctorFacility(e.target.value)}
+                          placeholder="Hospital Affiliation (e.g. Mulago Hospital)"
+                          className="w-full pl-10 pr-4 py-2.5 bg-emerald-950/40 border border-emerald-500/50 rounded-xl text-xs text-white placeholder-emerald-200/50 focus:outline-none focus:border-emerald-400"
+                        />
+                      </div>
+
+                      {/* Specialty */}
+                      <div className="relative">
+                        <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-emerald-400">
+                          <Sliders size={16} />
+                        </div>
+                        <input
+                          type="text"
+                          value={doctorSpecialty}
+                          onChange={(e) => setDoctorSpecialty(e.target.value)}
+                          placeholder="Specialty (e.g. Emergency Medicine, Pediatrics)"
+                          className="w-full pl-10 pr-4 py-2.5 bg-emerald-950/40 border border-emerald-500/50 rounded-xl text-xs text-white placeholder-emerald-200/50 focus:outline-none focus:border-emerald-400"
+                        />
+                      </div>
+
+                      {/* 6-Digit Clinical Confirmation Security PIN */}
+                      <div className="relative">
+                        <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-emerald-400">
+                          <KeyRound size={16} />
+                        </div>
+                        <input
+                          type={showDoctorClinicalPin ? 'text' : 'password'}
+                          required
+                          maxLength={6}
+                          inputMode="numeric"
+                          value={doctorClinicalPin}
+                          onChange={(e) => setDoctorClinicalPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                          placeholder="6-Digit Clinical Confirmation PIN (e.g. 849201)"
+                          className="w-full pl-10 pr-10 py-2.5 bg-emerald-950/40 border border-emerald-500/60 rounded-xl text-xs text-white placeholder-emerald-200/50 focus:outline-none focus:border-emerald-400 font-mono tracking-widest"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowDoctorClinicalPin(!showDoctorClinicalPin)}
+                          className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-emerald-300 transition-colors cursor-pointer"
+                        >
+                          {showDoctorClinicalPin ? <EyeOff size={16} /> : <Eye size={16} />}
+                        </button>
+                      </div>
+                      <p className="text-[10px] text-emerald-300/80 -mt-2 pl-2">
+                        Used to authorize digital prescription signing & clinical charts.
+                      </p>
+                    </>
+                  )}
+
+                  {/* ADMIN SPECIFIC FIELDS */}
+                  {portalRole === 'admin' && (
+                    <>
+                      {/* Master Admin Security Authorization Passkey */}
+                      <div className="relative">
+                        <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-purple-400">
+                          <ShieldAlert size={16} />
+                        </div>
+                        <input
+                          type={showAdminSignupMasterKey ? 'text' : 'password'}
+                          required
+                          value={adminSignupMasterKey}
+                          onChange={(e) => setAdminSignupMasterKey(e.target.value)}
+                          placeholder="Master Admin Authorization Key (e.g. HAXZY-ADMIN-2025)"
+                          className="w-full pl-10 pr-10 py-2.5 bg-purple-950/40 border border-purple-500/60 rounded-xl text-xs text-white placeholder-purple-200/50 focus:outline-none focus:border-purple-400 font-mono"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowAdminSignupMasterKey(!showAdminSignupMasterKey)}
+                          className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-purple-300 transition-colors cursor-pointer"
+                        >
+                          {showAdminSignupMasterKey ? <EyeOff size={16} /> : <Eye size={16} />}
+                        </button>
+                      </div>
+
+                      {/* 6-Digit Admin Confirmation Security PIN */}
+                      <div className="relative">
+                        <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-purple-400">
+                          <KeyRound size={16} />
+                        </div>
+                        <input
+                          type={showAdminSignupPin ? 'text' : 'password'}
+                          required
+                          maxLength={6}
+                          inputMode="numeric"
+                          value={adminSignupPin}
+                          onChange={(e) => setAdminSignupPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                          placeholder="6-Digit Admin Security PIN (e.g. 918273)"
+                          className="w-full pl-10 pr-10 py-2.5 bg-purple-950/40 border border-purple-500/60 rounded-xl text-xs text-white placeholder-purple-200/50 focus:outline-none focus:border-purple-400 font-mono tracking-widest"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowAdminSignupPin(!showAdminSignupPin)}
+                          className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-purple-300 transition-colors cursor-pointer"
+                        >
+                          {showAdminSignupPin ? <EyeOff size={16} /> : <Eye size={16} />}
+                        </button>
+                      </div>
+                      <p className="text-[10px] text-purple-300/80 -mt-2 pl-2">
+                        Used for root console confirmations, bed capacity overrides & security revocations.
+                      </p>
+                    </>
+                  )}
+
+                  {/* PATIENT SPECIFIC FIELDS */}
+                  {portalRole === 'user' && (
+                    <>
+                      {/* 6-Digit Confirmation Security PIN */}
+                      <div className="relative">
+                        <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-cyan-400">
+                          <KeyRound size={16} />
+                        </div>
+                        <input
+                          type={showPatientSecurityPin ? 'text' : 'password'}
+                          required
+                          maxLength={6}
+                          inputMode="numeric"
+                          value={patientSecurityPin}
+                          onChange={(e) => setPatientSecurityPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                          placeholder="6-Digit Confirmation Security PIN (e.g. 123456)"
+                          className="w-full pl-10 pr-10 py-2.5 bg-cyan-950/30 border border-cyan-500/50 rounded-xl text-xs text-white placeholder-cyan-200/50 focus:outline-none focus:border-cyan-400 font-mono tracking-widest"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowPatientSecurityPin(!showPatientSecurityPin)}
+                          className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-cyan-300 transition-colors cursor-pointer"
+                        >
+                          {showPatientSecurityPin ? <EyeOff size={16} /> : <Eye size={16} />}
+                        </button>
+                      </div>
+                      <p className="text-[10px] text-cyan-300/80 -mt-2 pl-2">
+                        Required for bedside telemetry lock & confidential medical records access.
+                      </p>
+                    </>
+                  )}
 
                   {/* Input: Password */}
                   <div className="relative">
@@ -1442,33 +1835,6 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                     </button>
                   </div>
 
-                  {/* Clinician License ID Field (Doctor Signup) */}
-                  {portalRole === 'doctor' && (
-                    <div className="relative">
-                      <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-cyan-400">
-                        <Stethoscope size={16} />
-                      </div>
-                      <input
-                        type="text"
-                        required
-                        value={signupLicenseId}
-                        onChange={(e) => setSignupLicenseId(e.target.value)}
-                        placeholder="Medical Council License ID (e.g. UMDPC-MD-12345)"
-                        className="w-full pl-10 pr-4 py-2.5 bg-cyan-950/40 border border-cyan-500/50 rounded-xl text-xs text-white placeholder-cyan-200/50 focus:outline-none focus:border-cyan-400 font-mono"
-                      />
-                    </div>
-                  )}
-
-                  {/* Admin Public Signup Lock Notice */}
-                  {portalRole === 'admin' && (
-                    <div className="p-3 rounded-xl bg-amber-950/50 border border-amber-500/50 text-amber-200 text-xs flex items-start gap-2">
-                      <ShieldCheck size={16} className="text-amber-400 shrink-0 mt-0.5" />
-                      <span>
-                        Public administrator self-registration is permanently locked. Switch to <strong>Patient</strong> or <strong>Doctor</strong>, or sign in as an authorized administrator.
-                      </span>
-                    </div>
-                  )}
-
                   {/* Silent Anti-Bot Honeypot */}
                   <input
                     type="text"
@@ -1482,42 +1848,40 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                   />
 
                   {/* Anti-Bot Human Shield Verification */}
-                  {portalRole !== 'admin' && (
-                    <div className="p-3 rounded-xl bg-[#04112c]/90 border border-cyan-500/35 space-y-2">
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="font-bold text-cyan-300 flex items-center gap-1.5">
-                          <ShieldCheck size={14} className="text-emerald-400" />
-                          <span>{t('Anti-Bot Human Shield')}</span>
-                        </span>
-                        <button
-                          type="button"
-                          onClick={loadRegistrationChallenge}
-                          className="text-[10px] text-cyan-400 hover:underline cursor-pointer"
-                        >
-                          {t('New Challenge')}
-                        </button>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <span className="px-3 py-2 rounded-lg bg-cyan-950/70 border border-cyan-500/40 text-xs font-mono font-bold text-white shrink-0">
-                          {regChallenge ? regChallenge.puzzleQuestion : 'Loading...'}
-                        </span>
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          required
-                          value={puzzleAnswer}
-                          onChange={(e) => setPuzzleAnswer(e.target.value)}
-                          placeholder="Answer"
-                          className="flex-1 px-3 py-2 bg-[#061533] border border-cyan-500/30 rounded-lg text-xs text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400 font-mono"
-                        />
-                      </div>
+                  <div className="p-3 rounded-xl bg-[#04112c]/90 border border-cyan-500/35 space-y-2">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-bold text-cyan-300 flex items-center gap-1.5">
+                        <ShieldCheck size={14} className="text-emerald-400" />
+                        <span>{t('Anti-Bot Human Shield')}</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={loadRegistrationChallenge}
+                        className="text-[10px] text-cyan-400 hover:underline cursor-pointer"
+                      >
+                        {t('New Challenge')}
+                      </button>
                     </div>
-                  )}
+                    <div className="flex items-center gap-2">
+                      <span className="px-3 py-2 rounded-lg bg-cyan-950/70 border border-cyan-500/40 text-xs font-mono font-bold text-white shrink-0">
+                        {regChallenge ? regChallenge.puzzleQuestion : 'Loading...'}
+                      </span>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        required
+                        value={puzzleAnswer}
+                        onChange={(e) => setPuzzleAnswer(e.target.value)}
+                        placeholder="Answer"
+                        className="flex-1 px-3 py-2 bg-[#061533] border border-cyan-500/30 rounded-lg text-xs text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400 font-mono"
+                      />
+                    </div>
+                  </div>
 
                   {/* Primary Create Account Button */}
                   <button
                     type="submit"
-                    disabled={isLoading || portalRole === 'admin'}
+                    disabled={isLoading}
                     className="w-full py-3.5 px-4 rounded-xl bg-gradient-to-r from-cyan-500 via-blue-600 to-indigo-600 hover:from-cyan-400 hover:to-blue-500 text-white font-bold text-sm tracking-wide shadow-[0_0_22px_rgba(6,182,212,0.45)] hover:shadow-[0_0_28px_rgba(6,182,212,0.65)] flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-50 mt-2"
                   >
                     {isLoading ? (
@@ -1525,7 +1889,13 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                     ) : (
                       <>
                         <UserPlus size={18} />
-                        <span>{t('Create Account')}</span>
+                        <span>
+                          {portalRole === 'admin'
+                            ? 'Register Administrator Account'
+                            : portalRole === 'doctor'
+                            ? 'Register Clinician Account'
+                            : t('Create Account')}
+                        </span>
                       </>
                     )}
                   </button>
@@ -1555,6 +1925,123 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                     className="text-cyan-400 hover:text-cyan-300 font-bold hover:underline transition-colors cursor-pointer"
                   >
                     {t('Sign In')}
+                  </button>
+                </div>
+              </div>
+            </motion.div>
+          )}
+
+          {/* VIEW D: TWO-WAY VERIFICATION SCREEN (2FA EMAIL CODE + ADMIN ALERT NOTICE) */}
+          {activeCard === 'two_way_verification' && (
+            <motion.div
+              key="two-way-verification-view"
+              initial={{ opacity: 0, y: 14, scale: 0.98 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -14, scale: 0.98 }}
+              transition={{ duration: 0.2 }}
+              className="max-w-md mx-auto w-full"
+            >
+              <div className="doctorian-thick-card p-6 sm:p-8 relative">
+                {/* Header Icon & Title */}
+                <div className="text-center mb-6">
+                  <div className="w-16 h-16 mx-auto rounded-2xl bg-cyan-500/10 border-2 border-cyan-400 flex items-center justify-center text-cyan-400 shadow-[0_0_25px_rgba(6,182,212,0.4)] mb-4">
+                    <ShieldCheck size={34} strokeWidth={2.4} />
+                  </div>
+                  <span className="inline-block px-3 py-1 rounded-full text-[10px] font-mono font-bold uppercase tracking-wider bg-cyan-950/70 text-cyan-300 border border-cyan-500/40 mb-2">
+                    Two-Way Security Protocol
+                  </span>
+                  <h2 className="text-2xl font-black text-white tracking-tight">Two-Way Verification</h2>
+                  <p className="text-xs sm:text-sm text-slate-300 mt-1.5 leading-relaxed">
+                    We dispatched a 6-digit verification code to <br />
+                    <strong className="text-cyan-300 font-mono">{twoWayChallenge?.email}</strong>
+                  </p>
+                </div>
+
+                {/* Mandatory Admin Notification Notice */}
+                <div className="mb-5 p-3.5 rounded-xl bg-blue-950/40 border border-cyan-500/50 flex items-start gap-3">
+                  <Mail size={18} className="text-cyan-400 shrink-0 mt-0.5" />
+                  <div className="text-xs text-slate-200 leading-snug">
+                    <p className="font-bold text-cyan-300 mb-0.5">Automated Admin Alert Dispatched</p>
+                    <p className="text-[11px] text-slate-300">
+                      An encrypted notification of this {twoWayChallenge?.flow === 'signup' ? 'registration' : 'sign-in'} was automatically dispatched to Super Administrator (<strong className="text-cyan-200">josephhaxzy@gmail.com</strong>).
+                    </p>
+                  </div>
+                </div>
+
+                {/* Verification Code Form */}
+                <form onSubmit={handleTwoWayVerificationSubmit} className="space-y-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 mb-2 text-center uppercase tracking-wider">
+                      Enter 6-Digit Email Code
+                    </label>
+                    <div className="relative">
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={6}
+                        autoFocus
+                        required
+                        value={twoWayCodeInput}
+                        onChange={(e) => setTwoWayCodeInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        placeholder="••••••"
+                        className="w-full text-center py-3.5 px-4 bg-[#030d22] border-2 border-cyan-500 rounded-xl text-3xl font-mono font-black text-cyan-300 placeholder-slate-600 tracking-[0.5em] focus:outline-none focus:ring-4 focus:ring-cyan-500/30 transition-all shadow-inner"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Dev / Preview Code Helper Button */}
+                  {twoWayChallenge?.previewCode && (
+                    <div className="flex items-center justify-center">
+                      <button
+                        type="button"
+                        onClick={() => setTwoWayCodeInput(twoWayChallenge.previewCode!)}
+                        className="text-[11px] font-mono px-3 py-1 rounded-lg bg-cyan-950/80 border border-cyan-500/40 text-cyan-300 hover:bg-cyan-900/60 transition-colors flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Sparkles size={12} className="text-cyan-400" />
+                        <span>Quick-Fill Code: <strong>{twoWayChallenge.previewCode}</strong></span>
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Submit 2FA Button */}
+                  <button
+                    type="submit"
+                    disabled={isVerifying2FA || twoWayCodeInput.trim().length !== 6}
+                    className="w-full py-3.5 px-4 rounded-xl bg-gradient-to-r from-cyan-500 via-blue-600 to-indigo-600 hover:from-cyan-400 hover:to-blue-500 text-white font-bold text-sm tracking-wide shadow-[0_0_25px_rgba(6,182,212,0.45)] hover:shadow-[0_0_32px_rgba(6,182,212,0.65)] flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-50 mt-2"
+                  >
+                    {isVerifying2FA ? (
+                      <Loader2 size={18} className="animate-spin" />
+                    ) : (
+                      <>
+                        <ShieldCheck size={18} />
+                        <span>Verify & Establish Session</span>
+                      </>
+                    )}
+                  </button>
+                </form>
+
+                {/* Resend & Back Actions */}
+                <div className="mt-5 pt-4 border-t border-slate-800 flex items-center justify-between text-xs">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError(null);
+                      setTwoWayChallenge(null);
+                      setActiveCard('signin');
+                    }}
+                    className="text-slate-400 hover:text-white flex items-center gap-1 transition-colors cursor-pointer"
+                  >
+                    <ArrowLeft size={14} />
+                    <span>Cancel & Sign In</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={resendCooldown > 0 || isLoading}
+                    onClick={handleResendTwoWayCode}
+                    className="text-cyan-400 hover:text-cyan-300 font-semibold disabled:text-slate-500 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                  >
+                    {resendCooldown > 0 ? `Resend code in ${resendCooldown}s` : 'Resend Code'}
                   </button>
                 </div>
               </div>

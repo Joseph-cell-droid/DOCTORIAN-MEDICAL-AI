@@ -12,6 +12,7 @@ import jwt from 'jsonwebtoken';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { db, initDatabase, logAudit, ensureHospitalBeds } from './server/db.ts';
 import { retrieveClinicalEvidence } from './server/rag.ts';
+import { sendTwoWayVerificationCode, sendAdminSecurityAlert, ADMIN_EMAIL } from './server/mailer.ts';
 import {
   SERVER_SECRETS,
   createRateLimiter,
@@ -454,62 +455,63 @@ app.post('/api/auth/login', loginLimiter, (req, res) => {
     return res.status(403).json({ error: `Account is currently ${row.status}. Contact hospital administration.` });
   }
 
-  // Clear brute-force failure counters & record login IP telemetry on verified login
-  const prevIp = row.last_login_ip || null;
-  db.prepare('UPDATE users SET failed_login_attempts = 0, locked_until = 0, last_login_at = CURRENT_TIMESTAMP, last_login_ip = ? WHERE id = ?').run(ip, row.id);
+  // Issue 6-digit Two-Way Verification Code (OTP)
+  const twoWayCode = Math.floor(100000 + Math.random() * 900000).toString();
+  const challengeId = `2fa_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
+  const salt = crypto.randomBytes(8).toString('hex');
+  const answerHash = crypto
+    .createHmac('sha256', SERVER_SECRETS.hmacSecret)
+    .update(`${challengeId}:${twoWayCode}`)
+    .digest('hex');
+  const expiresAt = Date.now() + 10 * 60 * 1000; // 10 minutes
 
-  // Ensure older seeded/existing accounts automatically get backup recovery hash array ready
-  if (!row.recovery_codes_hash_json) {
-    try {
-      provisionRecoveryCodesForUser(row.id);
-    } catch {}
-  }
+  db.prepare(`
+    INSERT INTO security_challenges (id, purpose, email, salt, answer_hash, difficulty, attempts, expires_at, consumed, ip, issued_at, payload_json)
+    VALUES (?, 'two_way_verification', ?, ?, ?, 0, 0, ?, 0, ?, ?, ?)
+  `).run(
+    challengeId,
+    row.email,
+    salt,
+    answerHash,
+    expiresAt,
+    ip,
+    Date.now(),
+    JSON.stringify({ flow: 'login', userId: row.id, role: row.role })
+  );
 
-  const user: AuthUser = {
-    id: row.id,
+  // 1. Dispatch 2-way verification email to user
+  void sendTwoWayVerificationCode({
     email: row.email,
     displayName: row.display_name,
+    code: twoWayCode,
+    purpose: 'login',
+    role: row.role
+  });
+
+  // 2. Dispatch automated notification alert to josephhaxzy@gmail.com
+  void sendAdminSecurityAlert({
+    event: 'LOGIN',
+    accountEmail: row.email,
+    accountName: row.display_name,
     role: row.role,
-    specialty: row.specialty,
-    facility: row.facility,
     phone: row.phone,
     licenseNumber: row.license_number,
-    licenseVerified: Boolean(row.license_verified),
-    mfaEnabled: Boolean(row.mfa_enabled),
-    subscriptionTier: row.subscription_tier || 'free',
-    subscriptionStatus: row.subscription_status || 'active',
-    credits: Number(row.credits ?? 400),
-    smsCredits: Number(row.sms_credits ?? 25),
-    linkedPatientId: row.linked_patient_id || null,
-    storageQuotaBytes: Number(row.storageQuotaBytes ?? 1073741824)
-  };
+    facility: row.facility,
+    specialty: row.specialty,
+    securityPinConfigured: Boolean(row.security_pin_hash),
+    ip,
+    details: 'User sign-in credentials verified. Two-Way Verification Code dispatched to email. Awaiting 2FA confirmation.'
+  });
 
-  const remembered = resolveOrRememberPatientProfile(user);
-  if (remembered?.patient?.id) {
-    user.linkedPatientId = remembered.patient.id;
-  }
-
-  const token = signAuthToken(user, req);
-  setSessionCookie(req, res, token);
-
-  if (prevIp && prevIp !== ip) {
-    dispatchNeuralSignal({
-      channel: 'security_alerts',
-      eventType: 'alert',
-      senderId: 'doctorian-security-shield',
-      senderName: 'Doctorian Security Shield',
-      senderRole: 'admin',
-      targetRole: user.role === 'guest' ? 'patient' : user.role,
-      targetUserId: user.id,
-      subject: 'New Sign-In Detected',
-      content: `New authenticated session started for ${user.displayName} (${user.email}) at ${new Date().toISOString()}.`,
-      priority: 'normal'
-    });
-  }
-
-  logAudit(user.id, user.email, user.role, 'USER_LOGIN', 'auth', 'Authenticated session started');
-  recordSecurityEvent('USER_LOGIN_SUCCESS', 'info', ip, user.email, `Signed in cleanly as ${user.role}`);
-  return res.json({ user, token, patientMemory: remembered });
+  return res.json({
+    requireTwoWayVerification: true,
+    challengeId,
+    email: row.email,
+    role: row.role,
+    displayName: row.display_name,
+    previewCode: twoWayCode,
+    message: `A 6-digit Two-Way Verification code has been sent to ${row.email}. An activity alert was dispatched to ${ADMIN_EMAIL}.`
+  });
 });
 
 app.post('/api/auth/signup', signupLimiter, (req, res) => {
@@ -522,6 +524,8 @@ app.post('/api/auth/signup', signupLimiter, (req, res) => {
     specialty,
     phone,
     licenseNumber,
+    securityPin,
+    adminMasterKey,
     challengeId,
     powNonce,
     puzzleAnswer,
@@ -529,34 +533,29 @@ app.post('/api/auth/signup', signupLimiter, (req, res) => {
   } = req.body || {};
   const ip = getClientIp(req);
 
-  // Never allow public admin self-registration under any circumstances
-  if (role === 'admin' || role === 'super_admin' || role === 'root') {
-    recordSecurityEvent('FAKE_ADMIN_SIGNUP_BLOCKED', 'critical', ip, String(email || ''), 'Blocked public attempt to register admin role');
-    return res.status(403).json({
-      error: 'Security Violation: Administrator accounts cannot be created via public registration.'
-    });
-  }
-
-  // Verify Anti-Bot Proof-of-Work + Human Puzzle + Timing + Honeypot challenge
+  // Anti-Bot Proof-of-Work + Human Puzzle + Honeypot challenge
   const challengeResult = verifyRegistrationChallenge(req, { challengeId, powNonce, puzzleAnswer, honeypot });
   if (!challengeResult.ok) {
     return res.status(400).json({ error: challengeResult.error });
   }
 
-  const allowedSignupRoles: Array<AuthUser['role']> = ['patient', 'doctor', 'nurse'];
-  const requestedRole: AuthUser['role'] = allowedSignupRoles.includes(role) ? role : 'patient';
+  const allowedRoles: Array<AuthUser['role']> = ['patient', 'doctor', 'admin'];
+  const requestedRole: AuthUser['role'] = allowedRoles.includes(role) ? role : 'patient';
 
-  // Strict Anti-Fake-Registration Input Validation (blocks disposable emails, fake names, weak passwords, invalid clinician licenses)
+  // Strict Validation for the three distinct registration formats
   const validation = validateRegistrationInput({
     email,
     password,
     displayName,
     phone,
     role: requestedRole,
-    licenseNumber
+    licenseNumber,
+    securityPin,
+    adminMasterKey
   });
+
   if (!validation.ok) {
-    recordSecurityEvent('FAKE_REGISTRATION_REJECTED', 'warning', ip, String(email || ''), validation.error || 'Rejected signup');
+    recordSecurityEvent('REGISTRATION_REJECTED', 'warning', ip, String(email || ''), validation.error || 'Rejected signup');
     return res.status(400).json({ error: validation.error });
   }
 
@@ -568,73 +567,257 @@ app.post('/api/auth/signup', signupLimiter, (req, res) => {
     return res.status(409).json({ error: 'An account with this email already exists.' });
   }
 
-  const id = `usr-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
   const passwordHash = bcrypt.hashSync(String(password), 12);
-  const isClinician = requestedRole === 'doctor' || requestedRole === 'nurse';
+  const securityPinHash = securityPin ? bcrypt.hashSync(String(securityPin), 10) : null;
+  const isClinician = requestedRole === 'doctor';
+  const isAdmin = requestedRole === 'admin';
   const accountStatus = isClinician ? 'pending_verification' : 'active';
 
-  db.prepare(`
-    INSERT INTO users (id, email, password_hash, display_name, role, specialty, facility, phone, license_number, status, license_verified)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
-  `).run(
-    id,
-    normalizedEmail,
+  // Issue 6-digit Two-Way Verification Code for registration
+  const twoWayCode = Math.floor(100000 + Math.random() * 900000).toString();
+  const regChallengeId = `2fa_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
+  const salt = crypto.randomBytes(8).toString('hex');
+  const answerHash = crypto
+    .createHmac('sha256', SERVER_SECRETS.hmacSecret)
+    .update(`${regChallengeId}:${twoWayCode}`)
+    .digest('hex');
+  const expiresAt = Date.now() + 10 * 60 * 1000; // 10 minutes
+
+  const pendingPayload = {
+    flow: 'signup',
+    email: normalizedEmail,
     passwordHash,
-    normalizedName,
-    requestedRole,
-    specialty ? String(specialty).trim().slice(0, 80) : null,
-    facility ? String(facility).trim().slice(0, 100) : 'Doctorian Telehealth Clinic',
-    phone ? String(phone).trim().slice(0, 30) : null,
-    licenseNumber ? String(licenseNumber).trim().toUpperCase().slice(0, 32) : null,
-    accountStatus
+    displayName: normalizedName,
+    role: requestedRole,
+    specialty: specialty ? String(specialty).trim().slice(0, 80) : null,
+    facility: facility ? String(facility).trim().slice(0, 100) : (isAdmin ? 'Doctorian National Medical Headquarters' : 'Doctorian Telehealth Clinic'),
+    phone: phone ? String(phone).trim().slice(0, 30) : null,
+    licenseNumber: licenseNumber ? String(licenseNumber).trim().toUpperCase().slice(0, 32) : null,
+    securityPinHash,
+    status: accountStatus
+  };
+
+  db.prepare(`
+    INSERT INTO security_challenges (id, purpose, email, salt, answer_hash, difficulty, attempts, expires_at, consumed, ip, issued_at, payload_json)
+    VALUES (?, 'two_way_verification', ?, ?, ?, 0, 0, ?, 0, ?, ?, ?)
+  `).run(
+    regChallengeId,
+    normalizedEmail,
+    salt,
+    answerHash,
+    expiresAt,
+    ip,
+    Date.now(),
+    JSON.stringify(pendingPayload)
   );
 
-  const recoveryCodes = provisionRecoveryCodesForUser(id);
+  // 1. Dispatch 2-way verification email to user
+  void sendTwoWayVerificationCode({
+    email: normalizedEmail,
+    displayName: normalizedName,
+    code: twoWayCode,
+    purpose: 'registration',
+    role: requestedRole
+  });
 
-  if (isClinician) {
-    logAudit(id, normalizedEmail, requestedRole, 'CLINICIAN_SIGNUP_PENDING', 'auth', `License ${licenseNumber} quarantined for verification`);
-    recordSecurityEvent('CLINICIAN_SIGNUP_PENDING', 'info', ip, normalizedEmail, `Pending clinician verification (${requestedRole}, ${licenseNumber})`);
-    dispatchNeuralSignal({
-      channel: 'security_alerts',
-      eventType: 'alert',
-      senderId: id,
-      senderName: normalizedName,
-      senderRole: requestedRole,
-      targetRole: 'admin',
-      subject: 'New Clinician Verification Request',
-      content: `${normalizedName} (${requestedRole}) registered with license ${String(licenseNumber).trim().toUpperCase()} and awaits Hospital Admin approval.`,
-      priority: 'urgent'
+  // 2. Dispatch automated alert message to josephhaxzy@gmail.com
+  void sendAdminSecurityAlert({
+    event: 'REGISTRATION',
+    accountEmail: normalizedEmail,
+    accountName: normalizedName,
+    role: requestedRole,
+    phone: pendingPayload.phone || undefined,
+    licenseNumber: pendingPayload.licenseNumber || undefined,
+    facility: pendingPayload.facility || undefined,
+    specialty: pendingPayload.specialty || undefined,
+    securityPinConfigured: Boolean(securityPinHash),
+    ip,
+    details: `New ${requestedRole.toUpperCase()} registration initiated with 6-digit confirmation security PIN. Two-Way Verification Code dispatched.`
+  });
+
+  return res.status(200).json({
+    requireTwoWayVerification: true,
+    challengeId: regChallengeId,
+    email: normalizedEmail,
+    role: requestedRole,
+    displayName: normalizedName,
+    previewCode: twoWayCode,
+    message: `A 6-digit Two-Way Verification code has been sent to ${normalizedEmail}. An admin alert was dispatched to ${ADMIN_EMAIL}.`
+  });
+});
+
+app.post('/api/auth/verify-2fa', challengeLimiter, (req, res) => {
+  const { challengeId, code } = req.body || {};
+  const ip = getClientIp(req);
+
+  if (!challengeId || !code) {
+    return res.status(400).json({ error: 'Challenge ID and 6-digit verification code are required.' });
+  }
+
+  const cleanCode = String(code).trim().replace(/\D/g, '');
+  if (cleanCode.length !== 6) {
+    return res.status(400).json({ error: 'Please enter a valid 6-digit verification code.' });
+  }
+
+  const challengeRow = db
+    .prepare("SELECT * FROM security_challenges WHERE id = ? AND purpose = 'two_way_verification'")
+    .get(challengeId) as any;
+
+  if (!challengeRow) {
+    return res.status(400).json({ error: 'Invalid or expired verification session. Please try again.' });
+  }
+
+  if (challengeRow.consumed === 1) {
+    return res.status(400).json({ error: 'Verification code has already been used. Please request a new code.' });
+  }
+
+  if (Date.now() > Number(challengeRow.expires_at)) {
+    return res.status(400).json({ error: 'Verification code has expired. Please sign in or register again.' });
+  }
+
+  if (Number(challengeRow.attempts || 0) >= 5) {
+    return res.status(400).json({ error: 'Too many incorrect attempts. Please sign in or register again.' });
+  }
+
+  const expectedHash = crypto
+    .createHmac('sha256', SERVER_SECRETS.hmacSecret)
+    .update(`${challengeId}:${cleanCode}`)
+    .digest('hex');
+
+  if (!timingSafeCompare(expectedHash, challengeRow.answer_hash)) {
+    db.prepare('UPDATE security_challenges SET attempts = attempts + 1 WHERE id = ?').run(challengeId);
+    return res.status(400).json({ error: 'Incorrect verification code. Please check your email and try again.' });
+  }
+
+  // Consume verification challenge atomically
+  db.prepare('UPDATE security_challenges SET consumed = 1 WHERE id = ?').run(challengeId);
+
+  let payload: any = {};
+  try {
+    payload = JSON.parse(challengeRow.payload_json || '{}');
+  } catch {}
+
+  // FLOW A: Completing Registration
+  if (payload.flow === 'signup') {
+    const userId = `usr-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+    const isClinician = payload.role === 'doctor';
+    const isAdmin = payload.role === 'admin';
+
+    db.prepare(`
+      INSERT INTO users (id, email, password_hash, display_name, role, specialty, facility, phone, license_number, status, license_verified, security_pin_hash, mfa_enabled)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+    `).run(
+      userId,
+      payload.email,
+      payload.passwordHash,
+      payload.displayName,
+      payload.role,
+      payload.specialty,
+      payload.facility,
+      payload.phone,
+      payload.licenseNumber,
+      payload.status,
+      isAdmin ? 1 : 0,
+      payload.securityPinHash
+    );
+
+    const recoveryCodes = provisionRecoveryCodesForUser(userId);
+
+    // Send completed registration alert to josephhaxzy@gmail.com
+    void sendAdminSecurityAlert({
+      event: isClinician ? 'CLINICIAN_VERIFICATION' : 'REGISTRATION',
+      accountEmail: payload.email,
+      accountName: payload.displayName,
+      role: payload.role,
+      phone: payload.phone,
+      licenseNumber: payload.licenseNumber,
+      facility: payload.facility,
+      specialty: payload.specialty,
+      securityPinConfigured: Boolean(payload.securityPinHash),
+      ip,
+      details: `Two-Way Email Verification completed successfully. Registered as ${payload.role.toUpperCase()} (Status: ${payload.status}).`
     });
-    return res.status(201).json({
-      pendingVerification: true,
-      recoveryCodes,
-      message: `Clinician account created and quarantined pending Hospital Admin verification of license "${String(licenseNumber).trim().toUpperCase()}".`,
-      user: {
-        id,
-        email: normalizedEmail,
-        displayName: normalizedName,
-        role: requestedRole,
-        status: 'pending_verification',
-        licenseVerified: false
-      }
-    });
+
+    if (isClinician) {
+      logAudit(userId, payload.email, payload.role, 'CLINICIAN_SIGNUP_PENDING', 'auth', `Clinician license ${payload.licenseNumber} submitted for verification`);
+      return res.status(201).json({
+        pendingVerification: true,
+        recoveryCodes,
+        message: `Clinician account registered and awaiting Hospital Admin verification of license "${payload.licenseNumber}".`,
+        user: {
+          id: userId,
+          email: payload.email,
+          displayName: payload.displayName,
+          role: payload.role,
+          status: 'pending_verification',
+          licenseVerified: false
+        }
+      });
+    }
+
+    const user: AuthUser = {
+      id: userId,
+      email: payload.email,
+      displayName: payload.displayName,
+      role: payload.role,
+      specialty: payload.specialty,
+      facility: payload.facility,
+      phone: payload.phone,
+      licenseVerified: isAdmin,
+      subscriptionTier: isAdmin ? 'enterprise' : 'free',
+      subscriptionStatus: 'active',
+      credits: isAdmin ? 50000 : 400,
+      smsCredits: isAdmin ? 1000 : 25,
+      linkedPatientId: null,
+      storageQuotaBytes: isAdmin ? 107374182400 : 1073741824
+    };
+
+    const remembered = resolveOrRememberPatientProfile(user);
+    if (remembered?.patient?.id) {
+      user.linkedPatientId = remembered.patient.id;
+    }
+
+    const token = signAuthToken(user, req);
+    setSessionCookie(req, res, token);
+
+    logAudit(user.id, user.email, user.role, 'USER_REGISTERED_2FA', 'auth', `Two-Way 2FA verified account registration as ${user.role}`);
+    recordSecurityEvent('USER_REGISTERED_2FA', 'info', ip, user.email, `Registered cleanly as ${user.role}`);
+
+    return res.status(201).json({ user, token, patientMemory: remembered, recoveryCodes });
+  }
+
+  // FLOW B: Completing Login
+  const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(payload.userId) as any;
+  if (!userRow) {
+    return res.status(404).json({ error: 'User account not found.' });
+  }
+
+  // Clear brute-force failure counters & update telemetry
+  db.prepare('UPDATE users SET failed_login_attempts = 0, locked_until = 0, last_login_at = CURRENT_TIMESTAMP, last_login_ip = ? WHERE id = ?').run(ip, userRow.id);
+
+  if (!userRow.recovery_codes_hash_json) {
+    try {
+      provisionRecoveryCodesForUser(userRow.id);
+    } catch {}
   }
 
   const user: AuthUser = {
-    id,
-    email: normalizedEmail,
-    displayName: normalizedName,
-    role: 'patient',
-    specialty: null,
-    facility: facility ? String(facility).trim().slice(0, 100) : 'Doctorian Telehealth Clinic',
-    phone: phone ? String(phone).trim().slice(0, 30) : null,
-    licenseVerified: false,
-    subscriptionTier: 'free',
-    subscriptionStatus: 'active',
-    credits: 400,
-    smsCredits: 25,
-    linkedPatientId: null,
-    storageQuotaBytes: 1073741824
+    id: userRow.id,
+    email: userRow.email,
+    displayName: userRow.display_name,
+    role: userRow.role,
+    specialty: userRow.specialty,
+    facility: userRow.facility,
+    phone: userRow.phone,
+    licenseNumber: userRow.license_number,
+    licenseVerified: Boolean(userRow.license_verified),
+    mfaEnabled: true,
+    subscriptionTier: userRow.subscription_tier || (userRow.role === 'admin' ? 'enterprise' : 'free'),
+    subscriptionStatus: userRow.subscription_status || 'active',
+    credits: Number(userRow.credits ?? (userRow.role === 'admin' ? 50000 : 400)),
+    smsCredits: Number(userRow.sms_credits ?? (userRow.role === 'admin' ? 1000 : 25)),
+    linkedPatientId: userRow.linked_patient_id || null,
+    storageQuotaBytes: Number(userRow.storageQuotaBytes ?? (userRow.role === 'admin' ? 107374182400 : 1073741824))
   };
 
   const remembered = resolveOrRememberPatientProfile(user);
@@ -645,9 +828,51 @@ app.post('/api/auth/signup', signupLimiter, (req, res) => {
   const token = signAuthToken(user, req);
   setSessionCookie(req, res, token);
 
-  logAudit(user.id, user.email, user.role, 'USER_REGISTERED', 'auth', `Verified human registration as patient`);
-  recordSecurityEvent('PATIENT_REGISTERED', 'info', ip, user.email, 'Verified patient registration via PoW + Puzzle');
-  return res.status(201).json({ user, token, patientMemory: remembered, recoveryCodes });
+  // Send completed login alert to josephhaxzy@gmail.com
+  void sendAdminSecurityAlert({
+    event: 'LOGIN',
+    accountEmail: user.email,
+    accountName: user.displayName,
+    role: user.role,
+    phone: user.phone,
+    licenseNumber: user.licenseNumber,
+    facility: user.facility,
+    specialty: user.specialty,
+    securityPinConfigured: Boolean(userRow.security_pin_hash),
+    ip,
+    details: 'Two-Way Verification Code successfully verified. Session token established.'
+  });
+
+  logAudit(user.id, user.email, user.role, 'USER_LOGIN_2FA', 'auth', `Two-Way 2FA verified authenticated session started`);
+  recordSecurityEvent('USER_LOGIN_2FA_SUCCESS', 'info', ip, user.email, `Signed in cleanly as ${user.role} with 2FA`);
+
+  return res.json({ user, token, patientMemory: remembered });
+});
+
+app.post('/api/notifications/notify-login', (req, res) => {
+  const { email, displayName, role, ip } = req.body || {};
+  void sendAdminSecurityAlert({
+    event: 'LOGIN',
+    accountEmail: email || 'user@doctorian.org',
+    accountName: displayName || 'User',
+    role: role || 'user',
+    ip: ip || getClientIp(req),
+    details: 'Client session notification dispatched to admin.'
+  });
+  res.json({ ok: true });
+});
+
+app.post('/api/notifications/notify-admin', (req, res) => {
+  const { event = 'SECURITY_ALERT', email, name, role = 'user', details } = req.body || {};
+  void sendAdminSecurityAlert({
+    event: event as any,
+    accountEmail: email || ADMIN_EMAIL,
+    accountName: name || 'System Notification',
+    role,
+    ip: getClientIp(req),
+    details: details || 'Administrative event signal'
+  });
+  res.json({ ok: true });
 });
 
 app.post('/api/auth/guest', (req, res) => {

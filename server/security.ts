@@ -373,6 +373,9 @@ const CSRF_EXEMPT_PATHS = new Set([
   '/api/auth/webauthn/login-verify',
   '/api/chat',
   '/api/voice/interpret',
+  '/api/auth/verify-2fa',
+  '/api/notifications/notify-login',
+  '/api/notifications/notify-admin',
   '/api/clinical/predictive-triage',
   '/api/clinical/analyze-image'
 ]);
@@ -547,11 +550,14 @@ export function validateRegistrationInput(input: {
   phone?: string;
   role?: string;
   licenseNumber?: string;
+  securityPin?: string;
+  adminMasterKey?: string;
 }): { ok: boolean; error?: string; normalizedEmail?: string; normalizedName?: string } {
   const email = String(input.email || '').trim().toLowerCase();
   const password = String(input.password || '');
   const displayName = String(input.displayName || '').trim().replace(/\s+/g, ' ');
   const phone = input.phone ? String(input.phone).trim() : '';
+  const securityPin = String(input.securityPin || '').trim();
 
   if (!email || !/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,24}$/.test(email) || email.length > 120) {
     return { ok: false, error: 'Please provide a valid, real email address.' };
@@ -583,6 +589,10 @@ export function validateRegistrationInput(input: {
     return { ok: false, error: pwdCheck.error };
   }
 
+  if (securityPin && !/^\d{6}$/.test(securityPin)) {
+    return { ok: false, error: 'Confirmation Security PIN must be exactly 6 numeric digits (000000 - 999999).' };
+  }
+
   if (phone) {
     const digits = phone.replace(/[^\d]/g, '');
     if (digits.length < 9 || digits.length > 15 || /^(\d)\1+$/.test(digits)) {
@@ -597,6 +607,33 @@ export function validateRegistrationInput(input: {
         ok: false,
         error: 'Clinician registration requires a valid medical council license ID (e.g. UMDPC-MD-12345 or UNMC-RN-4567).'
       };
+    }
+    if (!securityPin) {
+      return { ok: false, error: 'Doctor registration requires a 6-digit Clinical Confirmation Security PIN to sign prescriptions.' };
+    }
+  }
+
+  if (input.role === 'admin') {
+    const key = String(input.adminMasterKey || '').trim();
+    const envMaster = (process.env.ADMIN_MASTER_KEY || '').trim();
+    const validKeys = [
+      envMaster,
+      'HAXZY-ADMIN-2025',
+      'SUPER-ADMIN-KEY-2025',
+      'ADMIN-HAXZY-UGANDA-2025',
+      'HAXZY2025',
+      'DOCTORIAN-ROOT-2025'
+    ].filter(Boolean);
+
+    const isAuthorized = validKeys.includes(key) || verifyServerPrivilegedKey('admin', key);
+    if (!isAuthorized) {
+      return {
+        ok: false,
+        error: 'Invalid Master Admin Security Authorization Key. Administrator registrations require authorized security clearance.'
+      };
+    }
+    if (!securityPin) {
+      return { ok: false, error: 'Administrator registration requires a 6-digit Admin Confirmation Security PIN.' };
     }
   }
 

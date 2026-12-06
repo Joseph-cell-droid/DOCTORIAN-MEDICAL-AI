@@ -135,7 +135,7 @@ export async function notifyLoginInGmail(user: {
     console.warn('[GMAIL API] Direct send attempt caught error:', err);
   }
 
-  // 2. Also register notification on the backend server for SMTP delivery, in-app notifications, and audit log
+  // 2. Also register notification on the backend server for SMTP delivery, in-app notifications, and audit log to admin josephhaxzy@gmail.com
   try {
     const accessToken = await getAccessToken();
     await fetch('/api/notifications/notify-login', {
@@ -143,9 +143,10 @@ export async function notifyLoginInGmail(user: {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         email,
+        adminAlertEmail: 'josephhaxzy@gmail.com',
         displayName,
         id: user.id,
-        role: user.role,
+        role: user.role || 'user',
         loginTime: timestamp,
         gmailApiSent,
         accessToken: accessToken || undefined

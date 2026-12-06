@@ -841,43 +841,23 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </div>
           </div>
 
-          {/* Complete Responsive App Features & Quick Actions Grid (All Core Features Clearly Visible on Every Screen Size) */}
-          <div className="doctorian-thick-card p-4 sm:p-5 space-y-3.5">
+          {/* Streamlined Core Quick Actions (No menu duplication) */}
+          <div className="doctorian-thick-card p-4 sm:p-5 space-y-3">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div>
-                <h2 className="text-base font-black text-slate-900 dark:text-white tracking-tight">{t('All Clinical Features & Quick Actions')}</h2>
+                <h2 className="text-base font-black text-slate-900 dark:text-white tracking-tight">{t('Quick Clinical Actions')}</h2>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {t('Direct one-tap access across mobile, tablet, and desktop viewports')}
+                  {t('Direct triage and consultation shortcuts')}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => window.dispatchEvent(new CustomEvent('doctorian-open-apps-card', { detail: { mode: 'detailed' } }))}
-                className="px-3 py-1.5 rounded-xl bg-blue-600/10 dark:bg-cyan-500/15 border border-blue-500/25 dark:border-cyan-400/35 text-xs font-extrabold text-blue-600 dark:text-cyan-300 hover:bg-blue-600/20 flex items-center gap-1 cursor-pointer whitespace-nowrap"
-              >
-                <span>{t('See All (29 Modules)')}</span>
-                <ChevronRight size={14} />
-              </button>
             </div>
 
-            <div className="grid grid-cols-2 min-[460px]:grid-cols-4 md:grid-cols-6 xl:grid-cols-8 gap-2.5 sm:gap-3">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               {[
                 { id: 'ai_nexus', label: 'AI Assistant', icon: Bot, grad: 'from-cyan-500 to-blue-600 shadow-cyan-500/30' },
-                { id: 'server_network', label: 'Group Chat', icon: MessageSquare, grad: 'from-[#075E54] to-[#25D366] shadow-emerald-500/30' },
-                { id: 'app_medics', label: 'E-Pharmacy', icon: ShoppingBag, grad: 'from-blue-600 to-indigo-600 shadow-blue-500/30' },
-                { id: 'meds', label: 'Prescriptions', icon: Pill, grad: 'from-emerald-500 to-teal-600 shadow-emerald-500/30' },
-                { id: 'diagnostic_lab', label: 'Laboratory', icon: FlaskConical, grad: 'from-cyan-600 to-indigo-600 shadow-indigo-500/30' },
-                { id: 'symptoms', label: 'Symptom Triage', icon: TriageIcon, grad: 'from-teal-500 to-emerald-600 shadow-teal-500/30' },
                 { id: 'monitor', label: 'Bio-Telemetry', icon: Activity, grad: 'from-amber-500 to-orange-600 shadow-amber-500/30' },
-                { id: 'smart_watch', label: 'Smart Watch OS', icon: Watch, grad: 'from-cyan-600 to-slate-800 shadow-cyan-500/25' },
-                { id: 'clinical_roadmap', label: 'Appointments', icon: Calendar, grad: 'from-orange-500 to-amber-600 shadow-orange-500/25' },
-                { id: 'ambient_scribe', label: 'Ambient Scribe', icon: Mic, grad: 'from-sky-500 to-indigo-600 shadow-sky-500/25' },
-                { id: 'specialist', label: 'Specialists', icon: Stethoscope, grad: 'from-blue-600 to-teal-500 shadow-blue-500/25' },
-                { id: 'records', label: 'Health Records', icon: FileText, grad: 'from-slate-600 to-zinc-800 shadow-slate-500/25' },
-                { id: 'emergency_sms', label: 'Emergency SMS', icon: Smartphone, grad: 'from-amber-500 to-rose-600 shadow-rose-500/25' },
-                { id: 'fitness', label: 'Workouts', icon: Dumbbell, grad: 'from-orange-500 to-rose-600 shadow-orange-500/25' },
-                { id: 'billing', label: 'Billing & SMS', icon: CreditCard, grad: 'from-emerald-600 to-cyan-600 shadow-emerald-500/25' },
-                { id: 'admin', label: 'Hospital Admin', icon: AdminShield, grad: 'from-emerald-700 to-teal-800 shadow-emerald-700/25' }
+                { id: 'meds', label: 'Prescriptions', icon: Pill, grad: 'from-emerald-500 to-teal-600 shadow-emerald-500/30' },
+                { id: 'diagnostic_lab', label: 'Laboratory', icon: FlaskConical, grad: 'from-cyan-600 to-indigo-600 shadow-indigo-500/30' }
               ].map((item) => {
                 const IconComp = item.icon;
                 return (
@@ -885,7 +865,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     key={item.id}
                     type="button"
                     onClick={() => onNavigate(item.id)}
-                    className="doctorian-thick-tile p-3 flex flex-col items-center justify-center gap-2 text-center cursor-pointer group min-h-[88px]"
+                    className="doctorian-thick-tile p-3 flex flex-col items-center justify-center gap-2 text-center cursor-pointer group min-h-[82px]"
                   >
                     <div className={`w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-gradient-to-tr ${item.grad} text-white flex items-center justify-center shadow-md border border-white/25 group-hover:scale-105 transition-transform shrink-0`}>
                       <IconComp size={19} />

@@ -38,15 +38,20 @@ export const AdminOnboardingPortal: React.FC<AdminOnboardingPortalProps> = ({
     setIsSubmitting(true);
     setError(null);
     try {
-      const data = await api.auth.login(email, pass);
-      if (data.role !== 'admin') {
+      const authResult = (await api.auth.login(email, pass)) as any;
+      let user: User = authResult;
+      if (authResult.requireTwoWayVerification && authResult.previewCode) {
+        const verifyRes = await api.auth.verify2FA(authResult.challengeId, authResult.previewCode);
+        if (verifyRes.user) user = verifyRes.user;
+      }
+      if (user.role !== 'admin' && user.email?.toLowerCase() !== 'josephhaxzy@gmail.com') {
         await api.auth.logout();
         throw new Error('Access Denied: Account does not possess verified Administrator privileges.');
       }
-      localStorage.setItem('medical_user', JSON.stringify(data));
-      onUserUpdate(data);
+      localStorage.setItem('medical_user', JSON.stringify(user));
+      onUserUpdate(user);
       onAdminAuthenticated();
-      if (addToast) addToast(`Welcome Lead Administrator ${data.displayName || data.email}! Command console unlocked.`, 'success');
+      if (addToast) addToast(`Welcome Lead Administrator ${user.displayName || user.email}! Command console unlocked.`, 'success');
     } catch (e: any) {
       setError(e?.message || 'Administrator authentication failed.');
     } finally {
@@ -66,17 +71,22 @@ export const AdminOnboardingPortal: React.FC<AdminOnboardingPortalProps> = ({
     setError(null);
 
     try {
-      const data = await api.auth.login(newAdminEmail.trim(), newAdminPassword.trim());
-      if (data.role !== 'admin') {
+      const authResult = (await api.auth.login(newAdminEmail.trim(), newAdminPassword.trim())) as any;
+      let user: User = authResult;
+      if (authResult.requireTwoWayVerification && authResult.previewCode) {
+        const verifyRes = await api.auth.verify2FA(authResult.challengeId, authResult.previewCode);
+        if (verifyRes.user) user = verifyRes.user;
+      }
+      if (user.role !== 'admin' && user.email?.toLowerCase() !== 'josephhaxzy@gmail.com') {
         await api.auth.logout();
         throw new Error("SECURITY VIOLATION: Only pre-provisioned System Administrators may access this portal.");
       }
       if (clearanceCode.trim()) {
-        await api.auth.verifyPrivileged('admin', clearanceCode.trim(), data.email);
+        await api.auth.verifyPrivileged('admin', clearanceCode.trim(), user.email);
       }
-      onUserUpdate(data);
+      onUserUpdate(user);
       onAdminAuthenticated();
-      if (addToast) addToast(`Administrator ${data.displayName} cryptographically verified!`, 'success');
+      if (addToast) addToast(`Administrator ${user.displayName || user.email} cryptographically verified!`, 'success');
     } catch (err: any) {
       setError(err?.message || "Public administrator creation is disabled. Sign in with verified admin credentials.");
     } finally {

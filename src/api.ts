@@ -3,6 +3,19 @@ import { generateProfessionalTitle } from './utils/titleGenerator';
 import { cleanAiResponse } from './utils/cleanAiResponse';
 import { runAutonomousOfflineMedicalAI } from './utils/offlineMedicalAI';
 import {
+  distillOnlineAnswerToElectron,
+  exportElectronModelBundle,
+  getElectronStats,
+  ingestHuggingFaceDatasetsIntoElectron,
+  recordLocalCpuFeedback,
+  runLocalCpuInference,
+  distillOnlineAnswerToLocalCpu,
+  getLocalCpuStats,
+  syncAndTrainLocalKnowledge,
+  exportLocalCpuModelBundle,
+  type LocalAiAnswerResult
+} from './services/localCpuModel';
+import {
   saveRememberedAccount,
   saveLocalPharmacyOrder,
   getLocalPharmacyOrders,
@@ -303,11 +316,27 @@ const isOffline = (): boolean => {
   return false;
 };
 
-const generateOfflineMedicalResponse = (msg: string, targetLanguage?: string): string => {
+const generateOfflineMedicalResult = (
+  msg: string,
+  targetLanguage?: string,
+  history: Array<{ role: string; text: string }> = []
+): LocalAiAnswerResult => {
   const activeLanguage =
     targetLanguage ||
     (typeof localStorage !== 'undefined' ? localStorage.getItem('app_lang') || undefined : undefined);
-  return cleanAiResponse(runAutonomousOfflineMedicalAI(msg, activeLanguage));
+  const res = runLocalCpuInference(msg, activeLanguage, history);
+  return {
+    ...res,
+    text: cleanAiResponse(res.text)
+  };
+};
+
+const generateOfflineMedicalResponse = (
+  msg: string,
+  targetLanguage?: string,
+  history: Array<{ role: string; text: string }> = []
+): string => {
+  return generateOfflineMedicalResult(msg, targetLanguage, history).text;
 };
 
 export function getLocalLLMEndpoint(baseUrl: string): { url: string; isOpenAI: boolean } {
@@ -564,14 +593,15 @@ export async function detectIntelligentBrainStatus(): Promise<IntelligentBrainSt
     }
   } catch (e) {}
 
-  // 3. Built-in Offline Clinical Neural Matrix
+  // 3. Built-in On-Device Electron Neural ML Engine
+  const cpuStats = getElectronStats();
   return {
     mode: 'local-matrix',
     isOnline: false,
-    providerName: 'Doctorian Neural Core',
-    modelName: 'Clinical Formulary Engine',
-    badgeText: 'Offline • Clinical Matrix',
-    details: 'Embedded 42MB offline WHO & Uganda Clinical Guidelines & Predictive Triage'
+    providerName: 'Electron Local Medical AI',
+    modelName: `Electron (${cpuStats.corpusDocuments} datasets)`,
+    badgeText: `Electron • ${cpuStats.epochsTrained} epochs`,
+    details: `Electron (@tensorflow/tfjs + CPU ML) across ${cpuStats.corpusDocuments} Hugging Face, clinical & nature datasets (${cpuStats.learnedEpisodes} learned updates)`
   };
 }
 
@@ -2739,12 +2769,25 @@ export const api = {
       model?: string, 
       temperature: number = 0.7,
       useSearch: boolean = false
-    ): Promise<{ text: string; imageData?: string; creditsRemaining?: number | string }> {
+    ): Promise<{ text: string; imageData?: string; creditsRemaining?: number | string; localMeta?: LocalAiAnswerResult }> {
       const payloadMessages = typeof messages === 'string' 
         ? [{ role: 'user', text: messages }] 
         : messages;
 
       const userPrompt = payloadMessages[payloadMessages.length - 1]?.text || "";
+
+      // 0. DIRECT ON-DEVICE CPU MODEL PATHWAY: Runs 100% locally on device CPU even while online
+      if (model === 'local-cpu' || model === 'doctorian-local-cpu') {
+        const inferredLang =
+          (typeof localStorage !== 'undefined' ? localStorage.getItem('app_lang') || undefined : undefined);
+        const cpuRes = generateOfflineMedicalResult(userPrompt, inferredLang, payloadMessages);
+        const cpuStats = getLocalCpuStats();
+        return {
+          text: cpuRes.text,
+          creditsRemaining: `On-Device CPU Self-Learning Core (${cpuStats.cpuThreadsDetected} threads)`,
+          localMeta: cpuRes
+        };
+      }
 
       // 1. OFFLINE AUTOMATIC PATHWAY: Automatically probe local Ollama first, with embedded matrix fallback
       if (isOffline()) {
@@ -2806,11 +2849,15 @@ export const api = {
           console.warn("[Neural Link] Offline local Ollama probe bypassed:", ollamaErr);
         }
 
-        // Seamless fallback to embedded clinical intelligence matrix
+        // Seamless fallback to embedded on-device CPU self-learning neural engine
         const inferredLang =
           (typeof localStorage !== 'undefined' ? localStorage.getItem('app_lang') || undefined : undefined);
-        const text = generateOfflineMedicalResponse(userPrompt, inferredLang);
-        return { text, creditsRemaining: "Medbot Always-On Neural Core" };
+        const cpuRes = generateOfflineMedicalResult(userPrompt, inferredLang, payloadMessages);
+        return {
+          text: cpuRes.text,
+          creditsRemaining: `On-Device CPU Self-Learning Core`,
+          localMeta: cpuRes
+        };
       }
 
       // 2. ONLINE PRIMARY PATHWAY: Google Gemini via backend cloud synapse
@@ -2838,8 +2885,10 @@ export const api = {
         if (!res.ok) throw new Error(data.error || "Failed to get AI response");
         if (data && typeof data.text === 'string') {
           data.text = cleanAiResponse(data.text);
+          // Distill verified online answer into local CPU weights asynchronously
+          distillOnlineAnswerToLocalCpu(userPrompt, data.text);
         }
-        return data as { text: string; imageData?: string; creditsRemaining?: number | string };
+        return data as { text: string; imageData?: string; creditsRemaining?: number | string; localMeta?: LocalAiAnswerResult };
       } catch (backendErr: any) {
         console.warn("[Neural Link] Backend cloud synapse failed or offline. Cascading to local PC / offline intelligent matrix...");
 
@@ -2890,7 +2939,9 @@ export const api = {
               const hfData = await hfRes.json();
               const text = hfData?.choices?.[0]?.message?.content || hfData?.choices?.[0]?.text;
               if (text && text.trim()) {
-                return { text: text.trim(), creditsRemaining: "Unlimited (Hugging Face Cloud Synapse)" };
+                const cleaned = cleanAiResponse(text.trim());
+                distillOnlineAnswerToLocalCpu(userPrompt, cleaned);
+                return { text: cleaned, creditsRemaining: "Unlimited (Hugging Face Cloud Synapse)" };
               }
             }
           }
@@ -2969,8 +3020,12 @@ export const api = {
         const lastPrompt = payloadMessages[payloadMessages.length - 1]?.text || "Hello";
         const inferredLang =
           (typeof localStorage !== 'undefined' ? localStorage.getItem('app_lang') || undefined : undefined);
-        const text = generateOfflineMedicalResponse(lastPrompt, inferredLang);
-        return { text, creditsRemaining: "Medbot Always-On Neural Core" };
+        const cpuRes = generateOfflineMedicalResult(lastPrompt, inferredLang, payloadMessages);
+        return {
+          text: cpuRes.text,
+          creditsRemaining: "On-Device CPU Self-Learning Core",
+          localMeta: cpuRes
+        };
       }
     },
     async voiceChat(text: string, voiceName: string = 'Joseph', language?: string) {
@@ -3020,6 +3075,19 @@ export const api = {
       targetLanguage?: string
     ) {
       const lastPrompt = messages[messages.length - 1]?.text || "";
+
+      // 0. DIRECT ON-DEVICE CPU MODEL STREAM: Runs 100% locally on device CPU
+      if (model === 'local-cpu' || model === 'doctorian-local-cpu') {
+        const cpuRes = generateOfflineMedicalResult(lastPrompt, targetLanguage, messages);
+        const words = cpuRes.text.split(" ");
+        for (let i = 0; i < words.length; i++) {
+          if (signal?.aborted) return;
+          yield words[i] + (i < words.length - 1 ? " " : "");
+          await new Promise(resolve => setTimeout(resolve, 18));
+        }
+        onMetadata?.({ credits: "On-Device CPU Self-Learning Core", localMeta: cpuRes });
+        return;
+      }
 
       // 1. OFFLINE AUTOMATIC STREAM PATHWAY: Probe local Ollama first, stream from it if active
       if (isOffline()) {
@@ -3109,14 +3177,14 @@ export const api = {
           console.warn("[Neural Link] Offline local Ollama stream failed:", ollamaStreamErr);
         }
 
-        const text = generateOfflineMedicalResponse(lastPrompt, targetLanguage);
-        const words = text.split(" ");
+        const cpuRes = generateOfflineMedicalResult(lastPrompt, targetLanguage, messages);
+        const words = cpuRes.text.split(" ");
         for (let i = 0; i < words.length; i++) {
           if (signal?.aborted) return;
-          yield words[i] + " ";
-          await new Promise(resolve => setTimeout(resolve, 35));
+          yield words[i] + (i < words.length - 1 ? " " : "");
+          await new Promise(resolve => setTimeout(resolve, 25));
         }
-        onMetadata?.({ credits: "Offline Clinical Neural Core" });
+        onMetadata?.({ credits: "On-Device CPU Self-Learning Core", localMeta: cpuRes });
         return;
       }
 
@@ -3155,6 +3223,7 @@ export const api = {
 
         const decoder = new TextDecoder();
         let buffer = "";
+        let onlineStreamAccum = "";
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
@@ -3167,7 +3236,12 @@ export const api = {
 
             if (line.startsWith("data: ")) {
               const dataStr = line.slice(6);
-              if (dataStr === "[DONE]") return;
+              if (dataStr === "[DONE]") {
+                if (onlineStreamAccum.trim()) {
+                  distillOnlineAnswerToLocalCpu(lastPrompt, onlineStreamAccum);
+                }
+                return;
+              }
               try {
                 let data = JSON.parse(dataStr);
                 if (data && data.encryptedChunk) {
@@ -3180,13 +3254,19 @@ export const api = {
                   onMetadata?.(data);
                 }
                 
-                if (data.text) yield data.text;
+                if (data.text) {
+                  onlineStreamAccum += data.text;
+                  yield data.text;
+                }
                 if ((data.credits !== undefined || data.grounding !== undefined) && onMetadata) onMetadata(data);
               } catch (e: any) {
                 if (e.message && e.message.includes("neural pathways")) throw e;
               }
             }
           }
+        }
+        if (onlineStreamAccum.trim()) {
+          distillOnlineAnswerToLocalCpu(lastPrompt, onlineStreamAccum);
         }
       } catch (backendErr: any) {
         console.warn("[Neural Link] Backend stream failed or offline. Cascading to local PC / offline intelligent matrix...");
@@ -3390,14 +3470,14 @@ export const api = {
           }
         
           console.warn("[Neural Link] Local LLM fallback missed.");
-          const fallbackText = generateOfflineMedicalResponse(lastPrompt, targetLanguage);
-          const words = fallbackText.split(" ");
+          const cpuRes = generateOfflineMedicalResult(lastPrompt, targetLanguage, messages);
+          const words = cpuRes.text.split(" ");
           for (let i = 0; i < words.length; i++) {
             if (signal?.aborted) return;
-            yield words[i] + " ";
-            await new Promise(resolve => setTimeout(resolve, 20));
+            yield words[i] + (i < words.length - 1 ? " " : "");
+            await new Promise(resolve => setTimeout(resolve, 18));
           }
-          onMetadata?.({ credits: "Offline Clinical Neural Core" });
+          onMetadata?.({ credits: "On-Device CPU Self-Learning Core", localMeta: cpuRes });
         }
       },
     async submitFeedback(feedback: { messageId: string; rating: 'up' | 'down'; suggestion?: string }) {
@@ -3424,12 +3504,14 @@ export const api = {
       );
     },
     async addKnowledge(title: string, content: string, category?: string) {
-      return handleCreateEndpoint<any>(
+      const result = await handleCreateEndpoint<any>(
         `${API_BASE}/ai/knowledge`,
         "medical_offline_knowledge",
         { title, content, category },
         "ai/knowledge" as any
       );
+      void syncAndTrainLocalKnowledge(title, content);
+      return result;
     },
     async cloudFetchKnowledge(query: string) {
       if (isOffline()) {
@@ -3448,6 +3530,7 @@ export const api = {
         if (typeof window !== "undefined") {
           window.dispatchEvent(new CustomEvent("local_knowledge_updated"));
         }
+        void syncAndTrainLocalKnowledge();
         return { success: true, results: offlineSeeds, count: offlineSeeds.length };
       }
       const res = await fetch(`${API_BASE}/ai/knowledge/cloud-fetch`, {
@@ -3458,6 +3541,7 @@ export const api = {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to fetch cloud medical data");
+      void syncAndTrainLocalKnowledge();
       return data;
     },
     async bulkSeedKnowledge() {
@@ -3495,6 +3579,7 @@ export const api = {
         ];
         const combined = [...localList, ...offlineSeeds];
         setStorageItem("medical_offline_knowledge", combined);
+        void syncAndTrainLocalKnowledge();
         return { success: true, count: offlineSeeds.length };
       }
       const res = await fetch(`${API_BASE}/ai/knowledge/bulk-seed`, {
@@ -3655,6 +3740,124 @@ export const api = {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to deactivate models");
       return data;
+    },
+    async getAdminLocalModelStatus() {
+      const res = await fetch(`${API_BASE}/admin/local-model/status`, {
+        credentials: "include"
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Admin authorization required.");
+      return data as {
+        activeModel: {
+          id: string;
+          model_name: string;
+          version: number;
+          architecture: string;
+          dataset_count: number;
+          epochs_trained: number;
+          accuracy: number;
+          loss: number;
+          size_bytes: number;
+          sha256_checksum: string;
+          published_by_email: string;
+          created_at: string;
+        } | null;
+        models: any[];
+        adminOnly: boolean;
+      };
+    },
+    async publishAdminLocalModel(customBundle?: any) {
+      const modelBundle = customBundle || exportElectronModelBundle();
+      const res = await fetch(`${API_BASE}/admin/local-model/publish`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ modelBundle }),
+        credentials: "include"
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Admin authorization required to publish Electron.");
+      return data as { success: boolean; model: any };
+    },
+    async getElectronHuggingFaceDatasets() {
+      const res = await fetch(`${API_BASE}/electron/huggingface/datasets`, {
+        credentials: "include"
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to load Hugging Face dataset catalog.");
+      return data as {
+        modelName: string;
+        catalog: Array<{
+          id: string;
+          label: string;
+          config: string;
+          split: string;
+          domain: string;
+          builtinCount: number;
+          syncedCount: number;
+          totalInstalled: number;
+        }>;
+        totalBuiltinRecords: number;
+        totalDbSyncedRecords: number;
+      };
+    },
+    async syncHuggingFaceToElectron(params: {
+      datasetId: string;
+      config?: string;
+      split?: string;
+      offset?: number;
+      limit?: number;
+      epochs?: number;
+    }) {
+      const res = await fetch(`${API_BASE}/admin/electron/huggingface-sync`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(params),
+        credentials: "include"
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to download Hugging Face dataset for Electron.");
+      if (Array.isArray(data?.downloadedRecords)) {
+        ingestHuggingFaceDatasetsIntoElectron(data.downloadedRecords);
+      }
+      return data as {
+        success: boolean;
+        datasetId: string;
+        downloadedCount: number;
+        downloadedRecords: any[];
+        activeModel: any;
+        tfjsMetrics: any;
+      };
+    },
+    async downloadAdminLocalModel(modelId?: string) {
+      const url = modelId
+        ? `${API_BASE}/admin/local-model/download?id=${encodeURIComponent(modelId)}`
+        : `${API_BASE}/admin/local-model/download`;
+      const res = await fetch(url, {
+        method: "GET",
+        credentials: "include"
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({ error: "Admin authorization required to download Electron." }));
+        throw new Error(errData.error || "Failed to download Electron from database.");
+      }
+      const checksum = res.headers.get("X-Model-SHA256") || "";
+      const disposition = res.headers.get("Content-Disposition") || "";
+      const fnameMatch = disposition.match(/filename="([^"]+)"/i);
+      const filename = fnameMatch?.[1] || `electron-medical-ai.json`;
+      const blob = await res.blob();
+
+      if (typeof window !== "undefined" && typeof document !== "undefined") {
+        const objectUrl = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = objectUrl;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+      }
+
+      return { filename, sizeBytes: blob.size, checksum };
     },
     async generateImage(prompt: string, aspectRatio: string = "1:1") {
       if (isOffline()) {
@@ -4470,6 +4673,7 @@ export const api = {
       channel: 'direct' | 'doctor_colleagues' | 'consultation' | string;
       content: string;
       subject?: string;
+      replyTo?: { id: string; senderName: string; content: string };
       messageType?: 'text' | 'clinical_note' | 'prescription' | 'vitals_alert' | 'referral' | 'lab_order';
       attachments?: any;
       priority?: 'normal' | 'urgent' | 'stat_emergency';
@@ -4480,6 +4684,11 @@ export const api = {
         senderMeta = rawUser ? JSON.parse(rawUser) : null;
       } catch {}
 
+      const mergedAttachments =
+        data.replyTo || data.attachments
+          ? { ...(data.attachments || {}), ...(data.replyTo ? { replyTo: data.replyTo } : {}) }
+          : undefined;
+
       const queueOffline = () => {
         const queued = enqueueOfflineCommMessage({
           recipientId: data.recipientId,
@@ -4487,6 +4696,8 @@ export const api = {
           channel: data.channel || 'direct',
           subject: data.subject,
           content: data.content,
+          replyTo: data.replyTo,
+          attachments: mergedAttachments,
           priority: data.priority || 'normal',
           senderId: senderMeta?.id || 'local-node',
           senderName: senderMeta?.displayName || 'Local Clinician/Patient',
@@ -4510,7 +4721,7 @@ export const api = {
         const res = await fetch(`${API_BASE}/network/messages`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ...data, clientMsgId, clientCreatedAt }),
+          body: JSON.stringify({ ...data, attachments: mergedAttachments, clientMsgId, clientCreatedAt }),
           credentials: "include"
         });
         const json = await res.json();
@@ -4555,10 +4766,30 @@ export const api = {
         if (!res.ok) throw new Error("Rooms fetch failed");
         const data = await res.json();
         if (Array.isArray(data?.rooms)) cacheRoomList(data.rooms);
-        return data;
+        return { ...data, rooms: loadCachedRoomList() };
       } catch {
         return { rooms: loadCachedRoomList(), onlineNodes: 0, offlineCached: true };
       }
+    },
+    async createRoom(payload: { name: string; description?: string; category?: string }): Promise<CommRoomSummary> {
+      const { createOfflineCommRoomLocal, saveCustomCommRoomLocal } = await import("./utils/offlineCommServer");
+      if (isOffline()) {
+        return createOfflineCommRoomLocal(payload);
+      }
+      try {
+        const res = await fetch(`${API_BASE}/comm/rooms`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+          credentials: "include"
+        });
+        const data = await res.json();
+        if (res.ok && data?.room) {
+          saveCustomCommRoomLocal(data.room, true);
+          return data.room;
+        }
+      } catch {}
+      return createOfflineCommRoomLocal(payload);
     },
     async syncOutbox() {
       return await flushCommOutbox(inMemoryAuthToken);

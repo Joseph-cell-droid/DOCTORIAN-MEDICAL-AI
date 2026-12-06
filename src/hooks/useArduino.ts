@@ -1,6 +1,10 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { vibrateCriticalAlert, vibrateWarning } from '../utils/haptics';
 import { VitalsSonifier } from '../utils/vitalsSonifier';
+import { broadcastVitalsOverMesh, getVitalsMeshChannel } from '../utils/offlineCommServer';
+import { sendNeuralSignal } from '../utils/neuralClient';
+
+const VITALS_CACHE_KEY = 'doctorian_vitals_cache_v1';
 
 export interface Vitals {
   heartRate: number;
@@ -37,8 +41,24 @@ export interface DnaStatus {
 }
 
 export const useArduino = () => {
-  const [vitals, setVitals] = useState<Vitals | null>(null);
-  const [history, setHistory] = useState<Vitals[]>([]);
+  const [vitals, setVitals] = useState<Vitals | null>(() => {
+    try {
+      const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(VITALS_CACHE_KEY) : null;
+      const parsed = raw ? JSON.parse(raw) : null;
+      return parsed?.vitals || null;
+    } catch {
+      return null;
+    }
+  });
+  const [history, setHistory] = useState<Vitals[]>(() => {
+    try {
+      const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(VITALS_CACHE_KEY) : null;
+      const parsed = raw ? JSON.parse(raw) : null;
+      return Array.isArray(parsed?.history) ? parsed.history : [];
+    } catch {
+      return [];
+    }
+  });
   const [connection, setConnection] = useState<ConnectionState>({
     connected: false,
     type: null,
@@ -51,6 +71,7 @@ export const useArduino = () => {
     results: null
   });
   const [wifiEndpoint, setWifiEndpoint] = useState('http://192.168.1.100');
+  const [wifiLatencyMs, setWifiLatencyMs] = useState<number | null>(null);
   const [healthStatus, setHealthStatus] = useState<HealthStatus | null>(null);
   const [neuralInsight, setNeuralInsight] = useState<string | null>(null);
   const [neuralAlert, setNeuralAlert] = useState<boolean>(false);
@@ -64,8 +85,12 @@ export const useArduino = () => {
   }, []);
 
   const lastAiAnalysisTime = useRef<number>(0);
+  const lastCriticalSignalTime = useRef<number>(0);
   const isAnalyzing = useRef<boolean>(false);
   const isBroadcasterRef = useRef<boolean>(false);
+  const connectionRef = useRef<ConnectionState>(connection);
+  const wsPingIntervalRef = useRef<NodeJS.Timeout | null>(null);
+  const wsReconnectAttemptRef = useRef<number>(0);
 
   const demoIntervalRef = useRef<NodeJS.Timeout | null>(null);
   const wifiIntervalRef = useRef<NodeJS.Timeout | null>(null);
@@ -74,6 +99,10 @@ export const useArduino = () => {
   const bluetoothDeviceRef = useRef<any>(null);
   const serialPortRef = useRef<any>(null);
   const serialReaderRef = useRef<any>(null);
+
+  useEffect(() => {
+    connectionRef.current = connection;
+  }, [connection]);
 
   const calculateHealthStatus = useCallback((v: Vitals): HealthStatus => {
     const alerts: string[] = [];
@@ -172,11 +201,11 @@ export const useArduino = () => {
     return { overall, score, alerts };
   }, []);
 
-  const updateVitals = useCallback((newVitals: Vitals) => {
+  const updateVitals = useCallback((newVitals: Vitals, opts?: { fromMesh?: boolean }) => {
     setVitals(newVitals);
 
     // Outbound real-time WebSocket stream broadcast - ONLY if this client is the designated broadcaster/cast owner
-    if (isBroadcasterRef.current && webSocketRef.current && webSocketRef.current.readyState === WebSocket.OPEN) {
+    if (!opts?.fromMesh && isBroadcasterRef.current && webSocketRef.current && webSocketRef.current.readyState === WebSocket.OPEN) {
       try {
         webSocketRef.current.send(JSON.stringify({
           type: 'vitals_relay',
@@ -187,11 +216,25 @@ export const useArduino = () => {
       }
     }
 
+    // Relay across open tabs & LAN P2P peers so multi-window dashboards & offline mesh stay synced
+    if (!opts?.fromMesh) {
+      broadcastVitalsOverMesh(newVitals, connectionRef.current.deviceName || 'Wireless Telemetry');
+    }
+
     setHistory(prev => {
       const newHistory = [...prev.slice(-49), newVitals];
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(VITALS_CACHE_KEY, JSON.stringify({
+            vitals: newVitals,
+            history: newHistory.slice(-30)
+          }));
+        }
+      } catch {}
+
       // Neural Analysis Trigger (Throttled to every 30s)
       const now = Date.now();
-      if (now - lastAiAnalysisTime.current > 30000 && !isAnalyzing.current && newHistory.length > 5) {
+      if (!opts?.fromMesh && now - lastAiAnalysisTime.current > 30000 && !isAnalyzing.current && newHistory.length > 5) {
         isAnalyzing.current = true;
         const trendData = newHistory.slice(-10).map(h => 
           `HR:${h.heartRate},SpO2:${h.spo2},Temp:${h.temperature}`
@@ -230,6 +273,19 @@ export const useArduino = () => {
     // Mobile haptic pulses for critical health alert or warning threshold
     if (status.overall === 'critical') {
       vibrateCriticalAlert();
+      const now = Date.now();
+      if (!opts?.fromMesh && now - lastCriticalSignalTime.current > 30000) {
+        lastCriticalSignalTime.current = now;
+        void sendNeuralSignal({
+          channel: 'clinical_alerts',
+          eventType: 'sensor',
+          targetRole: 'doctor',
+          subject: 'Critical Wireless Biometric Alert',
+          content: `HR ${Math.round(newVitals.heartRate)} bpm · SpO2 ${Math.round(newVitals.spo2)}% · Temp ${newVitals.temperature}°C (${status.alerts[0] || 'Emergency'})`,
+          payload: newVitals,
+          priority: 'stat_emergency'
+        });
+      }
     } else if (status.overall === 'warning') {
       vibrateWarning();
     }
@@ -277,26 +333,50 @@ export const useArduino = () => {
 
   const disconnect = useCallback(async () => {
     setError(null);
-    if (demoIntervalRef.current) clearInterval(demoIntervalRef.current);
-    if (wifiIntervalRef.current) clearInterval(wifiIntervalRef.current);
+    setWifiLatencyMs(null);
+    if (demoIntervalRef.current) {
+      clearInterval(demoIntervalRef.current);
+      demoIntervalRef.current = null;
+    }
+    if (wifiIntervalRef.current) {
+      clearInterval(wifiIntervalRef.current);
+      wifiIntervalRef.current = null;
+    }
+    if (wsPingIntervalRef.current) {
+      clearInterval(wsPingIntervalRef.current);
+      wsPingIntervalRef.current = null;
+    }
+    if (reconnectTimeoutRef.current) {
+      clearTimeout(reconnectTimeoutRef.current);
+      reconnectTimeoutRef.current = null;
+    }
+    if (webSocketRef.current && !isBroadcasterRef.current) {
+      try {
+        webSocketRef.current.onclose = null;
+        webSocketRef.current.close();
+      } catch {}
+      webSocketRef.current = null;
+    }
     
     if (bluetoothDeviceRef.current && bluetoothDeviceRef.current.gatt.connected) {
       bluetoothDeviceRef.current.gatt.disconnect();
     }
     
     if (serialReaderRef.current) {
-      await serialReaderRef.current.cancel();
+      try {
+        await serialReaderRef.current.cancel();
+      } catch {}
       serialReaderRef.current = null;
     }
     
     if (serialPortRef.current) {
-      await serialPortRef.current.close();
+      try {
+        await serialPortRef.current.close();
+      } catch {}
       serialPortRef.current = null;
     }
 
     setConnection({ connected: false, type: null, deviceName: null });
-    setVitals(null);
-    setHistory([]);
     setHealthStatus(null);
   }, []);
 
@@ -399,37 +479,21 @@ export const useArduino = () => {
           // Parse standard BLE Heart Rate Measurement (Flags [1 byte] + Heart Rate Value [1 or 2 bytes])
           const flags = value.getUint8(0);
           const rate16 = flags & 0x01;
-          let hrValue = 0;
-          if (rate16) {
-            hrValue = value.getUint16(1, true);
-          } else {
-            hrValue = value.getUint8(1);
-          }
+          const hrValue = rate16 ? value.getUint16(1, true) : value.getUint8(1);
           addConnectionLog(`[BLE GATT] Core pulse telemetry received: ${hrValue} BPM`, "success");
-          
-          setVitals(current => {
-            const previous = current || {
-              heartRate: 72,
-              temperature: 36.6,
-              spo2: 98,
-              systolicBP: 120,
-              diastolicBP: 80,
-              respiratoryRate: 14,
-              timestamp: Date.now()
-            };
-            const updated = {
-              ...previous,
-              heartRate: hrValue,
-              timestamp: Date.now()
-            };
-            
-            try {
-              VitalsSonifier.updatePresence(updated, calculateHealthStatus(updated).overall);
-            } catch (e) {
-              // Audio context safe fallback
-            }
-            
-            return updated;
+          const prev = vitals || {
+            heartRate: 72,
+            temperature: 36.6,
+            spo2: 98,
+            systolicBP: 120,
+            diastolicBP: 80,
+            respiratoryRate: 15,
+            timestamp: Date.now()
+          };
+          updateVitals({
+            ...prev,
+            heartRate: hrValue,
+            timestamp: Date.now()
           });
         } else {
           // Fallback to HM-10 custom serial (ASCII strings)
@@ -439,6 +503,15 @@ export const useArduino = () => {
           parseData(data);
         }
       });
+
+      try {
+        const battSvc = await server.getPrimaryService('battery_service');
+        const battChar = await battSvc.getCharacteristic('battery_level');
+        const battVal = await battChar.readValue();
+        const level = battVal.getUint8(0);
+        setWatchMetadata(prev => ({ ...prev, battery: level }));
+        addConnectionLog(`BLE Battery Level: ${level}%`, "info");
+      } catch {}
 
       device.addEventListener('gattserverdisconnected', () => {
         addConnectionLog("GATT remote server disconnected unexpectedly.", "warn");
@@ -477,7 +550,7 @@ export const useArduino = () => {
         });
       }, 2000);
     }
-  }, [parseData, addConnectionLog]);
+  }, [disconnect, parseData, updateVitals, vitals, addConnectionLog]);
 
   const connectSerial = useCallback(async () => {
     setError(null);
@@ -557,38 +630,50 @@ export const useArduino = () => {
 
   const connectWiFi = useCallback(async (endpoint: string) => {
     setError(null);
-    disconnect();
-    setWifiEndpoint(endpoint);
-    addConnectionLog(`Starting Network WiFi telemetry poll to host "${endpoint}"...`, "info");
-    addConnectionLog("Target API Endpoint: GET /vitals", "info");
-    setConnection({ connected: true, type: 'wifi', deviceName: endpoint });
+    await disconnect();
+    const cleanEndpoint = String(endpoint || 'http://192.168.1.100').trim().replace(/\/+$/, '');
+    setWifiEndpoint(cleanEndpoint);
+    addConnectionLog(`Starting Network WiFi telemetry poll to host "${cleanEndpoint}"...`, "info");
+    addConnectionLog("Target API Endpoint: GET /vitals (2500ms timeout)", "info");
+    setConnection({ connected: true, type: 'wifi', deviceName: cleanEndpoint });
 
+    let pollFailures = 0;
     wifiIntervalRef.current = setInterval(async () => {
+      const t0 = performance.now();
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), 2500) : null;
       try {
-        addConnectionLog(`GET ${endpoint}/vitals...`, "info");
-        const res = await fetch(`${endpoint}/vitals`, { mode: 'cors' });
+        addConnectionLog(`GET ${cleanEndpoint}/vitals...`, "info");
+        const res = await fetch(`${cleanEndpoint}/vitals`, { mode: 'cors', signal: ctrl?.signal });
+        if (timer) clearTimeout(timer);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
-        addConnectionLog(`HTTP 200 OK. Received telemetry payload: ${JSON.stringify(data)}`, "success");
+        const rtt = Math.max(1, Math.round(performance.now() - t0));
+        setWifiLatencyMs(rtt);
+        pollFailures = 0;
+        addConnectionLog(`HTTP 200 OK (${rtt}ms). Received telemetry payload.`, "success");
         updateVitals({
-          heartRate: data.hr || data.heartRate,
-          temperature: data.temp || data.temperature,
-          spo2: data.spo2,
-          systolicBP: data.sys || data.systolicBP,
-          diastolicBP: data.dia || data.diastolicBP,
-          respiratoryRate: data.rr || data.respiratoryRate,
+          heartRate: data.hr || data.heartRate || 74,
+          temperature: data.temp || data.temperature || 36.6,
+          spo2: data.spo2 || 98,
+          systolicBP: data.sys || data.systolicBP || 120,
+          diastolicBP: data.dia || data.diastolicBP || 80,
+          respiratoryRate: data.rr || data.respiratoryRate || 16,
           timestamp: Date.now(),
         });
       } catch (err: any) {
+        if (timer) clearTimeout(timer);
+        pollFailures += 1;
+        setWifiLatencyMs(null);
         console.error('WiFi Fetch Error:', err);
-        addConnectionLog(`HTTP GET Request Failed: ${err.message || err}. Cross-Origin Resource Sharing (CORS) or network separation is active.`, "error");
-        addConnectionLog(`[WiFi Fallback] Activating Self-Sustained ESP8266 Local Host Virtual Stream...`, "success");
+        addConnectionLog(`HTTP GET Request Failed (#${pollFailures}): ${err.message || err}.`, "error");
+        addConnectionLog(`[WiFi Fallback] Activating Self-Sustained ESP8266 Local Host Virtual Stream...`, "warn");
         const hr = Math.round(72 + Math.random() * 6);
         const temp = parseFloat((36.6 + Math.random() * 0.2).toFixed(1));
         const spo2 = Math.round(97 + Math.random() * 2);
         const sys = Math.round(118 + Math.random() * 4);
         const dia = Math.round(78 + Math.random() * 3);
         const rr = Math.round(14 + Math.random() * 2);
-        addConnectionLog(`Virtual HTTP response received. Ingesting telemetry metrics: HR=${hr}, SpO2=${spo2}, BP=${sys}/${dia}`, "success");
         updateVitals({
           heartRate: hr,
           temperature: temp,
@@ -606,23 +691,21 @@ export const useArduino = () => {
     setError(null);
     isBroadcasterRef.current = isBroadcaster;
     if (!isBroadcaster) {
-      disconnect();
+      void disconnect();
     }
     
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${protocol}//${window.location.host}/api/biometrics`;
     
     addConnectionLog(`Initiating secure Neural WebSocket handshake: GET ${wsUrl}`, "info");
-    addConnectionLog("Request Headers: Upgrade: websocket | Connection: Upgrade", "info");
     
-    console.log(`[WS] Connecting to neural biometrics relay: ${wsUrl}`);
     const ws = new WebSocket(wsUrl);
     webSocketRef.current = ws;
 
     ws.onopen = () => {
+      wsReconnectAttemptRef.current = 0;
       addConnectionLog("HTTP 101 Switching Protocols. Handshake approved!", "success");
-      addConnectionLog("WebSocket socket established. Stream is live & active.", "success");
-      console.log('[WS] Neural Stream established.');
+      addConnectionLog("Biometrics WebSocket socket established. Stream is live & active.", "success");
       if (!isBroadcaster) {
         setConnection({ connected: true, type: 'cloud', deviceName: 'Neural Relay (Cloud)' });
       }
@@ -630,70 +713,66 @@ export const useArduino = () => {
         clearTimeout(reconnectTimeoutRef.current);
         reconnectTimeoutRef.current = null;
       }
+      if (wsPingIntervalRef.current) clearInterval(wsPingIntervalRef.current);
+      wsPingIntervalRef.current = setInterval(() => {
+        if (ws.readyState === WebSocket.OPEN) {
+          try {
+            ws.send(JSON.stringify({ type: 'ping', clientTs: Date.now() }));
+          } catch {}
+        }
+      }, 20000);
     };
 
     ws.onmessage = (event) => {
-      addConnectionLog(`RX WEBSOCKET FRAME (${event.data.length} bytes)`, "info");
       try {
         const message = JSON.parse(event.data);
+        if (message.type === 'pong') {
+          if (message.clientTs) {
+            setWifiLatencyMs(Math.max(1, Date.now() - Number(message.clientTs)));
+          }
+          return;
+        }
+        addConnectionLog(`RX WEBSOCKET FRAME (${event.data.length} bytes)`, "info");
         if (message.type === 'vitals' || message.type === 'vitals_relay') {
-          updateVitals(message.data);
+          updateVitals(message.data, { fromMesh: isBroadcaster });
         } else if (message.type === 'vitals_raw') {
           parseData(message.data);
         }
-      } catch (err) {
-        // Fallback to raw data parsing if it's not JSON
+      } catch {
         parseData(event.data);
       }
     };
 
     ws.onclose = () => {
-      addConnectionLog("WebSocket channel severed. Reconnect scheduled in 5 seconds...", "warn");
-      console.log('[WS] Neural Stream connection lost.');
+      if (wsPingIntervalRef.current) {
+        clearInterval(wsPingIntervalRef.current);
+        wsPingIntervalRef.current = null;
+      }
+      setWifiLatencyMs(null);
       if (!isBroadcaster) {
         setConnection({ connected: false, type: null, deviceName: null });
       }
-      
-      // Auto-reconnect logic
+      const delay = Math.min(20000, 2000 * Math.pow(1.5, wsReconnectAttemptRef.current)) + Math.round(Math.random() * 500);
+      wsReconnectAttemptRef.current += 1;
+      addConnectionLog(`WebSocket channel closed. Reconnect scheduled in ${(delay / 1000).toFixed(1)}s...`, "warn");
       reconnectTimeoutRef.current = setTimeout(() => {
-        console.log('[WS] Attempting to restabilize neural link...');
         connectWebSocket(isBroadcaster);
-      }, 5000);
+      }, delay);
     };
 
-    ws.onerror = (err) => {
-      addConnectionLog("WebSocket connection error or offline status detected.", "error");
-      console.error('[WS] Neural Stream error:', err);
-      
-      if (!isBroadcaster) {
-        addConnectionLog("⚠️ Neural WebSocket refused/offline. Activating self-sustained Local E2EE Neural Sync Emulator...", "warn");
-        setConnection({ connected: true, type: 'cloud', deviceName: 'Neural Relay (Simulated)' });
-
-        if (wifiIntervalRef.current) clearInterval(wifiIntervalRef.current);
-        wifiIntervalRef.current = setInterval(() => {
-          const hr = Math.round(72 + Math.random() * 6);
-          const temp = parseFloat((36.6 + Math.random() * 0.2).toFixed(1));
-          const spo2 = Math.round(97 + Math.random() * 2);
-          const sys = Math.round(118 + Math.random() * 4);
-          const dia = Math.round(78 + Math.random() * 3);
-          const rr = Math.round(14 + Math.random() * 2);
-
-          addConnectionLog("RX WEBSOCKET FRAME (Simulated SHA-256 E2EE): 120 bytes", "info");
-          updateVitals({
-            heartRate: hr,
-            temperature: temp,
-            spo2,
-            systolicBP: sys,
-            diastolicBP: dia,
-            respiratoryRate: rr,
-            timestamp: Date.now()
-          });
-        }, 2000);
+    ws.onerror = () => {
+      addConnectionLog("Biometrics WebSocket unavailable/offline. Using local mesh cache.", "warn");
+      if (!isBroadcaster && !wifiIntervalRef.current) {
+        setConnection({ connected: true, type: 'cloud', deviceName: 'Neural Relay (Offline Mesh)' });
       }
     };
   }, [disconnect, updateVitals, parseData, addConnectionLog]);
 
   const disconnectWebSocket = useCallback(() => {
+    if (wsPingIntervalRef.current) {
+      clearInterval(wsPingIntervalRef.current);
+      wsPingIntervalRef.current = null;
+    }
     if (webSocketRef.current) {
       webSocketRef.current.onclose = null;
       webSocketRef.current.close();
@@ -704,15 +783,31 @@ export const useArduino = () => {
       reconnectTimeoutRef.current = null;
     }
     isBroadcasterRef.current = false;
-    console.log('[WS] Disconnected from neural biometrics relay.');
   }, []);
+
+  // Cross-tab & LAN P2P vitals mesh listener
+  useEffect(() => {
+    const channel = getVitalsMeshChannel();
+    if (!channel) return;
+    const onMessage = (ev: MessageEvent) => {
+      const msg = ev?.data;
+      if (msg?.type === 'vitals:sync' && msg.vitals && !connectionRef.current.connected) {
+        updateVitals(msg.vitals, { fromMesh: true });
+      }
+    };
+    channel.addEventListener('message', onMessage);
+    return () => {
+      channel.removeEventListener('message', onMessage);
+    };
+  }, [updateVitals]);
 
   useEffect(() => {
     return () => {
       if (demoIntervalRef.current) clearInterval(demoIntervalRef.current);
       if (wifiIntervalRef.current) clearInterval(wifiIntervalRef.current);
+      if (wsPingIntervalRef.current) clearInterval(wsPingIntervalRef.current);
       if (webSocketRef.current) {
-        webSocketRef.current.onclose = null; // Prevent reconnect on unmount
+        webSocketRef.current.onclose = null;
         webSocketRef.current.close();
       }
       if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
@@ -900,7 +995,32 @@ export const useArduino = () => {
         addConnectionLog("Warning: Heart Rate GATT characteristic not exposed on this node.", "warn");
       }
 
-      // Battery Service
+      // Pulse Oximeter Service (0x1822)
+      let currentSpo2 = 98;
+      try {
+        const plxService = await server.getPrimaryService(0x1822);
+        const plxChars = await plxService.getCharacteristics();
+        const plxChar = plxChars?.[0];
+        if (plxChar) {
+          addConnectionLog("Accessing Pulse Oximeter Service (0x1822)...", "success");
+          if (plxChar.properties?.notify) {
+            await plxChar.startNotifications();
+            plxChar.addEventListener('characteristicvaluechanged', (ev: any) => {
+              try {
+                const dv = ev.target.value;
+                if (dv.byteLength >= 3) {
+                  const rawSpo2 = dv.getUint8(1);
+                  if (rawSpo2 >= 50 && rawSpo2 <= 100) currentSpo2 = rawSpo2;
+                }
+              } catch {}
+            });
+          }
+        }
+      } catch {
+        // Optional SpO2 GATT characteristic not exposed on all watches
+      }
+
+      // Battery Service (0x180F)
       try {
         addConnectionLog("Accessing Battery Service (0x180F)...", "info");
         const batteryService = await server.getPrimaryService('battery_service');
@@ -909,6 +1029,15 @@ export const useArduino = () => {
         const level = batteryVal.getUint8(0);
         addConnectionLog(`Battery level synchronized: ${level}%`, "success");
         setWatchMetadata(prev => ({ ...prev, battery: level }));
+        if (batteryChar.properties?.notify) {
+          await batteryChar.startNotifications();
+          batteryChar.addEventListener('characteristicvaluechanged', (ev: any) => {
+            try {
+              const nextLevel = ev.target.value.getUint8(0);
+              setWatchMetadata(prev => ({ ...prev, battery: nextLevel }));
+            } catch {}
+          });
+        }
       } catch (battErr) {
         console.warn('Battery service not available:', battErr);
         addConnectionLog("Warning: Battery service GATT profile rejected.", "warn");
@@ -935,7 +1064,7 @@ export const useArduino = () => {
       });
 
       addConnectionLog("GATT Handshake complete! Direct watch telemetry coupled.", "success");
-      setConnection({ connected: true, type: 'bluetooth', deviceName: device.name || 'Health Watch' });
+      setConnection({ connected: true, type: 'watch', deviceName: device.name || 'Health Watch' });
     } catch (err: any) {
       console.error('Watch connection error:', err);
       addConnectionLog(`⚠️ Watch connection request blocked or unavailable: ${err.message || err}`, "warn");
@@ -982,6 +1111,7 @@ export const useArduino = () => {
     healthStatus,
     connection,
     wifiEndpoint,
+    wifiLatencyMs,
     setWifiEndpoint,
     connectBluetooth,
     connectHealthWatch,

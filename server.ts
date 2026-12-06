@@ -54,6 +54,9 @@ import {
   getNeuralNetworkStats,
   getOnlineUserIds,
   queryNeuralMessages,
+  broadcastWatchVitalsUpdate,
+  broadcastBiometricsPacket,
+  computeWatchTriagePayload,
   type NeuralSignalType
 } from './server/neuralBus.ts';
 
@@ -157,7 +160,7 @@ function getGeminiClient(): GoogleGenAI | null {
 app.use(securityHeadersMiddleware);
 app.use(cors({ origin: true, credentials: true }));
 app.use(cookieParser());
-app.use(express.json({ limit: '15mb' }));
+app.use(express.json({ limit: '25mb' }));
 app.use(sanitizeRequestMiddleware);
 app.use(csrfGuardMiddleware);
 
@@ -1573,6 +1576,469 @@ app.post('/api/ai/context', (req: AuthedRequest, res) => {
   res.json({ success: true, context: body });
 });
 
+// ---------------------------------------------------------------------------
+// ADMIN-ONLY DATABASE-BACKED ELECTRON AI MODEL & HUGGING FACE DATASET PIPELINE
+// ---------------------------------------------------------------------------
+function loadDbHuggingFaceRecords() {
+  const rows = db.prepare('SELECT * FROM hf_downloaded_datasets ORDER BY rowid DESC LIMIT 1200').all() as any[];
+  return rows.map((r) => ({
+    id: String(r.id),
+    hfDataset: String(r.hf_dataset),
+    category: String(r.category),
+    topic: String(r.topic),
+    question: String(r.question),
+    answer: String(r.answer),
+    keywords: (() => {
+      try {
+        const k = JSON.parse(r.keywords_json || '[]');
+        return Array.isArray(k) ? k : [];
+      } catch {
+        return [];
+      }
+    })(),
+    preferredStyle: String(r.preferred_style || 'direct_fact')
+  }));
+}
+
+async function persistElectronBundleInDb(
+  bundle: any,
+  publishedBy: string,
+  publishedByEmail: string,
+  forceVersion?: number
+) {
+  const latestRow = db.prepare('SELECT MAX(version) as maxVer FROM local_ai_models').get() as { maxVer: number | null };
+  const nextVersion = forceVersion ?? Math.max(Number(bundle.modelVersion || 3), (latestRow?.maxVer || 2) + 1);
+  const cleanName = 'Electron';
+  const cleanArch = String(bundle.architecture || 'Electron Hybrid ML (@tensorflow/tfjs + Cosine Matrix)').slice(0, 180);
+
+  const normalizedBundle = {
+    ...bundle,
+    modelName: cleanName,
+    modelVersion: nextVersion,
+    architecture: cleanArch,
+    datasetCount: bundle.installedDatasets.length,
+    publishedAt: new Date().toISOString(),
+    publishedBy: publishedByEmail
+  };
+
+  const bundleJson = JSON.stringify(normalizedBundle);
+  const sizeBytes = Buffer.byteLength(bundleJson, 'utf8');
+  if (sizeBytes > 24 * 1024 * 1024) {
+    throw new Error('Model bundle exceeds maximum 24 MB database limit.');
+  }
+
+  const checksum = crypto.createHash('sha256').update(bundleJson).digest('hex');
+  const id = `electron-model-v${nextVersion}-${crypto.randomBytes(4).toString('hex')}`;
+
+  db.prepare(`
+    INSERT INTO local_ai_models (
+      id, model_name, version, architecture, dataset_count, epochs_trained,
+      accuracy, loss, size_bytes, model_bundle_json, sha256_checksum,
+      published_by, published_by_email
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    id,
+    cleanName,
+    nextVersion,
+    cleanArch,
+    bundle.installedDatasets.length,
+    Math.max(0, Math.round(Number(bundle.weights?.epochsTrained || 0))),
+    Number(bundle.weights?.lastAccuracy || 0),
+    Number(bundle.weights?.lastLoss || 0),
+    sizeBytes,
+    bundleJson,
+    checksum,
+    publishedBy,
+    publishedByEmail
+  );
+
+  return {
+    id,
+    model_name: cleanName,
+    version: nextVersion,
+    architecture: cleanArch,
+    dataset_count: bundle.installedDatasets.length,
+    epochs_trained: Math.max(0, Math.round(Number(bundle.weights?.epochsTrained || 0))),
+    accuracy: Number(bundle.weights?.lastAccuracy || 0),
+    loss: Number(bundle.weights?.lastLoss || 0),
+    size_bytes: sizeBytes,
+    sha256_checksum: checksum,
+    published_by: publishedBy,
+    published_by_email: publishedByEmail,
+    created_at: new Date().toISOString()
+  };
+}
+
+async function ensureSeededLocalModelInDb(): Promise<void> {
+  const existing = db.prepare("SELECT id, model_name, version FROM local_ai_models ORDER BY rowid DESC LIMIT 1").get() as
+    | { id: string; model_name: string; version: number }
+    | undefined;
+  if (existing && existing.model_name === 'Electron' && existing.version >= 3) return;
+
+  const {
+    exportElectronModelBundle,
+    trainElectronDeepModelWithTfjs,
+    ingestHuggingFaceDatasetsIntoElectron
+  } = await import('./src/services/localCpuModel.ts');
+
+  const dbHfRows = loadDbHuggingFaceRecords();
+  if (dbHfRows.length > 0) {
+    ingestHuggingFaceDatasetsIntoElectron(dbHfRows);
+  }
+  await trainElectronDeepModelWithTfjs(6);
+  const bundle = exportElectronModelBundle();
+  await persistElectronBundleInDb(bundle, 'usr-admin-01', 'admin@doctorian.org', 3);
+}
+
+app.get('/api/electron/huggingface/datasets', requireAuth, async (_req: AuthedRequest, res) => {
+  try {
+    const { HUGGINGFACE_DATASET_CATALOG, HUGGINGFACE_PRETRAINED_DATASETS } = await import(
+      './src/data/huggingfaceMedicalDatasets.ts'
+    );
+    const dbCounts = db
+      .prepare('SELECT hf_dataset, COUNT(*) as cnt FROM hf_downloaded_datasets GROUP BY hf_dataset')
+      .all() as Array<{ hf_dataset: string; cnt: number }>;
+    const dbMap = new Map(dbCounts.map((r) => [r.hf_dataset, Number(r.cnt)]));
+
+    const summary = HUGGINGFACE_DATASET_CATALOG.map((cat) => {
+      const builtinCount = HUGGINGFACE_PRETRAINED_DATASETS.filter((d) => d.hfDataset === cat.id).length;
+      const syncedCount = dbMap.get(cat.id) || 0;
+      return {
+        ...cat,
+        builtinCount,
+        syncedCount,
+        totalInstalled: builtinCount + syncedCount
+      };
+    });
+
+    res.json({
+      modelName: 'Electron',
+      catalog: summary,
+      totalBuiltinRecords: HUGGINGFACE_PRETRAINED_DATASETS.length,
+      totalDbSyncedRecords: dbCounts.reduce((acc, r) => acc + Number(r.cnt), 0)
+    });
+  } catch (err: any) {
+    console.error('[Electron HF List Error]', err);
+    res.status(500).json({ error: 'Failed to inspect Hugging Face datasets.' });
+  }
+});
+
+function normalizeSyncedHfRow(datasetId: string, row: any, idx: number, offset: number) {
+  const clean = (v: unknown) =>
+    String(v || '')
+      .replace(/\s+/g, ' ')
+      .replace(/^Q\.\s*/i, '')
+      .trim();
+
+  let question = '';
+  let answer = '';
+  let topic = '';
+  let preferredStyle = 'direct_fact';
+  let cat = 'Anatomy & Science';
+
+  if (row?.input && row?.output) {
+    question = clean(row.input);
+    answer = clean(row.output).slice(0, 580);
+    topic = question.slice(0, 95);
+  } else if (row?.question && row?.long_answer) {
+    question = clean(row.question);
+    const verdict = clean(row.final_decision);
+    answer = verdict ? `Evidence verdict (${verdict}): ${clean(row.long_answer).slice(0, 540)}` : clean(row.long_answer).slice(0, 580);
+    topic = question.slice(0, 95);
+    preferredStyle = 'clinician_differential';
+  } else if (row?.question && row?.exp) {
+    question = clean(row.question);
+    const opts = [row.opa, row.opb, row.opc, row.opd];
+    const picked = typeof row.cop === 'number' && opts[row.cop] ? clean(opts[row.cop]) : '';
+    answer = (picked ? `Answer: ${picked}. ${clean(row.exp)}` : clean(row.exp)).slice(0, 580);
+    topic = (clean(row.topic_name) || clean(row.subject_name) || question).slice(0, 95);
+    preferredStyle = 'clinician_differential';
+  } else if (row?.question && row?.support) {
+    question = clean(row.question);
+    const ans = clean(row.correct_answer);
+    answer = `${ans ? `${ans}. ` : ''}${clean(row.support)}`.slice(0, 560);
+    topic = question.slice(0, 95);
+  } else if ((row?.Description || row?.Patient) && row?.Doctor) {
+    question = clean(row.Description || row.Patient);
+    answer = clean(row.Doctor).slice(0, 580);
+    topic = question.slice(0, 95);
+    preferredStyle = 'clinical_education';
+  }
+
+  if (question.length < 10 || answer.length < 35) return null;
+
+  const lower = `${question} ${answer} ${clean(row?.subject_name)}`.toLowerCase();
+  if (/\b(plant|forest|photosynthesis|ecosystem|soil|ocean|bee|climate)\b/.test(lower)) cat = 'Nature & Ecology';
+  else if (/\b(drug|dose|medication|antibiotic|inhibitor|receptor|pharmacology)\b/.test(lower)) cat = 'Pharmacology';
+  else if (/\b(heart|cardiac|hypertension|ecg|arrhythmia|angina)\b/.test(lower)) cat = 'Cardiovascular';
+  else if (/\b(lung|asthma|copd|pneumonia|pulmonary|respiratory)\b/.test(lower)) cat = 'Respiratory';
+  else if (/\b(malaria|tuberculosis|hiv|sepsis|infection|bacteria|viral)\b/.test(lower)) cat = 'Infectious Diseases';
+  else if (/\b(diabetes|thyroid|insulin|hormone|kidney|renal|electrolyte)\b/.test(lower)) cat = 'Endocrinology';
+  else if (/\b(liver|stomach|gastric|ulcer|bowel|colon|diarrhea)\b/.test(lower)) cat = 'Gastrointestinal';
+  else if (/\b(pregnan|obstetric|fetal|uterus|ovary|maternal)\b/.test(lower)) cat = 'Maternal & Reproductive';
+  else if (/\b(child|pediatric|infant|newborn|vaccine)\b/.test(lower)) cat = 'Pediatrics';
+  else if (/\b(brain|stroke|seizure|nerve|neuro|psych|migraine)\b/.test(lower)) cat = 'Mental Health & Neurology';
+
+  const kws = Array.from(
+    new Set(
+      question
+        .toLowerCase()
+        .replace(/[^a-z0-9\s-]/g, ' ')
+        .split(/\s+/)
+        .filter((w) => w.length >= 4)
+    )
+  ).slice(0, 8);
+
+  return {
+    id: `hf:live:${datasetId.replace(/[^a-zA-Z0-9_-]/g, '_')}:${offset + idx}`,
+    hfDataset: datasetId,
+    category: cat,
+    topic,
+    question,
+    answer,
+    keywords: kws,
+    preferredStyle
+  };
+}
+
+app.post('/api/admin/electron/huggingface-sync', requireAuth, requireRoles(['admin']), async (req: AuthedRequest, res) => {
+  try {
+    const datasetId = String(req.body?.datasetId || 'medalpaca/medical_meadow_medical_flashcards').trim();
+    const config = String(req.body?.config || 'default').trim();
+    const split = String(req.body?.split || 'train').trim();
+    const offset = Math.max(0, Math.min(50000, Math.floor(Number(req.body?.offset) || 0)));
+    const limit = Math.max(5, Math.min(40, Math.floor(Number(req.body?.limit) || 20)));
+    const trainEpochs = Math.max(1, Math.min(12, Math.floor(Number(req.body?.epochs) || 4)));
+
+    // Strictly enforce safe HF owner/dataset slug syntax and allowlisted host
+    if (!/^[a-zA-Z0-9._-]{2,60}\/[a-zA-Z0-9._-]{2,80}$/.test(datasetId)) {
+      return res.status(400).json({ error: 'Invalid Hugging Face dataset slug.' });
+    }
+    if (!/^[a-zA-Z0-9._-]{1,40}$/.test(config) || !/^[a-zA-Z0-9._-]{1,40}$/.test(split)) {
+      return res.status(400).json({ error: 'Invalid dataset config or split parameter.' });
+    }
+
+    const targetUrl = new URL('https://datasets-server.huggingface.co/rows');
+    targetUrl.searchParams.set('dataset', datasetId);
+    targetUrl.searchParams.set('config', config);
+    targetUrl.searchParams.set('split', split);
+    targetUrl.searchParams.set('offset', String(offset));
+    targetUrl.searchParams.set('length', String(limit));
+
+    if (targetUrl.protocol !== 'https:' || targetUrl.hostname !== 'datasets-server.huggingface.co') {
+      return res.status(400).json({ error: 'Blocked disallowed dataset endpoint host.' });
+    }
+
+    const hfResp = await fetch(targetUrl.toString(), {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(10000)
+    });
+    if (!hfResp.ok) {
+      return res.status(502).json({ error: `Hugging Face datasets server returned HTTP ${hfResp.status}.` });
+    }
+
+    const hfJson: any = await hfResp.json();
+    const rawRows = Array.isArray(hfJson?.rows) ? hfJson.rows : [];
+    const normalizedRecords = rawRows
+      .map((entry: any, idx: number) => normalizeSyncedHfRow(datasetId, entry?.row, idx, offset))
+      .filter((x: any): x is NonNullable<ReturnType<typeof normalizeSyncedHfRow>> => Boolean(x));
+
+    if (normalizedRecords.length === 0) {
+      return res.status(400).json({ error: 'No usable Q&A records found in that Hugging Face dataset slice.' });
+    }
+
+    const insertStmt = db.prepare(`
+      INSERT OR REPLACE INTO hf_downloaded_datasets (
+        id, hf_dataset, category, topic, question, answer, keywords_json, preferred_style, downloaded_by
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const rec of normalizedRecords) {
+      insertStmt.run(
+        rec.id,
+        rec.hfDataset,
+        rec.category,
+        rec.topic,
+        rec.question,
+        rec.answer,
+        JSON.stringify(rec.keywords),
+        rec.preferredStyle,
+        req.user!.email
+      );
+    }
+
+    // Ingest into Electron model and retrain TensorFlow.js weights on server, then save bundle to SQLite
+    const {
+      ingestHuggingFaceDatasetsIntoElectron,
+      trainElectronDeepModelWithTfjs,
+      exportElectronModelBundle
+    } = await import('./src/services/localCpuModel.ts');
+
+    ingestHuggingFaceDatasetsIntoElectron(loadDbHuggingFaceRecords());
+    const trained = await trainElectronDeepModelWithTfjs(trainEpochs);
+    const bundle = exportElectronModelBundle();
+    const savedModel = await persistElectronBundleInDb(bundle, req.user!.id, req.user!.email);
+
+    logAudit(
+      req.user!.id,
+      req.user!.email,
+      req.user!.role,
+      'ADMIN_HF_SYNC_AND_TRAIN_ELECTRON',
+      datasetId,
+      `Downloaded ${normalizedRecords.length} rows from Hugging Face ${datasetId} (offset ${offset}) & trained Electron v${savedModel.version}`
+    );
+    recordSecurityEvent(
+      'ADMIN_HF_DATASET_SYNCED',
+      'info',
+      getClientIp(req),
+      req.user!.email,
+      `Admin downloaded ${normalizedRecords.length} rows from ${datasetId} and retrained Electron TF.js`
+    );
+
+    res.status(201).json({
+      success: true,
+      datasetId,
+      downloadedCount: normalizedRecords.length,
+      downloadedRecords: normalizedRecords,
+      activeModel: savedModel,
+      tfjsMetrics: {
+        framework: trained.tfjsModel.framework,
+        backend: trained.tfjsModel.backend,
+        totalParams: trained.tfjsModel.totalParams,
+        finalAccuracy: trained.tfjsModel.finalAccuracy,
+        finalLoss: trained.tfjsModel.finalLoss,
+        epochLogs: trained.epochLogs
+      }
+    });
+  } catch (err: any) {
+    console.error('[Admin HF Sync Error]', err);
+    res.status(500).json({ error: err?.message || 'Failed to sync Hugging Face dataset.' });
+  }
+});
+
+app.get('/api/admin/local-model/status', requireAuth, requireRoles(['admin']), async (_req: AuthedRequest, res) => {
+  try {
+    await ensureSeededLocalModelInDb();
+    const models = db.prepare(`
+      SELECT id, model_name, version, architecture, dataset_count, epochs_trained,
+             accuracy, loss, size_bytes, sha256_checksum, published_by, published_by_email, created_at
+      FROM local_ai_models
+      ORDER BY rowid DESC
+      LIMIT 10
+    `).all();
+    res.json({
+      activeModel: models[0] || null,
+      models,
+      adminOnly: true
+    });
+  } catch (err: any) {
+    console.error('[Admin Model Status Error]', err);
+    res.status(500).json({ error: 'Failed to load database model status.' });
+  }
+});
+
+app.post('/api/admin/local-model/publish', requireAuth, requireRoles(['admin']), async (req: AuthedRequest, res) => {
+  try {
+    const bundle = req.body?.modelBundle;
+    if (!bundle || typeof bundle !== 'object' || Array.isArray(bundle)) {
+      return res.status(400).json({ error: 'Valid modelBundle payload is required.' });
+    }
+    const w = bundle.weights;
+    if (
+      !w ||
+      typeof w !== 'object' ||
+      !Array.isArray(w.w1) ||
+      !Array.isArray(w.w2) ||
+      w.w1.length === 0 ||
+      w.w1.length > 200000 ||
+      w.w2.length === 0 ||
+      w.w2.length > 50000 ||
+      !w.w1.every((n: unknown) => typeof n === 'number' && Number.isFinite(n)) ||
+      !w.w2.every((n: unknown) => typeof n === 'number' && Number.isFinite(n))
+    ) {
+      return res.status(400).json({ error: 'Invalid or out-of-bounds neural weights inside modelBundle.' });
+    }
+    if (!Array.isArray(bundle.installedDatasets) || bundle.installedDatasets.length === 0 || bundle.installedDatasets.length > 5000) {
+      return res.status(400).json({ error: 'modelBundle must contain installedDatasets (1 to 5000 entries).' });
+    }
+
+    const modelSummary = await persistElectronBundleInDb(bundle, req.user!.id, req.user!.email);
+
+    logAudit(
+      req.user!.id,
+      req.user!.email,
+      req.user!.role,
+      'ADMIN_LOCAL_MODEL_PUBLISHED',
+      modelSummary.id,
+      `Published Electron v${modelSummary.version} (${modelSummary.dataset_count} datasets, ${modelSummary.size_bytes} bytes, sha256:${modelSummary.sha256_checksum.slice(0, 12)})`
+    );
+    recordSecurityEvent(
+      'ADMIN_MODEL_PUBLISHED',
+      'info',
+      getClientIp(req),
+      req.user!.email,
+      `Admin persisted Electron model ${modelSummary.id} v${modelSummary.version} to SQLite`
+    );
+
+    res.status(201).json({
+      success: true,
+      model: modelSummary
+    });
+  } catch (err: any) {
+    console.error('[Admin Model Publish Error]', err);
+    if (String(err?.message || '').includes('24 MB')) {
+      return res.status(413).json({ error: err.message });
+    }
+    res.status(500).json({ error: 'Failed to store trained Electron model inside database.' });
+  }
+});
+
+app.get('/api/admin/local-model/download', requireAuth, requireRoles(['admin']), async (req: AuthedRequest, res) => {
+  try {
+    await ensureSeededLocalModelInDb();
+    const requestedId = typeof req.query.id === 'string' ? req.query.id.trim() : '';
+    let row: any;
+    if (requestedId) {
+      if (!/^[a-zA-Z0-9_-]{3,80}$/.test(requestedId)) {
+        return res.status(400).json({ error: 'Invalid model id format.' });
+      }
+      row = db.prepare('SELECT * FROM local_ai_models WHERE id = ?').get(requestedId);
+    } else {
+      row = db.prepare('SELECT * FROM local_ai_models ORDER BY rowid DESC LIMIT 1').get();
+    }
+
+    if (!row || !row.model_bundle_json) {
+      return res.status(404).json({ error: 'No stored Electron model bundle found in database.' });
+    }
+
+    const safeFilename = `electron-medical-ai-v${Number(row.version) || 3}.json`;
+    logAudit(
+      req.user!.id,
+      req.user!.email,
+      req.user!.role,
+      'ADMIN_LOCAL_MODEL_DOWNLOADED',
+      row.id,
+      `Admin downloaded Electron v${row.version} (${row.dataset_count} datasets, ${row.size_bytes} bytes) from SQLite DB`
+    );
+    recordSecurityEvent(
+      'ADMIN_MODEL_DOWNLOADED',
+      'info',
+      getClientIp(req),
+      req.user!.email,
+      `Admin downloaded full Electron model bundle ${row.id} from database`
+    );
+
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
+    res.setHeader('X-Model-SHA256', String(row.sha256_checksum || ''));
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(row.model_bundle_json);
+  } catch (err: any) {
+    console.error('[Admin Model Download Error]', err);
+    res.status(500).json({ error: 'Failed to retrieve Electron model artifact from database.' });
+  }
+});
+
 app.post('/api/ai/voice/start', (_req, res) => {
   res.json({ success: true, remaining: 999, model: 'gemini-4-hydrogen' });
 });
@@ -2427,6 +2893,185 @@ app.patch('/api/prescriptions/:id', requireRoles(['doctor', 'nurse', 'admin', 'p
   res.json({ prescription: db.prepare('SELECT * FROM prescriptions WHERE id = ?').get(id) });
 });
 
+// Medication Tracker CRUD & Alerts Compatibility Endpoints
+db.exec(`
+  CREATE TABLE IF NOT EXISTS tracker_medications (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    account_id TEXT,
+    account_name TEXT,
+    name TEXT NOT NULL,
+    dosage TEXT NOT NULL,
+    frequency TEXT,
+    duration TEXT,
+    route TEXT DEFAULT 'Oral',
+    time TEXT DEFAULT '08:00',
+    reminders_enabled INTEGER NOT NULL DEFAULT 1,
+    taken_today INTEGER NOT NULL DEFAULT 0,
+    taken_times_json TEXT DEFAULT '[]',
+    expiry_date TEXT,
+    prescribed_by TEXT,
+    instructions TEXT,
+    status TEXT NOT NULL DEFAULT 'Active',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE TABLE IF NOT EXISTS custom_comm_rooms (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    channel TEXT UNIQUE NOT NULL,
+    description TEXT NOT NULL,
+    category TEXT DEFAULT 'Community',
+    created_by TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
+`);
+
+app.get('/api/medications', requireNonGuest, (req: AuthedRequest, res) => {
+  const rows = db
+    .prepare('SELECT * FROM tracker_medications WHERE user_id = ? ORDER BY created_at DESC')
+    .all(req.user!.id) as any[];
+  const medications = rows.map((r) => ({
+    id: r.id,
+    userId: r.user_id,
+    accountId: r.account_id,
+    accountName: r.account_name,
+    name: r.name,
+    dosage: r.dosage,
+    frequency: r.frequency,
+    duration: r.duration,
+    route: r.route,
+    time: r.time,
+    remindersEnabled: Boolean(r.reminders_enabled),
+    takenToday: Boolean(r.taken_today),
+    takenTimes: (() => { try { return JSON.parse(r.taken_times_json || '[]'); } catch { return []; } })(),
+    expiryDate: r.expiry_date,
+    prescribedBy: r.prescribed_by,
+    instructions: r.instructions,
+    status: r.status,
+    createdAt: r.created_at
+  }));
+  res.json({ medications });
+});
+
+app.post('/api/medications', requireNonGuest, (req: AuthedRequest, res) => {
+  const {
+    accountId,
+    accountName,
+    name,
+    dosage = '500mg',
+    frequency = 'Twice Daily',
+    duration = '7 Days',
+    route = 'Oral',
+    time = '08:00',
+    remindersEnabled = true,
+    expiryDate,
+    prescribedBy = 'Dr. Sarah M. Nakalema',
+    instructions = ''
+  } = req.body || {};
+  if (!name || !String(name).trim()) {
+    return res.status(400).json({ error: 'Medication name is required.' });
+  }
+  const id = `med-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  db.prepare(`
+    INSERT INTO tracker_medications (id, user_id, account_id, account_name, name, dosage, frequency, duration, route, time, reminders_enabled, expiry_date, prescribed_by, instructions, status)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active')
+  `).run(
+    id,
+    req.user!.id,
+    accountId || req.user!.id,
+    accountName || req.user!.displayName,
+    String(name).trim(),
+    String(dosage),
+    String(frequency),
+    String(duration),
+    String(route),
+    String(time),
+    remindersEnabled ? 1 : 0,
+    expiryDate || null,
+    String(prescribedBy),
+    String(instructions)
+  );
+  const created = db.prepare('SELECT * FROM tracker_medications WHERE id = ?').get(id) as any;
+  res.status(201).json({
+    medication: {
+      id: created.id,
+      userId: created.user_id,
+      accountId: created.account_id,
+      accountName: created.account_name,
+      name: created.name,
+      dosage: created.dosage,
+      frequency: created.frequency,
+      duration: created.duration,
+      route: created.route,
+      time: created.time,
+      remindersEnabled: Boolean(created.reminders_enabled),
+      takenToday: false,
+      takenTimes: [],
+      expiryDate: created.expiry_date,
+      prescribedBy: created.prescribed_by,
+      instructions: created.instructions,
+      status: created.status,
+      createdAt: created.created_at
+    }
+  });
+});
+
+app.patch('/api/medications/:id', requireNonGuest, (req: AuthedRequest, res) => {
+  const { id } = req.params;
+  const existing = db.prepare('SELECT * FROM tracker_medications WHERE id = ? AND user_id = ?').get(id, req.user!.id) as any;
+  if (!existing) return res.status(404).json({ error: 'Medication not found.' });
+  const { status, expiryDate, remindersEnabled, instructions } = req.body || {};
+  db.prepare(`
+    UPDATE tracker_medications
+    SET status = COALESCE(?, status),
+        expiry_date = COALESCE(?, expiry_date),
+        reminders_enabled = COALESCE(?, reminders_enabled),
+        instructions = COALESCE(?, instructions)
+    WHERE id = ? AND user_id = ?
+  `).run(
+    status ?? null,
+    expiryDate ?? null,
+    typeof remindersEnabled === 'boolean' ? (remindersEnabled ? 1 : 0) : null,
+    instructions ?? null,
+    id,
+    req.user!.id
+  );
+  res.json({ success: true });
+});
+
+app.post('/api/medications/:id/take', requireNonGuest, (req: AuthedRequest, res) => {
+  const { id } = req.params;
+  const { undo } = req.body || {};
+  const existing = db.prepare('SELECT * FROM tracker_medications WHERE id = ? AND user_id = ?').get(id, req.user!.id) as any;
+  if (!existing) return res.json({ success: true });
+  let times: string[] = [];
+  try { times = JSON.parse(existing.taken_times_json || '[]'); } catch { times = []; }
+  if (undo) {
+    times.pop();
+  } else {
+    times.push(new Date().toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit' }));
+  }
+  db.prepare('UPDATE tracker_medications SET taken_today = ?, taken_times_json = ? WHERE id = ?')
+    .run(times.length > 0 ? 1 : 0, JSON.stringify(times), id);
+  res.json({ success: true });
+});
+
+app.delete('/api/medications/:id', requireNonGuest, (req: AuthedRequest, res) => {
+  db.prepare('DELETE FROM tracker_medications WHERE id = ? AND user_id = ?').run(req.params.id, req.user!.id);
+  res.json({ success: true });
+});
+
+app.get('/api/medications/history', requireNonGuest, (req: AuthedRequest, res) => {
+  const rows = db.prepare('SELECT * FROM tracker_medications WHERE user_id = ? ORDER BY created_at DESC LIMIT 30').all(req.user!.id);
+  res.json({ history: rows });
+});
+
+app.post('/api/alerts/medication', requireNonGuest, (req: AuthedRequest, res) => {
+  const { medName, time } = req.body || {};
+  logAudit(req.user!.id, req.user!.email, req.user!.role, 'MEDICATION_ALARM', req.user!.id, `Medication reminder fired for ${medName || 'Regimen'} at ${time || 'now'}`);
+  res.json({ success: true });
+});
+
 app.get('/api/labs', requireNonGuest, (req: AuthedRequest, res) => {
   if (req.user?.role === 'patient') {
     const remembered = resolveOrRememberPatientProfile(req.user);
@@ -3088,8 +3733,10 @@ const COMM_CLINICAL_ROOMS = [
 ];
 
 app.get('/api/comm/rooms', requireNonGuest, (req: AuthedRequest, res) => {
+  const customRows = db.prepare('SELECT id, name, channel, description FROM custom_comm_rooms ORDER BY created_at DESC').all() as Array<{ id: string; name: string; channel: string; description: string }>;
+  const allRooms = [...COMM_CLINICAL_ROOMS, ...customRows];
   const counts = new Map<string, number>();
-  for (const r of COMM_CLINICAL_ROOMS) {
+  for (const r of allRooms) {
     const row = db
       .prepare('SELECT COUNT(*) as cnt FROM neural_messages WHERE channel = ?')
       .get(r.channel) as { cnt: number };
@@ -3098,13 +3745,34 @@ app.get('/api/comm/rooms', requireNonGuest, (req: AuthedRequest, res) => {
   const activeOnline = getOnlineUserIds().size;
   res.json({
     success: true,
-    rooms: COMM_CLINICAL_ROOMS.map((r) => ({
+    rooms: allRooms.map((r) => ({
       ...r,
       messageCount: counts.get(r.channel) || 0,
       onlineNodes: activeOnline
     })),
     onlineNodes: activeOnline,
     serverTime: new Date().toISOString()
+  });
+});
+
+app.post('/api/comm/rooms', requireNonGuest, (req: AuthedRequest, res) => {
+  const { name, description, category = 'Community' } = req.body || {};
+  const cleanName = String(name || '').trim().slice(0, 64);
+  if (!cleanName) {
+    return res.status(400).json({ error: 'Group room name is required.' });
+  }
+  const slug = cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 32) || `group_${Date.now()}`;
+  const channel = `grp_${slug}_${Date.now().toString(36).slice(-4)}`;
+  const id = `room:${channel}`;
+  const cleanDesc = String(description || `${category} coordination & offline mesh group`).trim().slice(0, 160);
+  db.prepare(`
+    INSERT INTO custom_comm_rooms (id, name, channel, description, category, created_by)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `).run(id, cleanName, channel, cleanDesc, String(category), req.user!.id);
+
+  res.status(201).json({
+    success: true,
+    room: { id, name: cleanName, channel, description: cleanDesc, messageCount: 0, onlineNodes: getOnlineUserIds().size }
   });
 });
 
@@ -3772,6 +4440,330 @@ app.get('/api/offline-assets', (_req, res) => {
     assets: Array.from(new Set(assets)),
     apis,
     packageSizes
+  });
+});
+
+// ---------------------------------------------------------------------------
+// WIRELESS WEARABLE VITALS (/api/device/vitals) & GSM MODEM RELAY (/api/gsm/*)
+// ---------------------------------------------------------------------------
+app.get('/api/device/vitals', (req: AuthedRequest, res) => {
+  const deviceId = typeof req.query.deviceId === 'string' ? req.query.deviceId : null;
+  const rows = deviceId
+    ? (db.prepare('SELECT * FROM watch_device_vitals WHERE device_id = ? ORDER BY created_at DESC LIMIT 30').all(deviceId) as any[])
+    : (db.prepare('SELECT * FROM watch_device_vitals ORDER BY created_at DESC LIMIT 30').all() as any[]);
+
+  const mapped = rows.map((r) => ({
+    id: r.id,
+    deviceId: r.device_id,
+    patientId: r.patient_id,
+    patientName: r.patient_name,
+    heartRate: r.heart_rate,
+    spo2: r.spo2,
+    temperature: r.temperature,
+    systolicBP: r.systolic_bp,
+    diastolicBP: r.diastolic_bp,
+    respiratoryRate: r.respiratory_rate,
+    ecg: r.ecg_json ? JSON.parse(r.ecg_json) : [],
+    triage: r.triage_json ? JSON.parse(r.triage_json) : { status: r.triage_status, score: r.triage_score },
+    source: r.source,
+    createdAt: r.created_at
+  }));
+
+  res.json({ success: true, latest: mapped[0] || null, readings: mapped });
+});
+
+app.post('/api/device/vitals', (req: AuthedRequest, res) => {
+  const body = req.body || {};
+  const deviceId = String(body.deviceId || 'WATCH-01').slice(0, 64);
+  const patientName = String(body.patientName || req.user?.displayName || 'Sarah Namukasa').slice(0, 120);
+  const patientId = body.patientId ? String(body.patientId).slice(0, 64) : (req.user?.linkedPatientId || 'pat-001');
+  const heartRate = Math.max(25, Math.min(240, Math.round(Number(body.heartRate || 74))));
+  const spo2 = Math.max(50, Math.min(100, Math.round(Number(body.spo2 || 98))));
+  const temperature = Math.max(30, Math.min(44, Number(Number(body.temperature || 36.6).toFixed(1))));
+  const systolicBP = body.systolicBP ? Math.round(Number(body.systolicBP)) : 120;
+  const diastolicBP = body.diastolicBP ? Math.round(Number(body.diastolicBP)) : 80;
+  const respiratoryRate = body.respiratoryRate ? Math.round(Number(body.respiratoryRate)) : 16;
+  const ecg = Array.isArray(body.ecg) ? body.ecg.slice(0, 64) : [0.1, 0.2, 0.15, 0.85, -0.35, 0.1, 0.2, 0.15];
+
+  const triage = computeWatchTriagePayload(heartRate, spo2, temperature);
+  const id = `wdv-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+  db.prepare(`
+    INSERT INTO watch_device_vitals (
+      id, device_id, patient_id, patient_name, heart_rate, spo2, temperature,
+      systolic_bp, diastolic_bp, respiratory_rate, ecg_json, triage_status, triage_score, triage_json, source
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    id,
+    deviceId,
+    patientId,
+    patientName,
+    heartRate,
+    spo2,
+    temperature,
+    systolicBP,
+    diastolicBP,
+    respiratoryRate,
+    JSON.stringify(ecg),
+    triage.status,
+    triage.score,
+    JSON.stringify(triage),
+    String(body.source || 'watch').slice(0, 32)
+  );
+
+  const payload = {
+    id,
+    deviceId,
+    patientId,
+    patientName,
+    heartRate,
+    spo2,
+    temperature,
+    systolicBP,
+    diastolicBP,
+    respiratoryRate,
+    ecg,
+    triage,
+    timestamp: Date.now()
+  };
+
+  broadcastWatchVitalsUpdate(payload);
+  broadcastBiometricsPacket({
+    type: 'vitals',
+    data: {
+      heartRate,
+      temperature,
+      spo2,
+      systolicBP,
+      diastolicBP,
+      respiratoryRate,
+      timestamp: Date.now()
+    }
+  });
+
+  if (triage.status === 'URGENT' || req.user) {
+    dispatchNeuralSignal({
+      channel: 'clinical_alerts',
+      eventType: triage.status === 'URGENT' ? 'alarm' : 'sensor',
+      senderId: req.user?.id || deviceId,
+      senderName: `${patientName} (${deviceId})`,
+      senderRole: req.user?.role || 'patient',
+      targetRole: 'doctor',
+      subject: triage.status === 'URGENT' ? `URGENT Wearable Alert: ${patientName}` : `Wearable Telemetry Sync: ${patientName}`,
+      content: triage.explanations.en,
+      payload: { heartRate, spo2, temperature, systolicBP, diastolicBP, respiratoryRate, deviceId },
+      priority: triage.status === 'URGENT' ? 'stat_emergency' : 'normal',
+      skipSelfLoop: triage.status !== 'URGENT'
+    });
+  }
+
+  res.status(201).json({ success: true, payload });
+});
+
+const gsmModemState = {
+  connected: true,
+  portPath: '/dev/ttyUSB0',
+  baudRate: 115200,
+  operatorName: 'MTN-UGANDA',
+  signalCsq: 28,
+  logs: [
+    {
+      id: 'gsm-init-1',
+      timestamp: new Date().toLocaleTimeString(),
+      direction: 'TX',
+      command: 'AT+CREG?',
+      response: '+CREG: 0,1\nOK',
+      status: 'OK'
+    },
+    {
+      id: 'gsm-init-2',
+      timestamp: new Date().toLocaleTimeString(),
+      direction: 'TX',
+      command: 'AT+CMGF=1',
+      response: 'OK (SMS Text Mode Active)',
+      status: 'OK'
+    }
+  ] as Array<{
+    id: string;
+    timestamp: string;
+    direction: 'TX' | 'RX';
+    command: string;
+    response: string;
+    status: 'OK' | 'ERR';
+  }>
+};
+
+app.get('/api/gsm/status', (_req, res) => {
+  const rows = db.prepare('SELECT * FROM gsm_sms_threads ORDER BY created_at DESC LIMIT 25').all() as any[];
+  const threads = rows.map((r) => ({
+    id: r.id,
+    timestamp: new Date(r.created_at).toLocaleTimeString(),
+    senderPhone: r.sender_phone,
+    carrier: r.carrier,
+    inboundText: r.inbound_text,
+    aiPrompt: r.ai_prompt,
+    aiResponse: r.ai_response,
+    smsPayload: r.sms_payload,
+    status: r.status,
+    atCommandTrace: r.at_trace_json ? JSON.parse(r.at_trace_json) : [],
+    charCount: r.char_count
+  }));
+
+  res.json({
+    success: true,
+    connected: gsmModemState.connected,
+    portPath: gsmModemState.portPath,
+    baudRate: gsmModemState.baudRate,
+    operatorName: gsmModemState.operatorName,
+    signalCsq: gsmModemState.signalCsq,
+    logs: gsmModemState.logs.slice(-30),
+    threads
+  });
+});
+
+app.post('/api/gsm/connect', (req, res) => {
+  const portPath = String(req.body?.portPath || '/dev/ttyUSB0').slice(0, 64);
+  const baudRate = Number(req.body?.baudRate) || 115200;
+  gsmModemState.connected = true;
+  gsmModemState.portPath = portPath;
+  gsmModemState.baudRate = baudRate;
+  gsmModemState.logs.push({
+    id: `gsm-${Date.now()}`,
+    timestamp: new Date().toLocaleTimeString(),
+    direction: 'TX',
+    command: `AT+PORT=${portPath},${baudRate}`,
+    response: `OK (${portPath} initialized @ ${baudRate} baud)`,
+    status: 'OK'
+  });
+  res.json({ success: true, connected: true, portPath, baudRate, logs: gsmModemState.logs.slice(-30) });
+});
+
+app.post('/api/gsm/send-at', (req, res) => {
+  const atCommand = String(req.body?.atCommand || 'AT').trim().slice(0, 120);
+  const upper = atCommand.toUpperCase();
+  let response = 'OK';
+  if (upper.includes('CSQ')) response = `+CSQ: ${gsmModemState.signalCsq},99\nOK`;
+  else if (upper.includes('CREG')) response = '+CREG: 0,1\nOK';
+  else if (upper.includes('COPS')) response = `+COPS: 0,0,"${gsmModemState.operatorName}"\nOK`;
+  else if (upper.includes('CMGF')) response = 'OK (SMS Text Mode Active)';
+
+  gsmModemState.logs.push({
+    id: `gsm-${Date.now()}`,
+    timestamp: new Date().toLocaleTimeString(),
+    direction: 'TX',
+    command: atCommand,
+    response,
+    status: 'OK'
+  });
+  res.json({ success: true, command: atCommand, response, logs: gsmModemState.logs.slice(-30) });
+});
+
+app.post('/api/gsm/incoming-sms', async (req: AuthedRequest, res) => {
+  const senderPhone = String(req.body?.senderPhone || '+256700000000').trim().slice(0, 32);
+  const messageText = String(req.body?.messageText || '').trim().slice(0, 1000);
+  const carrier = String(req.body?.carrier || 'MTN_UG').slice(0, 32);
+  if (!messageText) {
+    return res.status(400).json({ error: 'messageText is required.' });
+  }
+
+  let aiReply = '';
+  const isEmergencyRelay = messageText.startsWith('[HIGH_REACTIVE_SMS');
+  const rag = retrieveClinicalEvidence(messageText, 2);
+
+  try {
+    const ai = getGeminiClient();
+    if (ai && !isEmergencyRelay) {
+      const result = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: `Patient SMS query (${senderPhone}): ${messageText}\n\nProvide a concise <= 155 character clinical triage SMS response.`,
+        config: {
+          systemInstruction: 'You are Doctorian AI GSM SMS Clinical Triage. Reply in 140-155 chars max with actionable Uganda Clinical Guidelines guidance.',
+          temperature: 0.2
+        }
+      });
+      aiReply = (result.text || '').trim().slice(0, 160);
+    }
+  } catch (gemErr) {
+    handleGeminiFailure(gemErr, '/api/gsm/incoming-sms');
+  }
+
+  if (!aiReply) {
+    if (isEmergencyRelay) {
+      aiReply = `[Doctorian Gateway] Dispatch queued on ${carrier}. Clinician telemetry & GPS logged on hospital server.`;
+    } else if (rag.entries && rag.entries.length > 0) {
+      const top = rag.entries[0];
+      aiReply = `[Doctorian UCG] ${top.condition || top.title}: ${String(top.firstLineCare?.[0] || top.summary || '').slice(0, 110)}`;
+    } else {
+      aiReply = '[Doctorian Triage] SMS received. Maintain hydration & monitor vitals. Visit nearest health center immediately if danger signs appear.';
+    }
+  }
+
+  const smsPayload = aiReply.slice(0, 160);
+  const atTrace = [
+    `+CMT: "${senderPhone}","","${new Date().toISOString()}"`,
+    'AT+CMGF=1',
+    `AT+CMGS="${senderPhone}"`,
+    `> ${smsPayload}`,
+    '^Z',
+    '+CMGS: 204 OK'
+  ];
+
+  const threadId = `gsm-th-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  db.prepare(`
+    INSERT INTO gsm_sms_threads (
+      id, sender_phone, carrier, inbound_text, ai_prompt, ai_response, sms_payload, status, at_trace_json, char_count
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'DELIVERED', ?, ?)
+  `).run(
+    threadId,
+    senderPhone,
+    carrier,
+    messageText,
+    `Inbound SMS: ${messageText}`,
+    aiReply,
+    smsPayload,
+    JSON.stringify(atTrace),
+    smsPayload.length
+  );
+
+  gsmModemState.logs.push({
+    id: `gsm-rx-${Date.now()}`,
+    timestamp: new Date().toLocaleTimeString(),
+    direction: 'RX',
+    command: `+CMT: "${senderPhone}"`,
+    response: smsPayload,
+    status: 'OK'
+  });
+
+  dispatchNeuralSignal({
+    channel: 'emergency_dispatch',
+    eventType: isEmergencyRelay ? 'alarm' : 'signal',
+    senderId: req.user?.id || 'gsm-gateway',
+    senderName: `GSM SMS (${senderPhone})`,
+    senderRole: req.user?.role || 'patient',
+    targetRole: 'doctor',
+    subject: `GSM SMS Relay (${carrier})`,
+    content: messageText,
+    payload: { senderPhone, carrier, smsPayload, threadId },
+    priority: isEmergencyRelay ? 'urgent' : 'normal',
+    skipSelfLoop: true
+  });
+
+  res.status(201).json({
+    success: true,
+    thread: {
+      id: threadId,
+      timestamp: new Date().toLocaleTimeString(),
+      senderPhone,
+      carrier,
+      inboundText: messageText,
+      aiPrompt: `Inbound SMS: ${messageText}`,
+      aiResponse: aiReply,
+      smsPayload,
+      status: 'DELIVERED',
+      atCommandTrace: atTrace,
+      charCount: smsPayload.length
+    },
+    atLogs: gsmModemState.logs.slice(-30)
   });
 });
 

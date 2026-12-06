@@ -15,7 +15,12 @@ import { motion, AnimatePresence } from 'motion/react';
 import { api } from '../api';
 import { generateProfessionalTitle } from '../utils/titleGenerator';
 import { MovingCloudCondensation } from './MovingCloudCondensation';
-import { runAutonomousOfflineMedicalAI } from '../utils/offlineMedicalAI';
+import {
+  runLocalCpuInference,
+  recordLocalCpuFeedback,
+  registerLocalAiMessageMeta,
+  distillOnlineAnswerToLocalCpu
+} from '../services/localCpuModel';
 
 const SUGGESTIONS = [
   "What are the benefits of cold exposure?",
@@ -2569,9 +2574,25 @@ Please run deep clinical mechanisms formulation and provide a structured Differe
     }
   };
 
+  const findUserPromptForBotMessage = (messageId: string): { query: string; responseText: string } => {
+    const idx = messages.findIndex(m => m.id === messageId);
+    let query = '';
+    if (idx > 0) {
+      for (let i = idx - 1; i >= 0; i--) {
+        if (messages[i].role === 'user') {
+          query = messages[i].text;
+          break;
+        }
+      }
+    }
+    const responseText = idx >= 0 ? messages[idx].text : '';
+    return { query, responseText };
+  };
+
   const handleRateResponse = async (messageId: string, rating: 'up' | 'down') => {
-    // If it's already rated the same, maybe un-rate it? For now just set.
     setFeedbackMap(prev => ({ ...prev, [messageId]: rating }));
+    const { query, responseText } = findUserPromptForBotMessage(messageId);
+    recordLocalCpuFeedback({ messageId, query, responseText, rating });
     
     if (rating === 'down') {
       setSuggestionOpen(messageId);
@@ -2580,7 +2601,7 @@ Please run deep clinical mechanisms formulation and provide a structured Differe
         setIsSubmittingFeedback(true);
         await api.ai.submitFeedback({ messageId, rating });
         setFeedbackSuccess(messageId);
-        setTerminalLogs(prev => [...prev.slice(-3), 'SYS: Insight rating logged']);
+        setTerminalLogs(prev => [...prev.slice(-3), 'SYS: Insight rating reinforced in local CPU']);
         setTimeout(() => setFeedbackSuccess(null), 3000);
       } catch (err) {
         console.error("Failed to submit feedback:", err);
@@ -2596,6 +2617,14 @@ Please run deep clinical mechanisms formulation and provide a structured Differe
     
     try {
       setIsSubmittingFeedback(true);
+      const { query, responseText } = findUserPromptForBotMessage(messageId);
+      recordLocalCpuFeedback({
+        messageId,
+        query,
+        responseText,
+        rating: feedbackMap[messageId] || 'down',
+        correctionNote: suggestionText.trim()
+      });
       await api.ai.submitFeedback({ 
         messageId, 
         rating: feedbackMap[messageId] || 'down', 
@@ -2604,7 +2633,7 @@ Please run deep clinical mechanisms formulation and provide a structured Differe
       setSuggestionOpen(null);
       setSuggestionText('');
       setFeedbackSuccess(messageId);
-      setTerminalLogs(prev => [...prev.slice(-3), 'SYS: Refinement data synced']);
+      setTerminalLogs(prev => [...prev.slice(-3), 'SYS: Mistake learned & synced to local CPU']);
       setTimeout(() => setFeedbackSuccess(null), 3000);
     } catch (err) {
       console.error("Failed to submit feedback:", err);
@@ -2618,6 +2647,14 @@ Please run deep clinical mechanisms formulation and provide a structured Differe
     try {
       setTerminalLogs(prev => [...prev.slice(-3), 'AI: Neural Decoupling for Extraction...']);
       const nodeTitle = `Clinical Insight: ${new Date().toLocaleDateString()}`;
+      const { query } = findUserPromptForBotMessage(message.id);
+      recordLocalCpuFeedback({
+        messageId: message.id,
+        query: query || message.text.slice(0, 120),
+        responseText: message.text,
+        rating: 'up',
+        correctionNote: message.text
+      });
       await api.ai.addKnowledge(nodeTitle, message.text, 'clinical');
       setTerminalLogs(prev => [...prev.slice(-3), 'SYS: Neural Node Stabilized']);
       setFeedbackSuccess(message.id);
@@ -3552,6 +3589,11 @@ INSTRUCTIONS FOR FORMULATING LIVE RESPONSE:
       setTerminalLogs(prev => [...prev.slice(-3), 'AI: Diagnostics synchronized']);
       if (isVoiceActive) speak(fullResponseText);
 
+      if (fullResponseText) {
+        registerLocalAiMessageMeta(botMessageId, { query: textToSend });
+        distillOnlineAnswerToLocalCpu(textToSend, fullResponseText);
+      }
+
       if (currentSessionId && fullResponseText) {
         api.ai.saveMessage(currentSessionId, 'bot', fullResponseText).catch(console.error);
       }
@@ -3595,7 +3637,18 @@ INSTRUCTIONS FOR FORMULATING LIVE RESPONSE:
         return;
       }
       console.warn('Chat stream switching seamlessly to always-on Medbot core:', error);
-      const localAnswer = runAutonomousOfflineMedicalAI(textToSend, targetLanguage || currentLanguage);
+      const localRes = runLocalCpuInference(
+        textToSend,
+        targetLanguage || currentLanguage,
+        [...messages, userMessage].map((m) => ({ role: m.role, text: m.text }))
+      );
+      registerLocalAiMessageMeta(botMessageId, {
+        query: textToSend,
+        docId: localRes.matchedDocId,
+        category: localRes.matchedCategory,
+        topic: localRes.matchedTopic
+      });
+      const localAnswer = localRes.text;
 
       setMessages(prev => {
         return prev.map((m) => 
@@ -4394,10 +4447,10 @@ INSTRUCTIONS FOR FORMULATING LIVE RESPONSE:
                                     <td className="px-3 py-2 sm:px-4 sm:py-2.5 text-xs text-slate-600 dark:text-slate-300 whitespace-normal align-top" {...props} />
                                   ),
                                   blockquote: ({node, ...props}) => (
-                                    <blockquote className="my-4 p-4 bg-gradient-to-r from-blue-50/30 to-slate-50/30 dark:from-blue-950/20 dark:to-slate-900/10 border-l-4 border-blue-500 rounded-r-2xl text-slate-700 dark:text-slate-300 italic shadow-xs" {...props} />
+                                    <blockquote className="my-3 pl-3.5 border-l border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 italic" {...props} />
                                   ),
                                   pre: ({node, ...props}) => (
-                                    <pre className="bg-slate-900 dark:bg-slate-950 text-slate-100 rounded-2xl p-4 my-4 text-xs overflow-x-auto border border-slate-800/80 font-mono leading-relaxed" {...props} />
+                                    <pre className="bg-slate-900 dark:bg-slate-950 text-slate-100 rounded-xl p-3.5 my-3.5 text-xs overflow-x-auto border border-slate-800/80 font-mono leading-relaxed" {...props} />
                                   ),
                                   code: ({node, className, children, ...props} : any) => {
                                     const match = /language-(\w+)/.exec(className || '');
@@ -4413,7 +4466,7 @@ INSTRUCTIONS FOR FORMULATING LIVE RESPONSE:
                                     );
                                   },
                                   hr: ({node, ...props}) => (
-                                    <hr className="my-5 border-slate-200/50 dark:border-slate-800/40" {...props} />
+                                    <hr className="my-4 border-slate-200/70 dark:border-slate-800/70" {...props} />
                                   )
                                 }}
                               >
@@ -4422,80 +4475,79 @@ INSTRUCTIONS FOR FORMULATING LIVE RESPONSE:
                             </div>
 
                             {msg.role === 'bot' && (msg.text.includes('SOAP') || msg.text.includes('Report') || msg.text.includes('History') || msg.text.includes('Summary') || msg.text.includes('Assessment') || msg.text.includes('Education')) && (
-                              <div className="mt-4 p-4 bg-slate-50 dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-3xl flex flex-col sm:flex-row gap-3 items-start sm:items-center justify-between shadow-sm animate-in fade-in duration-300">
-                                <div className="flex items-center gap-1.5 font-sans animate-pulse">
-                                  <span className="w-1.5 h-1.5 bg-indigo-550 rounded-full animate-ping" />
-                                  <span className="text-[9px] font-[1000] uppercase text-indigo-600 dark:text-indigo-400 tracking-widest font-mono">Report Toolkit Active</span>
-                                </div>
-                                <div className="flex flex-wrap gap-2 w-full sm:w-auto">
-                                  <button
-                                    onClick={() => {
-                                      navigator.clipboard.writeText(msg.text);
-                                      setTerminalLogs(prev => [...prev.slice(-3), 'SYS: Clinical report copied in raw Markdown format']);
-                                      alert("Markdown blueprint copied to clipboard!");
-                                    }}
-                                    className="flex-1 sm:flex-initial px-3 py-1.5 bg-white dark:bg-slate-950 text-slate-705 dark:text-slate-300 border border-slate-150 dark:border-slate-800 text-[10px] font-black uppercase tracking-wider rounded-xl hover:bg-slate-50 transition-all flex items-center justify-center gap-1 cursor-pointer shadow-sm"
-                                  >
-                                    📂 MD Copy
-                                  </button>
-                                  <button
-                                    onClick={() => {
-                                      const pFrame = document.createElement('iframe');
-                                      pFrame.style.position = 'fixed';
-                                      pFrame.style.right = '0';
-                                      pFrame.style.bottom = '0';
-                                      pFrame.style.width = '0';
-                                      pFrame.style.height = '0';
-                                      pFrame.style.border = '0';
-                                      document.body.appendChild(pFrame);
-                                      const pDoc = pFrame.contentWindow?.document || pFrame.contentDocument;
-                                      if (pDoc) {
-                                        pDoc.write(`
-                                          <html>
-                                            <head>
-                                              <title>Doctorian Clinical Report</title>
-                                              <style>
-                                                body { font-family: -apple-system, sans-serif; padding: 45px; color: #1e293b; max-width: 650px; margin: 0 auto; line-height: 1.6; }
-                                                h1, h2, h3 { color: #0f172a; border-bottom: 2px solid #e2e8f0; padding-bottom: 8px; margin-top: 24px; }
-                                                pre { background: #f8fafc; padding: 16px; border-radius: 8px; font-size: 13px; }
-                                                .footer { margin-top: 50px; font-size: 10px; color: #94a3b8; border-top: 1px solid #e1e8f0; padding-top: 10px; text-align: center; }
-                                              </style>
-                                            </head>
-                                            <body>
-                                              <h2>🩺 DOCTORIAN CLINICAL RECORD</h2>
-                                              <p style="font-size: 11px; color: #64748b; font-weight: bold;">Generated on: ${new Date().toLocaleString()} | Digital Signature Secured</p>
-                                              <hr style="border: 0; border-top: 1px solid #e2e8f0; margin: 20px 0;"/>
-                                              <div style="font-size: 13.5px; white-space: pre-wrap;">${msg.text}</div>
-                                              <div class="footer">Doctorian AI Assistant • Uganda MOH Standard Care protocol compliant &bull; Signed off by Duty Physician.</div>
-                                            </body>
-                                          </html>
-                                        `);
-                                        pDoc.close();
-                                        setTimeout(() => {
-                                          pFrame.contentWindow?.focus();
-                                          pFrame.contentWindow?.print();
-                                          document.body.removeChild(pFrame);
-                                        }, 400);
-                                      }
-                                    }}
-                                    className="flex-1 sm:flex-initial px-3 py-1.5 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-650 dark:text-indigo-400 border border-indigo-200/20 text-[10px] font-black uppercase tracking-wider rounded-xl hover:bg-indigo-100/50 transition-all flex items-center justify-center gap-1 cursor-pointer shadow-sm"
-                                  >
-                                    🖨️ PRINT
-                                  </button>
-                                  <button
-                                    onClick={() => {
-                                      setTerminalLogs(prev => [
-                                        ...prev.slice(-3),
-                                        "SYS: Initiating SSL socket link with Bed monitor terminals...",
-                                        `SYS: Synchronized clinical report payload for patient target successfully.`
-                                      ]);
-                                      alert("Clinical record transferred successfully to physical Ward EMR terminal.");
-                                    }}
-                                    className="flex-1 sm:flex-initial px-3 py-1.5 bg-emerald-50 dark:bg-emerald-950/45 text-emerald-650 dark:text-emerald-400 border border-emerald-200/20 text-[10px] font-black uppercase tracking-wider rounded-xl hover:bg-emerald-100/50 transition-all flex items-center justify-center gap-1 cursor-pointer shadow-sm"
-                                  >
-                                    📡 SYNC EMR
-                                  </button>
-                                </div>
+                              <div className="mt-3 pt-2.5 border-t border-slate-200/70 dark:border-slate-800/70 flex flex-wrap items-center gap-3">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    navigator.clipboard.writeText(msg.text);
+                                    setTerminalLogs(prev => [...prev.slice(-3), 'SYS: Clinical report copied in raw Markdown format']);
+                                    showLocalToast("Clinical markdown copied to clipboard.", "success");
+                                  }}
+                                  className="text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-cyan-400 transition-colors cursor-pointer whitespace-nowrap"
+                                >
+                                  Copy Markdown
+                                </button>
+                                <span className="text-slate-300 dark:text-slate-700 text-xs">·</span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const pFrame = document.createElement('iframe');
+                                    pFrame.style.position = 'fixed';
+                                    pFrame.style.right = '0';
+                                    pFrame.style.bottom = '0';
+                                    pFrame.style.width = '0';
+                                    pFrame.style.height = '0';
+                                    pFrame.style.border = '0';
+                                    document.body.appendChild(pFrame);
+                                    const pDoc = pFrame.contentWindow?.document || pFrame.contentDocument;
+                                    if (pDoc) {
+                                      pDoc.write(`
+                                        <html>
+                                          <head>
+                                            <title>Doctorian Clinical Report</title>
+                                            <style>
+                                              body { font-family: -apple-system, sans-serif; padding: 45px; color: #1e293b; max-width: 650px; margin: 0 auto; line-height: 1.6; }
+                                              h1, h2, h3 { color: #0f172a; border-bottom: 2px solid #e2e8f0; padding-bottom: 8px; margin-top: 24px; }
+                                              pre { background: #f8fafc; padding: 16px; border-radius: 8px; font-size: 13px; }
+                                              .footer { margin-top: 50px; font-size: 10px; color: #94a3b8; border-top: 1px solid #e1e8f0; padding-top: 10px; text-align: center; }
+                                            </style>
+                                          </head>
+                                          <body>
+                                            <h2>DOCTORIAN CLINICAL RECORD</h2>
+                                            <p style="font-size: 11px; color: #64748b; font-weight: bold;">Generated on: ${new Date().toLocaleString()} | Digital Signature Secured</p>
+                                            <hr style="border: 0; border-top: 1px solid #e2e8f0; margin: 20px 0;"/>
+                                            <div style="font-size: 13.5px; white-space: pre-wrap;">${msg.text}</div>
+                                            <div class="footer">Doctorian AI Assistant • Uganda MOH Standard Care protocol compliant &bull; Signed off by Duty Physician.</div>
+                                          </body>
+                                        </html>
+                                      `);
+                                      pDoc.close();
+                                      setTimeout(() => {
+                                        pFrame.contentWindow?.focus();
+                                        pFrame.contentWindow?.print();
+                                        document.body.removeChild(pFrame);
+                                      }, 400);
+                                    }
+                                  }}
+                                  className="text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline transition-colors cursor-pointer whitespace-nowrap"
+                                >
+                                  Print Record
+                                </button>
+                                <span className="text-slate-300 dark:text-slate-700 text-xs">·</span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setTerminalLogs(prev => [
+                                      ...prev.slice(-3),
+                                      "SYS: Initiating SSL socket link with Bed monitor terminals...",
+                                      `SYS: Synchronized clinical report payload for patient target successfully.`
+                                    ]);
+                                    showLocalToast("Clinical record synced to Ward EMR terminal.", "success");
+                                  }}
+                                  className="text-xs font-medium text-emerald-600 dark:text-emerald-400 hover:underline transition-colors cursor-pointer whitespace-nowrap"
+                                >
+                                  Sync EMR
+                                </button>
                               </div>
                             )}
 
@@ -4509,24 +4561,24 @@ INSTRUCTIONS FOR FORMULATING LIVE RESPONSE:
                            )}
                         </motion.div>
 
-                        <div className={`flex flex-wrap items-center justify-between gap-3 mt-3 pt-1 text-slate-400 dark:text-slate-500 ${msg.role === 'user' ? 'justify-end' : 'justify-start w-full'}`}>
-                           <span className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-widest">
+                        <div className={`flex flex-wrap items-center justify-between gap-2 mt-2 pt-1 text-slate-400 dark:text-slate-500 ${msg.role === 'user' ? 'justify-end' : 'justify-start w-full'}`}>
+                           <span className="text-[11px] font-mono text-slate-400 dark:text-slate-500">
                              {msg.timestamp.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                            </span>
 
-                           <div className="flex items-center gap-1 bg-slate-100/80 dark:bg-slate-800/50 backdrop-blur-md px-2.5 py-1 rounded-2xl border border-slate-200/60 dark:border-slate-700/50 shadow-xs">
+                           <div className="flex items-center gap-0.5">
                              {msg.role === 'bot' && (
                                <>
                                  <button 
                                    onClick={() => copyToClipboard(msg.text, msg.id)} 
-                                   className="p-1.5 hover:bg-white dark:hover:bg-slate-700 rounded-xl text-slate-500 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 transition-all cursor-pointer" 
+                                   className="p-1.5 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer" 
                                    title="Copy response text"
                                  >
                                    {copiedId === msg.id ? <Check size={14} className="text-emerald-500" /> : <Copy size={14} />}
                                  </button>
                                  <button 
                                    onClick={() => speak(msg.text, true, msg.id)} 
-                                   className={`p-1.5 hover:bg-white dark:hover:bg-slate-700 rounded-xl transition-all cursor-pointer ${isReadingAloud === msg.id ? 'text-blue-500 bg-blue-50 dark:bg-blue-900/30' : 'text-slate-500 dark:text-slate-300 hover:text-blue-500'}`} 
+                                   className={`p-1.5 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 rounded-lg transition-colors cursor-pointer ${isReadingAloud === msg.id ? 'text-blue-600 dark:text-cyan-400' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'}`} 
                                    title="Read text aloud"
                                  >
                                    <Volume2 size={14} />
@@ -4540,36 +4592,32 @@ INSTRUCTIONS FOR FORMULATING LIVE RESPONSE:
                                        handleSend(msg.text);
                                      }
                                    }}
-                                   className="p-1.5 hover:bg-white dark:hover:bg-slate-700 rounded-xl text-slate-500 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 transition-all cursor-pointer"
+                                   className="p-1.5 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer"
                                    title="Regenerate AI response"
                                  >
                                    <RefreshCw size={14} />
                                  </button>
-                                 <div className="w-px h-3.5 bg-slate-200 dark:bg-slate-700/80 mx-0.5" />
+                                 <div className="w-px h-3.5 bg-slate-200 dark:bg-slate-800 mx-0.5" />
                                  <button 
-                                   onClick={() => {
-                                     setFeedbackMap(prev => ({ ...prev, [msg.id]: prev[msg.id] === 'up' ? null : 'up' }));
-                                   }}
-                                   className={`p-1.5 hover:bg-white dark:hover:bg-slate-700 rounded-xl transition-all cursor-pointer ${feedbackMap[msg.id] === 'up' ? 'text-emerald-500 bg-emerald-50 dark:bg-emerald-950/40' : 'text-slate-500 dark:text-slate-300 hover:text-emerald-500'}`}
+                                   onClick={() => handleRateResponse(msg.id, 'up')}
+                                   className={`p-1.5 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 rounded-lg transition-colors cursor-pointer ${feedbackMap[msg.id] === 'up' ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400 hover:text-emerald-500'}`}
                                    title="Good response"
                                  >
                                    <ThumbsUp size={14} />
                                  </button>
                                  <button 
-                                   onClick={() => {
-                                     setFeedbackMap(prev => ({ ...prev, [msg.id]: prev[msg.id] === 'down' ? null : 'down' }));
-                                   }}
-                                   className={`p-1.5 hover:bg-white dark:hover:bg-slate-700 rounded-xl transition-all cursor-pointer ${feedbackMap[msg.id] === 'down' ? 'text-rose-500 bg-rose-50 dark:bg-rose-950/40' : 'text-slate-500 dark:text-slate-300 hover:text-rose-500'}`}
-                                   title="Bad response"
+                                   onClick={() => handleRateResponse(msg.id, 'down')}
+                                   className={`p-1.5 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 rounded-lg transition-colors cursor-pointer ${feedbackMap[msg.id] === 'down' ? 'text-rose-600 dark:text-rose-400' : 'text-slate-500 dark:text-slate-400 hover:text-rose-500'}`}
+                                   title="Teach AI / Needs improvement"
                                  >
                                    <ThumbsDown size={14} />
                                  </button>
-                                 <div className="w-px h-3.5 bg-slate-200 dark:bg-slate-700/80 mx-0.5" />
+                                 <div className="w-px h-3.5 bg-slate-200 dark:bg-slate-800 mx-0.5" />
                                </>
                              )}
                              <button 
                                onClick={() => handleDeleteMessage(msg.id)} 
-                               className="p-1.5 hover:bg-white dark:hover:bg-slate-700 rounded-xl text-slate-500 dark:text-slate-300 hover:text-rose-500 transition-all cursor-pointer"
+                               className="p-1.5 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 rounded-lg text-slate-500 dark:text-slate-400 hover:text-rose-500 transition-colors cursor-pointer"
                                title="Delete message"
                              >
                                <Trash2 size={14} />

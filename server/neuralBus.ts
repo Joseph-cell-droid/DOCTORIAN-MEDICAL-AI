@@ -71,7 +71,76 @@ interface NeuralSocketMeta {
 }
 
 const activeClients = new Set<NeuralSocketMeta>();
+const watchVitalsClients = new Set<WebSocket>();
+const biometricsClients = new Set<WebSocket>();
 let wssInstance: WebSocketServer | null = null;
+let watchWssInstance: WebSocketServer | null = null;
+let biometricsWssInstance: WebSocketServer | null = null;
+
+export function computeWatchTriagePayload(hr: number, spo2: number, temp: number) {
+  let score = 100;
+  if (hr > 130 || hr < 45) score -= 45;
+  else if (hr > 105 || hr < 55) score -= 18;
+  if (spo2 < 90) score -= 50;
+  else if (spo2 < 94) score -= 22;
+  if (temp >= 39.0 || temp < 35.0) score -= 35;
+  else if (temp >= 37.8) score -= 12;
+  score = Math.max(10, Math.min(100, score));
+
+  const status: 'STABLE' | 'WATCH' | 'URGENT' =
+    score < 60 || spo2 < 90 || hr > 135 || hr < 42 || temp >= 39.2
+      ? 'URGENT'
+      : score < 85 || spo2 < 94 || hr > 110 || temp >= 37.9
+      ? 'WATCH'
+      : 'STABLE';
+
+  const explanations =
+    status === 'URGENT'
+      ? {
+          en: `URGENT TRIAGE ALERT: HR ${hr} bpm, SpO2 ${spo2}%, Temp ${temp}°C. Immediate clinical evaluation recommended.`,
+          lg: `OKULABULA KW'AMANGU: Omutima ${hr} bpm, Omukka ${spo2}%, Ebbugumu ${temp}°C. Kebera omulwadde amangu ddala.`,
+          sw: `TAHADHARI YA HARAKA: Moyo ${hr} bpm, Hewa ${spo2}%, Joto ${temp}°C. Uchunguzi wa haraka wa daktari unahitajika.`
+        }
+      : status === 'WATCH'
+      ? {
+          en: `WATCH STATUS: Mild deviation detected (HR ${hr} bpm, SpO2 ${spo2}%, Temp ${temp}°C). Continue telemetry monitoring.`,
+          lg: `OKWEKENEANYA: Waliwo enjawulo ntono (Omutima ${hr} bpm, Omukka ${spo2}%, Ebbugumu ${temp}°C). Yongera okulondoola.`,
+          sw: `ANGALIZO: Mabadiliko madogo (Moyo ${hr} bpm, Hewa ${spo2}%, Joto ${temp}°C). Endelea kufuatilia kwa karibu.`
+        }
+      : {
+          en: `Vitals normal (HR: ${hr} bpm, SpO2: ${spo2}%, Temp: ${temp}°C). Cardiac rhythm stable.`,
+          lg: `Obubonero bw'obulamu bulungi (Mutima: ${hr} bpm, Mukka: ${spo2}%, Ebbugumu: ${temp}°C). Omulwadde mulamu.`,
+          sw: `Ishara za uzima ziko sawa (Moyo: ${hr} bpm, Hewa: ${spo2}%, Joto: ${temp}°C). Mgonjwa yuko salama.`
+        };
+
+  return { status, score, explanations };
+}
+
+export function broadcastWatchVitalsUpdate(payload: Record<string, any>) {
+  const frame = JSON.stringify({
+    type: 'vitals_update',
+    ...payload,
+    ts: Date.now()
+  });
+  for (const client of watchVitalsClients) {
+    if (client.readyState === WebSocket.OPEN) {
+      try {
+        client.send(frame);
+      } catch {}
+    }
+  }
+}
+
+export function broadcastBiometricsPacket(packet: Record<string, any>) {
+  const frame = JSON.stringify(packet);
+  for (const client of biometricsClients) {
+    if (client.readyState === WebSocket.OPEN) {
+      try {
+        client.send(frame);
+      } catch {}
+    }
+  }
+}
 
 export function getOnlineUserIds(): Set<string> {
   const online = new Set<string>();
@@ -409,8 +478,8 @@ export function queryNeuralMessages(opts: {
     params.push(opts.eventType);
   }
   if (opts.peerId && opts.userId) {
-    conditions.push('((sender_id = ? AND target_user_id = ?) OR (sender_id = ? AND target_user_id = ?) OR target_user_id = ? OR sender_id = ?)');
-    params.push(opts.userId, opts.peerId, opts.peerId, opts.userId, opts.peerId, opts.peerId);
+    conditions.push("((channel = 'direct' OR target_user_id IS NOT NULL) AND ((sender_id = ? AND target_user_id = ?) OR (sender_id = ? AND target_user_id = ?)))");
+    params.push(opts.userId, opts.peerId, opts.peerId, opts.userId);
   } else if (opts.peerId) {
     conditions.push('(target_user_id = ? OR sender_id = ?)');
     params.push(opts.peerId, opts.peerId);
@@ -435,6 +504,8 @@ export function initNeuralBus(httpServer: http.Server) {
   if (wssInstance) return wssInstance;
 
   wssInstance = new WebSocketServer({ noServer: true });
+  watchWssInstance = new WebSocketServer({ noServer: true });
+  biometricsWssInstance = new WebSocketServer({ noServer: true });
 
   httpServer.on('upgrade', (request, socket, head) => {
     try {
@@ -443,11 +514,104 @@ export function initNeuralBus(httpServer: http.Server) {
         wssInstance!.handleUpgrade(request, socket, head, (ws) => {
           wssInstance!.emit('connection', ws, request);
         });
+      } else if (reqUrl.pathname === '/api/device/vitals') {
+        watchWssInstance!.handleUpgrade(request, socket, head, (ws) => {
+          watchWssInstance!.emit('connection', ws, request);
+        });
+      } else if (reqUrl.pathname === '/api/biometrics') {
+        biometricsWssInstance!.handleUpgrade(request, socket, head, (ws) => {
+          biometricsWssInstance!.emit('connection', ws, request);
+        });
       }
       // Do NOT destroy sockets for other paths so Vite middleware doesn't error unexpectedly
     } catch {
       socket.destroy();
     }
+  });
+
+  watchWssInstance.on('connection', (ws: WebSocket) => {
+    watchVitalsClients.add(ws);
+    try {
+      const latest = db.prepare('SELECT * FROM watch_device_vitals ORDER BY created_at DESC LIMIT 1').get() as any;
+      if (latest) {
+        ws.send(JSON.stringify({
+          type: 'vitals_update',
+          deviceId: latest.device_id,
+          patientName: latest.patient_name,
+          heartRate: latest.heart_rate,
+          spo2: latest.spo2,
+          temperature: latest.temperature,
+          ecg: latest.ecg_json ? JSON.parse(latest.ecg_json) : [0.1, 0.2, 0.15, 0.85, -0.35, 0.1],
+          triage: latest.triage_json ? JSON.parse(latest.triage_json) : { status: latest.triage_status, score: latest.triage_score },
+          timestamp: Date.parse(latest.created_at) || Date.now()
+        }));
+      }
+    } catch {}
+
+    ws.on('message', (raw) => {
+      try {
+        const msg = JSON.parse(raw.toString());
+        if (msg?.type === 'vitals_stream' || msg?.heartRate !== undefined) {
+          const hr = Number(msg.heartRate || 74);
+          const spo2 = Number(msg.spo2 || 98);
+          const temp = Number(msg.temperature || 36.6);
+          const triage = computeWatchTriagePayload(hr, spo2, temp);
+          const payload = {
+            deviceId: String(msg.deviceId || 'WATCH-01').slice(0, 64),
+            patientName: String(msg.patientName || 'Monitored Patient').slice(0, 120),
+            heartRate: hr,
+            spo2,
+            temperature: temp,
+            ecg: Array.isArray(msg.ecg) ? msg.ecg.slice(0, 64) : [0.1, 0.2, 0.15, 0.85, -0.35, 0.1],
+            triage,
+            timestamp: Number(msg.timestamp || Date.now())
+          };
+          broadcastWatchVitalsUpdate(payload);
+        }
+      } catch {}
+    });
+
+    ws.on('close', () => watchVitalsClients.delete(ws));
+    ws.on('error', () => watchVitalsClients.delete(ws));
+  });
+
+  biometricsWssInstance.on('connection', (ws: WebSocket) => {
+    biometricsClients.add(ws);
+    ws.on('message', (raw) => {
+      try {
+        const text = raw.toString();
+        const msg = JSON.parse(text);
+        if (msg?.type === 'ping') {
+          ws.send(JSON.stringify({ type: 'pong', clientTs: msg.clientTs, ts: Date.now() }));
+          return;
+        }
+        const packet = msg?.type === 'vitals_relay' || msg?.type === 'vitals'
+          ? { type: 'vitals', data: msg.data }
+          : msg?.type === 'vitals_raw'
+          ? msg
+          : { type: 'vitals', data: msg };
+
+        const frame = JSON.stringify(packet);
+        for (const client of biometricsClients) {
+          if (client !== ws && client.readyState === WebSocket.OPEN) {
+            try {
+              client.send(frame);
+            } catch {}
+          }
+        }
+      } catch {
+        const rawFrame = JSON.stringify({ type: 'vitals_raw', data: raw.toString() });
+        for (const client of biometricsClients) {
+          if (client !== ws && client.readyState === WebSocket.OPEN) {
+            try {
+              client.send(rawFrame);
+            } catch {}
+          }
+        }
+      }
+    });
+    ws.on('close', () => biometricsClients.delete(ws));
+    ws.on('error', () => biometricsClients.delete(ws));
   });
 
   wssInstance.on('connection', (ws: WebSocket, req: IncomingMessage) => {
@@ -482,7 +646,57 @@ export function initNeuralBus(httpServer: http.Server) {
       try {
         const msg = JSON.parse(raw.toString());
         if (msg?.type === 'ping') {
-          ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
+          ws.send(JSON.stringify({ type: 'pong', clientTs: msg.clientTs ?? null, ts: Date.now() }));
+          return;
+        }
+        if (msg?.type === 'chat:typing') {
+          const channel = String(msg.channel || 'general_ward').slice(0, 64);
+          const targetUserId = msg.targetUserId ? String(msg.targetUserId).slice(0, 64) : null;
+          const typingFrame = JSON.stringify({
+            type: 'chat:typing',
+            channel,
+            senderId: auth.userId,
+            senderName: String(msg.senderName || auth.displayName).slice(0, 80),
+            targetUserId,
+            isTyping: Boolean(msg.isTyping),
+            ts: Date.now()
+          });
+          for (const client of activeClients) {
+            if (client.ws.readyState !== WebSocket.OPEN || client.ws === ws) continue;
+            if (channel === 'direct' && targetUserId && client.userId !== targetUserId && client.role !== 'admin') {
+              continue;
+            }
+            try {
+              client.ws.send(typingFrame);
+            } catch {}
+          }
+          return;
+        }
+        if (msg?.type === 'chat:read') {
+          const messageIds = Array.isArray(msg.messageIds) ? msg.messageIds.slice(0, 50) : [];
+          for (const mid of messageIds) {
+            if (typeof mid === 'string' && mid.length < 100) {
+              try {
+                db.prepare('UPDATE neural_messages SET is_read = 1 WHERE id = ? OR client_msg_id = ?').run(mid, mid);
+              } catch {}
+            }
+          }
+          const readFrame = JSON.stringify({
+            type: 'chat:read',
+            channel: String(msg.channel || 'direct').slice(0, 64),
+            readerId: auth.userId,
+            targetUserId: msg.targetUserId ? String(msg.targetUserId).slice(0, 64) : null,
+            messageIds,
+            ts: Date.now()
+          });
+          for (const client of activeClients) {
+            if (client.ws.readyState !== WebSocket.OPEN || client.ws === ws) continue;
+            if (!msg.targetUserId || client.userId === msg.targetUserId || msg.channel !== 'direct') {
+              try {
+                client.ws.send(readFrame);
+              } catch {}
+            }
+          }
           return;
         }
         if (typeof msg?.type === 'string' && msg.type.startsWith('call:')) {

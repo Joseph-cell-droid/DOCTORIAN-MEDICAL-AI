@@ -59,7 +59,14 @@ import {
   Navigation,
   MapPin,
   Bed,
-  RefreshCw
+  RefreshCw,
+  MessageSquare,
+  Watch,
+  Sparkles as TriageIcon,
+  Dumbbell,
+  CreditCard,
+  ShieldCheck as AdminShield,
+  Smartphone
 } from 'lucide-react';
 import { Vitals, HealthStatus } from '../hooks/useArduino';
 import { DoctorianVideoConsultationModal } from './DoctorianVideoConsultationModal';
@@ -561,8 +568,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
               </div>
             )}
 
-            {/* Smart Bubble Mode Switcher */}
-            <div className="absolute top-2.5 right-3 z-20 hidden sm:flex items-center gap-1 p-1 rounded-xl bg-slate-900/70 dark:bg-slate-950/80 border border-cyan-500/35 backdrop-blur-md shadow-md">
+            {/* Smart Bubble Mode Switcher (Accessible on All Screen Sizes) */}
+            <div className="relative sm:absolute sm:top-2.5 sm:right-3 z-20 flex items-center justify-center sm:justify-end gap-1 p-1 rounded-xl bg-slate-900/75 dark:bg-slate-950/85 border border-cyan-500/35 backdrop-blur-md shadow-md mx-auto sm:mx-0 mb-3 sm:mb-0 w-fit">
               <button
                 type="button"
                 onClick={() => setBubbleMode('crystal')}
@@ -618,7 +625,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
             {/* Foreground Greeting Content */}
             <div className="relative z-10 flex flex-col items-center justify-center text-center mx-auto max-w-2xl space-y-2">
-              <h1 className="text-2xl sm:text-3xl md:text-[2.1rem] font-extrabold tracking-[-0.025em] leading-[1.15] flex items-center justify-center gap-2 flex-wrap [text-wrap:balance]">
+              <h1 className="text-xl sm:text-3xl md:text-[2.1rem] font-extrabold tracking-[-0.025em] leading-[1.15] flex items-center justify-center gap-2 flex-wrap [text-wrap:balance]">
                 <span className="doctorian-greeting-prism">
                   {t(greetingData.prefix)}
                 </span>
@@ -641,8 +648,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 </span>
                 <span className="text-slate-400" aria-hidden="true">·</span>
                 <span className="doctorian-greeting-prism-sub font-semibold">{todayFormatted}</span>
-                <span className="text-slate-400 hidden sm:inline" aria-hidden="true">·</span>
-                <span className="hidden sm:inline doctorian-greeting-prism-sub font-semibold">{t(greetingData.shift)}</span>
+                <span className="text-slate-400" aria-hidden="true">·</span>
+                <span className="doctorian-greeting-prism-sub font-semibold">{t(greetingData.shift)}</span>
               </div>
 
               <p className="text-xs sm:text-sm font-bold tracking-tight">
@@ -834,64 +841,61 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </div>
           </div>
 
-          {/* Thick Card Row: Quick Actions */}
-          <div className="doctorian-thick-card p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-black text-slate-900 dark:text-white tracking-tight">{t('Quick Actions')}</h2>
+          {/* Complete Responsive App Features & Quick Actions Grid (All Core Features Clearly Visible on Every Screen Size) */}
+          <div className="doctorian-thick-card p-4 sm:p-5 space-y-3.5">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div>
+                <h2 className="text-base font-black text-slate-900 dark:text-white tracking-tight">{t('All Clinical Features & Quick Actions')}</h2>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {t('Direct one-tap access across mobile, tablet, and desktop viewports')}
+                </p>
+              </div>
               <button
                 type="button"
-                onClick={() => window.dispatchEvent(new CustomEvent('doctorian-open-apps-card'))}
-                className="text-xs font-extrabold text-blue-600 dark:text-cyan-400 hover:text-cyan-300 flex items-center gap-1 cursor-pointer"
+                onClick={() => window.dispatchEvent(new CustomEvent('doctorian-open-apps-card', { detail: { mode: 'detailed' } }))}
+                className="px-3 py-1.5 rounded-xl bg-blue-600/10 dark:bg-cyan-500/15 border border-blue-500/25 dark:border-cyan-400/35 text-xs font-extrabold text-blue-600 dark:text-cyan-300 hover:bg-blue-600/20 flex items-center gap-1 cursor-pointer whitespace-nowrap"
               >
-                <span>{t('See All')}</span>
+                <span>{t('See All (29 Modules)')}</span>
                 <ChevronRight size={14} />
               </button>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              <button
-                type="button"
-                onClick={() => onNavigate('ai_nexus')}
-                className="doctorian-thick-tile p-4 flex flex-col items-center justify-center gap-2.5 text-center cursor-pointer group"
-              >
-                <div className="w-13 h-13 rounded-2xl bg-gradient-to-tr from-cyan-500 to-blue-600 text-white flex items-center justify-center shadow-lg shadow-cyan-500/30 border border-white/25 group-hover:scale-110 transition-transform">
-                  <Bot size={23} />
-                </div>
-                <span className="text-xs font-black text-slate-900 dark:text-white">{t('AI Assistant')}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => onNavigate('app_medics')}
-                className="doctorian-thick-tile p-4 flex flex-col items-center justify-center gap-2.5 text-center cursor-pointer group"
-              >
-                <div className="w-13 h-13 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-white flex items-center justify-center shadow-lg shadow-blue-500/30 border border-white/25 group-hover:scale-110 transition-transform">
-                  <ShoppingBag size={23} />
-                </div>
-                <span className="text-xs font-black text-slate-900 dark:text-white">{t('E-Pharmacy')}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => onNavigate('meds')}
-                className="doctorian-thick-tile p-4 flex flex-col items-center justify-center gap-2.5 text-center cursor-pointer group"
-              >
-                <div className="w-13 h-13 rounded-2xl bg-gradient-to-tr from-emerald-500 to-teal-600 text-white flex items-center justify-center shadow-lg shadow-emerald-500/30 border border-white/25 group-hover:scale-110 transition-transform">
-                  <Pill size={23} />
-                </div>
-                <span className="text-xs font-black text-slate-900 dark:text-white">{t('Prescriptions')}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => onNavigate('diagnostic_lab')}
-                className="doctorian-thick-tile p-4 flex flex-col items-center justify-center gap-2.5 text-center cursor-pointer group"
-              >
-                <div className="w-13 h-13 rounded-2xl bg-gradient-to-tr from-cyan-600 to-indigo-600 text-white flex items-center justify-center shadow-lg shadow-indigo-500/30 border border-white/25 group-hover:scale-110 transition-transform">
-                  <FlaskConical size={23} />
-                </div>
-                <span className="text-xs font-black text-slate-900 dark:text-white">{t('Laboratory')}</span>
-              </button>
+            <div className="grid grid-cols-2 min-[460px]:grid-cols-4 md:grid-cols-6 xl:grid-cols-8 gap-2.5 sm:gap-3">
+              {[
+                { id: 'ai_nexus', label: 'AI Assistant', icon: Bot, grad: 'from-cyan-500 to-blue-600 shadow-cyan-500/30' },
+                { id: 'server_network', label: 'Group Chat', icon: MessageSquare, grad: 'from-[#075E54] to-[#25D366] shadow-emerald-500/30' },
+                { id: 'app_medics', label: 'E-Pharmacy', icon: ShoppingBag, grad: 'from-blue-600 to-indigo-600 shadow-blue-500/30' },
+                { id: 'meds', label: 'Prescriptions', icon: Pill, grad: 'from-emerald-500 to-teal-600 shadow-emerald-500/30' },
+                { id: 'diagnostic_lab', label: 'Laboratory', icon: FlaskConical, grad: 'from-cyan-600 to-indigo-600 shadow-indigo-500/30' },
+                { id: 'symptoms', label: 'Symptom Triage', icon: TriageIcon, grad: 'from-teal-500 to-emerald-600 shadow-teal-500/30' },
+                { id: 'monitor', label: 'Bio-Telemetry', icon: Activity, grad: 'from-amber-500 to-orange-600 shadow-amber-500/30' },
+                { id: 'smart_watch', label: 'Smart Watch OS', icon: Watch, grad: 'from-cyan-600 to-slate-800 shadow-cyan-500/25' },
+                { id: 'clinical_roadmap', label: 'Appointments', icon: Calendar, grad: 'from-orange-500 to-amber-600 shadow-orange-500/25' },
+                { id: 'ambient_scribe', label: 'Ambient Scribe', icon: Mic, grad: 'from-sky-500 to-indigo-600 shadow-sky-500/25' },
+                { id: 'specialist', label: 'Specialists', icon: Stethoscope, grad: 'from-blue-600 to-teal-500 shadow-blue-500/25' },
+                { id: 'records', label: 'Health Records', icon: FileText, grad: 'from-slate-600 to-zinc-800 shadow-slate-500/25' },
+                { id: 'emergency_sms', label: 'Emergency SMS', icon: Smartphone, grad: 'from-amber-500 to-rose-600 shadow-rose-500/25' },
+                { id: 'fitness', label: 'Workouts', icon: Dumbbell, grad: 'from-orange-500 to-rose-600 shadow-orange-500/25' },
+                { id: 'billing', label: 'Billing & SMS', icon: CreditCard, grad: 'from-emerald-600 to-cyan-600 shadow-emerald-500/25' },
+                { id: 'admin', label: 'Hospital Admin', icon: AdminShield, grad: 'from-emerald-700 to-teal-800 shadow-emerald-700/25' }
+              ].map((item) => {
+                const IconComp = item.icon;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => onNavigate(item.id)}
+                    className="doctorian-thick-tile p-3 flex flex-col items-center justify-center gap-2 text-center cursor-pointer group min-h-[88px]"
+                  >
+                    <div className={`w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-gradient-to-tr ${item.grad} text-white flex items-center justify-center shadow-md border border-white/25 group-hover:scale-105 transition-transform shrink-0`}>
+                      <IconComp size={19} />
+                    </div>
+                    <span className="text-[11px] font-black text-slate-900 dark:text-white leading-tight line-clamp-1 w-full">
+                      {t(item.label)}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           </div>
         </section>
@@ -1214,14 +1218,14 @@ export const Dashboard: React.FC<DashboardProps> = ({
               </div>
 
               {/* Anatomy Hologram & Vitals Grid */}
-              <div className="grid grid-cols-12 gap-3 items-center">
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-center">
                 
                 {/* Real Clinical Anatomy Hologram Photography Card (Clickable) */}
                 <motion.button
                   type="button"
                   whileTap={{ scale: 0.97 }}
                   onClick={() => triggerFeatureFeedback('Opening 3D Clinical Anatomy Telemetry', 'illustrator')}
-                  className="col-span-5 relative h-48 rounded-2xl bg-[#030914] border-2 border-cyan-500/35 hover:border-cyan-400/75 flex items-center justify-center overflow-hidden cursor-pointer group transition-all"
+                  className="sm:col-span-5 relative h-44 sm:h-48 w-full rounded-2xl bg-[#030914] border-2 border-cyan-500/35 hover:border-cyan-400/75 flex items-center justify-center overflow-hidden cursor-pointer group transition-all"
                   title="Open 3D Clinical Anatomy Telemetry"
                 >
                   <img
@@ -1242,7 +1246,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 </motion.button>
 
                 {/* 4 Reactive Real-time Vitals Metric Buttons connected to Live Sensors */}
-                <div className="col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-2 text-left">
+                <div className="sm:col-span-7 grid grid-cols-2 gap-2 text-left">
                   
                   {/* Heart Rate */}
                   <motion.button

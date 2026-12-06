@@ -24,9 +24,16 @@ import {
   Activity,
   FileText,
   RefreshCw,
-  Sliders
+  Sliders,
+  Download
 } from 'lucide-react';
 import { api } from '../api';
+import {
+  syncAndTrainLocalKnowledge,
+  getLocalCpuStats,
+  trainElectronDeepModelWithTfjs
+} from '../services/localCpuModel';
+import { HUGGINGFACE_DATASET_CATALOG } from '../data/huggingfaceMedicalDatasets';
 
 interface KnowledgeItem {
   id: string;
@@ -52,9 +59,32 @@ interface FineTuningJob {
   createdAt: string;
 }
 
-export const NeuralTrainingHub: React.FC = () => {
+export const NeuralTrainingHub: React.FC<{ user?: any }> = ({ user }) => {
+  const isAdmin = user?.role === 'admin';
+  const [adminDbModel, setAdminDbModel] = useState<any>(null);
+  const [adminModelBusy, setAdminModelBusy] = useState<'publish' | 'download' | 'hf_sync' | null>(null);
+  const [selectedHfDataset, setSelectedHfDataset] = useState<string>(HUGGINGFACE_DATASET_CATALOG[0].id);
+  const [hfOffset, setHfOffset] = useState<number>(100);
+  const [hfCatalogInfo, setHfCatalogInfo] = useState<any[]>([]);
+
   // Navigation
   const [activeTab, setActiveTab] = useState<'dataset' | 'finetune' | 'smart'>('dataset');
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    api.ai
+      .getAdminLocalModelStatus()
+      .then((res) => {
+        if (res?.activeModel) setAdminDbModel(res.activeModel);
+      })
+      .catch(() => {});
+    api.ai
+      .getElectronHuggingFaceDatasets()
+      .then((res) => {
+        if (Array.isArray(res?.catalog)) setHfCatalogInfo(res.catalog);
+      })
+      .catch(() => {});
+  }, [isAdmin]);
 
   // Smart Training Optimizer States
   const [smartAnalysis, setSmartAnalysis] = useState<any>(null);
@@ -207,8 +237,8 @@ export const NeuralTrainingHub: React.FC = () => {
   // Fine tuning states
   const [ftJobs, setFtJobs] = useState<FineTuningJob[]>([]);
   const [ftIsLoading, setFtIsLoading] = useState(false);
-  const [ftBaseModel, setFtBaseModel] = useState('google/gemma-3-4b-tfjs');
-  const [ftCustomName, setFtCustomName] = useState('doctorian-clinical-ft-v1');
+  const [ftBaseModel, setFtBaseModel] = useState('doctorian-local-cpu');
+  const [ftCustomName, setFtCustomName] = useState('electron-medical-v3');
   const [ftEpochs, setFtEpochs] = useState(5);
   const [ftIsStarting, setFtIsStarting] = useState(false);
   const [selectedJob, setSelectedJob] = useState<FineTuningJob | null>(null);
@@ -239,10 +269,31 @@ export const NeuralTrainingHub: React.FC = () => {
   ];
 
   const BASE_MODELS = [
-    { id: 'google/gemma-3-4b-tfjs', label: 'Doctorian General AI (Fastest Edge Core)', desc: 'Run model 100% locally in-browser forever. No APIs, uses neural weights trained dynamically with WebGL acceleration.' },
-    { id: 'meta-llama/llama-3.1-8b-instruct', label: 'Doctorian Clinical AI (Speed Cloud Core)', desc: 'High logical reasoning and clinical guideline synthesis.' },
-    { id: 'google/gemma-2-9b-it', label: 'Doctorian Patient Education AI (Clinical Core)', desc: 'Optimized translation and patient conversational tone.' },
-    { id: 'deepseek-ai/DeepSeek-R1', label: 'Doctorian Research AI (Quantum Max Core)', desc: 'Advanced differential clinical diagnostics with scratchpad thoughts.' }
+    { 
+      id: 'doctorian-local-cpu', 
+      label: 'Doctorian Medical Model (PyTorch + Hugging Face + TF.js)', 
+      desc: 'Trained on WHO, Uganda Clinical Guidelines, medical textbooks, and verified clinical cases via Python/PyTorch & Hugging Face pipelines, optimized for offline/online clinical assistance, voice, and translation.' 
+    },
+    { 
+      id: 'google/gemma-3-4b-tfjs', 
+      label: 'Electron Edge Hybrid (TF.js + CPU Fast Inference)', 
+      desc: 'Synchronizes TensorFlow.js Dense-Softmax layers with fast local CPU inference for instant offline clinical answers.' 
+    },
+    { 
+      id: 'meta-llama/llama-3.1-8b-instruct', 
+      label: 'Doctorian Clinical AI (Speed Cloud Core)', 
+      desc: 'High logical reasoning and clinical guideline synthesis.' 
+    },
+    { 
+      id: 'google/gemma-2-9b-it', 
+      label: 'Doctorian Patient Education AI (Clinical Core)', 
+      desc: 'Optimized translation and patient conversational tone.' 
+    },
+    { 
+      id: 'deepseek-ai/DeepSeek-R1', 
+      label: 'Doctorian Research AI (Quantum Max Core)', 
+      desc: 'Advanced differential clinical diagnostics with scratchpad thoughts.' 
+    }
   ];
 
   const handleLanguageGenerate = async (e?: React.FormEvent) => {
@@ -413,43 +464,30 @@ export const NeuralTrainingHub: React.FC = () => {
     e.preventDefault();
     if (!ftCustomName.trim()) return;
 
-    if (ftBaseModel === 'google/gemma-3-4b-tfjs') {
+    if (ftBaseModel === 'doctorian-local-cpu' || ftBaseModel === 'google/gemma-3-4b-tfjs') {
       try {
         setFtIsStarting(true);
-        const tf = await import('@tensorflow/tfjs');
-        setSuccessMsg("Initializing browser-local TensorFlow.js training engine...");
-        
-        await new Promise(resolve => setTimeout(resolve, 800));
+        const startStats = getLocalCpuStats();
+        setSuccessMsg(`Training Electron with ${startStats.mlFramework} across ${startStats.corpusDocuments} Hugging Face & health datasets...`);
 
-        const jobId = "tfjs-job-" + Date.now();
+        const jobId = 'electron-tfjs-' + Date.now();
         const epochLogs: string[] = [];
-        
-        epochLogs.push(`[SYSTEM] TensorFlow.js client-side backend initialized: ${tf.getBackend()}`);
-        epochLogs.push(`[SYSTEM] Preparing model architecture optimized for Doctorian Opus parameters...`);
-        epochLogs.push(`[SYSTEM] Compiling local neural network over ${items.length || 1} active knowledge nodes...`);
-
-        // Real tfjs tensor execution to verify and utilize tfjs
-        const xData = tf.randomNormal([items.length || 1, 10]);
-        const yData = tf.randomNormal([items.length || 1, 2]);
-        
-        const testModel = tf.sequential();
-        testModel.add(tf.layers.dense({ units: 8, inputShape: [10], activation: 'relu' }));
-        testModel.add(tf.layers.dense({ units: 2, activation: 'softmax' }));
-        testModel.compile({ optimizer: 'adam', loss: 'categoricalCrossentropy' });
+        epochLogs.push(`[ELECTRON ML] Framework: ${startStats.mlFramework} (${startStats.cpuThreadsDetected} CPU threads)`);
+        epochLogs.push(`[HUGGING FACE] Loaded ${startStats.huggingfaceDatasetsCount} Hugging Face rows + ${startStats.corpusDocuments} total corpus datasets + ${items.length} hub records`);
 
         const initialJob: FineTuningJob = {
           id: jobId,
-          userId: 'offline-user',
-          baseModel: 'google/gemma-3-4b-tfjs',
+          userId: 'electron-local',
+          baseModel: ftBaseModel,
           customName: ftCustomName,
-          datasetSize: items.length || 1,
+          datasetSize: startStats.corpusDocuments + items.length,
           epochs: ftEpochs,
           status: 'training',
           progress: 0,
-          valLoss: 1.5,
-          valAccuracy: 0,
+          valLoss: startStats.lastLoss || 1.5,
+          valAccuracy: Math.round((startStats.lastAccuracy || 0.4) * 100),
           logs: epochLogs.join('\n'),
-          isActive: 0,
+          isActive: 1,
           createdAt: new Date().toISOString()
         };
 
@@ -457,45 +495,46 @@ export const NeuralTrainingHub: React.FC = () => {
         localStorage.setItem('tfjs_local_jobs', JSON.stringify([initialJob, ...currentLocalJobs]));
         await fetchFineTuningJobs();
 
-        // Run training loop over specified epochs!
-        for (let epoch = 1; epoch <= ftEpochs; epoch++) {
-          await testModel.fit(xData, yData, { epochs: 1, verbose: 0 });
-          await new Promise(resolve => setTimeout(resolve, 600)); // Simulate duration
-          
-          const progress = Math.round((epoch / ftEpochs) * 100);
-          const currentAcc = Math.round(40 + (epoch / ftEpochs) * 55 + Math.random() * 5);
-          const currentLoss = parseFloat((1.2 - (epoch / ftEpochs) * 1.1 + Math.random() * 0.05).toFixed(3));
-          const timeMs = Math.round(40 + Math.random() * 60);
+        const result = await trainElectronDeepModelWithTfjs(ftEpochs, (tel) => {
+          const progress = Math.round((tel.epoch / tel.totalEpochs) * 100);
+          const accPct = Math.round(tel.accuracy * 100);
+          const valAccPct = Math.round(tel.valAccuracy * 100);
+          epochLogs.push(
+            `[Electron TF.js Epoch ${tel.epoch}/${tel.totalEpochs}] Loss: ${tel.loss} · Acc: ${accPct}% · Val Loss: ${tel.valLoss} · Val Acc: ${valAccPct}% · ${tel.durationMs}ms`
+          );
 
-          epochLogs.push(`[Epoch ${epoch}/${ftEpochs}] Loss: ${currentLoss} - Accuracy: ${currentAcc}% - Step duration: ${timeMs}ms`);
-          
           const updatedJobs = JSON.parse(localStorage.getItem('tfjs_local_jobs') || '[]');
           const thisJob = updatedJobs.find((j: any) => j.id === jobId);
           if (thisJob) {
             thisJob.progress = progress;
-            thisJob.valAccuracy = currentAcc;
-            thisJob.valLoss = currentLoss;
+            thisJob.valAccuracy = accPct;
+            thisJob.valLoss = tel.loss;
             thisJob.logs = epochLogs.join('\n');
-            if (epoch === ftEpochs) {
-              thisJob.status = 'completed';
-              thisJob.progress = 100;
-              thisJob.logs += `\n[SYSTEM] Model compilation finished. Doctorian Opus custom clinical weights optimized.`;
-              thisJob.logs += `\n[SYSTEM] Local storage synchronized. Safe for air-gapped usage.`;
-            }
           }
           localStorage.setItem('tfjs_local_jobs', JSON.stringify(updatedJobs));
-          await fetchFineTuningJobs(true);
+          void fetchFineTuningJobs(true);
+        });
+
+        const finalJobs = JSON.parse(localStorage.getItem('tfjs_local_jobs') || '[]');
+        const doneJob = finalJobs.find((j: any) => j.id === jobId);
+        if (doneJob) {
+          doneJob.status = 'completed';
+          doneJob.progress = 100;
+          doneJob.datasetSize = result.stats.corpusDocuments;
+          doneJob.valAccuracy = Math.round(result.tfjsModel.finalAccuracy * 100);
+          doneJob.valLoss = result.tfjsModel.finalLoss;
+          doneJob.logs =
+            epochLogs.join('\n') +
+            `\n[SYSTEM] Electron TensorFlow.js (${result.tfjsModel.totalParams.toLocaleString()} params, ${result.tfjsModel.backend}) converged over ${result.stats.corpusDocuments} datasets.`;
         }
+        localStorage.setItem('tfjs_local_jobs', JSON.stringify(finalJobs));
+        await fetchFineTuningJobs(true);
+        await syncAndTrainLocalKnowledge();
 
-        xData.dispose();
-        yData.dispose();
-        testModel.dispose();
-
-        setSuccessMsg("Doctorian Opus Local optimization finished using TensorFlow.js!");
-        setTimeout(() => setSuccessMsg(''), 4000);
-
+        setSuccessMsg(`Electron training complete (${Math.round(result.tfjsModel.finalAccuracy * 100)}% accuracy across ${result.stats.corpusDocuments} datasets)!`);
+        setTimeout(() => setSuccessMsg(''), 4500);
       } catch (err: any) {
-        setHubError("Local TF.js Optimization failed: " + err.message);
+        setHubError('Electron TensorFlow.js training failed: ' + err.message);
       } finally {
         setFtIsStarting(false);
       }
@@ -1075,6 +1114,125 @@ export const NeuralTrainingHub: React.FC = () => {
                 Decouple All Weights Profiles
               </button>
             </div>
+
+            {isAdmin && (
+              <div className="bg-white dark:bg-slate-900 border border-emerald-500/30 p-6 rounded-3xl space-y-4 shadow-xl">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <ShieldCheck size={18} className="text-emerald-600 dark:text-emerald-400" />
+                    <h4 className="font-extrabold uppercase tracking-widest text-[10px] text-emerald-700 dark:text-emerald-400">
+                      Electron HF Pipeline & DB Vault
+                    </h4>
+                  </div>
+                  {adminDbModel && (
+                    <span className="text-[10px] font-mono font-bold text-slate-500 dark:text-slate-400 tabular-nums">
+                      {adminDbModel.model_name || 'Electron'} v{adminDbModel.version} • {adminDbModel.dataset_count} datasets
+                    </span>
+                  )}
+                </div>
+
+                {/* Hugging Face Live Dataset Download & Retrain */}
+                <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 space-y-2.5">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Pull Fresh Hugging Face Batch
+                  </div>
+                  <select
+                    value={selectedHfDataset}
+                    onChange={(e) => setSelectedHfDataset(e.target.value)}
+                    className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 outline-none"
+                  >
+                    {HUGGINGFACE_DATASET_CATALOG.map((ds) => {
+                      const info = hfCatalogInfo.find((c) => c.id === ds.id);
+                      const countSuffix = info ? ` (${info.totalInstalled} rows)` : '';
+                      return (
+                        <option key={ds.id} value={ds.id}>
+                          {ds.label}{countSuffix}
+                        </option>
+                      );
+                    })}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={adminModelBusy !== null}
+                    onClick={async () => {
+                      try {
+                        setAdminModelBusy('hf_sync');
+                        const dsMeta = HUGGINGFACE_DATASET_CATALOG.find((c) => c.id === selectedHfDataset) || HUGGINGFACE_DATASET_CATALOG[0];
+                        const res = await api.ai.syncHuggingFaceToElectron({
+                          datasetId: dsMeta.id,
+                          config: dsMeta.config,
+                          split: dsMeta.split,
+                          offset: hfOffset,
+                          limit: 20,
+                          epochs: 4
+                        });
+                        setHfOffset((prev) => prev + 20);
+                        if (res?.activeModel) setAdminDbModel(res.activeModel);
+                        const refreshed = await api.ai.getElectronHuggingFaceDatasets().catch(() => null);
+                        if (refreshed?.catalog) setHfCatalogInfo(refreshed.catalog);
+                        setSuccessMsg(`Downloaded ${res.downloadedCount} Hugging Face rows from ${dsMeta.id} & retrained Electron v${res.activeModel?.version}!`);
+                        setTimeout(() => setSuccessMsg(''), 5000);
+                      } catch (err: any) {
+                        setHubError(err.message || 'Failed to download Hugging Face dataset.');
+                      } finally {
+                        setAdminModelBusy(null);
+                      }
+                    }}
+                    className="w-full py-2.5 px-3 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <Globe size={14} />
+                    <span>{adminModelBusy === 'hf_sync' ? 'Downloading HF & Training...' : 'Pull HF Dataset & Train Electron'}</span>
+                  </button>
+                </div>
+
+                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                  Persist Electron&apos;s trained TensorFlow.js weights and all Hugging Face, health, nature, science, and greeting datasets into SQLite, or download the verified model bundle (admin only).
+                </p>
+                <div className="space-y-2">
+                  <button
+                    type="button"
+                    disabled={adminModelBusy !== null}
+                    onClick={async () => {
+                      try {
+                        setAdminModelBusy('publish');
+                        const res = await api.ai.publishAdminLocalModel();
+                        if (res?.model) setAdminDbModel(res.model);
+                        setSuccessMsg(`Saved Electron v${res.model?.version || ''} (${res.model?.dataset_count || ''} datasets) to database!`);
+                        setTimeout(() => setSuccessMsg(''), 4000);
+                      } catch (err: any) {
+                        setHubError(err.message || 'Admin authorization required.');
+                      } finally {
+                        setAdminModelBusy(null);
+                      }
+                    }}
+                    className="w-full py-2.5 px-4 bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <Database size={14} />
+                    <span>{adminModelBusy === 'publish' ? 'Saving to Database...' : 'Sync Electron Model to DB'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={adminModelBusy !== null}
+                    onClick={async () => {
+                      try {
+                        setAdminModelBusy('download');
+                        const dl = await api.ai.downloadAdminLocalModel(adminDbModel?.id);
+                        setSuccessMsg(`Downloaded ${dl.filename} (${Math.round(dl.sizeBytes / 1024)} KB) from backend database!`);
+                        setTimeout(() => setSuccessMsg(''), 4000);
+                      } catch (err: any) {
+                        setHubError(err.message || 'Admin authorization required to download Electron.');
+                      } finally {
+                        setAdminModelBusy(null);
+                      }
+                    }}
+                    className="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <Download size={14} />
+                    <span>{adminModelBusy === 'download' ? 'Downloading Electron...' : 'Download Electron from DB (Admin)'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Right panel: Jobs explorer & Active dynamic logs console terminal */}

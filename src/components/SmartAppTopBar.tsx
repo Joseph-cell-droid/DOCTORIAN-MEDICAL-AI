@@ -26,13 +26,16 @@ import {
   CheckCircle2,
   Loader2,
   Square,
+  Bluetooth,
   Radio
 } from 'lucide-react';
 import type { NextGenTechTab } from './NextGenTechSuiteModal';
 import { api, type User } from '../api';
+import { useArduinoContext } from '../ArduinoContext';
 import { getInstalledPackageSummary } from '../utils/offlinePackageBuilder';
 import { setAppLanguage, useAppLanguage } from '../utils/translations';
 import { SmartInstallButton } from './SmartInstallButton';
+import { getCommOutbox, getTotalUnreadCommCount } from '../utils/offlineCommServer';
 import {
   getInterestRankedCommands,
   getSmartVoiceSuggestions,
@@ -82,7 +85,7 @@ const VIEW_TITLES: Record<string, string> = {
   records: 'Medical Records',
   health_trace: 'Genomic Timeline',
   neuro: 'Neural Lab',
-  server_network: 'SMS Hub',
+  server_network: 'Group Messenger',
   settings: 'Account',
   profile: 'Account',
   features: 'Clinical Hub',
@@ -207,8 +210,50 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = ({
   const openPopoverRef = useRef<'telemetry' | 'voice' | 'clinical_lab' | null>(null);
   const isBarOffscreenRef = useRef<boolean>(false);
 
+  const {
+    connection: wirelessConnection,
+    connectBluetooth,
+    connectHealthWatch,
+    connectWebSocket,
+    disconnect: disconnectWireless
+  } = useArduinoContext();
   const hrValue = vitals?.heartRate && vitals.heartRate > 0 ? Math.round(vitals.heartRate) : 72;
   const spo2Value = vitals?.spo2 && vitals.spo2 > 0 ? Math.round(vitals.spo2) : 98;
+  const [queuedGroupCount, setQueuedGroupCount] = useState<number>(() => {
+    try {
+      return getCommOutbox().length;
+    } catch {
+      return 0;
+    }
+  });
+  const [unreadGroupCount, setUnreadGroupCount] = useState<number>(() => {
+    try {
+      return getTotalUnreadCommCount();
+    } catch {
+      return 0;
+    }
+  });
+
+  useEffect(() => {
+    const syncQueueCount = () => {
+      try {
+        setQueuedGroupCount(getCommOutbox().length);
+        setUnreadGroupCount(getTotalUnreadCommCount());
+      } catch {
+        setQueuedGroupCount(0);
+      }
+    };
+    window.addEventListener('doctorian-comm-outbox-changed', syncQueueCount);
+    window.addEventListener('doctorian-comm-synced', syncQueueCount);
+    window.addEventListener('doctorian-comm-message', syncQueueCount);
+    window.addEventListener('doctorian-comm-unread-changed', syncQueueCount);
+    return () => {
+      window.removeEventListener('doctorian-comm-outbox-changed', syncQueueCount);
+      window.removeEventListener('doctorian-comm-synced', syncQueueCount);
+      window.removeEventListener('doctorian-comm-message', syncQueueCount);
+      window.removeEventListener('doctorian-comm-unread-changed', syncQueueCount);
+    };
+  }, []);
 
   const stopVoiceListening = useCallback(() => {
     if (recordAutoStopRef.current) {
@@ -850,7 +895,7 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = ({
           aria-hidden={isBarOffscreen}
           className={`${
             isBarOffscreen ? 'pointer-events-none' : 'pointer-events-auto'
-          } relative w-full h-[66px] sm:h-[74px] px-2.5 sm:px-5 rounded-[1.25rem] bg-white/94 dark:bg-[#07122a]/94 backdrop-blur-xl border-2 border-b-[4.5px] border-slate-200/95 dark:border-cyan-500/35 border-b-slate-300 dark:border-b-[#020816] shadow-[0_14px_34px_-8px_rgba(2,12,35,0.2)] dark:shadow-[0_18px_40px_-10px_rgba(0,0,0,0.7)] flex items-center justify-between gap-1.5 sm:gap-4 will-change-[transform,opacity]`}
+          } relative w-full h-[64px] sm:h-[74px] px-2 sm:px-5 rounded-[1.15rem] sm:rounded-[1.25rem] bg-white/94 dark:bg-[#07122a]/94 backdrop-blur-xl border-2 border-b-[4.5px] border-slate-200/95 dark:border-cyan-500/35 border-b-slate-300 dark:border-b-[#020816] shadow-[0_14px_34px_-8px_rgba(2,12,35,0.2)] dark:shadow-[0_18px_40px_-10px_rgba(0,0,0,0.7)] flex items-center justify-between gap-1 sm:gap-3 will-change-[transform,opacity]`}
         >
             {/* Crisp Masked 2px Colorful Border Light Running Every 30 Seconds */}
             {sweepKey !== null && (
@@ -860,11 +905,11 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = ({
             )}
 
             {/* ZONE 1: Spinning Brand Logo + Clean Single-Line Title */}
-            <div className="flex items-center gap-2 min-w-0 shrink-0 relative z-10">
+            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 shrink-0 relative z-10">
               <button
                 type="button"
                 onClick={() => onNavigate('home')}
-                className="min-h-[44px] flex items-center gap-2 text-left cursor-pointer whitespace-nowrap shrink-0 group"
+                className="min-h-[42px] flex items-center gap-1.5 sm:gap-2 text-left cursor-pointer whitespace-nowrap shrink-0 group"
               >
                 <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-full p-0.5 border border-slate-200 dark:border-cyan-400/45 bg-slate-50 dark:bg-slate-900 flex items-center justify-center shrink-0 overflow-hidden shadow-xs">
                   <img
@@ -873,7 +918,7 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = ({
                     className="w-full h-full rounded-full object-cover doctorian-logo-spin"
                   />
                 </div>
-                <span className="hidden min-[380px]:inline text-xs sm:text-base font-extrabold tracking-tight text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-cyan-300 transition-colors">
+                <span className="hidden min-[440px]:inline text-xs sm:text-base font-extrabold tracking-tight text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-cyan-300 transition-colors">
                   Doctorian
                 </span>
               </button>
@@ -885,13 +930,13 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = ({
             </div>
 
             {/* ZONE 2: Thick Tactile Elevated Card Holding Bio-Telemetry & Voice Command */}
-            <div className="relative z-10 flex items-center gap-1 sm:gap-1.5 p-1 sm:p-1.5 rounded-2xl bg-gradient-to-b from-white via-slate-50 to-slate-100/95 dark:from-[#102759] dark:via-[#09193e] dark:to-[#050f29] border-2 border-b-[4.5px] border-slate-300 dark:border-cyan-400/50 border-b-slate-400 dark:border-b-[#020714] shadow-[0_6px_18px_-4px_rgba(15,23,42,0.16),inset_0_2px_0_rgba(255,255,255,0.95)] dark:shadow-[0_10px_24px_-6px_rgba(0,0,0,0.8),inset_0_1.5px_0_rgba(125,211,252,0.28)] shrink-0">
+            <div className="relative z-10 flex items-center gap-0.5 sm:gap-1.5 p-1 sm:p-1.5 rounded-2xl bg-gradient-to-b from-white via-slate-50 to-slate-100/95 dark:from-[#102759] dark:via-[#09193e] dark:to-[#050f29] border-2 border-b-[4.5px] border-slate-300 dark:border-cyan-400/50 border-b-slate-400 dark:border-b-[#020714] shadow-[0_6px_18px_-4px_rgba(15,23,42,0.16),inset_0_2px_0_rgba(255,255,255,0.95)] dark:shadow-[0_10px_24px_-6px_rgba(0,0,0,0.8),inset_0_1.5px_0_rgba(125,211,252,0.28)] min-w-0 shrink">
               <button
                 type="button"
                 onClick={() => setOpenPopover((prev) => (prev === 'telemetry' ? null : 'telemetry'))}
                 aria-expanded={openPopover === 'telemetry'}
                 title="Live Bio-Telemetry & Sensor Hub"
-                className={`min-h-[38px] sm:min-h-[40px] px-2 sm:px-3.5 rounded-xl flex items-center gap-1.5 sm:gap-2 text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`min-h-[36px] sm:min-h-[40px] px-1.5 sm:px-3.5 rounded-xl flex items-center gap-1 sm:gap-2 text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                   openPopover === 'telemetry'
                     ? 'bg-blue-600 text-white shadow-sm'
                     : 'text-slate-800 dark:text-slate-100 hover:bg-white/90 dark:hover:bg-slate-800/80'
@@ -907,8 +952,8 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = ({
                       : 'text-cyan-600 dark:text-cyan-400'
                   }
                 />
-                <span className="font-mono tabular-nums text-[11px] sm:text-xs">
-                  {hrValue} BPM
+                <span className="font-mono tabular-nums text-[10.5px] sm:text-xs">
+                  {hrValue} <span className="hidden min-[380px]:inline">BPM</span>
                 </span>
                 <span className="hidden sm:inline opacity-40">·</span>
                 <span
@@ -920,14 +965,14 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = ({
                 </span>
               </button>
 
-              <div className="w-0.5 h-5 rounded-full bg-slate-300/80 dark:bg-cyan-500/25" />
+              <div className="w-0.5 h-5 rounded-full bg-slate-300/80 dark:bg-cyan-500/25 shrink-0" />
 
               <button
                 type="button"
                 onClick={toggleVoiceRecognition}
                 aria-expanded={openPopover === 'voice'}
                 title="Smart Offline & Online Voice Command Router (Ctrl+J)"
-                className={`min-h-[38px] sm:min-h-[40px] px-2.5 sm:px-3.5 rounded-xl flex items-center gap-1.5 text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`min-h-[36px] sm:min-h-[40px] px-2 sm:px-3.5 rounded-xl flex items-center gap-1 sm:gap-1.5 text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                   isListening
                     ? 'bg-rose-600 text-white shadow-sm'
                     : openPopover === 'voice'
@@ -938,7 +983,7 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = ({
                 {isListening ? (
                   <>
                     <AudioWaveform size={15} className="animate-pulse" />
-                    <span className="text-[11px] sm:text-xs">{t('Listening')}</span>
+                    <span className="text-[10.5px] sm:text-xs">{t('Listening')}</span>
                   </>
                 ) : (
                   <>
@@ -946,30 +991,65 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = ({
                       size={15}
                       className={openPopover === 'voice' ? 'text-white' : 'text-blue-600 dark:text-cyan-400'}
                     />
-                    <span className="text-[11px] sm:text-xs">{t('Voice Cmd')}</span>
+                    <span className="hidden min-[360px]:inline text-[10.5px] sm:text-xs">{t('Voice')}</span>
+                    <span className="hidden sm:inline text-xs">{t('Cmd')}</span>
                   </>
                 )}
               </button>
             </div>
 
-            {/* ZONE 3: Smart Relevant Icons (Uncrowded 1-Row Control Strip) */}
+            {/* ZONE 3: Smart Relevant Icons (Uncrowded 1-Row Control Strip Across Any Screen) */}
             <div className="relative z-10 flex items-center gap-1 sm:gap-1.5 shrink-0">
 
               <button
                 type="button"
                 onClick={() => {
                   setOpenPopover(null);
-                  onNavigate('emergency_sms');
+                  onNavigate('server_network');
                 }}
-                aria-label="Doctorian Live Group & Offline Mesh Platform"
-                title="Doctorian Group App Platform (Online & Offline WhatsApp-style Mesh)"
-                className="h-9 sm:h-10 px-3 rounded-xl bg-gradient-to-r from-emerald-600 via-teal-600 to-cyan-600 hover:from-emerald-500 hover:to-cyan-500 text-white border border-emerald-400/50 flex items-center justify-center gap-2 transition-all cursor-pointer shrink-0 shadow-md group"
+                aria-label="Doctorian Group Messenger (Online & Offline)"
+                title="Doctorian Group App Platform (Online & Offline Mesh)"
+                className={`h-9 sm:h-10 px-2 sm:px-3 rounded-xl border flex items-center justify-center gap-1.5 sm:gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 shadow-sm ${
+                  currentView === 'server_network'
+                    ? 'bg-emerald-600 border-emerald-500 text-white'
+                    : 'bg-gradient-to-r from-[#075E54] via-[#0e8a6d] to-[#128C7E] hover:brightness-110 text-white border-emerald-400/40'
+                }`}
               >
-                <div className="relative flex items-center justify-center">
-                  <Radio size={16} className="text-white animate-pulse" />
-                  <span className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-emerald-300 ring-2 ring-emerald-900" />
-                </div>
-                <span className="text-xs font-black tracking-wide hidden md:inline">Group Chat</span>
+                <svg
+                  width="17"
+                  height="17"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  xmlns="http://www.w3.org/2000/svg"
+                  aria-hidden="true"
+                  className="shrink-0"
+                >
+                  <path
+                    d="M12 2.5C6.75 2.5 2.5 6.53 2.5 11.5C2.5 13.45 3.16 15.26 4.28 16.73L3.1 21.1L7.62 19.93C8.94 20.62 10.43 21 12 21C17.25 21 21.5 16.97 21.5 12C21.5 7.03 17.25 2.5 12 2.5Z"
+                    fill="#25D366"
+                    stroke="white"
+                    strokeWidth="1.6"
+                    strokeLinejoin="round"
+                  />
+                  <circle cx="9" cy="10.2" r="1.45" fill="white" />
+                  <circle cx="15" cy="10.2" r="1.45" fill="white" />
+                  <circle cx="12" cy="14.2" r="1.65" fill="white" />
+                  <path
+                    d="M9 10.2L12 14.2L15 10.2"
+                    stroke="#075E54"
+                    strokeWidth="1.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+                <span className="text-xs font-extrabold tracking-wide hidden md:inline whitespace-nowrap">
+                  {t('Group Chat')}
+                </span>
+                {(queuedGroupCount > 0 || unreadGroupCount > 0) && (
+                  <span className="font-mono tabular-nums text-[10px] font-black px-1.5 py-0.5 rounded-md bg-black/25 text-amber-200">
+                    {unreadGroupCount > 0 ? unreadGroupCount : queuedGroupCount}
+                  </span>
+                )}
               </button>
 
               <button
@@ -1042,6 +1122,56 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = ({
               >
                 <X size={14} />
               </button>
+            </div>
+
+            <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 space-y-2">
+              <div className="flex items-center justify-between text-[11px] font-bold">
+                <span className="flex items-center gap-1.5 text-slate-700 dark:text-slate-200">
+                  <Bluetooth size={13} className="text-blue-500" />
+                  <span>
+                    {wirelessConnection.connected
+                      ? `Linked: ${wirelessConnection.deviceName || wirelessConnection.type?.toUpperCase()}`
+                      : 'Wireless & Cloud Telemetry Link'}
+                  </span>
+                </span>
+                {wirelessConnection.connected && (
+                  <button
+                    type="button"
+                    onClick={() => void disconnectWireless()}
+                    className="text-[10px] text-rose-600 dark:text-rose-400 font-bold hover:underline cursor-pointer"
+                  >
+                    Disconnect
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void connectHealthWatch();
+                    onNotify?.('Initiating Bluetooth GATT Smart Watch link...', 'info');
+                  }}
+                  className="px-2.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Bluetooth size={12} />
+                  <span>Pair BLE Watch</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (wirelessConnection.connected && wirelessConnection.type === 'cloud') {
+                      void connectBluetooth();
+                    } else {
+                      connectWebSocket(false);
+                      onNotify?.('Connected to Neural Biometrics Relay.', 'success');
+                    }
+                  }}
+                  className="px-2.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Radio size={12} />
+                  <span>{wirelessConnection.type === 'cloud' ? 'BLE Sensor' : 'Cloud WS Sync'}</span>
+                </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 gap-2">

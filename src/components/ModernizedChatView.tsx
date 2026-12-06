@@ -13,8 +13,8 @@ import {
 } from 'lucide-react';
 import { Doctorian3DRobot } from './Doctorian3DRobot';
 import { api, detectIntelligentBrainStatus, IntelligentBrainStatus } from '../api';
-import { cleanAiResponse, ensureModernEmojiInteractivity, extractInteractiveSuggestions } from '../utils/cleanAiResponse';
-import { ModernBotResponseSpace } from './ModernBotResponseSpace';
+import { cleanAiResponse, ensureModernEmojiInteractivity } from '../utils/cleanAiResponse';
+import { ModernBotResponseSpace, ChatMessage } from './ModernBotResponseSpace';
 import { DoctorianWelcomeCanvas } from './DoctorianWelcomeCanvas';
 import { SmartActionCard } from './SmartActionCard';
 import { IntelligentSOAPReferralModal } from './IntelligentSOAPReferralModal';
@@ -23,7 +23,14 @@ import { AppOperationsSettingsModal } from './AppOperationsSettingsModal';
 import { TelehealthScribeHub } from './TelehealthScribeHub';
 import { computePredictiveTriage, VitalsInput } from '../services/predictiveTriageService';
 import { useAppLanguage, getAppLanguage, normalizeLanguageCode } from '../utils/translations';
-import { runAutonomousOfflineMedicalAI } from '../utils/offlineMedicalAI';
+import {
+  runLocalCpuInference,
+  recordLocalCpuFeedback,
+  registerLocalAiMessageMeta,
+  getLocalCpuStats,
+  trainElectronDeepModelWithTfjs,
+  type LocalCpuEngineStats
+} from '../services/localCpuModel';
 
 export interface ChatbotAgent {
   id: 'primary' | 'emergency' | 'cardiology' | 'pediatric' | 'pharmacology' | 'lab' | 'maternal' | 'neurology' | 'preventive' | 'soap';
@@ -162,7 +169,7 @@ export const CHATBOT_AGENTS: ChatbotAgent[] = [
 ];
 
 export interface ChatbotAiModel {
-  id: 'haxzyon' | 'carbonex' | 'hectopus' | 'ominex' | 'nitragon';
+  id: 'haxzyon' | 'carbonex' | 'hectopus' | 'ominex' | 'local-cpu' | 'nitragon';
   name: string;
   tagline: string;
   capability: string;
@@ -209,6 +216,15 @@ export const CHATBOT_AI_MODELS: ChatbotAiModel[] = [
     promptFocus: 'Focus on resilient community and hospital triage aligned with Uganda Clinical Guidelines and IMCI.'
   },
   {
+    id: 'local-cpu',
+    name: 'Electron',
+    tagline: 'On-device TensorFlow.js & Hugging Face medical AI that learns from mistakes',
+    capability: 'TensorFlow.js + HF Datasets',
+    tag: 'Electron ML',
+    temperature: 0.35,
+    promptFocus: 'Execute locally with Electron (TensorFlow.js + Hugging Face datasets + UCG) and continuous self-learning corrections.'
+  },
+  {
     id: 'nitragon',
     name: 'Nitragon',
     tagline: 'High-speed trauma, critical care & resuscitation guide',
@@ -234,29 +250,6 @@ export interface ModernizedChatViewProps {
   isDarkMode?: boolean;
 }
 
-interface StructuredItem {
-  icon: 'pill' | 'thermometer' | 'alert' | 'heart';
-  color: 'blue' | 'purple' | 'amber' | 'cyan';
-  title: string;
-  desc: string;
-}
-
-interface ChatMessage {
-  id: string;
-  sender: 'bot' | 'user';
-  text: string;
-  timestamp: string;
-  structuredCard?: {
-    intro: string;
-    items: StructuredItem[];
-    followup?: string;
-  };
-  isStreaming?: boolean;
-  thoughtDuration?: string;
-  reasoningSteps?: string[];
-  thoughtContent?: string;
-}
-
 interface ChatSession {
   id: string;
   title: string;
@@ -264,190 +257,6 @@ interface ChatSession {
   persona: string;
   messages: ChatMessage[];
 }
-
-const ModernBotMessageBubble: React.FC<{
-  msg: ChatMessage;
-  onSendPrompt: (prompt: string) => void;
-  onSpeak: (text: string) => void;
-  isSpeaking: boolean;
-}> = ({ msg, onSendPrompt, onSpeak, isSpeaking }) => {
-  const [copied, setCopied] = useState(false);
-  const [feedback, setFeedback] = useState<'up' | 'down' | null>(null);
-
-  const cleanedText = cleanAiResponse(msg.text);
-  const interactiveSuggestions = extractInteractiveSuggestions(cleanedText);
-
-  const handleCopy = () => {
-    navigator.clipboard.writeText(cleanedText);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
-
-  const lines = cleanedText.split('\n');
-
-  return (
-    <div className="w-full text-slate-100 space-y-3 pt-0.5">
-      {/* Bot Identity Header - Minimalist like ChatGPT */}
-      <div className="flex items-center justify-between text-xs text-slate-400">
-        <div className="flex items-center gap-2">
-          <span className="font-semibold text-cyan-300 text-xs tracking-wide">Doctorian AI</span>
-          <span className="text-[10px] text-slate-500 font-mono hidden sm:inline">• Clinical Intelligence</span>
-        </div>
-      </div>
-
-      {/* Formatted Content - Generated directly on the page background */}
-      <div className="space-y-2.5 text-[14.5px] sm:text-[15px] leading-relaxed text-slate-200">
-        {lines.map((line, idx) => {
-          const trimmed = line.trim();
-          if (!trimmed) return <div key={idx} className="h-1.5" />;
-
-          // Strip legacy emoji headers so responses have no headers per user request
-          const isEmojiHeader = /^[🩺💊💧🌡️🏥💡⚠️✨📋❓📌🚨🧠🫀🔬]/.test(trimmed) && (
-            trimmed.endsWith(':') || 
-            trimmed.length < 55 || 
-            trimmed.includes('Assessment') || 
-            trimmed.includes('Actions') || 
-            trimmed.includes('Guidelines') || 
-            trimmed.includes('Care') || 
-            trimmed.includes('Signs') || 
-            trimmed.includes('Questions')
-          );
-
-          if (isEmojiHeader) {
-            const cleanContent = trimmed.replace(/^[🩺💊💧🌡️🏥💡⚠️✨📋❓📌🚨🧠🫀🔬]\s*/, '').replace(/:$/, '').trim();
-            if (cleanContent && cleanContent.length > 30) {
-              return (
-                <p key={idx} className="text-slate-200 font-normal leading-relaxed">
-                  {cleanContent}
-                </p>
-              );
-            }
-            return null;
-          }
-
-          // Bullet point
-          if (trimmed.startsWith('•') || trimmed.startsWith('-')) {
-            return (
-              <div key={idx} className="flex items-start gap-2.5 text-slate-200 pl-1">
-                <span className="text-cyan-400 mt-1 shrink-0 text-xs">●</span>
-                <span className="font-normal text-[14px] sm:text-[14.5px] leading-relaxed">{trimmed.replace(/^[•\-]\s*/, '')}</span>
-              </div>
-            );
-          }
-
-          // Interactive Question line (contains ❓ or ends with question mark)
-          if (trimmed.startsWith('❓') || (trimmed.endsWith('?') && (trimmed.toLowerCase().includes('how') || trimmed.toLowerCase().includes('have you') || trimmed.toLowerCase().includes('do you')))) {
-            return (
-              <div key={idx} className="p-2.5 sm:p-3 rounded-xl bg-cyan-950/25 border-l-2 border-cyan-400 text-cyan-200 font-medium text-xs sm:text-sm flex items-start gap-2.5 mt-2">
-                <span className="shrink-0 text-sm sm:text-base">❓</span>
-                <span>{trimmed.replace(/^❓\s*/, '')}</span>
-              </div>
-            );
-          }
-
-          // Regular paragraph
-          return (
-            <p key={idx} className="text-slate-200 font-normal leading-relaxed">
-              {trimmed}
-            </p>
-          );
-        })}
-      </div>
-
-      {/* Structured Recommendation Items (if present) - clean layout on background */}
-      {msg.structuredCard && (
-        <div className="mt-3 pt-2 space-y-2">
-          {msg.structuredCard.items.map((item, idx) => {
-            const iconBg = {
-              blue: 'bg-blue-600/20 text-blue-400 border-blue-500/40',
-              purple: 'bg-purple-600/20 text-purple-400 border-purple-500/40',
-              amber: 'bg-amber-600/20 text-amber-400 border-amber-500/40',
-              cyan: 'bg-cyan-600/20 text-cyan-400 border-cyan-500/40',
-            }[item.color];
-
-            const IconComp = {
-              pill: Pill,
-              thermometer: Thermometer,
-              alert: AlertTriangle,
-              heart: Heart,
-            }[item.icon];
-
-            return (
-              <div key={idx} className="flex items-start gap-3 p-2.5 rounded-xl bg-slate-900/50 border border-slate-800/80 hover:border-cyan-500/30 transition-colors">
-                <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 border ${iconBg}`}>
-                  <IconComp size={15} />
-                </div>
-                <div className="min-w-0">
-                  <h5 className="text-xs font-bold text-white leading-tight">
-                    {item.title}
-                  </h5>
-                  <p className="text-xs text-slate-300 mt-0.5 leading-snug">
-                    {item.desc}
-                  </p>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Interactive Quick-Response Chips directly on page background */}
-      {interactiveSuggestions.length > 0 && (
-        <div className="pt-2 space-y-1.5">
-          <div className="flex flex-wrap gap-1.5">
-            {interactiveSuggestions.map((suggestion, sIdx) => (
-              <button
-                key={sIdx}
-                type="button"
-                onClick={() => onSendPrompt(suggestion)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium bg-slate-900/60 hover:bg-slate-800/80 text-cyan-200 hover:text-white border border-slate-700/60 hover:border-cyan-400/60 transition-all cursor-pointer active:scale-95 text-left"
-              >
-                <span>{suggestion}</span>
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* Action Controls Toolbar - ChatGPT style bottom row on background */}
-      <div className="flex items-center gap-2 pt-1 text-slate-400 text-xs">
-        <button
-          type="button"
-          onClick={handleCopy}
-          className="p-1.5 rounded-lg hover:text-white hover:bg-slate-800/60 transition-colors cursor-pointer"
-          title="Copy response"
-        >
-          {copied ? <Check size={14} className="text-emerald-400" /> : <Copy size={14} />}
-        </button>
-        <button
-          type="button"
-          onClick={() => onSpeak(cleanedText)}
-          className="p-1.5 rounded-lg hover:text-white hover:bg-slate-800/60 transition-colors cursor-pointer"
-          title="Listen to audio"
-        >
-          {isSpeaking ? <VolumeX size={14} className="text-cyan-400 animate-pulse" /> : <Volume2 size={14} />}
-        </button>
-        <button
-          type="button"
-          onClick={() => setFeedback(feedback === 'up' ? null : 'up')}
-          className={`p-1.5 rounded-lg hover:text-white hover:bg-slate-800/60 transition-colors cursor-pointer ${feedback === 'up' ? 'text-emerald-400' : 'text-slate-400'}`}
-          title="Helpful"
-        >
-          <ThumbsUp size={14} />
-        </button>
-        <button
-          type="button"
-          onClick={() => setFeedback(feedback === 'down' ? null : 'down')}
-          className={`p-1.5 rounded-lg hover:text-white hover:bg-slate-800/60 transition-colors cursor-pointer ${feedback === 'down' ? 'text-rose-400' : 'text-slate-400'}`}
-          title="Not helpful"
-        >
-          <ThumbsDown size={14} />
-        </button>
-        <span className="text-[10px] text-slate-500 font-mono ml-auto">{msg.timestamp}</span>
-      </div>
-    </div>
-  );
-};
 
 export const PROFESSIONAL_REASONING_STAGES = [
   {
@@ -987,15 +796,37 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
     details: 'Primary Online Intelligence active with real-time reasoning & search'
   });
   const [showBrainModal, setShowBrainModal] = useState(false);
+  const [cpuStats, setCpuStats] = useState<LocalCpuEngineStats>(() => getLocalCpuStats());
+  const [isRetrainingCpu, setIsRetrainingCpu] = useState(false);
+  const [dbModelBusy, setDbModelBusy] = useState<'publish' | 'download' | null>(null);
+  const [dbModelInfo, setDbModelInfo] = useState<any>(null);
+  const isAdminUser = user?.role === 'admin';
   const [showQuickClinicalTools, setShowQuickClinicalTools] = useState(false);
   const [showTelemetryBanner, setShowTelemetryBanner] = useState(false);
+
+  useEffect(() => {
+    if (!showBrainModal || !isAdminUser) return;
+    let active = true;
+    api.ai
+      .getAdminLocalModelStatus()
+      .then((res) => {
+        if (active && res?.activeModel) setDbModelInfo(res.activeModel);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [showBrainModal, isAdminUser]);
 
   useEffect(() => {
     let isMounted = true;
     const updateBrain = async () => {
       try {
         const s = await detectIntelligentBrainStatus();
-        if (isMounted) setBrainStatus(s);
+        if (isMounted) {
+          setBrainStatus(s);
+          setCpuStats(getLocalCpuStats());
+        }
       } catch (e) {}
     };
     updateBrain();
@@ -1441,48 +1272,6 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
     }
   };
 
-  // --- STRUCTURED MEDICAL PARSER ---
-  const parseClinicalResponse = (text: string): ChatMessage['structuredCard'] | undefined => {
-    const lower = text.toLowerCase();
-    const hasStructureKeywords = 
-      (lower.includes('rest') || lower.includes('fluid') || lower.includes('hydration')) &&
-      (lower.includes('fever') || lower.includes('paracetamol') || lower.includes('medication') || lower.includes('pain')) &&
-      (lower.includes('doctor') || lower.includes('hospital') || lower.includes('emergency') || lower.includes('seek'));
-
-    if (!hasStructureKeywords) return undefined;
-
-    return {
-      intro: text.split('\n')[0] || "Here are key clinical recommendations based on evidence:",
-      items: [
-        {
-          icon: 'pill',
-          color: 'blue',
-          title: 'Rest & Hydration',
-          desc: 'Drink at least 2.5L of clean water or oral rehydration fluids daily and get adequate bed rest.',
-        },
-        {
-          icon: 'thermometer',
-          color: 'purple',
-          title: 'Symptom Relief',
-          desc: 'Paracetamol or prescribed antipyretics may reduce fever. Avoid NSAIDs if dengue/malaria is suspected.',
-        },
-        {
-          icon: 'alert',
-          color: 'amber',
-          title: 'When to Seek Urgent Care',
-          desc: 'If fever exceeds 39°C, lasts >3 days, or is accompanied by stiff neck or shortness of breath, visit a clinic.',
-        },
-        {
-          icon: 'heart',
-          color: 'cyan',
-          title: 'Follow-up & Monitoring',
-          desc: 'Log temperature twice daily in your Health Log or book an instant teleconsultation.',
-        },
-      ],
-      followup: 'Would you like me to set a medication reminder or book a teleconsultation with a doctor?',
-    };
-  };
-
   // --- SEND MESSAGE ---
   const handleSendMessage = async (textToSend?: string) => {
     const text = (textToSend || inputVal).trim();
@@ -1561,19 +1350,21 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
         `9. MULTILINGUAL & ALL-UGANDA FLUENCY: Active app language is "${activeUiLanguage}". You understand and fluently answer in ALL 12 Ugandan languages (Luganda, Kiswahili, Runyankole-Rukiga, Acholi-Luo, Langi, Iteso, Lusoga, Lugbara, Runyoro-Rutooro, Rukonjo, Samia, Karamojong) as well as English. Respond in the language the user wrote in (or ${activeUiLanguage}).\n` +
         `SPECIALIZED AGENT FOCUS: ${activeAgent.instruction}`;
 
+      const targetApiModel = activeAiModel.id === 'local-cpu' ? 'local-cpu' : 'gemini-4-hydrogen';
       const response = await api.ai.aiChat(
         chatPayload,
         clinicalSystemInstruction,
-        "gemini-4-hydrogen",
+        targetApiModel,
         activeAiModel.temperature
       );
 
-      const rawBotText =
-        response?.text && response.text.trim().length > 10 && !response.text.includes('Connection Unavailable')
-          ? response.text
-          : runAutonomousOfflineMedicalAI(text, activeUiLanguage);
+      let localFallbackRes: ReturnType<typeof runLocalCpuInference> | null = null;
+      const hasValidResponse = response?.text && response.text.trim().length > 10 && !response.text.includes('Connection Unavailable');
+      if (!hasValidResponse) {
+        localFallbackRes = runLocalCpuInference(text, activeUiLanguage, chatPayload);
+      }
+      const rawBotText = hasValidResponse ? response.text : localFallbackRes!.text;
       const botText = ensureModernEmojiInteractivity(cleanAiResponse(rawBotText));
-      const structured = parseClinicalResponse(botText);
 
       const thoughtDuration = `${Math.max(0.8, reasoningElapsed).toFixed(1)}s`;
       const recordedSteps = reasoningStepsExecutedRef.current.length > 0
@@ -1581,15 +1372,23 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
         : ['Thinking...', 'Configuring neural clinical weights...', 'Mapping physiological pathways...'];
 
       const botMsgId = `bot-${Date.now()}`;
+      const localMeta = (response as any)?.localMeta || localFallbackRes;
+      registerLocalAiMessageMeta(botMsgId, {
+        query: text,
+        docId: localMeta?.matchedDocId,
+        category: localMeta?.matchedCategory,
+        topic: localMeta?.matchedTopic
+      });
+      setCpuStats(getLocalCpuStats());
       const botMsg: ChatMessage = {
         id: botMsgId,
         sender: 'bot',
         text: '',
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        structuredCard: structured,
         isStreaming: true,
         thoughtDuration,
         reasoningSteps: recordedSteps,
+        citations: Array.isArray((response as any)?.citations) ? (response as any).citations : undefined,
       };
 
       const finalMsgs = [...newMsgs, botMsg];
@@ -1643,17 +1442,26 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
       }, 15);
     } catch (err) {
       console.warn("Error getting AI response, switching seamlessly to Medbot always-on core:", err);
-      const fallbackText = ensureModernEmojiInteractivity(
-        cleanAiResponse(runAutonomousOfflineMedicalAI(text, activeUiLanguage))
-      );
+      const chatPayloadHistory = newMsgs.map((m) => ({
+        role: m.sender === 'user' ? 'user' : 'assistant',
+        text: m.text
+      }));
+      const localRes = runLocalCpuInference(text, activeUiLanguage, chatPayloadHistory);
+      const fallbackText = ensureModernEmojiInteractivity(cleanAiResponse(localRes.text));
       const thoughtDuration = `${Math.max(0.8, reasoningElapsed).toFixed(1)}s`;
       const botMsgId = `bot-${Date.now()}`;
+      registerLocalAiMessageMeta(botMsgId, {
+        query: text,
+        docId: localRes.matchedDocId,
+        category: localRes.matchedCategory,
+        topic: localRes.matchedTopic
+      });
+      setCpuStats(getLocalCpuStats());
       const botMsg: ChatMessage = {
         id: botMsgId,
         sender: 'bot',
         text: '',
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        structuredCard: parseClinicalResponse(fallbackText),
         isStreaming: true,
         thoughtDuration,
         reasoningSteps: ['Thinking...', 'Configuring neural clinical weights...', 'Synthesizing safe clinical protocol'],
@@ -1701,6 +1509,35 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
           );
         }
       }, 15);
+    }
+  };
+
+  // Self-learning feedback & mistake correction handler
+  const handleBotFeedback = (msgId: string, rating: 'up' | 'down', correctionNote?: string) => {
+    const idx = messages.findIndex((m) => m.id === msgId);
+    let priorUserText = '';
+    if (idx > 0) {
+      for (let i = idx - 1; i >= 0; i--) {
+        if (messages[i].sender === 'user') {
+          priorUserText = messages[i].text;
+          break;
+        }
+      }
+    }
+    const botMsg = idx >= 0 ? messages[idx] : undefined;
+    const res = recordLocalCpuFeedback({
+      messageId: msgId,
+      query: priorUserText,
+      responseText: botMsg?.text,
+      rating,
+      correctionNote
+    });
+    setCpuStats(res.stats);
+    api.ai.submitFeedback({ messageId: msgId, rating, suggestion: correctionNote }).catch(() => {});
+    if (correctionNote) {
+      showTemporaryNotice('Learned correction into local CPU weights');
+    } else if (rating === 'up') {
+      showTemporaryNotice('Positive signal reinforced in local AI');
     }
   };
 
@@ -2379,7 +2216,9 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
             initial={{ height: 0, opacity: 0 }}
             animate={{ height: 'auto', opacity: 1 }}
             exit={{ height: 0, opacity: 0 }}
-            className="px-4 py-2 bg-[#0a1532] border-b border-slate-800 flex items-center gap-2 shrink-0 z-20"
+            className={`px-4 py-2 border-b flex items-center gap-2 shrink-0 z-20 ${
+              effectiveDarkMode ? 'bg-[#0a1532] border-slate-800' : 'bg-white border-slate-200'
+            }`}
           >
             <Search size={15} className="text-slate-400 shrink-0" />
             <input
@@ -2387,7 +2226,9 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               placeholder="Search chat messages..."
-              className="w-full bg-transparent text-xs text-white placeholder-slate-400 focus:outline-hidden"
+              className={`w-full bg-transparent text-xs focus:outline-hidden ${
+                effectiveDarkMode ? 'text-white placeholder-slate-400' : 'text-slate-900 placeholder-slate-400'
+              }`}
               autoFocus
             />
             <button
@@ -2396,7 +2237,7 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
                 setSearchOpen(false);
                 setSearchTerm('');
               }}
-              className="text-slate-400 hover:text-white p-1"
+              className="text-slate-400 hover:text-slate-900 dark:hover:text-white p-1 cursor-pointer"
             >
               <X size={15} />
             </button>
@@ -2405,11 +2246,10 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
       </AnimatePresence>
 
       {/* ─────────────────────────────────────────────────────────── */}
-      {/* 2. CHAT STREAM (No text initially per user request) */}
+      {/* 2. OPEN-CANVAS CHAT STREAM                                  */}
       {/* ─────────────────────────────────────────────────────────── */}
-      <div className="flex-1 overflow-y-auto px-2.5 sm:px-4 py-2.5 sm:py-3 space-y-2.5 sm:space-y-3 custom-scrollbar flex flex-col">
+      <div className="flex-1 overflow-y-auto px-3 sm:px-6 py-4 sm:py-6 custom-scrollbar flex flex-col">
         {filteredMessages.length === 0 ? (
-          /* Doctorian Clinical Welcome Canvas with Quick Starts & Live Telemetry */
           <DoctorianWelcomeCanvas
             onSelectPrompt={(p) => handleSendMessage(p)}
             arduino={arduino}
@@ -2418,25 +2258,25 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
             activeModelName={activeAiModel.name}
           />
         ) : (
-          <div className="w-full max-w-2xl mx-auto space-y-2.5 sm:space-y-3">
+          <div className="w-full max-w-3xl mx-auto space-y-6">
           {filteredMessages.map((msg) => (
             <div
               key={msg.id}
-              className={`w-full flex ${msg.sender === 'user' ? 'justify-end' : 'justify-start'} py-0.5`}
+              className={`w-full flex ${msg.sender === 'user' ? 'justify-end' : 'justify-start'}`}
             >
               {msg.sender === 'user' ? (
                 /* User Message */
-                <div className="flex items-start gap-2 max-w-[82%] sm:max-w-md">
-                  <div className="bg-[#1d61f2] text-white p-2.5 sm:p-3 rounded-2xl rounded-tr-xs shadow-md shadow-blue-600/15">
-                    <p className="text-xs sm:text-[13px] font-medium leading-snug whitespace-pre-wrap">
+                <div className="flex items-start gap-2.5 max-w-[88%] sm:max-w-lg">
+                  <div className="bg-blue-600 text-white px-3.5 py-2.5 sm:px-4 sm:py-3 rounded-2xl rounded-tr-xs shadow-sm">
+                    <p className="text-xs sm:text-sm font-medium leading-relaxed whitespace-pre-wrap">
                       {msg.text}
                     </p>
-                    <div className="flex items-center justify-end gap-1 mt-1 text-[9.5px] text-blue-200 font-mono">
+                    <div className="flex items-center justify-end gap-1 mt-1 text-[10px] text-blue-100/80 font-mono">
                       <span>{msg.timestamp}</span>
-                      <CheckCheck size={12} className="text-cyan-300 stroke-[2.5]" />
+                      <CheckCheck size={12} className="text-cyan-200 stroke-[2.2]" />
                     </div>
                   </div>
-                  <div className="w-7 h-7 rounded-full border-2 border-cyan-400/60 overflow-hidden bg-slate-800 flex items-center justify-center mt-0.5 shrink-0 shadow-sm">
+                  <div className="hidden xs:flex w-7 h-7 rounded-full border border-slate-300 dark:border-slate-700 overflow-hidden bg-slate-800 items-center justify-center mt-0.5 shrink-0">
                     <img
                       src={user?.avatarUrl || user?.photoURL || '/portraits/akora_joseph.jpg'}
                       alt={user?.displayName || 'Akora Joseph'}
@@ -2445,20 +2285,16 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
                   </div>
                 </div>
               ) : (
-                /* Bot Message: Clinical Response Space */
-                <div className="flex items-start gap-2.5 sm:gap-3 w-full max-w-2xl">
-                  <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-gradient-to-tr from-cyan-600 via-blue-600 to-indigo-600 flex items-center justify-center text-white shadow-md shadow-cyan-500/20 border border-cyan-400/40 shrink-0 mt-0.5">
-                    <Sparkles size={14} className="text-cyan-200" />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <ModernBotResponseSpace
-                      msg={msg}
-                      onSendPrompt={(p) => handleSendMessage(p)}
-                      onSpeak={(t) => speakText(t)}
-                      isSpeaking={isSpeaking}
-                      onRegenerate={handleRegenerate}
-                    />
-                  </div>
+                /* Bot Message: Full-Width Open-Canvas Clinical Response Space */
+                <div className="w-full">
+                  <ModernBotResponseSpace
+                    msg={msg}
+                    onSendPrompt={(p) => handleSendMessage(p)}
+                    onSpeak={(t) => speakText(t)}
+                    isSpeaking={isSpeaking}
+                    onRegenerate={handleRegenerate}
+                    onFeedback={handleBotFeedback}
+                  />
                 </div>
               )}
             </div>
@@ -2466,55 +2302,29 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
           </div>
         )}
 
-        {/* Doctorian AI Seamless Background Thinking (Grok & ChatGPT style) */}
+        {/* Open-Canvas Clinical Reasoning Progress */}
         {isLoading && (
-          <div className="flex items-start gap-3 w-full max-w-3xl py-2 px-1 text-slate-800 dark:text-slate-200 animate-in fade-in duration-300">
-            {/* Spinning App Logo & Sequential Chained Shapes emerging directly from background */}
-            <DoctorianChainedThinkingVisual size="md" />
+          <div className="flex items-start gap-3 w-full max-w-3xl mx-auto py-3 text-slate-800 dark:text-slate-200">
+            <DoctorianChainedThinkingVisual size="sm" />
 
-            <div className="flex-1 min-w-0 space-y-1.5 pt-1">
-              {/* Minimalist Grok / ChatGPT style inline thinking line */}
-              <div className="flex items-center gap-2.5 flex-wrap">
-                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-100">
-                  <span className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse shadow-[0_0_8px_rgba(6,182,212,0.9)]" />
-                  <span className="bg-gradient-to-r from-cyan-500 via-blue-500 to-indigo-500 dark:from-cyan-300 dark:via-blue-300 dark:to-indigo-300 bg-clip-text text-transparent font-extrabold tracking-wide">
-                    Thinking
-                  </span>
-                  <span className="text-slate-400 dark:text-slate-500 font-mono text-[11px] font-medium">
-                    ({reasoningElapsed.toFixed(1)}s)
-                  </span>
+            <div className="flex-1 min-w-0 space-y-1 pt-0.5">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-xs font-semibold text-blue-600 dark:text-cyan-400">
+                  Thinking
                 </span>
-
-                <span className="text-slate-300 dark:text-slate-700 text-xs">•</span>
-
-                <span className="text-[11px] font-medium text-cyan-600 dark:text-cyan-400">
+                <span className="text-slate-400 dark:text-slate-500 font-mono text-[11px] tabular-nums">
+                  ({reasoningElapsed.toFixed(1)}s)
+                </span>
+                <span className="text-slate-300 dark:text-slate-700 text-xs">·</span>
+                <span className="text-xs font-medium text-slate-600 dark:text-slate-300 truncate">
                   {PROFESSIONAL_REASONING_STAGES[reasoningIndex]?.stage || 'Clinical Reasoning'}
                 </span>
 
-                <div className="hidden sm:flex items-center gap-1 ml-1">
-                  {[0, 1, 2, 3].map((idx) => (
-                    <motion.div
-                      key={idx}
-                      animate={{
-                        opacity: [0.3, 1, 0.3],
-                        scaleY: [0.4, 1, 0.4]
-                      }}
-                      transition={{
-                        duration: 1,
-                        repeat: Infinity,
-                        delay: idx * 0.15,
-                        ease: 'easeInOut'
-                      }}
-                      className="w-1 h-2 rounded-full bg-cyan-400/60"
-                    />
-                  ))}
-                </div>
-
-                <div className="ml-auto flex items-center gap-2">
+                <div className="ml-auto flex items-center">
                   <button
                     type="button"
                     onClick={handleStopGeneration}
-                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-semibold text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer whitespace-nowrap"
                     title="Stop generating"
                   >
                     <Square size={8} className="fill-current" /> Stop
@@ -2522,16 +2332,15 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
                 </div>
               </div>
 
-              {/* Seamless unboxed reasoning thought detail */}
-              <motion.div
+              <motion.p
                 key={`desc-${reasoningIndex}`}
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
-                transition={{ duration: 0.25 }}
-                className="text-xs text-slate-500 dark:text-slate-400 italic leading-relaxed pl-0.5"
+                transition={{ duration: 0.2 }}
+                className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed"
               >
                 {PROFESSIONAL_REASONING_STAGES[reasoningIndex]?.detail}
-              </motion.div>
+              </motion.p>
             </div>
           </div>
         )}
@@ -2543,13 +2352,13 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
       {/* 3. PINNED BOTTOM TEXT BAR & QUICK CLINICAL ACTIONS DOCK     */}
       {/* ─────────────────────────────────────────────────────────── */}
       <div
-        className={`shrink-0 w-full px-2.5 sm:px-4 pt-2 pb-[max(env(safe-area-inset-bottom,8px),10px)] border-t ${
+        className={`shrink-0 w-full px-3 sm:px-6 pt-2 pb-[max(env(safe-area-inset-bottom,8px),10px)] border-t ${
           effectiveDarkMode
             ? 'border-slate-800/80 bg-[#040d22]/98'
             : 'border-slate-200/80 bg-white/95'
         } backdrop-blur-xl z-30`}
       >
-        <div className="max-w-2xl mx-auto space-y-2">
+        <div className="max-w-3xl mx-auto space-y-2">
           
           {/* Temporary feedback notice toast */}
           <AnimatePresence>
@@ -2558,9 +2367,9 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
                 initial={{ opacity: 0, y: -6, scale: 0.98 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 exit={{ opacity: 0, y: -6, scale: 0.98 }}
-                className={`px-3.5 py-1 rounded-xl ${effectiveDarkMode ? 'bg-cyan-950/90 border-cyan-400/50 text-cyan-200' : 'bg-blue-50 border-blue-300 text-blue-800'} border text-xs font-semibold shadow-lg text-center backdrop-blur-md flex items-center justify-center gap-2`}
+                className={`px-3.5 py-1 rounded-xl ${effectiveDarkMode ? 'bg-cyan-950/90 border-cyan-400/50 text-cyan-200' : 'bg-blue-50 border-blue-300 text-blue-800'} border text-xs font-semibold shadow-sm text-center backdrop-blur-md flex items-center justify-center gap-2`}
               >
-                <Sparkles size={13} className={`${effectiveDarkMode ? 'text-cyan-400' : 'text-blue-600'} animate-spin`} />
+                <Sparkles size={13} className={`${effectiveDarkMode ? 'text-cyan-400' : 'text-blue-600'}`} />
                 <span>{smartActionNotice}</span>
               </motion.div>
             )}
@@ -2572,17 +2381,17 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
               <button
                 type="button"
                 onClick={() => setShowTelemetryBanner(!showTelemetryBanner)}
-                className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors flex items-center gap-1.5 cursor-pointer shrink-0 ${
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap ${
                   showTelemetryBanner
                     ? 'bg-blue-600 text-white border-blue-400'
                     : hasVitalAnomaly
-                    ? 'bg-rose-500/20 border-rose-500/60 text-rose-300'
+                    ? 'bg-rose-500/15 border-rose-500/50 text-rose-600 dark:text-rose-300'
                     : effectiveDarkMode
-                    ? 'bg-slate-900/90 border-slate-700/80 text-slate-300 hover:text-white'
+                    ? 'bg-slate-900/70 border-slate-800 text-slate-300 hover:text-white'
                     : 'bg-slate-100 border-slate-200 text-slate-700 hover:border-blue-400'
                 }`}
               >
-                <Activity size={12} className={hasVitalAnomaly ? 'text-rose-400' : 'text-cyan-400'} />
+                <Activity size={12} className={hasVitalAnomaly ? 'text-rose-500 dark:text-rose-400' : 'text-blue-600 dark:text-cyan-400'} />
                 <span>
                   {hasVitalAnomaly
                     ? `Alert · NEWS2 ${liveTriage.news2.score}`
@@ -2593,15 +2402,15 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
               <button
                 type="button"
                 onClick={() => setShowQuickClinicalTools(!showQuickClinicalTools)}
-                className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors flex items-center gap-1.5 cursor-pointer shrink-0 ${
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap ${
                   showQuickClinicalTools
                     ? 'bg-blue-600 text-white border-blue-400'
                     : effectiveDarkMode
-                    ? 'bg-slate-900/90 border-slate-700/80 text-slate-300 hover:text-white'
+                    ? 'bg-slate-900/70 border-slate-800 text-slate-300 hover:text-white'
                     : 'bg-slate-100 border-slate-200 text-slate-700 hover:border-blue-400'
                 }`}
               >
-                <Sparkles size={12} className="text-amber-400" />
+                <Sparkles size={12} className="text-amber-500 dark:text-amber-400" />
                 <span>Clinical Tools</span>
               </button>
             </div>
@@ -2612,9 +2421,9 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
                 setInputVal(`Current vitals: HR=${liveVitals.heartRate} bpm, SpO2=${liveVitals.spO2}%, Temp=${liveVitals.temperature}°C, BP=${liveVitals.systolicBP}/${liveVitals.diastolicBP} mmHg.`);
                 showTemporaryNotice("Vitals added to message.");
               }}
-              className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors cursor-pointer shrink-0 ${
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
                 effectiveDarkMode
-                  ? 'bg-slate-900/90 border-slate-700/80 text-cyan-300 hover:text-white'
+                  ? 'bg-slate-900/70 border-slate-800 text-cyan-300 hover:text-white'
                   : 'bg-slate-100 border-slate-200 text-blue-700 hover:bg-slate-200'
               }`}
               title="Insert current vitals into text bar"
@@ -3245,124 +3054,214 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
               </button>
 
               <div className="flex items-center gap-3 mb-4">
-                <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-blue-600 to-cyan-500 p-0.5 flex items-center justify-center text-white shadow-md shadow-blue-600/30">
+                <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-blue-600 to-cyan-500 p-0.5 flex items-center justify-center text-white shadow-md shadow-blue-600/30 shrink-0">
                   <BrainCircuit size={24} className="text-white" />
                 </div>
                 <div>
-                  <h3 className="text-base sm:text-lg font-black text-white tracking-tight flex items-center gap-2">
-                    <span>Doctorian AI Architecture</span>
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-cyan-500/20 text-cyan-300 border border-cyan-500/40">
-                      Auto-Routing
-                    </span>
+                  <h3 className={`text-base sm:text-lg font-black tracking-tight flex items-center gap-2 ${effectiveDarkMode ? 'text-white' : 'text-slate-900'}`}>
+                    <span>Electron & Doctorian Neural Core</span>
                   </h3>
-                  <p className="text-xs text-slate-400 font-medium">
-                    Dual-Platform Intelligence • Windows & Android (~60 MB)
+                  <p className={`text-xs font-medium ${effectiveDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
+                    Auto-Routing Cloud + Electron Local ML (TensorFlow.js & Hugging Face)
                   </p>
                 </div>
               </div>
 
               {/* Current Active Engine Status Card */}
               <div className={`p-4 rounded-2xl mb-4 border ${
-                brainStatus.mode === 'gemini-online'
-                  ? 'bg-emerald-950/30 border-emerald-500/40 text-emerald-100'
-                  : brainStatus.mode === 'ollama-offline'
-                  ? 'bg-purple-950/30 border-purple-500/40 text-purple-100'
-                  : 'bg-amber-950/30 border-amber-500/40 text-amber-100'
+                effectiveDarkMode
+                  ? 'bg-slate-900/70 border-slate-700/80 text-slate-100'
+                  : 'bg-slate-50 border-slate-200 text-slate-900'
               }`}>
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-slate-400">
+                <div className="flex items-center justify-between mb-1.5 gap-2">
+                  <span className={`text-[11px] font-semibold uppercase tracking-wider ${effectiveDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
                     Active Inference Engine
                   </span>
-                  <div className="flex items-center gap-1.5 text-xs font-bold">
-                    <span className={`w-2 h-2 rounded-full ${
-                      brainStatus.mode === 'gemini-online' ? 'bg-emerald-400 animate-pulse' : brainStatus.mode === 'ollama-offline' ? 'bg-purple-400' : 'bg-amber-400'
-                    }`} />
-                    <span>{brainStatus.badgeText}</span>
-                  </div>
+                  <span className={`text-xs font-semibold ${effectiveDarkMode ? 'text-cyan-300' : 'text-blue-700'}`}>
+                    {activeAiModel.id === 'local-cpu' ? 'Electron Active' : brainStatus.badgeText}
+                  </span>
                 </div>
-                <p className="text-xs text-slate-300 font-medium leading-relaxed">
+                <p className={`text-xs font-medium leading-relaxed ${effectiveDarkMode ? 'text-slate-300' : 'text-slate-600'}`}>
                   {brainStatus.details}
                 </p>
-                {brainStatus.latencyMs !== undefined && (
-                  <div className="mt-2 text-[10px] font-mono text-slate-400 flex items-center gap-2">
-                    <span>Round-trip Response: <strong className="text-white">{brainStatus.latencyMs}ms</strong></span>
-                    <span>•</span>
-                    <span>Auto-Detection: <strong className="text-emerald-400">Zero User Switching</strong></span>
+                <div className={`mt-3 pt-2.5 border-t grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs tabular-nums ${effectiveDarkMode ? 'border-slate-800' : 'border-slate-200'}`}>
+                  <div>
+                    <div className={`text-[10px] ${effectiveDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>HF + Datasets</div>
+                    <div className="font-bold">{cpuStats.corpusDocuments} nodes</div>
                   </div>
-                )}
+                  <div>
+                    <div className={`text-[10px] ${effectiveDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>TF.js Epochs</div>
+                    <div className="font-bold">{cpuStats.epochsTrained}</div>
+                  </div>
+                  <div>
+                    <div className={`text-[10px] ${effectiveDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>Self-Learned</div>
+                    <div className="font-bold">{cpuStats.learnedEpisodes} lessons</div>
+                  </div>
+                  <div>
+                    <div className={`text-[10px] ${effectiveDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>Mistakes Fixed</div>
+                    <div className="font-bold">{cpuStats.mistakeCorrections}</div>
+                  </div>
+                </div>
               </div>
 
               {/* Priority Architecture Breakdown */}
               <div className="space-y-2.5 mb-5 text-xs">
-                {/* 1st Priority: Google Gemini */}
-                <div className="p-3 rounded-xl bg-slate-900/60 border border-slate-800 flex items-start gap-3">
-                  <div className="w-7 h-7 rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 flex items-center justify-center shrink-0 font-bold text-xs">
+                {/* 1st Priority: Cloud Gemini */}
+                <div className={`p-3 rounded-xl border flex items-start gap-3 ${effectiveDarkMode ? 'bg-slate-900/60 border-slate-800' : 'bg-slate-50/80 border-slate-200'}`}>
+                  <div className="w-7 h-7 rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 flex items-center justify-center shrink-0 font-bold text-xs">
                     1st
                   </div>
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <h4 className="font-bold text-white text-xs">Google Gemini AI (Online Priority)</h4>
-                      <span className="text-[8px] font-mono px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 font-bold uppercase">Primary</span>
-                    </div>
-                    <p className="text-[11px] text-slate-400 mt-0.5 leading-snug">
-                      High-precision multimodal clinical reasoning via modern @google/genai SDK with real-time PubMed grounding & vision.
+                    <h4 className={`font-bold text-xs ${effectiveDarkMode ? 'text-white' : 'text-slate-900'}`}>Cloud Clinical AI (Online Priority)</h4>
+                    <p className={`text-[11px] mt-0.5 leading-snug ${effectiveDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
+                      Multimodal clinical synthesis when connected, automatically distilling verified answers into local CPU memory.
                     </p>
                   </div>
                 </div>
 
-                {/* 2nd Priority: Local Ollama on Device */}
-                <div className="p-3 rounded-xl bg-slate-900/60 border border-slate-800 flex items-start gap-3">
-                  <div className="w-7 h-7 rounded-lg bg-purple-500/20 text-purple-300 border border-purple-500/40 flex items-center justify-center shrink-0 font-bold text-xs">
+                {/* 2nd Priority: Local Ollama / LM Studio */}
+                <div className={`p-3 rounded-xl border flex items-start gap-3 ${effectiveDarkMode ? 'bg-slate-900/60 border-slate-800' : 'bg-slate-50/80 border-slate-200'}`}>
+                  <div className="w-7 h-7 rounded-lg bg-purple-500/15 text-purple-600 dark:text-purple-300 flex items-center justify-center shrink-0 font-bold text-xs">
                     2nd
                   </div>
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <h4 className="font-bold text-white text-xs">Local Ollama Model (Offline Fallover)</h4>
-                      <span className="text-[8px] font-mono px-1.5 py-0.2 rounded bg-purple-500/20 text-purple-300 font-bold uppercase">Autonomous</span>
-                    </div>
-                    <p className="text-[11px] text-slate-400 mt-0.5 leading-snug">
-                      Automatically queries localhost:11434 when network is disconnected. Zero user switching or configuration required.
+                    <h4 className={`font-bold text-xs ${effectiveDarkMode ? 'text-white' : 'text-slate-900'}`}>Local Edge Node (Ollama / LM Studio)</h4>
+                    <p className={`text-[11px] mt-0.5 leading-snug ${effectiveDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
+                      Automatically connects to a local workstation LLM when available on the device network.
                     </p>
                   </div>
                 </div>
 
-                {/* 3rd Priority: Built-in Clinical Matrix */}
-                <div className="p-3 rounded-xl bg-slate-900/60 border border-slate-800 flex items-start gap-3">
-                  <div className="w-7 h-7 rounded-lg bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 flex items-center justify-center shrink-0 font-bold text-xs">
-                    3rd
+                {/* 3rd Priority: Electron Local Medical AI */}
+                <div className={`p-3 rounded-xl border flex items-start gap-3 ${effectiveDarkMode ? 'bg-slate-900/60 border-slate-800' : 'bg-slate-50/80 border-slate-200'}`}>
+                  <div className="w-7 h-7 rounded-lg bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 flex items-center justify-center shrink-0 font-bold text-xs">
+                    ML
                   </div>
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <h4 className="font-bold text-white text-xs">Embedded 42 MB Clinical Matrix</h4>
-                      <span className="text-[8px] font-mono px-1.5 py-0.2 rounded bg-cyan-500/20 text-cyan-300 font-bold uppercase">Built-In</span>
-                    </div>
-                    <p className="text-[11px] text-slate-400 mt-0.5 leading-snug">
-                      WHO 2026 formulary, Uganda Clinical Guidelines, pediatric dosages, and NEWS2 risk trajectory models.
+                    <h4 className={`font-bold text-xs ${effectiveDarkMode ? 'text-white' : 'text-slate-900'}`}>Electron Local Medical AI ({cpuStats.huggingfaceDatasetsCount || 0} HF + Clinical Nodes)</h4>
+                    <p className={`text-[11px] mt-0.5 leading-snug ${effectiveDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
+                      Trained with TensorFlow.js over Hugging Face medical datasets, UCG 2023, WHO medicines, nature/ecology, 20+ languages, and your corrections.
                     </p>
                   </div>
                 </div>
               </div>
 
+              {/* Admin-Only Database Model Archive & Download */}
+              {isAdminUser && (
+                <div className={`mb-4 p-3.5 rounded-2xl border ${
+                  effectiveDarkMode
+                    ? 'bg-emerald-950/25 border-emerald-500/30 text-slate-100'
+                    : 'bg-emerald-50 border-emerald-200 text-slate-900'
+                }`}>
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <span className={`text-[11px] font-bold uppercase tracking-wider flex items-center gap-1.5 ${
+                      effectiveDarkMode ? 'text-emerald-300' : 'text-emerald-800'
+                    }`}>
+                      <ShieldCheck size={14} />
+                      <span>Admin Electron Database Vault</span>
+                    </span>
+                    {dbModelInfo && (
+                      <span className={`text-[10px] font-mono tabular-nums ${
+                        effectiveDarkMode ? 'text-emerald-300/90' : 'text-emerald-700'
+                      }`}>
+                        {dbModelInfo.model_name || 'Electron'} v{dbModelInfo.version} • {dbModelInfo.dataset_count} datasets
+                      </span>
+                    )}
+                  </div>
+                  <p className={`text-[11px] mb-2.5 leading-snug ${
+                    effectiveDarkMode ? 'text-slate-300' : 'text-slate-600'
+                  }`}>
+                    Save Electron&apos;s trained TensorFlow.js weights and all Hugging Face, clinical, nature, and greeting datasets to the backend database or download the verified bundle.
+                  </p>
+                  <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
+                    <button
+                      type="button"
+                      disabled={dbModelBusy !== null}
+                      onClick={async () => {
+                        try {
+                          setDbModelBusy('publish');
+                          const published = await api.ai.publishAdminLocalModel();
+                          if (published?.model) setDbModelInfo(published.model);
+                          showTemporaryNotice(`Synced Electron v${published.model?.version || ''} (${published.model?.dataset_count || cpuStats.corpusDocuments} datasets) to database`);
+                        } catch (err: any) {
+                          showTemporaryNotice(err.message || 'Admin permission required');
+                        } finally {
+                          setDbModelBusy(null);
+                        }
+                      }}
+                      className={`flex-1 py-2 px-3 rounded-xl font-semibold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 ${
+                        effectiveDarkMode ? 'bg-slate-800 hover:bg-slate-700 text-white' : 'bg-white hover:bg-slate-100 text-slate-900 border border-slate-300'
+                      }`}
+                    >
+                      <Layers size={13} />
+                      <span>{dbModelBusy === 'publish' ? 'Saving to DB...' : 'Sync Electron to DB'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={dbModelBusy !== null}
+                      onClick={async () => {
+                        try {
+                          setDbModelBusy('download');
+                          const res = await api.ai.downloadAdminLocalModel(dbModelInfo?.id);
+                          showTemporaryNotice(`Downloaded ${res.filename} (${Math.round(res.sizeBytes / 1024)} KB)`);
+                        } catch (err: any) {
+                          showTemporaryNotice(err.message || 'Admin authorization required to download Electron');
+                        } finally {
+                          setDbModelBusy(null);
+                        }
+                      }}
+                      className="flex-1 py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <Download size={13} />
+                      <span>{dbModelBusy === 'download' ? 'Downloading...' : 'Download Electron (.json)'}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Action Buttons */}
-              <div className="flex items-center gap-2 pt-2 border-t border-slate-800">
+              <div className={`flex items-center gap-2 pt-3 border-t flex-wrap sm:flex-nowrap ${effectiveDarkMode ? 'border-slate-800' : 'border-slate-200'}`}>
+                <button
+                  type="button"
+                  disabled={isRetrainingCpu}
+                  onClick={async () => {
+                    setIsRetrainingCpu(true);
+                    try {
+                      const res = await trainElectronDeepModelWithTfjs(5);
+                      setCpuStats(res.stats);
+                      showTemporaryNotice(`Electron TensorFlow.js updated (${res.stats.epochsTrained} epochs · ${Math.round(res.stats.lastAccuracy * 100)}% acc)`);
+                    } finally {
+                      setIsRetrainingCpu(false);
+                    }
+                  }}
+                  className="flex-1 py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-semibold text-xs flex items-center justify-center gap-2 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Cpu size={14} />
+                  <span>{isRetrainingCpu ? 'Training Electron (TF.js)...' : 'Train Electron (TF.js)'}</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => {
                     setShowBrainModal(false);
                     setShowDownloadModal(true);
                   }}
-                  className="flex-1 py-2.5 px-4 rounded-xl bg-gradient-to-r from-blue-600 to-cyan-600 hover:from-blue-500 hover:to-cyan-500 text-white font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-md shadow-blue-900/30 cursor-pointer active:scale-95 transition-all"
+                  className={`py-2.5 px-3.5 rounded-xl font-semibold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                    effectiveDarkMode ? 'bg-slate-800 hover:bg-slate-700 text-slate-200' : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
+                  }`}
                 >
-                  <Download size={14} />
-                  <span>Get Windows & Android (~60 MB)</span>
+                  <Download size={13} />
+                  <span>Install App</span>
                 </button>
                 <button
                   type="button"
                   onClick={async () => {
                     const s = await detectIntelligentBrainStatus();
                     setBrainStatus(s);
+                    setCpuStats(getLocalCpuStats());
                   }}
-                  className="py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                  className={`py-2.5 px-3 rounded-xl font-semibold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                    effectiveDarkMode ? 'bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white' : 'bg-slate-100 hover:bg-slate-200 text-slate-700 hover:text-slate-900'
+                  }`}
                   title="Refresh connectivity probe"
                 >
                   <RefreshCw size={13} />

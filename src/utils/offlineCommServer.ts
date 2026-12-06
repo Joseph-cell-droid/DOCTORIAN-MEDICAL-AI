@@ -37,6 +37,12 @@ export interface OfflineCommMessage {
   recipientName?: string;
   subject?: string;
   content: string;
+  replyTo?: {
+    id: string;
+    senderName: string;
+    content: string;
+  };
+  attachments?: any;
   priority?: 'normal' | 'urgent' | 'stat_emergency';
   deliveryMode?: 'online' | 'offline_sync' | 'lan_p2p';
   deliveryStatus?: OfflineDeliveryStatus;
@@ -51,6 +57,12 @@ export interface CommOutboxItem {
   channel: string;
   subject?: string;
   content: string;
+  replyTo?: {
+    id: string;
+    senderName: string;
+    content: string;
+  };
+  attachments?: any;
   priority: 'normal' | 'urgent' | 'stat_emergency';
   clientCreatedAt: string;
   deliveryMode: 'offline_sync' | 'lan_p2p';
@@ -102,11 +114,16 @@ export const DEFAULT_COMM_ROOMS: CommRoomSummary[] = [
 
 const COMM_DIR_KEY = 'doctorian_comm_dir_v1';
 const COMM_ROOMS_KEY = 'doctorian_comm_rooms_v1';
+const COMM_CUSTOM_ROOMS_KEY = 'doctorian_comm_custom_rooms_v1';
 const COMM_OUTBOX_KEY = 'doctorian_comm_outbox_v1';
 const COMM_THREADS_PREFIX = 'doctorian_comm_thread_v1_';
+const COMM_UNREAD_KEY = 'doctorian_comm_unread_v1';
+const COMM_PINNED_KEY = 'doctorian_comm_pinned_v1';
 const COMM_CHANNEL_NAME = 'doctorian_comm_mesh_v1';
+const VITALS_MESH_CHANNEL_NAME = 'doctorian_vitals_mesh';
 
 let commBroadcast: BroadcastChannel | null = null;
+let vitalsMeshBroadcast: BroadcastChannel | null = null;
 let flushInFlight: Promise<{ synced: number; rejected: number }> | null = null;
 
 function notifyCommUpdated(type: string, detail?: any) {
@@ -126,13 +143,143 @@ export function getCommBroadcastChannel(): BroadcastChannel | null {
         const msg = payload.message as OfflineCommMessage;
         const threadKey = resolveThreadKeyForIncoming(msg);
         appendMessageToThreadCache(threadKey, msg);
+        incrementUnreadForThread(threadKey, 1);
         notifyCommUpdated('doctorian-comm-message', msg);
       } else if (payload.type === 'comm:synced') {
         notifyCommUpdated('doctorian-comm-synced', payload.detail);
+      } else if (payload.type === 'comm:room_created' && payload.room) {
+        saveCustomCommRoomLocal(payload.room as CommRoomSummary, false);
+        notifyCommUpdated('doctorian-comm-message', payload.room);
+      } else if (payload.type === 'comm:typing') {
+        notifyCommUpdated('doctorian-comm-typing', payload);
       }
     };
   }
   return commBroadcast;
+}
+
+export function getThreadUnreadCounts(): Record<string, number> {
+  if (typeof localStorage === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(COMM_UNREAD_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function getTotalUnreadCommCount(): number {
+  const counts = getThreadUnreadCounts();
+  return Object.values(counts).reduce((acc, val) => acc + (Number(val) || 0), 0);
+}
+
+export function incrementUnreadForThread(threadKey: string, delta = 1) {
+  if (!threadKey || typeof localStorage === 'undefined') return;
+  const counts = getThreadUnreadCounts();
+  counts[threadKey] = Math.max(0, (Number(counts[threadKey]) || 0) + delta);
+  try {
+    localStorage.setItem(COMM_UNREAD_KEY, JSON.stringify(counts));
+  } catch {}
+  notifyCommUpdated('doctorian-comm-unread-changed', counts);
+}
+
+export function markThreadAsRead(threadKey: string) {
+  if (!threadKey || typeof localStorage === 'undefined') return;
+  const counts = getThreadUnreadCounts();
+  if (!counts[threadKey]) return;
+  delete counts[threadKey];
+  try {
+    localStorage.setItem(COMM_UNREAD_KEY, JSON.stringify(counts));
+  } catch {}
+  notifyCommUpdated('doctorian-comm-unread-changed', counts);
+}
+
+export function getPinnedThreadIds(): string[] {
+  if (typeof localStorage === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(COMM_PINNED_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function togglePinThread(targetId: string): string[] {
+  const current = getPinnedThreadIds();
+  const next = current.includes(targetId)
+    ? current.filter((id) => id !== targetId)
+    : [targetId, ...current];
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(COMM_PINNED_KEY, JSON.stringify(next));
+    } catch {}
+  }
+  notifyCommUpdated('doctorian-comm-pins-changed', next);
+  return next;
+}
+
+export function ingestRealtimeWsCommMessage(signal: any) {
+  if (!signal || !signal.content) return;
+  let myId = '';
+  try {
+    const rawUser = localStorage.getItem('medical_user');
+    myId = rawUser ? JSON.parse(rawUser)?.id || '' : '';
+  } catch {}
+
+  const replyTo = signal.payload?.replyTo || signal.attachments?.replyTo;
+  const msg: OfflineCommMessage = {
+    id: signal.id,
+    clientMsgId: signal.clientMsgId,
+    channel: signal.channel || 'general_ward',
+    senderId: signal.senderId,
+    senderName: signal.senderName,
+    senderRole: signal.senderRole,
+    recipientId: signal.recipientId || signal.targetRole || 'all',
+    recipientName: signal.recipientName,
+    subject: signal.subject,
+    content: signal.content,
+    replyTo,
+    attachments: signal.attachments || signal.payload,
+    priority: signal.priority || 'normal',
+    deliveryMode: (signal.deliveryMode as any) || 'online',
+    deliveryStatus: 'DELIVERED_SERVER',
+    createdAt: signal.createdAt || new Date().toISOString(),
+    offlineQueued: false
+  };
+  const threadKey = resolveThreadKeyForIncoming(msg);
+  appendMessageToThreadCache(threadKey, msg);
+  if (signal.senderId && signal.senderId !== myId) {
+    incrementUnreadForThread(threadKey, 1);
+  }
+  notifyCommUpdated('doctorian-comm-message', msg);
+}
+
+export function getVitalsMeshChannel(): BroadcastChannel | null {
+  if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') return null;
+  if (!vitalsMeshBroadcast) {
+    vitalsMeshBroadcast = new BroadcastChannel(VITALS_MESH_CHANNEL_NAME);
+  }
+  return vitalsMeshBroadcast;
+}
+
+export function broadcastVitalsOverMesh(vitals: any, deviceName?: string) {
+  if (!vitals) return;
+  try {
+    getVitalsMeshChannel()?.postMessage({
+      type: 'vitals:sync',
+      vitals,
+      deviceName: deviceName || 'Doctorian Wireless Sensor',
+      ts: Date.now()
+    });
+  } catch {}
+  broadcastOverOfflinePeers({
+    type: 'comm:p2p_vitals',
+    vitals,
+    deviceName: deviceName || 'LAN Peer Sensor',
+    ts: Date.now()
+  });
 }
 
 export function resolveThreadKeyForPeerOrRoom(targetId: string, myUserId?: string): string {
@@ -194,6 +341,54 @@ export async function loadCachedDirectoryAsync(userId: string) {
   return await vaultGet(`comm_dir_${userId}`, null);
 }
 
+export function getCustomCommRooms(): CommRoomSummary[] {
+  if (typeof localStorage === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(COMM_CUSTOM_ROOMS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveCustomCommRoomLocal(room: CommRoomSummary, broadcast = true): CommRoomSummary[] {
+  const existing = getCustomCommRooms();
+  const deduped = [room, ...existing.filter((r) => r.id !== room.id && r.channel !== room.channel)];
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(COMM_CUSTOM_ROOMS_KEY, JSON.stringify(deduped));
+      void vaultSet('comm_custom_rooms', deduped);
+    } catch {}
+  }
+  if (broadcast) {
+    try {
+      getCommBroadcastChannel()?.postMessage({ type: 'comm:room_created', room });
+    } catch {}
+  }
+  return deduped;
+}
+
+export function createOfflineCommRoomLocal(input: {
+  name: string;
+  description?: string;
+  category?: string;
+}): CommRoomSummary {
+  const cleanName = input.name.trim().slice(0, 64);
+  const slug = cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 32) || 'group';
+  const channel = `grp_${slug}_${Date.now().toString(36).slice(-4)}`;
+  const room: CommRoomSummary = {
+    id: `room:${channel}`,
+    name: cleanName,
+    channel,
+    description: (input.description || `${input.category || 'Community'} group chat · Online & Offline Mesh`).trim(),
+    messageCount: 0,
+    onlineNodes: 1
+  };
+  saveCustomCommRoomLocal(room, true);
+  return room;
+}
+
 export function cacheRoomList(rooms: CommRoomSummary[]) {
   if (typeof localStorage === 'undefined') return;
   try {
@@ -203,15 +398,21 @@ export function cacheRoomList(rooms: CommRoomSummary[]) {
 }
 
 export function loadCachedRoomList(): CommRoomSummary[] {
-  if (typeof localStorage === 'undefined') return DEFAULT_COMM_ROOMS;
+  const custom = getCustomCommRooms();
+  if (typeof localStorage === 'undefined') return [...custom, ...DEFAULT_COMM_ROOMS];
   try {
     const raw = localStorage.getItem(COMM_ROOMS_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-    }
-  } catch {}
-  return DEFAULT_COMM_ROOMS;
+    const parsed = raw ? JSON.parse(raw) : null;
+    const base: CommRoomSummary[] = Array.isArray(parsed) && parsed.length > 0 ? parsed : DEFAULT_COMM_ROOMS;
+    const merged = new Map<string, CommRoomSummary>();
+    custom.forEach((r) => merged.set(r.id, r));
+    base.forEach((r) => {
+      if (!merged.has(r.id)) merged.set(r.id, r);
+    });
+    return Array.from(merged.values());
+  } catch {
+    return [...custom, ...DEFAULT_COMM_ROOMS];
+  }
 }
 
 export function cacheThreadMessages(threadKey: string, messages: OfflineCommMessage[]) {
@@ -232,6 +433,11 @@ export function loadCachedThreadMessages(threadKey: string): OfflineCommMessage[
   } catch {
     return [];
   }
+}
+
+export function getThreadLastMessage(threadKey: string): OfflineCommMessage | null {
+  const msgs = loadCachedThreadMessages(threadKey);
+  return msgs.length > 0 ? msgs[msgs.length - 1] : null;
 }
 
 export function appendMessageToThreadCache(threadKey: string, msg: OfflineCommMessage): OfflineCommMessage[] {
@@ -349,6 +555,8 @@ export function enqueueOfflineCommMessage(input: {
   channel: string;
   subject?: string;
   content: string;
+  replyTo?: { id: string; senderName: string; content: string };
+  attachments?: any;
   priority?: 'normal' | 'urgent' | 'stat_emergency';
   senderId: string;
   senderName: string;
@@ -371,6 +579,8 @@ export function enqueueOfflineCommMessage(input: {
       recipientName: input.recipientName,
       subject: input.subject,
       content: input.content,
+      replyTo: input.replyTo,
+      attachments: input.attachments,
       priority: input.priority || 'normal',
       deliveryMode: 'lan_p2p',
       deliveryStatus: 'DELIVERED_LOCAL_P2P',
@@ -385,6 +595,8 @@ export function enqueueOfflineCommMessage(input: {
     channel: input.channel,
     subject: input.subject,
     content: input.content,
+    replyTo: input.replyTo,
+    attachments: input.attachments,
     priority: input.priority || 'normal',
     clientCreatedAt,
     deliveryMode: deliveredViaP2P > 0 ? 'lan_p2p' : 'offline_sync',
@@ -407,6 +619,8 @@ export function enqueueOfflineCommMessage(input: {
     recipientName: input.recipientName,
     subject: input.subject,
     content: input.content,
+    replyTo: input.replyTo,
+    attachments: input.attachments,
     priority: input.priority || 'normal',
     deliveryMode: deliveredViaP2P > 0 ? 'lan_p2p' : 'offline_sync',
     deliveryStatus: deliveredViaP2P > 0 ? 'DELIVERED_LOCAL_P2P' : 'QUEUED_OFFLINE',
@@ -546,6 +760,25 @@ function wireDataChannel(peer: ActivePeerConnection, dc: RTCDataChannel) {
     peer.state = 'connected';
     peer.connectedAt = new Date().toISOString();
     notifyP2PChanged();
+
+    // Auto-sync custom groups & cached recent room threads upon P2P LAN handshake
+    try {
+      const customRooms = getCustomCommRooms();
+      if (customRooms.length > 0) {
+        dc.send(JSON.stringify({ type: 'comm:p2p_rooms_sync', rooms: customRooms }));
+      }
+      const allRooms = loadCachedRoomList();
+      for (const room of allRooms.slice(0, 8)) {
+        const recent = loadCachedThreadMessages(`room:${room.channel}`).slice(-15);
+        if (recent.length > 0) {
+          dc.send(JSON.stringify({
+            type: 'comm:p2p_sync_history',
+            threadKey: `room:${room.channel}`,
+            messages: recent
+          }));
+        }
+      }
+    } catch {}
   };
   dc.onclose = () => {
     peer.state = 'closed';
@@ -567,13 +800,57 @@ function wireDataChannel(peer: ActivePeerConnection, dc: RTCDataChannel) {
         };
         const tKey = resolveThreadKeyForIncoming(incoming);
         appendMessageToThreadCache(tKey, incoming);
+        incrementUnreadForThread(tKey, 1);
         try {
           getCommBroadcastChannel()?.postMessage({ type: 'comm:message', message: incoming });
         } catch {}
         notifyCommUpdated('doctorian-comm-message', incoming);
+      } else if (frame?.type === 'comm:p2p_rooms_sync' && Array.isArray(frame.rooms)) {
+        frame.rooms.forEach((rm: CommRoomSummary) => saveCustomCommRoomLocal(rm, false));
+        notifyCommUpdated('doctorian-comm-message', { syncedRooms: frame.rooms.length });
+      } else if (frame?.type === 'comm:p2p_sync_history' && frame.threadKey && Array.isArray(frame.messages)) {
+        frame.messages.forEach((m: OfflineCommMessage) => {
+          appendMessageToThreadCache(frame.threadKey, {
+            ...m,
+            deliveryMode: m.deliveryMode || 'lan_p2p',
+            deliveryStatus: m.deliveryStatus || 'DELIVERED_LOCAL_P2P'
+          });
+        });
+        notifyCommUpdated('doctorian-comm-message', { syncedThread: frame.threadKey });
+      } else if (frame?.type === 'comm:p2p_typing') {
+        notifyCommUpdated('doctorian-comm-typing', frame);
+      } else if (frame?.type === 'comm:p2p_vitals' && frame.vitals) {
+        try {
+          getVitalsMeshChannel()?.postMessage({
+            type: 'vitals:sync',
+            vitals: frame.vitals,
+            deviceName: frame.deviceName || peer.label,
+            ts: frame.ts || Date.now()
+          });
+        } catch {}
       }
     } catch {}
   };
+}
+
+export function sendP2PTypingIndicator(
+  channel: string,
+  recipientId: string,
+  senderName: string,
+  isTyping: boolean
+) {
+  const payload = {
+    type: 'comm:p2p_typing',
+    channel,
+    targetUserId: recipientId,
+    senderName,
+    isTyping,
+    ts: Date.now()
+  };
+  broadcastOverOfflinePeers(payload);
+  try {
+    getCommBroadcastChannel()?.postMessage({ type: 'comm:typing', ...payload });
+  } catch {}
 }
 
 function waitForIceGathering(pc: RTCPeerConnection, timeoutMs = 1800): Promise<void> {

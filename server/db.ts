@@ -368,6 +368,69 @@ export function initDatabase() {
       acknowledged_at TEXT,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
+
+    CREATE TABLE IF NOT EXISTS local_ai_models (
+      id TEXT PRIMARY KEY,
+      model_name TEXT NOT NULL,
+      version INTEGER NOT NULL DEFAULT 1,
+      architecture TEXT NOT NULL,
+      dataset_count INTEGER NOT NULL DEFAULT 0,
+      epochs_trained INTEGER NOT NULL DEFAULT 0,
+      accuracy REAL NOT NULL DEFAULT 0,
+      loss REAL NOT NULL DEFAULT 1,
+      size_bytes INTEGER NOT NULL DEFAULT 0,
+      model_bundle_json TEXT NOT NULL,
+      sha256_checksum TEXT NOT NULL,
+      published_by TEXT,
+      published_by_email TEXT,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS hf_downloaded_datasets (
+      id TEXT PRIMARY KEY,
+      hf_dataset TEXT NOT NULL,
+      category TEXT NOT NULL,
+      topic TEXT NOT NULL,
+      question TEXT NOT NULL,
+      answer TEXT NOT NULL,
+      keywords_json TEXT NOT NULL DEFAULT '[]',
+      preferred_style TEXT NOT NULL DEFAULT 'direct_fact',
+      downloaded_by TEXT,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS watch_device_vitals (
+      id TEXT PRIMARY KEY,
+      device_id TEXT NOT NULL,
+      patient_id TEXT,
+      patient_name TEXT NOT NULL,
+      heart_rate INTEGER NOT NULL,
+      spo2 INTEGER NOT NULL,
+      temperature REAL NOT NULL,
+      systolic_bp INTEGER,
+      diastolic_bp INTEGER,
+      respiratory_rate INTEGER,
+      ecg_json TEXT,
+      triage_status TEXT NOT NULL DEFAULT 'STABLE',
+      triage_score INTEGER NOT NULL DEFAULT 95,
+      triage_json TEXT,
+      source TEXT NOT NULL DEFAULT 'watch',
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS gsm_sms_threads (
+      id TEXT PRIMARY KEY,
+      sender_phone TEXT NOT NULL,
+      carrier TEXT NOT NULL DEFAULT 'MTN_UG',
+      inbound_text TEXT NOT NULL,
+      ai_prompt TEXT,
+      ai_response TEXT,
+      sms_payload TEXT,
+      status TEXT NOT NULL DEFAULT 'DELIVERED',
+      at_trace_json TEXT,
+      char_count INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
   `);
 
   // Ensure billing_transactions CHECK allows sms_bundle if pre-existing DB was initialized earlier

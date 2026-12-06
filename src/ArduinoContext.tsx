@@ -9,6 +9,7 @@ const DEFAULT_ARDUINO_FALLBACK: ArduinoContextType = {
   healthStatus: null,
   connection: { connected: false, type: null, deviceName: null },
   wifiEndpoint: 'http://192.168.1.100',
+  wifiLatencyMs: null,
   setWifiEndpoint: () => {},
   connectBluetooth: async () => {},
   connectHealthWatch: async () => {},

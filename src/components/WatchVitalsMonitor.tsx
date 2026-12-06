@@ -6,6 +6,49 @@ import {
   Send, AlertTriangle, CheckCircle2, Globe, Volume2, VolumeX, Sparkles, AlertCircle
 } from 'lucide-react';
 import { AnimatedVitalNumber } from './AnimatedVitalNumber';
+import { useArduinoContext } from '../ArduinoContext';
+import { broadcastVitalsOverMesh } from '../utils/offlineCommServer';
+
+const WATCH_OUTBOX_KEY = 'doctorian_watch_outbox_v1';
+
+function computeLocalWatchTriage(hr: number, spo2: number, temp: number) {
+  let score = 100;
+  if (hr > 130 || hr < 45) score -= 45;
+  else if (hr > 105 || hr < 55) score -= 18;
+  if (spo2 < 90) score -= 50;
+  else if (spo2 < 94) score -= 22;
+  if (temp >= 39.0 || temp < 35.0) score -= 35;
+  else if (temp >= 37.8) score -= 12;
+  score = Math.max(10, Math.min(100, score));
+
+  const status: 'STABLE' | 'WATCH' | 'URGENT' =
+    score < 60 || spo2 < 90 || hr > 135 || hr < 42 || temp >= 39.2
+      ? 'URGENT'
+      : score < 85 || spo2 < 94 || hr > 110 || temp >= 37.9
+      ? 'WATCH'
+      : 'STABLE';
+
+  const explanations =
+    status === 'URGENT'
+      ? {
+          en: `URGENT TRIAGE ALERT: HR ${hr} bpm, SpO2 ${spo2}%, Temp ${temp}°C. Immediate evaluation recommended.`,
+          lg: `OKULABULA KW'AMANGU: Omutima ${hr} bpm, Omukka ${spo2}%, Ebbugumu ${temp}°C. Kebera omulwadde amangu.`,
+          sw: `TAHADHARI YA HARAKA: Moyo ${hr} bpm, Hewa ${spo2}%, Joto ${temp}°C. Uchunguzi wa haraka unahitajika.`
+        }
+      : status === 'WATCH'
+      ? {
+          en: `WATCH STATUS: Mild deviation (HR ${hr} bpm, SpO2 ${spo2}%, Temp ${temp}°C). Keep monitoring.`,
+          lg: `OKWEKENEANYA: Waliwo enjawulo ntono (Omutima ${hr} bpm, Omukka ${spo2}%, Ebbugumu ${temp}°C).`,
+          sw: `ANGALIZO: Mabadiliko madogo (Moyo ${hr} bpm, Hewa ${spo2}%, Joto ${temp}°C). Endelea kufuatilia.`
+        }
+      : {
+          en: `Vitals normal (HR: ${hr} bpm, SpO2: ${spo2}%, Temp: ${temp}°C). Cardiac rhythm stable.`,
+          lg: `Obubonero bw'obulamu bulungi (Mutima: ${hr} bpm, Mukka: ${spo2}%, Ebbugumu: ${temp}°C).`,
+          sw: `Ishara za uzima ziko sawa (Moyo: ${hr} bpm, Hewa: ${spo2}%, Joto: ${temp}°C).`
+        };
+
+  return { status, score, explanations };
+}
 
 export interface WatchVitalsData {
   deviceId: string;
@@ -35,6 +78,7 @@ export const WatchVitalsMonitor: React.FC<WatchVitalsMonitorProps> = ({
   initialDeviceId = 'WATCH-01',
   onAlertTriggered
 }) => {
+  const { vitals: globalVitals, updateVitals: updateGlobalVitals } = useArduinoContext();
   const [deviceId, setDeviceId] = useState(initialDeviceId);
   const [patientName, setPatientName] = useState('Sarah Namukasa');
   const [activeLang, setActiveLang] = useState<'en' | 'lg' | 'sw'>('en');
@@ -47,9 +91,9 @@ export const WatchVitalsMonitor: React.FC<WatchVitalsMonitorProps> = ({
   const [isStreaming, setIsStreaming] = useState(false);
 
   // Vitals State
-  const [heartRate, setHeartRate] = useState(74);
-  const [spo2, setSpo2] = useState(98);
-  const [temperature, setTemperature] = useState(36.6);
+  const [heartRate, setHeartRate] = useState(() => globalVitals?.heartRate ? Math.round(globalVitals.heartRate) : 74);
+  const [spo2, setSpo2] = useState(() => globalVitals?.spo2 ? Math.round(globalVitals.spo2) : 98);
+  const [temperature, setTemperature] = useState(() => globalVitals?.temperature ? Number(globalVitals.temperature.toFixed(1)) : 36.6);
   const [ecgData, setEcgData] = useState<number[]>([0.1, 0.2, 0.15, 0.85, -0.35, 0.1, 0.2, 0.15]);
   const [triageStatus, setTriageStatus] = useState<'STABLE' | 'WATCH' | 'URGENT'>('STABLE');
   const [triageExplanations, setTriageExplanations] = useState<{ en: string; lg: string; sw: string }>({
@@ -69,7 +113,23 @@ export const WatchVitalsMonitor: React.FC<WatchVitalsMonitorProps> = ({
   const wsRef = useRef<WebSocket | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
 
-  // Request Notification Permissions on mount
+  // Mirror incoming BLE/Hardware vitals from global ArduinoContext when connected
+  useEffect(() => {
+    if (!globalVitals) return;
+    const nextHr = Math.round(globalVitals.heartRate || 74);
+    const nextSpo2 = Math.round(globalVitals.spo2 || 98);
+    const nextTemp = Number((globalVitals.temperature || 36.6).toFixed(1));
+    setHeartRate(nextHr);
+    setSpo2(nextSpo2);
+    setTemperature(nextTemp);
+    const localTriage = computeLocalWatchTriage(nextHr, nextSpo2, nextTemp);
+    setTriageStatus(localTriage.status);
+    setTriageScore(localTriage.score);
+    setTriageExplanations(localTriage.explanations);
+    setLastUpdated(globalVitals.timestamp || Date.now());
+  }, [globalVitals]);
+
+  // Request Notification Permissions & hydrate offline cache
   useEffect(() => {
     if ('Notification' in window) {
       setPushPermission(Notification.permission);
@@ -78,7 +138,6 @@ export const WatchVitalsMonitor: React.FC<WatchVitalsMonitorProps> = ({
       }
     }
 
-    // Load Offline Cache if available
     const cached = localStorage.getItem('doctorian_watch_vitals_cache');
     if (cached) {
       try {
@@ -97,6 +156,30 @@ export const WatchVitalsMonitor: React.FC<WatchVitalsMonitorProps> = ({
       }
     }
   }, []);
+
+  // Flush offline queued watch readings when internet/server recovers
+  const flushWatchOutbox = async () => {
+    if (!navigator.onLine || localStorage.getItem('medical_forced_offline') === 'true') return;
+    try {
+      const raw = localStorage.getItem(WATCH_OUTBOX_KEY);
+      const queue: any[] = raw ? JSON.parse(raw) : [];
+      if (!Array.isArray(queue) || queue.length === 0) return;
+      const remaining: any[] = [];
+      for (const item of queue) {
+        try {
+          const r = await fetch('/api/device/vitals', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(item)
+          });
+          if (!r.ok) remaining.push(item);
+        } catch {
+          remaining.push(item);
+        }
+      }
+      localStorage.setItem(WATCH_OUTBOX_KEY, JSON.stringify(remaining));
+    } catch {}
+  };
 
   // Save to Offline Cache whenever vitals change
   useEffect(() => {
@@ -117,69 +200,98 @@ export const WatchVitalsMonitor: React.FC<WatchVitalsMonitorProps> = ({
     localStorage.setItem('doctorian_watch_vitals_cache', JSON.stringify(cacheData));
   }, [heartRate, spo2, temperature, triageStatus, triageExplanations, deviceId, patientName, isConnected]);
 
-  // Connect to WebSocket `/api/device/vitals`
+  // Connect to WebSocket `/api/device/vitals` with resilient auto-reconnect
   useEffect(() => {
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${window.location.host}/api/device/vitals`;
-
     let ws: WebSocket | null = null;
-    try {
-      ws = new WebSocket(wsUrl);
-      wsRef.current = ws;
+    let reconnectTimer: number | null = null;
+    let unmounted = false;
+    let attempt = 0;
 
-      ws.onopen = () => {
-        setIsConnected(true);
-        setIsOfflineCached(false);
-      };
+    const connect = () => {
+      if (unmounted) return;
+      if (!navigator.onLine || localStorage.getItem('medical_forced_offline') === 'true') {
+        setIsConnected(false);
+        setIsOfflineCached(true);
+        return;
+      }
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsUrl = `${protocol}//${window.location.host}/api/device/vitals`;
 
-      ws.onmessage = (event) => {
-        try {
-          const data = JSON.parse(event.data);
-          if (data.type === 'vitals_update' || data.heartRate !== undefined) {
-            if (data.deviceId && data.deviceId !== deviceId) {
-              // Could handle multi-device, but focus on selected
-            }
-            if (data.heartRate !== undefined) setHeartRate(Number(data.heartRate));
-            if (data.spo2 !== undefined) setSpo2(Number(data.spo2));
-            if (data.temperature !== undefined) setTemperature(Number(data.temperature));
-            if (data.ecg && Array.isArray(data.ecg)) setEcgData(data.ecg);
-            if (data.patientName) setPatientName(data.patientName);
+      try {
+        ws = new WebSocket(wsUrl);
+        wsRef.current = ws;
 
-            if (data.triage) {
-              setTriageStatus(data.triage.status || 'STABLE');
-              if (data.triage.explanations) setTriageExplanations(data.triage.explanations);
-              if (data.triage.score !== undefined) setTriageScore(data.triage.score);
+        ws.onopen = () => {
+          attempt = 0;
+          setIsConnected(true);
+          setIsOfflineCached(false);
+          void flushWatchOutbox();
+        };
 
-              // Handle Push Alert if status is URGENT
-              if (data.triage.status === 'URGENT') {
-                triggerUrgentAlert(data.triage.explanations[activeLang] || 'URGENT Vitals Alert');
+        ws.onmessage = (event) => {
+          try {
+            const data = JSON.parse(event.data);
+            if (data.type === 'vitals_update' || data.heartRate !== undefined) {
+              if (data.heartRate !== undefined) setHeartRate(Number(data.heartRate));
+              if (data.spo2 !== undefined) setSpo2(Number(data.spo2));
+              if (data.temperature !== undefined) setTemperature(Number(data.temperature));
+              if (data.ecg && Array.isArray(data.ecg)) setEcgData(data.ecg);
+              if (data.patientName) setPatientName(data.patientName);
+
+              if (data.triage) {
+                setTriageStatus(data.triage.status || 'STABLE');
+                if (data.triage.explanations) setTriageExplanations(data.triage.explanations);
+                if (data.triage.score !== undefined) setTriageScore(data.triage.score);
+
+                if (data.triage.status === 'URGENT') {
+                  triggerUrgentAlert(data.triage.explanations?.[activeLang] || 'URGENT Vitals Alert');
+                }
               }
+              setLastUpdated(Date.now());
             }
-            setLastUpdated(Date.now());
+          } catch (err) {
+            console.error('Watch WebSocket parse error:', err);
           }
-        } catch (err) {
-          console.error('Watch WebSocket parse error:', err);
-        }
-      };
+        };
 
-      ws.onclose = () => {
+        ws.onclose = () => {
+          setIsConnected(false);
+          setIsOfflineCached(true);
+          if (!unmounted && !reconnectTimer) {
+            const delay = Math.min(18000, 2000 * Math.pow(1.5, attempt));
+            attempt += 1;
+            reconnectTimer = window.setTimeout(() => {
+              reconnectTimer = null;
+              connect();
+            }, delay);
+          }
+        };
+
+        ws.onerror = () => {
+          setIsConnected(false);
+          setIsOfflineCached(true);
+        };
+      } catch {
         setIsConnected(false);
         setIsOfflineCached(true);
-      };
+      }
+    };
 
-      ws.onerror = (err) => {
-        console.warn('Watch WebSocket error:', err);
-        setIsConnected(false);
-        setIsOfflineCached(true);
-      };
-    } catch (e) {
-      console.warn('WebSocket connection init failed:', e);
-      setIsConnected(false);
-      setIsOfflineCached(true);
-    }
+    connect();
+    const onOnline = () => {
+      connect();
+      void flushWatchOutbox();
+    };
+    window.addEventListener('online', onOnline);
 
     return () => {
-      if (ws) ws.close();
+      unmounted = true;
+      window.removeEventListener('online', onOnline);
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (ws) {
+        ws.onclose = null;
+        ws.close();
+      }
     };
   }, [deviceId]);
 
@@ -217,7 +329,7 @@ export const WatchVitalsMonitor: React.FC<WatchVitalsMonitorProps> = ({
     playSiren();
 
     if ('Notification' in window && Notification.permission === 'granted') {
-      new Notification('🚨 URGENT WATCH TRIAGE ALERT', {
+      new Notification('URGENT WATCH TRIAGE ALERT', {
         body: msg,
         icon: '/favicon.ico',
         tag: 'urgent_vitals_alert'
@@ -229,34 +341,49 @@ export const WatchVitalsMonitor: React.FC<WatchVitalsMonitorProps> = ({
     }
   };
 
-  // Push Vitals to Server API
+  // Push Vitals to Server API + Global App Context + LAN Mesh (with Offline Queue fallback)
   const handleStreamVitals = async () => {
     setIsStreaming(true);
+    let ecgPattern = [0.1, 0.2, 0.15, 0.85, -0.35, 0.1, 0.2, 0.15];
+    if (simEcgType === 'tachycardia') {
+      ecgPattern = [0.2, 0.9, -0.4, 0.3, 0.2, 0.9, -0.4, 0.3];
+    } else if (simEcgType === 'arrhythmia') {
+      ecgPattern = [0.1, 0.4, -0.2, 1.2, -0.6, 0.0, 0.5, -0.1];
+    }
+
+    const payload = {
+      deviceId,
+      patientName,
+      heartRate: simHr,
+      spo2: simSpo2,
+      temperature: simTemp,
+      ecg: ecgPattern,
+      timestamp: Date.now()
+    };
+
+    const syncedVitals = {
+      heartRate: simHr,
+      spo2: simSpo2,
+      temperature: simTemp,
+      systolicBP: 120,
+      diastolicBP: 80,
+      respiratoryRate: 16,
+      timestamp: payload.timestamp
+    };
+
+    // Update global vitals & cross-tab/P2P mesh immediately
+    updateGlobalVitals(syncedVitals);
+    broadcastVitalsOverMesh(syncedVitals, deviceId);
+
     try {
-      // Generate synthetic ECG
-      let ecgPattern = [0.1, 0.2, 0.15, 0.85, -0.35, 0.1, 0.2, 0.15];
-      if (simEcgType === 'tachycardia') {
-        ecgPattern = [0.2, 0.9, -0.4, 0.3, 0.2, 0.9, -0.4, 0.3];
-      } else if (simEcgType === 'arrhythmia') {
-        ecgPattern = [0.1, 0.4, -0.2, 1.2, -0.6, 0.0, 0.5, -0.1];
-      }
-
-      const payload = {
-        deviceId,
-        patientName,
-        heartRate: simHr,
-        spo2: simSpo2,
-        temperature: simTemp,
-        ecg: ecgPattern,
-        timestamp: Date.now()
-      };
-
-      // Send via WebSocket if connected
       if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
         wsRef.current.send(JSON.stringify({ type: 'vitals_stream', ...payload }));
       }
 
-      // Also HTTP POST to `/api/device/vitals`
+      if (!navigator.onLine || localStorage.getItem('medical_forced_offline') === 'true') {
+        throw new Error('Offline mode active');
+      }
+
       const res = await fetch('/api/device/vitals', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -279,9 +406,32 @@ export const WatchVitalsMonitor: React.FC<WatchVitalsMonitorProps> = ({
           }
         }
         setLastUpdated(Date.now());
+      } else {
+        throw new Error('Server deferred telemetry storage');
       }
-    } catch (err) {
-      console.error('Failed to stream watch vitals:', err);
+    } catch {
+      // Offline / Deferred fallback: compute triage locally and queue for upload
+      const localTriage = computeLocalWatchTriage(simHr, simSpo2, simTemp);
+      setHeartRate(simHr);
+      setSpo2(simSpo2);
+      setTemperature(simTemp);
+      setEcgData(ecgPattern);
+      setTriageStatus(localTriage.status);
+      setTriageScore(localTriage.score);
+      setTriageExplanations(localTriage.explanations);
+      setIsOfflineCached(true);
+      setLastUpdated(Date.now());
+
+      if (localTriage.status === 'URGENT') {
+        triggerUrgentAlert(localTriage.explanations[activeLang] || 'URGENT Vitals');
+      }
+
+      try {
+        const raw = localStorage.getItem(WATCH_OUTBOX_KEY);
+        const queue: any[] = raw ? JSON.parse(raw) : [];
+        queue.push(payload);
+        localStorage.setItem(WATCH_OUTBOX_KEY, JSON.stringify(queue.slice(-30)));
+      } catch {}
     } finally {
       setIsStreaming(false);
     }

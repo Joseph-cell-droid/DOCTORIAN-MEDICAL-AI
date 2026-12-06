@@ -11,6 +11,7 @@
  */
 
 import { searchGuidelines, ClinicalGuidelineEntry } from '../data/ugandaGuidelinesCorpus';
+import { runLocalCpuInference, distillOnlineAnswerToLocalCpu } from './localCpuModel';
 
 export type ClinicalSpecialistMode =
   | 'Primary Care'
@@ -217,62 +218,16 @@ export async function checkAiConnection(): Promise<AiConnectionDiagnostic> {
 
 function buildLocalOfflineClinicalResponse(
   message: string,
-  userRole: string,
-  citations: ClinicalGuidelineEntry[]
+  _userRole: string,
+  _citations: ClinicalGuidelineEntry[],
+  targetLanguage?: string,
+  history: ChatMessage[] = []
 ): string {
-  const top = citations[0];
-  const diffLines = citations.length
-    ? citations.map((c) => `- ${c.condition} (${c.section}): ${c.summary}`).join('\n')
-    : '- Acute undifferentiated illness requiring clinical history, physical examination, and baseline vital signs.';
-  const invLines = top?.investigations.length
-    ? top.investigations.map((i) => `- ${i}`).join('\n')
-    : '- Full set of vital signs (BP, HR, Temp, RR, SpO2), Malaria RDT, urinalysis, and clinician-directed blood tests.';
-  const supportLines = top?.supportiveCare.length
-    ? top.supportiveCare.map((s) => `- ${s}`).join('\n')
-    : '- Maintain oral hydration, adequate rest, and close monitoring of symptom changes.';
-  const medLines = top?.firstLineCare.length
-    ? top.firstLineCare.map((m) => `- ${m}`).join('\n')
-    : '- Do not start leftover or unprescribed antimicrobials prior to clinician assessment.';
-  const redFlagLines = top?.redFlags.length
-    ? top.redFlags.map((r) => `- ${r}`).join('\n')
-    : '- Difficulty breathing, chest pain, altered consciousness, persistent vomiting, seizures, or severe bleeding.';
-  const sourceLines = citations.length
-    ? citations.map((c) => `- ${c.source} — ${c.section} (${c.year})`).join('\n')
-    : '- World Health Organization (WHO) & Uganda Clinical Guidelines (UCG 2023)';
-
-  return [
-    '1. Summary of the Reported Symptoms',
-    `Submitted query (${userRole} view): "${message.trim()}". Generated using offline Uganda Clinical Guidelines reference.`,
-    '',
-    '2. Relevant Information Missing from the History',
-    '- Onset and duration of symptoms, measured temperature/BP/SpO2, pregnancy status if applicable, known allergies, and chronic medical history.',
-    '',
-    '3. Possible Explanations or Differential Diagnoses',
-    'Possible considerations for clinician evaluation (not a confirmed diagnosis):',
-    diffLines,
-    '',
-    '4. Clinical Urgency and Recommended Next Steps',
-    'Seek in-person examination at a qualified clinic or hospital (Health Centre III/IV or Hospital) for formal triage and diagnostic testing. Go immediately to an emergency department if any red flag signs occur.',
-    '',
-    '5. Suggested Investigations for Clinician Consideration',
-    invLines,
-    '',
-    '6. Supportive Care and Patient Education',
-    supportLines,
-    '',
-    '7. Medication Information',
-    medLines,
-    'A qualified clinician must confirm the diagnosis and prescribe exact dosages.',
-    '',
-    '8. Emergency Warning Signs',
-    redFlagLines,
-    '',
-    '9. Evidence Sources and Guideline References',
-    sourceLines,
-    '',
-    '10. Clinical Safety Disclaimer',
-    'Doctorian AI provides healthcare information and clinical decision support. It does not replace professional medical judgment, physical examination, or diagnosis by a qualified healthcare professional. In an emergency, seek immediate medical attention.'
-  ].join('\n');
+  const mappedHistory = history.slice(-8).map((h) => ({
+    role: h.role === 'user' ? 'user' : 'assistant',
+    text: h.content
+  }));
+  return runLocalCpuInference(message, targetLanguage, mappedHistory).text;
 }
 
 export async function sendChatMessage(options: SendMessageOptions): Promise<ChatResponse> {
@@ -306,6 +261,9 @@ export async function sendChatMessage(options: SendMessageOptions): Promise<Chat
         model: preferredModel || DEFAULT_HUGGINGFACE_MODEL,
         systemInstruction
       });
+      if (hfRes?.response) {
+        distillOnlineAnswerToLocalCpu(message, hfRes.response);
+      }
       return {
         ...hfRes,
         citations: matchedGuidelines,
@@ -337,6 +295,7 @@ export async function sendChatMessage(options: SendMessageOptions): Promise<Chat
     if (res.ok) {
       const data = await res.json();
       if (data?.response) {
+        distillOnlineAnswerToLocalCpu(message, data.response);
         return {
           response: data.response,
           model: data.model || 'gemini-4-hydrogen',
@@ -351,11 +310,11 @@ export async function sendChatMessage(options: SendMessageOptions): Promise<Chat
     console.warn('[Doctorian AI] Server /api/chat unavailable, using offline guideline fallback:', err);
   }
 
-  // 3. Offline Structured UCG Fallback
+  // 3. Electron On-Device TensorFlow.js & CPU Medical AI Fallback
   return {
-    response: buildLocalOfflineClinicalResponse(message, userRole, matchedGuidelines),
-    model: 'ucg-2023-offline',
-    provider: 'Uganda Clinical Guidelines Offline Engine',
+    response: buildLocalOfflineClinicalResponse(message, userRole, matchedGuidelines, targetLanguage, history),
+    model: 'electron',
+    provider: 'Electron Local Medical AI',
     latencyMs: Math.round(performance.now() - startTime),
     citations: matchedGuidelines,
     outdatedWarnings

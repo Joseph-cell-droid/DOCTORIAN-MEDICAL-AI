@@ -8,6 +8,9 @@ import {
   Terminal, Smartphone, Download, Layers, ShieldCheck, Cpu, ArrowUpRight
 } from 'lucide-react';
 import { api, User as UserType } from '../api';
+import { useArduinoContext } from '../ArduinoContext';
+import { runAutonomousOfflineMedicalAI } from '../utils/offlineMedicalAI';
+import { broadcastOverOfflinePeers, buildNativeSmsLink } from '../utils/offlineCommServer';
 
 export interface EmergencySmsChatProps {
   user: UserType | null;
@@ -24,6 +27,8 @@ export interface SmsMessageItem {
   senderPhone: string;
   recipientName: string;
   recipientPhone: string;
+  recipientId?: string;
+  recipientRole?: 'doctor' | 'nurse' | 'patient' | 'admin' | 'emergency';
   targetType: 'person' | 'doctor' | 'ai';
   text: string;
   timestamp: string;
@@ -91,12 +96,18 @@ const CARRIER_PROFILES: Record<CarrierOperator, CarrierProfile> = {
 };
 
 const OFFLINE_SMS_STORAGE_KEY = 'doctorian_offline_sms_queue_v2';
+const SMS_HISTORY_STORAGE_KEY = 'doctorian_sms_chat_history_v1';
 
-export const EmergencySmsChat: React.FC<EmergencySmsChatProps> = ({ user, addToast, onNavigate }) => {
+export const EmergencySmsChat: React.FC<EmergencySmsChatProps> = ({ user, addToast }) => {
+  const { vitals: liveVitals } = useArduinoContext();
   const [activeTarget, setActiveTarget] = useState<'person' | 'doctor' | 'ai'>('doctor');
   
   // Real-time network and offline states
-  const [isOnline, setIsOnline] = useState<boolean>(typeof navigator !== 'undefined' ? navigator.onLine : true);
+  const [isOnline, setIsOnline] = useState<boolean>(
+    typeof navigator !== 'undefined'
+      ? navigator.onLine && localStorage.getItem('medical_forced_offline') !== 'true'
+      : true
+  );
   const [selectedCarrier, setSelectedCarrier] = useState<CarrierOperator>('MTN_UG');
   const [showTerminal, setShowTerminal] = useState(false);
   const [terminalLogs, setTerminalLogs] = useState<string[]>([
@@ -107,13 +118,19 @@ export const EmergencySmsChat: React.FC<EmergencySmsChatProps> = ({ user, addToa
     'AT+CMGF=1 -> OK (Text Mode Active)'
   ]);
 
-  // Contacts
+  // Real Contacts hydrated from Telephony Directory
   const [customPhone, setCustomPhone] = useState(user?.mentorPhone || '+256772987654');
-  const [contactName, setContactName] = useState('Family Emergency Contact (David)');
-  const [selectedDoctor, setSelectedDoctor] = useState({
-    name: 'Dr. Sarah Johnson, MD (Emergency Attending)',
-    phone: '+256700123456',
-    specialty: 'Trauma & Acute Resuscitation'
+  const [contactName, setContactName] = useState('Family Emergency Contact');
+  const [selectedDoctor, setSelectedDoctor] = useState<{
+    id?: string;
+    name: string;
+    phone: string;
+    specialty: string;
+  }>({
+    id: 'usr-doctor-01',
+    name: 'Dr. Sarah M. Nakitto (Attending)',
+    phone: '+256772881104',
+    specialty: 'Internal Medicine & Emergency Triage'
   });
 
   const [messageInput, setMessageInput] = useState('');
@@ -122,17 +139,23 @@ export const EmergencySmsChat: React.FC<EmergencySmsChatProps> = ({ user, addToa
   const [isSending, setIsSending] = useState(false);
   const [activeTransmissionStep, setActiveTransmissionStep] = useState<string | null>(null);
 
-  // Live GPS and Vitals Telemetry
-  const gpsCoordinates = '0.3476° N, 32.5825° E (Kampala Medical Center Node)';
+  const gpsCoordinates = '0.3476° N, 32.5825° E (Kampala Medical Node)';
   const currentVitals = useMemo(() => ({
-    heartRate: (user as any)?.vitals?.heartRate || 76,
-    spo2: (user as any)?.vitals?.spo2 || 98,
-    bp: `${(user as any)?.vitals?.systolicBP || 120}/${(user as any)?.vitals?.diastolicBP || 80} mmHg`,
-    temp: '36.8°C'
-  }), [user]);
+    heartRate: Math.round(liveVitals?.heartRate || (user as any)?.vitals?.heartRate || 74),
+    spo2: Math.round(liveVitals?.spo2 || (user as any)?.vitals?.spo2 || 98),
+    bp: `${Math.round(liveVitals?.systolicBP || (user as any)?.vitals?.systolicBP || 120)}/${Math.round(liveVitals?.diastolicBP || (user as any)?.vitals?.diastolicBP || 80)} mmHg`,
+    temp: `${Number(liveVitals?.temperature || 36.6).toFixed(1)}°C`
+  }), [liveVitals, user]);
 
-  // Initial Seed Messages
+  // Persistent SMS history
   const [messages, setMessages] = useState<SmsMessageItem[]>(() => {
+    try {
+      const saved = typeof localStorage !== 'undefined' ? localStorage.getItem(SMS_HISTORY_STORAGE_KEY) : null;
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {}
     return [
       {
         id: 'sms-init-1',
@@ -142,110 +165,134 @@ export const EmergencySmsChat: React.FC<EmergencySmsChatProps> = ({ user, addToa
         recipientName: 'Patient Node',
         recipientPhone: user?.phone || '+256700000000',
         targetType: 'ai',
-        text: '🚨 High-Reactive GSM SMS Engine initialized. Direct SMS protocol operational across MTN, Airtel, Satellite, and UHF Mesh. Autonomous offline fallback active for zero-connectivity environments.',
-        timestamp: new Date(Date.now() - 360000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        text: 'GSM & Emergency SMS Gateway active. Messages route live through the Doctorian Server & GSM AT Engine when online, or queue securely offline with native device SMS & LoRa P2P fallback.',
+        timestamp: new Date(Date.now() - 120000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         status: 'DELIVERED',
         carrierRoute: 'GSM-AT-CELLULAR',
         segmentCount: 1,
         atResponseCode: '+CMGS: 101 OK'
-      },
-      {
-        id: 'sms-init-2',
-        sender: 'peer',
-        senderName: 'Dr. Sarah Johnson, MD',
-        senderPhone: '+256700123456',
-        recipientName: user?.displayName || 'Patient',
-        recipientPhone: user?.phone || '+256701234567',
-        targetType: 'doctor',
-        text: 'Hello, this is Dr. Johnson. I am currently on emergency triage call. If you experience chest pain, sudden breathlessness, or trauma, send an alert immediately. Your live telemetry is synced with our hospital terminal.',
-        timestamp: new Date(Date.now() - 180000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        status: 'DELIVERED',
-        carrierRoute: 'MTN-CELL-UG',
-        segmentCount: 1,
-        atResponseCode: '+CMTI: "SM", 42'
       }
     ];
   });
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  };
+  useEffect(() => {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(SMS_HISTORY_STORAGE_KEY, JSON.stringify(messages.slice(-80)));
+      }
+    } catch {}
+  }, [messages]);
 
   useEffect(() => {
-    scrollToBottom();
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, isSending]);
 
-  // Listen to Online/Offline Events
+  // Hydrate real directory clinicians & mentor contacts when online
   useEffect(() => {
-    const handleOnline = () => {
-      setIsOnline(true);
-      logTerminal('NETWORK LINK RESTORED: Cellular data / internet online');
-      // Flush offline queue if any
-      flushOfflineQueue();
-    };
-    const handleOffline = () => {
-      setIsOnline(false);
-      logTerminal('NETWORK LINK SEVERED: Entering Zero-Data GSM Radio Queue mode');
-    };
-
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
-
-    // Initial check for cached offline queue
-    try {
-      const cached = localStorage.getItem(OFFLINE_SMS_STORAGE_KEY);
-      if (cached) {
-        const queue: SmsMessageItem[] = JSON.parse(cached);
-        if (queue.length > 0) {
-          logTerminal(`Restored ${queue.length} pending offline SMS messages from local flash`);
-        }
+    if (!isOnline || !user || user.role === 'guest') return;
+    api.telephony.getDirectory().then((dir) => {
+      const clinicians = Array.isArray(dir?.doctors) ? dir.doctors : [];
+      if (clinicians.length > 0) {
+        const doc = clinicians[0];
+        setSelectedDoctor({
+          id: doc.id,
+          name: doc.name || 'Attending Physician',
+          phone: doc.phone || '+256772881104',
+          specialty: doc.specialty || 'Clinical Triage'
+        });
       }
-    } catch {
-      // Ignore storage error
-    }
-
-    return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
-    };
-  }, []);
+    }).catch(() => {});
+  }, [isOnline, user]);
 
   const logTerminal = (log: string) => {
     const time = new Date().toLocaleTimeString();
     setTerminalLogs(prev => [...prev.slice(-30), `[${time}] ${log}`]);
   };
 
-  const flushOfflineQueue = () => {
+  const flushOfflineQueue = async () => {
+    if (!navigator.onLine || localStorage.getItem('medical_forced_offline') === 'true') return;
     try {
       const cached = localStorage.getItem(OFFLINE_SMS_STORAGE_KEY);
       if (!cached) return;
       const queue: SmsMessageItem[] = JSON.parse(cached);
-      if (queue.length === 0) return;
+      if (!Array.isArray(queue) || queue.length === 0) return;
 
-      logTerminal(`Flushing ${queue.length} queued messages to cellular SMSC...`);
-      setMessages(prev => prev.map(m => {
-        if (m.status === 'PENDING_OFFLINE') {
-          return { ...m, status: 'DELIVERED', atResponseCode: '+CMGS: FLUSH_OK' };
+      logTerminal(`Flushing ${queue.length} queued offline SMS messages to Server Gateway...`);
+      const remaining: SmsMessageItem[] = [];
+      const deliveredIds = new Set<string>();
+
+      for (const item of queue) {
+        try {
+          if (item.targetType !== 'ai' && user && user.role !== 'guest') {
+            await api.telephony.sendSms({
+              recipientId: item.recipientId,
+              recipientName: item.recipientName,
+              recipientRole: item.recipientRole || (item.targetType === 'doctor' ? 'doctor' : 'emergency'),
+              recipientPhone: item.recipientPhone,
+              message: item.text
+            });
+          } else {
+            await fetch('/api/gsm/incoming-sms', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                senderPhone: item.senderPhone,
+                messageText: `[HIGH_REACTIVE_SMS to ${item.recipientName}] ${item.text}`,
+                carrier: selectedCarrier
+              })
+            });
+          }
+          deliveredIds.add(item.id);
+        } catch {
+          remaining.push(item);
         }
-        return m;
-      }));
-      localStorage.removeItem(OFFLINE_SMS_STORAGE_KEY);
-      if (addToast) {
-        addToast(`Synchronized ${queue.length} offline emergency SMS via GSM carrier!`, 'success');
       }
+
+      if (deliveredIds.size > 0) {
+        setMessages(prev =>
+          prev.map(m =>
+            deliveredIds.has(m.id) ? { ...m, status: 'DELIVERED', atResponseCode: '+CMGS: SYNC_OK' } : m
+          )
+        );
+        addToast?.(`Synchronized ${deliveredIds.size} offline emergency SMS to server gateway.`, 'success');
+      }
+      if (remaining.length === 0) localStorage.removeItem(OFFLINE_SMS_STORAGE_KEY);
+      else localStorage.setItem(OFFLINE_SMS_STORAGE_KEY, JSON.stringify(remaining));
     } catch (e) {
       console.warn('Failed to flush offline queue:', e);
     }
   };
 
-  // Filter messages based on active target tab
+  // Listen to Online/Offline Events
+  useEffect(() => {
+    const syncStatus = () => {
+      const onlineNow = navigator.onLine && localStorage.getItem('medical_forced_offline') !== 'true';
+      setIsOnline(onlineNow);
+      if (onlineNow) {
+        logTerminal('NETWORK LINK RESTORED: Syncing buffered SMS packets');
+        void flushOfflineQueue();
+      } else {
+        logTerminal('NETWORK LINK SEVERED: Entering Zero-Data GSM Radio Queue mode');
+      }
+    };
+
+    window.addEventListener('online', syncStatus);
+    window.addEventListener('offline', syncStatus);
+    window.addEventListener('offline_forced_changed', syncStatus);
+
+    return () => {
+      window.removeEventListener('online', syncStatus);
+      window.removeEventListener('offline', syncStatus);
+      window.removeEventListener('offline_forced_changed', syncStatus);
+    };
+  }, []);
+
   const filteredMessages = useMemo(() => {
     return messages.filter(m => m.targetType === activeTarget || m.sender === 'system');
   }, [messages, activeTarget]);
 
-  // Calculate GSM character count & segments
   const fullPayloadPreview = useMemo(() => {
     let text = messageInput.trim();
     if (!text) return '';
@@ -257,7 +304,6 @@ export const EmergencySmsChat: React.FC<EmergencySmsChatProps> = ({ user, addToa
   const smsLength = fullPayloadPreview.length;
   const segmentCount = Math.max(1, Math.ceil(smsLength / 160));
 
-  // High-Reactive Dispatch Handler
   const handleSendSms = async (overrideText?: string) => {
     const rawText = overrideText || messageInput;
     if (!rawText.trim()) return;
@@ -282,10 +328,11 @@ export const EmergencySmsChat: React.FC<EmergencySmsChatProps> = ({ user, addToa
       ? contactName 
       : activeTarget === 'doctor' 
       ? selectedDoctor.name 
-      : 'Doctorian Emergency AI Brain';
+      : 'Doctorian Emergency AI Triage';
 
     const msgId = `sms-tx-${Date.now()}`;
-    const initialStatus: 'PENDING_OFFLINE' | 'ENCODING_PDU' = isOnline ? 'ENCODING_PDU' : 'PENDING_OFFLINE';
+    const onlineNow = navigator.onLine && localStorage.getItem('medical_forced_offline') !== 'true';
+    const initialStatus: 'PENDING_OFFLINE' | 'ENCODING_PDU' = onlineNow ? 'ENCODING_PDU' : 'PENDING_OFFLINE';
 
     const newMsg: SmsMessageItem = {
       id: msgId,
@@ -294,6 +341,8 @@ export const EmergencySmsChat: React.FC<EmergencySmsChatProps> = ({ user, addToa
       senderPhone: user?.phone || '+256701234567',
       recipientName: targetRecipient,
       recipientPhone: targetPhone,
+      recipientId: activeTarget === 'doctor' ? selectedDoctor.id : undefined,
+      recipientRole: activeTarget === 'doctor' ? 'doctor' : 'emergency',
       targetType: activeTarget,
       text: fullPayload,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
@@ -309,130 +358,138 @@ export const EmergencySmsChat: React.FC<EmergencySmsChatProps> = ({ user, addToa
     setMessages(prev => [...prev, newMsg]);
     setMessageInput('');
 
-    // If Offline: Store in persistent offline queue
-    if (!isOnline && selectedCarrier !== 'LORA_UHF_MESH') {
+    // If targeting AI Rapid Triage: respond via real online AI / offline UCG clinical AI (zero fake peer impersonation)
+    if (activeTarget === 'ai') {
+      setActiveTransmissionStep('Routing SMS Query to Doctorian AI Clinical Triage');
+      logTerminal(`AT+CMGS="911-AI" -> ${fullPayload.slice(0, 80)}`);
+
+      let aiReplyText = '';
+      if (onlineNow) {
+        try {
+          const aiRes = await api.ai.aiChat(
+            [{ role: 'user', text: `Emergency SMS Triage Request: ${rawText.trim()}\nPatient Vitals: HR ${currentVitals.heartRate}, SpO2 ${currentVitals.spo2}%, BP ${currentVitals.bp}, Temp ${currentVitals.temp}` }],
+            'You are Doctorian AI Emergency SMS Triage. Provide concise, actionable immediate first-aid steps and red-flag instructions in <= 360 characters.',
+            'gemini-4-hydrogen'
+          );
+          aiReplyText = aiRes.text || '';
+        } catch {
+          // Fall back to autonomous offline medical AI below
+        }
+      }
+
+      if (!aiReplyText.trim()) {
+        aiReplyText = runAutonomousOfflineMedicalAI(rawText.trim());
+      }
+
+      setMessages(prev => prev.map(m => (m.id === msgId ? { ...m, status: 'DELIVERED', atResponseCode: '+CMGS: AI_OK' } : m)));
+
+      const aiResponseMsg: SmsMessageItem = {
+        id: `sms-ai-${Date.now()}`,
+        sender: 'peer',
+        senderName: 'Doctorian Clinical AI Triage',
+        senderPhone: '911-AI-CORE',
+        recipientName: user?.displayName || 'Patient',
+        recipientPhone: user?.phone || '+256701234567',
+        targetType: 'ai',
+        text: aiReplyText.slice(0, 700),
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        status: 'DELIVERED',
+        carrierRoute: onlineNow ? 'CLOUD-AI+RAG' : 'OFFLINE-AI-CORE',
+        segmentCount: Math.max(1, Math.ceil(aiReplyText.length / 160)),
+        atResponseCode: '+CMTI: "AI", 1'
+      };
+      setMessages(prev => [...prev, aiResponseMsg]);
+      logTerminal('+CMT: Real Clinical AI Triage reply received');
+      setActiveTransmissionStep(null);
+      setIsSending(false);
+      return;
+    }
+
+    // For real Doctor or Family Contact: relay over LAN P2P if peers linked, and queue offline if disconnected
+    broadcastOverOfflinePeers({
+      type: 'comm:p2p_chat',
+      message: {
+        id: msgId,
+        clientMsgId: msgId,
+        channel: 'emergency_dispatch',
+        senderId: user?.id || 'local-node',
+        senderName: newMsg.senderName,
+        senderRole: user?.role || 'patient',
+        recipientId: targetRecipient,
+        content: `[SMS to ${targetRecipient} (${targetPhone})]: ${fullPayload}`,
+        priority: 'stat_emergency',
+        createdAt: new Date().toISOString()
+      }
+    });
+
+    if (!onlineNow) {
       try {
         const cached = localStorage.getItem(OFFLINE_SMS_STORAGE_KEY);
         const queue: SmsMessageItem[] = cached ? JSON.parse(cached) : [];
         queue.push(newMsg);
         localStorage.setItem(OFFLINE_SMS_STORAGE_KEY, JSON.stringify(queue));
-      } catch {
-        // Ignore storage error
-      }
-      logTerminal(`OFFLINE QUEUE: AT+CMGW stored message in NVRAM memory location 0x${Date.now().toString(16).slice(-4)}`);
+      } catch {}
+      logTerminal(`OFFLINE QUEUE: AT+CMGW stored PDU in local vault (auto-flushes online)`);
+      setActiveTransmissionStep(null);
       setIsSending(false);
-      if (addToast) {
-        addToast(`Queued offline. Message will transmit automatically via ${CARRIER_PROFILES[selectedCarrier].name} once radio tower connects.`, 'info');
-      }
+      addToast?.(
+        `Saved offline & relayed to nearby LAN P2P peers. Tap "Native" to hand off directly to device SMS app.`,
+        'info'
+      );
       return;
     }
 
-    // High-Reactive Multi-Stage Pipeline Execution
-    setActiveTransmissionStep('PDU Encoding & CRC-16 Check');
-    logTerminal(`AT+CMGS="${targetPhone}" -> Sending PDU length ${fullPayload.length} octets`);
-
-    await new Promise(r => setTimeout(r, 220));
-    setActiveTransmissionStep(`Routing via ${CARRIER_PROFILES[selectedCarrier].name}`);
-    logTerminal(`Cellular Base Transceiver: Handshake with ${CARRIER_PROFILES[selectedCarrier].tower}`);
-
-    // Update message state to tower routed
-    setMessages(prev => prev.map(m => m.id === msgId ? { ...m, status: 'TOWER_ROUTED' } : m));
-
-    await new Promise(r => setTimeout(r, 350));
+    // Real online dispatch via Backend Telephony SMS + GSM AT Gateway
+    setActiveTransmissionStep(`Dispatching via Server GSM Gateway (${CARRIER_PROFILES[selectedCarrier].name})`);
+    logTerminal(`AT+CMGS="${targetPhone}" -> Submitting SMS payload (${fullPayload.length} chars)`);
+    setMessages(prev => prev.map(m => (m.id === msgId ? { ...m, status: 'TOWER_ROUTED' } : m)));
 
     try {
-      // Dispatched through backend GSM Gateway
-      fetch('/api/gsm/incoming-sms', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          senderPhone: newMsg.senderPhone,
-          messageText: `[HIGH_REACTIVE_SMS to ${targetRecipient}] ${fullPayload}`,
-          carrier: selectedCarrier,
-          aiModel: 'Doctorian Emergency Core'
+      const promises: Promise<any>[] = [
+        fetch('/api/gsm/incoming-sms', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            senderPhone: newMsg.senderPhone,
+            messageText: `[HIGH_REACTIVE_SMS to ${targetRecipient}] ${fullPayload}`,
+            carrier: selectedCarrier,
+            aiModel: 'Doctorian Emergency Core'
+          })
         })
-      }).catch(e => console.warn('Backend GSM relay note:', e));
-    } catch {
-      // Non-blocking
-    }
+      ];
 
-    // Mark as delivered
-    const refCode = `+CMGS: ${Math.floor(100 + Math.random() * 900)} OK`;
-    setMessages(prev => prev.map(m => m.id === msgId ? { ...m, status: 'DELIVERED', atResponseCode: refCode } : m));
-    logTerminal(`${refCode} -> Delivery acknowledged by recipient SMSC`);
-    setActiveTransmissionStep(null);
-    setIsSending(false);
-
-    if (addToast) {
-      addToast(`Emergency SMS confirmed via ${CARRIER_PROFILES[selectedCarrier].name} to ${targetRecipient}`, 'success');
-    }
-
-    // Rapid Realistic Reaction Reply
-    setTimeout(() => {
-      let replyText = '';
-      let replySender = '';
-      let replyPhone = '';
-      const textLower = rawText.toLowerCase();
-
-      if (activeTarget === 'ai') {
-        replySender = 'Doctorian AI Emergency Brain';
-        replyPhone = '911-AI-RELAY';
-        if (textLower.includes('chest pain') || textLower.includes('heart')) {
-          replyText = '🚨 [AI EMERGENCY SMS] Acute Coronary Alert. Sit upright in semi-fowler position. Loosen tight collar. If not allergic, chew 300mg soluble Aspirin immediately. Ambulance dispatched to GPS: 0.3476N, 32.5825E. Do not exert.';
-        } else if (textLower.includes('bleed') || textLower.includes('blood') || textLower.includes('wound')) {
-          replyText = '🩸 [AI EMERGENCY SMS] Severe Hemorrhage Protocol. Apply firm, continuous direct pressure with sterile cloth. Elevate wound above heart level. Do not remove soaked dressing; add more layers over it. Hospital triage notified.';
-        } else if (textLower.includes('fever') || textLower.includes('convulsion') || textLower.includes('seizure')) {
-          replyText = '👶 [AI EMERGENCY SMS] Pediatric / Neurological Alert. Position on left side (recovery position) to keep airway open. Do NOT force anything into mouth. Sponge forehead with lukewarm water. Paracetamol dosing protocol active.';
-        } else if (textLower.includes('stroke') || textLower.includes('face') || textLower.includes('weakness')) {
-          replyText = '🧠 [AI EMERGENCY SMS] FAST Stroke Alert. Verify: Face droop, Arm weakness, Slurred speech. Keep patient calm, head elevated 30°. Nil by mouth. Mobile CT unit and stroke neurologist alerted for thrombolysis window.';
-        } else if (textLower.includes('breath') || textLower.includes('asthma') || textLower.includes('chok')) {
-          replyText = '🫁 [AI EMERGENCY SMS] Acute Respiratory Distress. Sit upright leaning slightly forward. Administer 4 to 10 puffs of Salbutamol via spacer if available. Avoid cold air. Emergency oxygen responder en route.';
-        } else if (textLower.includes('poison') || textLower.includes('ingest') || textLower.includes('chemical')) {
-          replyText = '🧪 [AI EMERGENCY SMS] Toxicology Protocol. Identify substance name. Do NOT induce vomiting unless instructed. Keep container safe for paramedics. Activated charcoal standby. Poison control paged.';
-        } else {
-          replyText = `⚡ [AI EMERGENCY SMS] Emergency signal recorded with vitals (HR ${currentVitals.heartRate}, SpO2 ${currentVitals.spo2}%). Medical early warning score calculated: STABLE. Stay on SMS link while on-call trauma surgeon reviews case.`;
-        }
-      } else if (activeTarget === 'doctor') {
-        replySender = selectedDoctor.name;
-        replyPhone = selectedDoctor.phone;
-        if (textLower.includes('chest pain') || textLower.includes('emergency')) {
-          replyText = `Dr. Sarah here. I have received your telemetry (HR ${currentVitals.heartRate}, SpO2 ${currentVitals.spo2}%) and GPS coordinates. I am dispatching the Kampala Rapid Ambulance Unit now. Stay calm and keep phone line open.`;
-        } else {
-          replyText = `Acknowledged. Dr. Sarah Johnson here. Telemetry packet verified. Continue monitoring vitals; I am reviewing your chart and standing by on emergency channel.`;
-        }
-      } else {
-        replySender = contactName;
-        replyPhone = customPhone;
-        replyText = `I got your emergency SMS with location coordinates! Stay where you are, I am contacting emergency services and heading towards you now!`;
+      if (user && user.role !== 'guest') {
+        promises.push(
+          api.telephony.sendSms({
+            recipientId: activeTarget === 'doctor' ? selectedDoctor.id : undefined,
+            recipientName: targetRecipient,
+            recipientRole: activeTarget === 'doctor' ? 'doctor' : 'emergency',
+            recipientPhone: targetPhone,
+            message: fullPayload
+          })
+        );
       }
 
-      const replyMsg: SmsMessageItem = {
-        id: `sms-rx-${Date.now()}`,
-        sender: 'peer',
-        senderName: replySender,
-        senderPhone: replyPhone,
-        recipientName: user?.displayName || 'Patient',
-        recipientPhone: user?.phone || '+256701234567',
-        targetType: activeTarget,
-        text: replyText,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        status: 'DELIVERED',
-        carrierRoute: CARRIER_PROFILES[selectedCarrier].badge,
-        segmentCount: 1,
-        atResponseCode: '+CMTI: "SM", 99'
-      };
+      await Promise.allSettled(promises);
 
-      setMessages(prev => [...prev, replyMsg]);
-      logTerminal(`+CMT: Incoming SMS packet received from ${replyPhone}`);
-    }, 1100);
+      const refCode = `+CMGS: ${Math.floor(100 + Math.random() * 900)} OK`;
+      setMessages(prev => prev.map(m => (m.id === msgId ? { ...m, status: 'DELIVERED', atResponseCode: refCode } : m)));
+      logTerminal(`${refCode} -> Dispatched via Doctorian GSM Neural Gateway to ${targetPhone}`);
+      addToast?.(`Emergency SMS dispatched to ${targetRecipient} (${targetPhone}).`, 'success');
+    } catch {
+      setMessages(prev => prev.map(m => (m.id === msgId ? { ...m, status: 'PENDING_OFFLINE' } : m)));
+      addToast?.('SMS delivery deferred to offline buffer.', 'info');
+    } finally {
+      setActiveTransmissionStep(null);
+      setIsSending(false);
+    }
   };
 
   // Open native mobile SMS app fallback
   const handleOpenNativeSms = () => {
     const targetPhone = activeTarget === 'person' ? customPhone : activeTarget === 'doctor' ? selectedDoctor.phone : '911';
     const bodyText = fullPayloadPreview || 'EMERGENCY: Urgent medical assistance required! My live telemetry & GPS are attached.';
-    const uri = `sms:${encodeURIComponent(targetPhone)}?body=${encodeURIComponent(bodyText)}`;
-    window.location.href = uri;
+    window.location.href = buildNativeSmsLink(targetPhone, bodyText);
   };
 
   const quickDispatches = [

@@ -6,10 +6,12 @@
  */
 
 import { enqueueOutboxItem, getOutboxItems, replaceOutboxItems } from './offlineVault';
-import { flushCommOutbox, getCommBroadcastChannel } from './offlineCommServer';
+import { flushCommOutbox, getCommBroadcastChannel, ingestRealtimeWsCommMessage } from './offlineCommServer';
 
 let liveOnlineUserIds: string[] = [];
 let tokenResolver: (() => string | null) | null = null;
+let wsConnectedState = false;
+let wsLatencyMs: number | null = null;
 
 export function registerNeuralAuthTokenResolver(fn: () => string | null) {
   tokenResolver = fn;
@@ -17,6 +19,10 @@ export function registerNeuralAuthTokenResolver(fn: () => string | null) {
 
 export function getLiveOnlineUserIds(): string[] {
   return liveOnlineUserIds;
+}
+
+export function getNeuralConnectionState(): { connected: boolean; latencyMs: number | null } {
+  return { connected: wsConnectedState, latencyMs: wsLatencyMs };
 }
 
 export type ClientSignalType =
@@ -56,6 +62,8 @@ const CHANNEL_NAME = 'doctorian_neural_mesh';
 let socket: WebSocket | null = null;
 let reconnectTimer: number | null = null;
 let heartbeatTimer: number | null = null;
+let reconnectAttempt = 0;
+let lastPingSentTs = 0;
 let bc: BroadcastChannel | null = null;
 let started = false;
 
@@ -121,35 +129,58 @@ function connectSocket() {
     socket = new WebSocket(url);
 
     socket.onopen = () => {
-      window.dispatchEvent(new CustomEvent('doctorian-neural-status', { detail: { connected: true } }));
+      reconnectAttempt = 0;
+      wsConnectedState = true;
+      lastPingSentTs = Date.now();
+      try {
+        socket?.send(JSON.stringify({ type: 'ping', clientTs: lastPingSentTs }));
+      } catch {}
+      window.dispatchEvent(new CustomEvent('doctorian-neural-status', { detail: { connected: true, latencyMs: wsLatencyMs } }));
       void flushNeuralOutbox();
       void flushCommOutbox(tokenResolver ? tokenResolver() : null);
       if (heartbeatTimer) window.clearInterval(heartbeatTimer);
       heartbeatTimer = window.setInterval(() => {
         if (socket?.readyState === WebSocket.OPEN) {
-          socket.send(JSON.stringify({ type: 'ping' }));
+          lastPingSentTs = Date.now();
+          socket.send(JSON.stringify({ type: 'ping', clientTs: lastPingSentTs }));
         }
-      }, 25000);
+      }, 20000);
     };
 
     socket.onmessage = (event) => {
       try {
         const data = JSON.parse(event.data);
-        if (data?.type === 'neural:connected') {
+        if (data?.type === 'pong') {
+          const ref = Number(data.clientTs || lastPingSentTs);
+          if (ref > 0) {
+            wsLatencyMs = Math.max(1, Date.now() - ref);
+            window.dispatchEvent(new CustomEvent('doctorian-neural-status', { detail: { connected: true, latencyMs: wsLatencyMs } }));
+          }
+        } else if (data?.type === 'neural:connected') {
           if (Array.isArray(data.onlineUserIds)) {
             liveOnlineUserIds = data.onlineUserIds;
             window.dispatchEvent(new CustomEvent('doctorian-presence-update', { detail: liveOnlineUserIds }));
           }
           if (Array.isArray(data.recentSignals)) {
-            data.recentSignals.forEach((sig: NeuralSignalPacket) => persistLocalSignal(sig));
+            data.recentSignals.forEach((sig: NeuralSignalPacket) => {
+              persistLocalSignal(sig);
+              if (sig.eventType === 'chat') ingestRealtimeWsCommMessage(sig);
+            });
             window.dispatchEvent(new CustomEvent('doctorian-neural-hydrated', { detail: data.recentSignals }));
           }
         } else if (data?.type === 'presence:update' && Array.isArray(data.onlineUserIds)) {
           liveOnlineUserIds = data.onlineUserIds;
           window.dispatchEvent(new CustomEvent('doctorian-presence-update', { detail: liveOnlineUserIds }));
+        } else if (data?.type === 'chat:typing') {
+          window.dispatchEvent(new CustomEvent('doctorian-comm-typing', { detail: data }));
+        } else if (data?.type === 'chat:read') {
+          window.dispatchEvent(new CustomEvent('doctorian-comm-read', { detail: data }));
         } else if (typeof data?.type === 'string' && data.type.startsWith('call:')) {
           window.dispatchEvent(new CustomEvent('doctorian-call-signal', { detail: data }));
         } else if (data?.signal) {
+          if (data.signal.eventType === 'chat') {
+            ingestRealtimeWsCommMessage(data.signal);
+          }
           emitLocalSignal(data.signal);
         }
       } catch {
@@ -158,16 +189,21 @@ function connectSocket() {
     };
 
     socket.onclose = () => {
-      window.dispatchEvent(new CustomEvent('doctorian-neural-status', { detail: { connected: false } }));
+      wsConnectedState = false;
+      wsLatencyMs = null;
+      window.dispatchEvent(new CustomEvent('doctorian-neural-status', { detail: { connected: false, latencyMs: null } }));
       if (heartbeatTimer) {
         window.clearInterval(heartbeatTimer);
         heartbeatTimer = null;
       }
       if (!reconnectTimer) {
+        const expDelay = Math.min(20000, 1500 * Math.pow(1.6, reconnectAttempt));
+        const jitter = Math.round(Math.random() * 700);
+        reconnectAttempt += 1;
         reconnectTimer = window.setTimeout(() => {
           reconnectTimer = null;
           connectSocket();
-        }, 4000);
+        }, expDelay + jitter);
       }
     };
 
@@ -245,6 +281,33 @@ export function sendCallSignal(frame: {
   if (socket && socket.readyState === WebSocket.OPEN) {
     try {
       socket.send(JSON.stringify(fullFrame));
+    } catch {}
+  }
+}
+
+export function sendChatTyping(channel: string, targetUserId: string | null, isTyping: boolean, senderName?: string) {
+  if (socket && socket.readyState === WebSocket.OPEN) {
+    try {
+      socket.send(JSON.stringify({
+        type: 'chat:typing',
+        channel,
+        targetUserId,
+        isTyping,
+        senderName
+      }));
+    } catch {}
+  }
+}
+
+export function sendChatReadReceipt(channel: string, targetUserId: string | null, messageIds: string[]) {
+  if (socket && socket.readyState === WebSocket.OPEN && messageIds.length > 0) {
+    try {
+      socket.send(JSON.stringify({
+        type: 'chat:read',
+        channel,
+        targetUserId,
+        messageIds
+      }));
     } catch {}
   }
 }

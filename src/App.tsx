@@ -2254,7 +2254,7 @@ export default function App() {
   useEffect(() => {
     const restrictedViews = ['admin'];
     if (restrictedViews.includes(currentView) && isAuthReady && user && !isAdmin) {
-      console.error("[Doctorian] Security Breach Attempt: Unauthorized access to restricted view", currentView);
+      setCurrentView('home');
     }
   }, [currentView, isAdmin, user, isAuthReady]);
 
@@ -3102,7 +3102,7 @@ export default function App() {
           <div className={`flex-1 flex flex-col items-stretch relative w-full ${
             currentView === 'ai_nexus'
               ? 'py-0 px-0 max-w-full h-full min-h-0 space-y-0' 
-              : ['home', 'doctors_dashboard', 'vitality', 'settings', 'smart_watch'].includes(currentView)
+              : ['home', 'doctors_dashboard', 'vitality', 'settings', 'smart_watch', 'server_network'].includes(currentView)
               ? 'py-0 px-0 max-w-full space-y-0'
               : 'py-3.5 sm:py-6 px-3 sm:px-6 lg:px-8 xl:px-10 max-w-[1640px] mx-auto w-full box-border space-y-4 sm:space-y-6 overflow-x-hidden'
           }`}>
@@ -3633,10 +3633,10 @@ export default function App() {
         ) : currentView === 'server_network' ? (
           <motion.div
             key="server_network"
-            initial={{ opacity: 0, scale: 0.95 }}
+            initial={{ opacity: 0, scale: 0.98 }}
             animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 1.05 }}
-            className="w-full"
+            exit={{ opacity: 0, scale: 0.98 }}
+            className="w-full flex-1 flex flex-col"
           >
             <AppServerNetwork 
               currentUser={user} 
@@ -3668,7 +3668,7 @@ export default function App() {
             exit={{ opacity: 0, scale: 1.05 }}
             className="w-full"
           >
-            <NeuralTrainingHub />
+            <NeuralTrainingHub user={user} />
           </motion.div>
         ) : currentView === 'systems_hub' ? (
           <motion.div

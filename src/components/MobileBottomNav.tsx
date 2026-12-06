@@ -87,11 +87,11 @@ export const ALL_APP_PAGES: PageItem[] = [
   },
   {
     id: 'server_network',
-    label: 'SMS Hub & Care Mesh',
-    subtitle: 'Friend requests & commercial SMS',
+    label: 'Group Messenger & Mesh',
+    subtitle: 'Online & offline group chat + SMS',
     category: 'core',
-    icon: <MessageSquare size={20} className="text-cyan-600" />,
-    badge: 'SMS',
+    icon: <MessageSquare size={20} className="text-emerald-600" />,
+    badge: 'GROUP',
   },
   {
     id: 'symptoms',
@@ -229,6 +229,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   const [, , t] = useAppLanguage();
   const [isSwitcherOpen, setIsSwitcherOpen] = useState(false);
   const [appCardMode, setAppCardMode] = useState<'grid' | 'detailed'>('grid');
+  const [drawerCategory, setDrawerCategory] = useState<'all' | 'triage' | 'telemetry' | 'diagnostics' | 'records'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const installedSummary = useMemo(() => getInstalledPackageSummary(), [isSwitcherOpen]);
 
@@ -288,9 +289,9 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 24, scale: 0.98, transition: { duration: 0.16 } }}
             transition={{ type: 'spring', damping: 26, stiffness: 320 }}
-            className="fixed inset-x-0 bottom-[74px] sm:bottom-[78px] z-[138] pointer-events-none flex flex-col items-center justify-end px-2.5 sm:px-5"
+            className="fixed inset-x-0 bottom-[74px] sm:bottom-[82px] z-[138] pointer-events-none flex flex-col items-center justify-end px-2 sm:px-5"
           >
-            <div className="pointer-events-auto w-full max-w-2xl mx-auto rounded-3xl bg-white/98 dark:bg-[#07132c]/98 border border-slate-200 dark:border-cyan-500/35 p-3.5 sm:p-4 shadow-2xl max-h-[72vh] flex flex-col overflow-hidden text-slate-900 dark:text-white">
+            <div className="pointer-events-auto w-full max-w-4xl mx-auto rounded-3xl bg-white/98 dark:bg-[#07132c]/98 border border-slate-200 dark:border-cyan-500/35 p-3 sm:p-5 shadow-2xl max-h-[78dvh] flex flex-col overflow-hidden text-slate-900 dark:text-white">
               {/* Top Handle & Smart Account Summary */}
               <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-cyan-400/35 mx-auto mb-2.5 shrink-0" />
 
@@ -360,8 +361,8 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
                 </div>
               </div>
 
-              {/* Quick Smart Actions Strip (Replaces Upper Bar Functions Cleanly) */}
-              <div className="grid grid-cols-5 gap-1.5 mb-2.5 shrink-0">
+              {/* Quick Smart Actions Strip (Fits 320px phones up to wide desktops) */}
+              <div className="grid grid-cols-3 min-[400px]:grid-cols-5 gap-1.5 mb-2.5 shrink-0">
                 <button
                   type="button"
                   onClick={() => closeSheetAndRun(onOpenAlerts)}
@@ -480,24 +481,48 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
               </div>
 
               {appCardMode === 'grid' && (
-                <div className="relative mb-2 shrink-0">
-                  <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder={t('Filter clinical apps...')}
-                    className="w-full pl-8 pr-8 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 text-xs font-semibold focus:outline-none focus:border-cyan-400"
-                  />
-                  {searchQuery && (
-                    <button
-                      type="button"
-                      onClick={() => setSearchQuery('')}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
-                    >
-                      <X size={13} />
-                    </button>
-                  )}
+                <div className="space-y-2 mb-2 shrink-0">
+                  <div className="relative">
+                    <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder={t('Filter all 29 clinical modules...')}
+                      className="w-full pl-8 pr-8 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 text-xs font-semibold focus:outline-none focus:border-cyan-400"
+                    />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery('')}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+                      >
+                        <X size={13} />
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pb-0.5">
+                    {([
+                      { id: 'all', label: `All (${CLINICAL_MODULES_REGISTRY.length})` },
+                      { id: 'triage', label: 'Triage & Chat' },
+                      { id: 'telemetry', label: 'Telemetry' },
+                      { id: 'diagnostics', label: 'Diagnostics' },
+                      { id: 'records', label: 'Records & Tools' }
+                    ] as const).map((cat) => (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        onClick={() => setDrawerCategory(cat.id)}
+                        className={`px-2.5 py-1 rounded-lg text-[10.5px] font-bold whitespace-nowrap cursor-pointer transition-colors ${
+                          drawerCategory === cat.id
+                            ? 'bg-blue-600 text-white'
+                            : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {t(cat.label)}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
 
@@ -513,14 +538,16 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
                     }}
                   />
                 ) : (
-                  <div className="grid grid-cols-4 sm:grid-cols-6 gap-1.5 sm:gap-2 py-0.5">
+                  <div className="grid grid-cols-3 min-[420px]:grid-cols-4 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-7 gap-1.5 sm:gap-2 py-0.5">
                     {CLINICAL_MODULES_REGISTRY.filter((btn) => {
+                      if (drawerCategory !== 'all' && btn.category !== drawerCategory) return false;
                       if (!searchQuery.trim()) return true;
                       const q = searchQuery.toLowerCase().trim();
                       return (
                         btn.label.toLowerCase().includes(q) ||
                         t(btn.label).toLowerCase().includes(q) ||
-                        btn.subtitle.toLowerCase().includes(q)
+                        btn.subtitle.toLowerCase().includes(q) ||
+                        btn.categoryLabel.toLowerCase().includes(q)
                       );
                     }).map((btn) => {
                       const isActive = currentView === btn.id;
@@ -534,18 +561,18 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
                             setIsSwitcherOpen(false);
                             setSearchQuery('');
                           }}
-                          className={`flex flex-col items-center justify-center p-2 rounded-xl border transition-all cursor-pointer select-none ${
+                          className={`flex flex-col items-center justify-center p-2 rounded-xl border transition-all cursor-pointer select-none min-h-[72px] ${
                             isActive
                               ? 'bg-cyan-500/15 border-cyan-500 text-cyan-700 dark:text-cyan-300'
                               : 'bg-slate-50 dark:bg-slate-800/70 hover:bg-slate-100 dark:hover:bg-slate-800 border-slate-200/80 dark:border-slate-700/70'
                           }`}
                         >
                           <div
-                            className={`w-9 h-9 rounded-xl bg-gradient-to-tr ${btn.theme.iconGradient} text-white flex items-center justify-center shadow-sm mb-1`}
+                            className={`w-9 h-9 rounded-xl bg-gradient-to-tr ${btn.theme.iconGradient} text-white flex items-center justify-center shadow-sm mb-1 shrink-0`}
                           >
                             <IconComp size={17} />
                           </div>
-                          <span className="text-[10px] font-bold text-center leading-tight line-clamp-1">
+                          <span className="text-[10px] font-bold text-center leading-tight line-clamp-2 w-full">
                             {t(btn.label)}
                           </span>
                         </button>
@@ -647,20 +674,20 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
             )}
           </div>
 
-          {/* 4. SMS Hub */}
+          {/* 4. Group Chat */}
           <button
             type="button"
             onClick={() => {
               setIsSwitcherOpen(false);
               onNavigate('server_network');
             }}
-            aria-label={t('SMS Hub')}
+            aria-label={t('Group Chat')}
             className="flex-1 min-h-[44px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition-all cursor-pointer active:scale-95"
           >
             <div
               className={`w-9 h-6 rounded-lg flex items-center justify-center transition-colors ${
                 isSmsActive
-                  ? 'bg-cyan-600 text-white shadow-xs'
+                  ? 'bg-emerald-600 text-white shadow-xs'
                   : 'text-slate-600 dark:text-slate-300'
               }`}
             >
@@ -668,10 +695,10 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
             </div>
             <span
               className={`text-[10px] leading-none whitespace-nowrap ${
-                isSmsActive ? 'font-black text-cyan-600 dark:text-cyan-300' : 'font-semibold text-slate-600 dark:text-slate-300'
+                isSmsActive ? 'font-black text-emerald-700 dark:text-emerald-300' : 'font-semibold text-slate-600 dark:text-slate-300'
               }`}
             >
-              {t('SMS Hub')}
+              {t('Group Chat')}
             </span>
           </button>
 

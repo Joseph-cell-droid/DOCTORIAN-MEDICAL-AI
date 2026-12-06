@@ -1,14 +1,14 @@
 import React, { useState, useMemo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { 
-  Stethoscope, Lightbulb, Pill, AlertTriangle, HelpCircle, 
-  Copy, Check, Volume2, VolumeX, ThumbsUp, ThumbsDown, 
-  RotateCcw, Sparkles, Activity, ShieldAlert, ChevronRight,
+import {
+  Stethoscope, Lightbulb, Pill, AlertTriangle, HelpCircle,
+  Copy, Check, Volume2, VolumeX, ThumbsUp, ThumbsDown,
+  RotateCcw, Sparkles, ShieldAlert, ArrowUpRight,
   CheckCircle2, ArrowRight, ChevronDown, ChevronUp, BrainCircuit,
-  Dna, Clock, ShieldCheck, HeartPulse, Info, FileText
+  Dna, Info, BookOpen
 } from 'lucide-react';
 import { cleanAiResponse, extractInteractiveSuggestions } from '../utils/cleanAiResponse';
-import { MedicalDisclaimer } from './common/MedicalDisclaimer';
+import { OFFICIAL_CLINICAL_DISCLAIMER } from './common/MedicalDisclaimer';
 import { ClinicalGuidelineEntry } from '../data/ugandaGuidelinesCorpus';
 
 export interface StructuredItem {
@@ -50,21 +50,49 @@ export interface ParsedPrescriptionItem {
 export interface ParsedClinicalSection {
   type: 'disease' | 'evidence' | 'prescription' | 'actions' | 'warning' | 'questions' | 'general';
   title: string;
-  icon: any;
-  titleColor: string;
-  textColor: string;
   lines: string[];
   prescriptions?: ParsedPrescriptionItem[];
 }
 
+const LEADING_EMOJI_RE = /^[🩺🧬💊💡⚠️❓🚨📋📌🥗📱👨‍💻👋🧪🌍🔬🏥💬✨]+\s*/u;
+
+function stripLeadingDecorators(line: string): string {
+  return line
+    .replace(/^#*\s*/, '')
+    .replace(LEADING_EMOJI_RE, '')
+    .replace(/:$/, '')
+    .trim();
+}
+
 /**
- * Parses individual drug prescription lines into structured medication attributes
+ * Formats a clean clinical line, emphasizing a leading "Label:" prefix when present.
+ */
+function renderEditorialText(rawLine: string): React.ReactNode {
+  const clean = rawLine.replace(/^[•\-⚠️🚨❓]\s*/u, '').trim();
+  const colonIdx = clean.indexOf(':');
+  if (colonIdx > 1 && colonIdx < 48 && !clean.startsWith('http')) {
+    const label = clean.slice(0, colonIdx).trim();
+    const rest = clean.slice(colonIdx + 1).trim();
+    if (rest && !label.includes('.')) {
+      return (
+        <>
+          <span className="font-semibold text-slate-900 dark:text-slate-100">{label}:</span>{' '}
+          <span>{rest}</span>
+        </>
+      );
+    }
+  }
+  return clean;
+}
+
+/**
+ * Parses individual drug prescription lines into structured medication attributes.
  */
 function parsePrescriptionLine(line: string): ParsedPrescriptionItem {
   const clean = line.replace(/^[•\-\*]\s*/, '').trim();
   if (!clean) return { raw: '', name: '' };
 
-  const pipeParts = clean.split('|').map(p => p.trim());
+  const pipeParts = clean.split('|').map((p) => p.trim());
   if (pipeParts.length >= 2) {
     const firstPart = pipeParts[0];
     let name = firstPart;
@@ -94,17 +122,30 @@ function parsePrescriptionLine(line: string): ParsedPrescriptionItem {
       if (lower.startsWith('route:')) route = part.replace(/^route:\s*/i, '').trim();
       else if (lower.startsWith('frequency:')) frequency = part.replace(/^frequency:\s*/i, '').trim();
       else if (lower.startsWith('duration:')) duration = part.replace(/^duration:\s*/i, '').trim();
-      else if (lower.startsWith('precautions:') || lower.startsWith('precaution:')) precautions = part.replace(/^precautions?:\s*/i, '').trim();
-      else if (!dosage && (lower.includes('mg') || lower.includes('tablet') || lower.includes('dose') || lower.includes('capsule'))) dosage = part;
-      else if (!frequency && (lower.includes('daily') || lower.includes('hourly') || lower.includes('times') || lower.includes('bd') || lower.includes('tds'))) frequency = part;
-      else if (!duration && (lower.includes('day') || lower.includes('week') || lower.includes('month'))) duration = part;
+      else if (lower.startsWith('precautions:') || lower.startsWith('precaution:'))
+        precautions = part.replace(/^precautions?:\s*/i, '').trim();
+      else if (
+        !dosage &&
+        (lower.includes('mg') || lower.includes('tablet') || lower.includes('dose') || lower.includes('capsule'))
+      )
+        dosage = part;
+      else if (
+        !frequency &&
+        (lower.includes('daily') ||
+          lower.includes('hourly') ||
+          lower.includes('times') ||
+          lower.includes('bd') ||
+          lower.includes('tds'))
+      )
+        frequency = part;
+      else if (!duration && (lower.includes('day') || lower.includes('week') || lower.includes('month')))
+        duration = part;
       else if (!precautions) precautions = part;
     }
 
     return { raw: clean, name, brand, dosage, route, frequency, duration, precautions };
   }
 
-  // Fallback colon format: Drug Name: Dosage, Frequency, Duration
   if (clean.includes(':')) {
     const [namePart, ...rest] = clean.split(':');
     let brand: string | undefined;
@@ -118,7 +159,7 @@ function parsePrescriptionLine(line: string): ParsedPrescriptionItem {
       raw: clean,
       name,
       brand,
-      dosage: rest.join(':').trim()
+      dosage: rest.join(':').trim(),
     };
   }
 
@@ -126,7 +167,7 @@ function parsePrescriptionLine(line: string): ParsedPrescriptionItem {
 }
 
 /**
- * Parses raw AI clinical text into structured sections with single suspected disease and drug matrices
+ * Parses raw AI clinical text into open-canvas structured sections.
  */
 function parseClinicalTextIntoSections(rawText: string): ParsedClinicalSection[] {
   const cleaned = cleanAiResponse(rawText);
@@ -134,14 +175,11 @@ function parseClinicalTextIntoSections(rawText: string): ParsedClinicalSection[]
 
   const rawLines = cleaned.split('\n');
   const sections: ParsedClinicalSection[] = [];
-  
+
   let currentSection: ParsedClinicalSection = {
     type: 'general',
     title: '',
-    icon: Stethoscope,
-    titleColor: 'text-cyan-300',
-    textColor: 'text-slate-100',
-    lines: []
+    lines: [],
   };
 
   for (let i = 0; i < rawLines.length; i++) {
@@ -156,150 +194,171 @@ function parseClinicalTextIntoSections(rawText: string): ParsedClinicalSection[]
 
     const lower = trimmed.toLowerCase();
 
-    // 1. SUMMARY / POSSIBLE DIFFERENTIALS (Never presented as a confirmed diagnosis)
+    // 1. SUMMARY / POSSIBLE DIFFERENTIALS
     if (
       (trimmed.startsWith('🩺') ||
         /^1\.\s+summary/i.test(trimmed) ||
         /^3\.\s+possible explanations/i.test(trimmed) ||
+        lower.includes('primary suspected disease') ||
         lower.includes('possible explanations') ||
         lower.includes('differential diagnoses') ||
         lower.includes('summary of the reported symptoms') ||
         lower.includes('clinical impression')) &&
-      (trimmed.length < 95 || trimmed.includes(':'))
+      (trimmed.length < 110 || trimmed.includes(':'))
     ) {
-      if (currentSection.lines.length > 0) {
+      if (currentSection.lines.length > 0 || currentSection.title) {
         sections.push(currentSection);
       }
+      const afterColon = trimmed.includes(':') ? trimmed.split(':').slice(1).join(':').trim() : '';
+      const heading = trimmed.includes(':')
+        ? stripLeadingDecorators(trimmed.split(':')[0])
+        : stripLeadingDecorators(trimmed);
       currentSection = {
         type: 'disease',
-        title: trimmed.replace(/^#*\s*🩺?\s*/, '').replace(/:$/, '').trim(),
-        icon: Stethoscope,
-        titleColor: 'text-teal-700 dark:text-teal-300',
-        textColor: 'text-slate-800 dark:text-slate-100',
-        lines: []
+        title: heading || 'Clinical Summary',
+        lines: afterColon ? [afterColon] : [],
       };
       continue;
     }
 
-    // 2. HISTORY / INVESTIGATIONS / EVIDENCE HEADER
+    // 2. EVIDENCE / HISTORY / INVESTIGATIONS
     if (
       (trimmed.startsWith('🧬') ||
         /^2\.\s+relevant information/i.test(trimmed) ||
         /^5\.\s+suggested investigations/i.test(trimmed) ||
         /^9\.\s+evidence sources/i.test(trimmed) ||
+        lower.includes('evidence & cause') ||
         lower.includes('evidence sources') ||
         lower.includes('missing from the history') ||
         lower.includes('suggested investigations')) &&
-      (trimmed.length < 95 || trimmed.includes(':'))
+      (trimmed.length < 110 || trimmed.includes(':'))
     ) {
-      if (currentSection.lines.length > 0) {
+      if (currentSection.lines.length > 0 || currentSection.title) {
         sections.push(currentSection);
       }
+      const afterColon = trimmed.includes(':') ? trimmed.split(':').slice(1).join(':').trim() : '';
+      const heading = trimmed.includes(':')
+        ? stripLeadingDecorators(trimmed.split(':')[0])
+        : stripLeadingDecorators(trimmed);
       currentSection = {
         type: 'evidence',
-        title: trimmed.replace(/^#*\s*🧬?\s*/, '').replace(/:$/, '').trim(),
-        icon: Dna,
-        titleColor: 'text-sky-700 dark:text-sky-300',
-        textColor: 'text-slate-800 dark:text-slate-200',
-        lines: []
+        title: heading || 'Evidence & Clinical Context',
+        lines: afterColon ? [afterColon] : [],
       };
       continue;
     }
 
-    // 3. MEDICATION INFORMATION HEADER
+    // 3. MEDICATION INFORMATION
     if (
       (trimmed.startsWith('💊') ||
         /^7\.\s+medication information/i.test(trimmed) ||
+        lower.includes('accurate drug prescriptions') ||
         lower.includes('medication information') ||
         lower.includes('medication suggestions') ||
         lower.includes('pharmacotherapy')) &&
-      (trimmed.length < 95 || trimmed.includes(':'))
+      (trimmed.length < 110 || trimmed.includes(':'))
     ) {
-      if (currentSection.lines.length > 0) {
+      if (currentSection.lines.length > 0 || currentSection.title) {
         sections.push(currentSection);
       }
       currentSection = {
         type: 'prescription',
-        title: trimmed.replace(/^#*\s*💊?\s*/, '').replace(/:$/, '').trim(),
-        icon: Pill,
-        titleColor: 'text-blue-700 dark:text-blue-300',
-        textColor: 'text-slate-800 dark:text-slate-200',
+        title: stripLeadingDecorators(trimmed) || 'Medication Guidance',
         lines: [],
-        prescriptions: []
+        prescriptions: [],
       };
       continue;
     }
 
-    // 4. SUPPORTIVE CARE & RECOMMENDED NEXT STEPS HEADER
+    // 4. SUPPORTIVE CARE & RECOMMENDED NEXT STEPS
     if (
       (trimmed.startsWith('💡') ||
         trimmed.startsWith('📋') ||
         /^4\.\s+clinical urgency/i.test(trimmed) ||
         /^6\.\s+supportive care/i.test(trimmed) ||
+        lower.includes('clinical advice & care') ||
         lower.includes('clinical urgency') ||
         lower.includes('supportive care') ||
         lower.includes('recommended next steps')) &&
-      (trimmed.length < 95 || trimmed.includes(':'))
+      (trimmed.length < 110 || trimmed.includes(':'))
     ) {
-      if (currentSection.lines.length > 0) {
+      if (currentSection.lines.length > 0 || currentSection.title) {
         sections.push(currentSection);
       }
+      const afterColon = trimmed.includes(':') ? trimmed.split(':').slice(1).join(':').trim() : '';
+      const heading = trimmed.includes(':')
+        ? stripLeadingDecorators(trimmed.split(':')[0])
+        : stripLeadingDecorators(trimmed);
       currentSection = {
         type: 'actions',
-        title: trimmed.replace(/^#*\s*[💡📋]?\s*/, '').replace(/:$/, '').trim(),
-        icon: Lightbulb,
-        titleColor: 'text-emerald-700 dark:text-emerald-300',
-        textColor: 'text-slate-800 dark:text-slate-200',
-        lines: []
+        title: heading || 'Care & Next Steps',
+        lines: afterColon ? [afterColon] : [],
       };
       continue;
     }
 
-    // 5. WARNING SIGNS & EMERGENCY RED FLAGS HEADER
+    // 5. WARNING SIGNS & EMERGENCY RED FLAGS
     if (
       (trimmed.startsWith('⚠️') ||
         trimmed.startsWith('🚨') ||
         /^8\.\s+emergency warning/i.test(trimmed) ||
+        lower.includes('emergency red flags') ||
         lower.includes('emergency warning signs') ||
         lower.includes('danger signs') ||
         lower.includes('red flags')) &&
-      (trimmed.length < 95 || trimmed.includes(':'))
+      (trimmed.length < 110 || trimmed.includes(':'))
     ) {
-      if (currentSection.lines.length > 0) {
+      if (currentSection.lines.length > 0 || currentSection.title) {
         sections.push(currentSection);
       }
+      const afterColon = trimmed.includes(':') ? trimmed.split(':').slice(1).join(':').trim() : '';
+      const heading = trimmed.includes(':')
+        ? stripLeadingDecorators(trimmed.split(':')[0])
+        : stripLeadingDecorators(trimmed);
       currentSection = {
         type: 'warning',
-        title: trimmed.replace(/^#*\s*[⚠️🚨]?\s*/, '').replace(/:$/, '').trim(),
-        icon: AlertTriangle,
-        titleColor: 'text-rose-700 dark:text-rose-400',
-        textColor: 'text-rose-900 dark:text-rose-100',
-        lines: []
+        title: heading || 'Emergency Warning Signs',
+        lines: afterColon ? [afterColon] : [],
       };
       continue;
     }
 
-    // 6. FOLLOW-UP DIAGNOSTIC QUESTIONS HEADER
+    // 6. FOLLOW-UP DIAGNOSTIC QUESTIONS
     if (
-      (trimmed.startsWith('❓') || lower.includes('diagnostic follow-up') || lower.includes('follow-up questions') || lower.includes('interactive follow-up')) &&
-      (trimmed.length < 85 || trimmed.includes(':'))
+      (trimmed.startsWith('❓') ||
+        lower.includes('diagnostic follow-up') ||
+        lower.includes('follow-up questions') ||
+        lower.includes('interactive follow-up')) &&
+      (trimmed.length < 95 || trimmed.includes(':'))
     ) {
-      if (currentSection.lines.length > 0) {
+      if (currentSection.lines.length > 0 || currentSection.title) {
         sections.push(currentSection);
       }
+      const afterColon = trimmed.includes(':') ? trimmed.split(':').slice(1).join(':').trim() : '';
+      const heading = trimmed.includes(':')
+        ? stripLeadingDecorators(trimmed.split(':')[0])
+        : stripLeadingDecorators(trimmed);
       currentSection = {
         type: 'questions',
-        title: trimmed.replace(/^#*\s*❓?\s*/, '').replace(/:$/, '').trim(),
-        icon: HelpCircle,
-        titleColor: 'text-purple-300',
-        textColor: 'text-slate-200',
-        lines: []
+        title: heading || 'Follow-Up Questions',
+        lines: afterColon ? [afterColon] : [],
       };
       continue;
     }
 
-    // Process lines in prescription section
-    if (currentSection.type === 'prescription' && (trimmed.startsWith('•') || trimmed.startsWith('-') || trimmed.includes('|') || trimmed.includes('mg'))) {
+    // Skip redundant section 10 disclaimer inside body since footer handles it cleanly
+    if (/^10\.\s+clinical safety disclaimer/i.test(trimmed)) {
+      if (currentSection.lines.length > 0 || currentSection.title) {
+        sections.push(currentSection);
+      }
+      currentSection = { type: 'general', title: '', lines: [] };
+      continue;
+    }
+
+    if (
+      currentSection.type === 'prescription' &&
+      (trimmed.startsWith('•') || trimmed.startsWith('-') || trimmed.includes('|') || trimmed.includes('mg'))
+    ) {
       const parsedMed = parsePrescriptionLine(trimmed);
       if (parsedMed && parsedMed.name) {
         if (!currentSection.prescriptions) currentSection.prescriptions = [];
@@ -307,15 +366,14 @@ function parseClinicalTextIntoSections(rawText: string): ParsedClinicalSection[]
       }
     }
 
-    // Add line to current section
     currentSection.lines.push(line);
   }
 
-  if (currentSection.lines.length > 0) {
+  if (currentSection.lines.length > 0 || currentSection.title) {
     sections.push(currentSection);
   }
 
-  return sections;
+  return sections.filter((s) => s.lines.some((l) => l.trim().length > 0) || (s.prescriptions && s.prescriptions.length > 0));
 }
 
 export interface ModernBotResponseSpaceProps {
@@ -324,6 +382,7 @@ export interface ModernBotResponseSpaceProps {
   onSpeak: (text: string) => void;
   isSpeaking: boolean;
   onRegenerate?: () => void;
+  onFeedback?: (msgId: string, rating: 'up' | 'down', correctionNote?: string) => void;
 }
 
 export const ModernBotResponseSpace: React.FC<ModernBotResponseSpaceProps> = ({
@@ -331,12 +390,16 @@ export const ModernBotResponseSpace: React.FC<ModernBotResponseSpaceProps> = ({
   onSendPrompt,
   onSpeak,
   isSpeaking,
-  onRegenerate
+  onRegenerate,
+  onFeedback,
 }) => {
   const [copied, setCopied] = useState(false);
   const [feedback, setFeedback] = useState<'up' | 'down' | null>(null);
-  const [feedbackToast, setFeedbackToast] = useState(false);
+  const [feedbackToast, setFeedbackToast] = useState<string | null>(null);
+  const [showCorrectionForm, setShowCorrectionForm] = useState(false);
+  const [correctionInput, setCorrectionInput] = useState('');
   const [showReasoning, setShowReasoning] = useState(false);
+  const [showCitations, setShowCitations] = useState(false);
 
   const cleanedText = useMemo(() => cleanAiResponse(msg.text), [msg.text]);
   const interactiveSuggestions = useMemo(() => extractInteractiveSuggestions(cleanedText), [cleanedText]);
@@ -349,419 +412,500 @@ export const ModernBotResponseSpace: React.FC<ModernBotResponseSpaceProps> = ({
   };
 
   const handleFeedback = (type: 'up' | 'down') => {
-    setFeedback(prev => prev === type ? null : type);
-    setFeedbackToast(true);
-    setTimeout(() => setFeedbackToast(false), 2500);
+    const next = feedback === type ? null : type;
+    setFeedback(next);
+    if (type === 'down') {
+      setShowCorrectionForm(next === 'down');
+      if (next === 'down') {
+        onFeedback?.(msg.id, 'down');
+      }
+      return;
+    }
+    setShowCorrectionForm(false);
+    if (next === 'up') {
+      onFeedback?.(msg.id, 'up');
+      setFeedbackToast('Saved positive signal');
+      setTimeout(() => setFeedbackToast(null), 2600);
+    }
   };
 
-  // Determine if this is a high-urgency message
+  const handleSubmitCorrection = (e: React.FormEvent) => {
+    e.preventDefault();
+    const note = correctionInput.trim();
+    if (!note) return;
+    onFeedback?.(msg.id, 'down', note);
+    setCorrectionInput('');
+    setShowCorrectionForm(false);
+    setFeedbackToast('Learned into local CPU weights');
+    setTimeout(() => setFeedbackToast(null), 3200);
+  };
+
   const isEmergency = useMemo(() => {
     const l = cleanedText.toLowerCase();
-    return l.includes('emergency') || l.includes('red flag') || l.includes('immediate medical') || l.includes('danger signs') || l.includes('hospital immediately');
+    return (
+      l.includes('emergency') ||
+      l.includes('red flag') ||
+      l.includes('immediate medical') ||
+      l.includes('danger signs') ||
+      l.includes('hospital immediately')
+    );
   }, [cleanedText]);
 
   return (
-    <div className="w-full text-slate-800 dark:text-slate-100 space-y-2 pt-0.5 group/bot">
-      
-      {/* 1. Bot Metadata & Clinical Identity Header */}
-      <div className="flex items-center justify-between text-xs pb-1 border-b border-slate-200 dark:border-slate-800/60">
-        <div className="flex items-center gap-2 flex-wrap">
-          <div className="flex items-center gap-1.5 text-teal-700 dark:text-cyan-300 font-bold text-xs tracking-wide">
-            <Sparkles size={13} className="text-teal-600 dark:text-cyan-400" />
+    <article className="w-full text-slate-800 dark:text-slate-100 space-y-4 pt-0.5 select-text">
+      {/* 1. Open-Canvas Assistant Identity & Subtle Reasoning Toggle */}
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <div className="flex items-center gap-2.5 flex-wrap">
+          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-white tracking-tight">
+            <Sparkles size={13} className="text-blue-600 dark:text-cyan-400 shrink-0" />
             <span>Doctorian AI</span>
-          </div>
-          <span className="text-[10px] text-slate-500 font-mono hidden sm:inline">
-            Clinical Decision Support
           </span>
+
+          {(msg.thoughtDuration || (msg.reasoningSteps && msg.reasoningSteps.length > 0)) && (
+            <>
+              <span className="text-slate-300 dark:text-slate-700 text-xs">·</span>
+              <button
+                type="button"
+                onClick={() => setShowReasoning(!showReasoning)}
+                className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 transition-colors cursor-pointer"
+              >
+                <BrainCircuit size={12} className="text-slate-400 dark:text-slate-500" />
+                <span>{msg.thoughtDuration ? `Reasoned ${msg.thoughtDuration}` : 'Reasoning'}</span>
+                {showReasoning ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+              </button>
+            </>
+          )}
+
           {isEmergency && (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-100 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300 text-[10px] font-bold">
-              <ShieldAlert size={11} />
-              <span>Urgent Assessment Recommended</span>
-            </span>
+            <>
+              <span className="text-slate-300 dark:text-slate-700 text-xs">·</span>
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                <ShieldAlert size={12} />
+                <span>Urgent assessment advised</span>
+              </span>
+            </>
           )}
         </div>
 
-        <div className="flex items-center gap-2 text-[10px] text-slate-500 font-mono">
-          <span>{msg.timestamp}</span>
-        </div>
+        <time className="text-[11px] text-slate-400 dark:text-slate-500 font-mono tabular-nums">
+          {msg.timestamp}
+        </time>
       </div>
 
-      {/* 2. Collapsible Reasoning Summary */}
-      {(msg.thoughtDuration || (msg.reasoningSteps && msg.reasoningSteps.length > 0)) && (
-        <div className="pt-0.5 pb-1">
-          <button
-            type="button"
-            onClick={() => setShowReasoning(!showReasoning)}
-            className="inline-flex items-center gap-2 py-1 px-2.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-teal-700 dark:hover:text-cyan-300 hover:bg-slate-100 dark:hover:bg-slate-800/40 transition-colors group cursor-pointer"
+      {/* Unboxed Collapsible Reasoning Steps */}
+      <AnimatePresence>
+        {showReasoning && (
+          <motion.div
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: 'auto' }}
+            exit={{ opacity: 0, height: 0 }}
+            transition={{ duration: 0.18 }}
+            className="overflow-hidden"
           >
-            <BrainCircuit size={13} className="text-teal-600 dark:text-cyan-400" />
-            <span>{msg.thoughtDuration ? `Clinical synthesis (${msg.thoughtDuration})` : 'Clinical reasoning steps'}</span>
-            {showReasoning ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
-          </button>
-          
-          <AnimatePresence>
-            {showReasoning && (
-              <motion.div
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: 'auto' }}
-                exit={{ opacity: 0, height: 0 }}
-                transition={{ duration: 0.2 }}
-                className="overflow-hidden"
-              >
-                <div className="mt-1.5 ml-2 pl-3 border-l-2 border-teal-500/40 py-1.5 space-y-1.5 text-xs text-slate-600 dark:text-slate-400 bg-slate-100/70 dark:bg-slate-900/20 rounded-r-lg">
-                  {(msg.reasoningSteps && msg.reasoningSteps.length > 0 ? msg.reasoningSteps : [
+            <div className="pl-3 space-y-1.5 pb-1 text-xs text-slate-500 dark:text-slate-400 border-b border-slate-200/70 dark:border-slate-800/70">
+              {(msg.reasoningSteps && msg.reasoningSteps.length > 0
+                ? msg.reasoningSteps
+                : [
                     'Reviewing reported symptoms, missing history, and vital signs',
                     'Cross-referencing Uganda Clinical Guidelines (UCG) & WHO reference entries',
-                    'Listing preliminary differentials alongside emergency red flags for clinician review'
-                  ]).map((step, idx) => (
-                    <div key={idx} className="flex items-center gap-2 text-slate-700 dark:text-slate-300">
-                      <CheckCircle2 size={12} className="text-teal-600 dark:text-cyan-400 shrink-0" />
-                      <span>{step}</span>
-                    </div>
-                  ))}
+                    'Listing preliminary considerations alongside emergency warning signs',
+                  ]
+              ).map((step, idx) => (
+                <div key={idx} className="flex items-start gap-2">
+                  <CheckCircle2 size={12} className="text-teal-600 dark:text-cyan-400 shrink-0 mt-0.5" />
+                  <span>{step}</span>
                 </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </div>
-      )}
+              ))}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
-      {/* 3. Structured 10-Section Clinical Response Content */}
-      <div className="space-y-2.5 relative transition-all">
+      {/* 2. Cardless Open-Canvas Clinical Response Body */}
+      <div className="space-y-4">
         {parsedSections.length > 1 ? (
-          <div className="space-y-2.5">
+          <div className="divide-y divide-slate-200/70 dark:divide-slate-800/70">
             {parsedSections.map((sec, sIdx) => {
+              const sectionPadding = sIdx === 0 ? 'pb-3.5' : 'py-3.5';
+
+              // 2.1 PRIMARY SUMMARY / CONSIDERATIONS (Open canvas, zero card)
               if (sec.type === 'disease') {
                 return (
-                  <div key={sIdx} className="rounded-xl p-2.5 sm:p-3 bg-teal-50/70 dark:bg-slate-900/80 border border-teal-200 dark:border-cyan-500/30 shadow-xs space-y-1.5">
+                  <section key={sIdx} className={`${sectionPadding} space-y-2`}>
                     <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <div className="inline-flex items-center gap-1.5 text-teal-800 dark:text-cyan-300 text-[11px] font-bold uppercase tracking-wide">
-                        <Stethoscope size={14} className="text-teal-600 dark:text-cyan-400 shrink-0" />
-                        <span>{sec.title || 'Clinical Summary & Possibilities'}</span>
-                      </div>
-                      <span className="text-[10px] font-mono text-slate-600 dark:text-slate-400 flex items-center gap-1">
-                        <ShieldCheck size={11} className="text-teal-600 dark:text-emerald-400" />
-                        Not a confirmed diagnosis
+                      <h4 className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-teal-700 dark:text-teal-300">
+                        <Stethoscope size={13} className="shrink-0" />
+                        <span>{sec.title || 'Clinical Summary'}</span>
+                      </h4>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Clinical impression · Not a confirmed diagnosis
                       </span>
                     </div>
 
-                    {sec.lines.length > 0 && (
-                      <div className="text-xs sm:text-[13px] text-slate-800 dark:text-slate-200 leading-snug space-y-1">
-                        {sec.lines.map((l, lIdx) => {
-                          const t = l.trim();
-                          if (!t) return null;
-                          return <p key={lIdx}>{t}</p>;
-                        })}
-                      </div>
-                    )}
-                  </div>
-                );
-              }
-
-              // 3.2 EVIDENCE & CAUSE CALLOUT
-              if (sec.type === 'evidence') {
-                return (
-                  <div key={sIdx} className="rounded-xl p-2.5 sm:p-3 bg-slate-900/40 border-l-4 border-l-indigo-500 border border-slate-800/80 space-y-1.5">
-                    <div className="flex items-center gap-1.5 text-indigo-300 text-[11px] font-bold tracking-wide uppercase">
-                      <Dna size={13} className="text-indigo-400" />
-                      <span>{sec.title || "Evidence & Pathophysiological Cause"}</span>
-                    </div>
-                    <div className="text-xs sm:text-[13px] leading-snug text-slate-300 space-y-1">
+                    <div className="text-sm sm:text-[15px] text-slate-800 dark:text-slate-100 leading-relaxed space-y-1.5">
                       {sec.lines.map((l, lIdx) => {
                         const t = l.trim();
                         if (!t) return null;
                         if (t.startsWith('•') || t.startsWith('-')) {
                           return (
-                            <div key={lIdx} className="flex items-start gap-2 pl-1">
-                              <span className="text-indigo-400 mt-0.5 shrink-0 text-[10px]">●</span>
-                              <span>{t.replace(/^[•\-]\s*/, '')}</span>
+                            <div key={lIdx} className="flex items-start gap-2.5 pl-0.5">
+                              <span className="w-1.5 h-1.5 rounded-full bg-teal-600 dark:bg-teal-400 mt-2 shrink-0" />
+                              <span className="text-slate-700 dark:text-slate-200">{renderEditorialText(t)}</span>
                             </div>
                           );
                         }
-                        return <p key={lIdx}>{t}</p>;
+                        return (
+                          <p key={lIdx} className="text-slate-800 dark:text-slate-100 font-normal">
+                            {renderEditorialText(t)}
+                          </p>
+                        );
                       })}
                     </div>
-                  </div>
+                  </section>
                 );
               }
 
-              // 3.3 ACCURATE DRUG PRESCRIPTIONS MATRIX
+              // 2.2 EVIDENCE & CLINICAL MECHANISM (Open canvas, zero card, zero border-l-4)
+              if (sec.type === 'evidence') {
+                return (
+                  <section key={sIdx} className={`${sectionPadding} space-y-2`}>
+                    <h4 className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
+                      <Dna size={13} className="shrink-0" />
+                      <span>{sec.title || 'Evidence & Mechanism'}</span>
+                    </h4>
+                    <div className="text-sm sm:text-[15px] leading-relaxed text-slate-700 dark:text-slate-200 space-y-1.5">
+                      {sec.lines.map((l, lIdx) => {
+                        const t = l.trim();
+                        if (!t) return null;
+                        if (t.startsWith('•') || t.startsWith('-')) {
+                          return (
+                            <div key={lIdx} className="flex items-start gap-2.5 pl-0.5">
+                              <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 dark:bg-indigo-400 mt-2 shrink-0" />
+                              <span>{renderEditorialText(t)}</span>
+                            </div>
+                          );
+                        }
+                        return <p key={lIdx}>{renderEditorialText(t)}</p>;
+                      })}
+                    </div>
+                  </section>
+                );
+              }
+
+              // 2.3 CARDLESS MEDICATION INFORMATION SCHEDULE
               if (sec.type === 'prescription') {
-                const prescriptionsList = sec.prescriptions && sec.prescriptions.length > 0 
-                  ? sec.prescriptions 
-                  : sec.lines.map(l => parsePrescriptionLine(l)).filter(p => p && p.name);
+                const prescriptionsList =
+                  sec.prescriptions && sec.prescriptions.length > 0
+                    ? sec.prescriptions
+                    : sec.lines.map((l) => parsePrescriptionLine(l)).filter((p) => p && p.name);
 
                 return (
-                  <div key={sIdx} className="rounded-xl p-2.5 sm:p-3 bg-slate-900/60 border border-blue-500/30 space-y-2">
-                    <div className="flex items-center justify-between gap-2 flex-wrap border-b border-slate-800/60 pb-1.5">
-                      <div className="flex items-center gap-1.5 text-blue-300 text-[11px] font-bold tracking-wide uppercase">
-                        <Pill size={14} className="text-blue-400" />
-                        <span>{sec.title || "Accurate Drug Prescriptions"}</span>
-                      </div>
-                      <span className="px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-300 text-[10px] font-mono">
-                        {prescriptionsList.length} Guideline Medication{prescriptionsList.length !== 1 ? 's' : ''}
+                  <section key={sIdx} className={`${sectionPadding} space-y-2.5`}>
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <h4 className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-blue-700 dark:text-sky-300">
+                        <Pill size={13} className="shrink-0" />
+                        <span>{sec.title || 'Medication Information'}</span>
+                      </h4>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {prescriptionsList.length} Guideline Entry{prescriptionsList.length !== 1 ? 's' : ''}
                       </span>
                     </div>
 
-                    <div className="space-y-2">
+                    <div className="divide-y divide-slate-200/60 dark:divide-slate-800/60">
                       {prescriptionsList.map((med, mIdx) => (
-                        <div key={mIdx} className="p-2.5 rounded-lg bg-slate-950/70 border border-slate-800/80 hover:border-blue-500/40 transition-colors space-y-1.5">
-                          <div className="flex items-start justify-between gap-2 flex-wrap">
-                            <div className="flex items-center gap-2">
-                              <span className="p-1 rounded-md bg-blue-500/20 text-blue-300 shrink-0">
-                                <Pill size={13} />
+                        <div key={mIdx} className="py-2.5 first:pt-0.5 last:pb-0 space-y-1.5">
+                          <div className="flex items-baseline justify-between gap-2 flex-wrap">
+                            <span className="font-semibold text-sm sm:text-[15px] text-slate-900 dark:text-white">
+                              {med.name}
+                            </span>
+                            {med.brand && (
+                              <span className="text-xs text-slate-500 dark:text-slate-400 font-mono">
+                                Brand: {med.brand}
                               </span>
-                              <div>
-                                <span className="font-semibold text-white text-xs sm:text-[13px]">
-                                  {med.name}
-                                </span>
-                                {med.brand && (
-                                  <span className="ml-2 text-[11px] px-1.5 py-0.5 rounded bg-slate-800 text-cyan-300 font-mono">
-                                    Brand: {med.brand}
-                                  </span>
-                                )}
-                              </div>
-                            </div>
+                            )}
                           </div>
 
-                          {/* Prescribed details badges */}
-                          <div className="flex flex-wrap gap-1 text-[11px]">
-                            {med.dosage && (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-cyan-950/60 border border-cyan-800/40 text-cyan-200 text-[10.5px]">
-                                <Activity size={10} className="text-cyan-400" />
-                                <span>{med.dosage}</span>
-                              </span>
-                            )}
-                            {med.route && (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-purple-950/60 border border-purple-800/40 text-purple-200 text-[10.5px]">
-                                <span>Route: {med.route}</span>
-                              </span>
-                            )}
-                            {med.frequency && (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-950/60 border border-emerald-800/40 text-emerald-200 text-[10.5px]">
-                                <Clock size={10} className="text-emerald-400" />
-                                <span>{med.frequency}</span>
-                              </span>
-                            )}
-                            {med.duration && (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-950/60 border border-amber-800/40 text-amber-200 text-[10.5px]">
-                                <span>Course: {med.duration}</span>
-                              </span>
-                            )}
-                          </div>
+                          {(med.dosage || med.route || med.frequency || med.duration) && (
+                            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs sm:text-[13px] text-slate-600 dark:text-slate-300">
+                              {med.dosage && (
+                                <span>
+                                  <span className="text-slate-400 dark:text-slate-500">Dose:</span>{' '}
+                                  <span className="font-medium text-slate-800 dark:text-slate-100">{med.dosage}</span>
+                                </span>
+                              )}
+                              {med.route && (
+                                <span>
+                                  <span className="text-slate-400 dark:text-slate-500">Route:</span>{' '}
+                                  <span className="font-medium text-slate-800 dark:text-slate-100">{med.route}</span>
+                                </span>
+                              )}
+                              {med.frequency && (
+                                <span>
+                                  <span className="text-slate-400 dark:text-slate-500">Schedule:</span>{' '}
+                                  <span className="font-medium text-slate-800 dark:text-slate-100">{med.frequency}</span>
+                                </span>
+                              )}
+                              {med.duration && (
+                                <span>
+                                  <span className="text-slate-400 dark:text-slate-500">Duration:</span>{' '}
+                                  <span className="font-medium text-slate-800 dark:text-slate-100">{med.duration}</span>
+                                </span>
+                              )}
+                            </div>
+                          )}
 
                           {med.precautions && (
-                            <div className="pt-1 text-[10.5px] text-amber-300/90 flex items-start gap-1.5 bg-amber-950/20 p-1.5 rounded border border-amber-500/20">
-                              <Info size={11} className="text-amber-400 shrink-0 mt-0.5" />
+                            <p className="text-xs text-amber-700 dark:text-amber-300/90 flex items-start gap-1.5 pt-0.5">
+                              <Info size={12} className="shrink-0 mt-0.5" />
                               <span>{med.precautions}</span>
-                            </div>
+                            </p>
                           )}
                         </div>
                       ))}
                     </div>
-                  </div>
+                  </section>
                 );
               }
 
-              // 3.4 CLINICAL ADVICE & CARE
+              // 2.4 SUPPORTIVE CARE & RECOMMENDED NEXT STEPS (Open canvas)
               if (sec.type === 'actions') {
                 return (
-                  <div key={sIdx} className="rounded-xl p-2.5 sm:p-3 bg-slate-900/50 border border-emerald-500/25 space-y-1.5">
-                    <div className="flex items-center gap-1.5 text-emerald-300 text-[11px] font-bold tracking-wide uppercase">
-                      <Lightbulb size={13} className="text-emerald-400" />
-                      <span>{sec.title || "Clinical Advice & Supportive Care"}</span>
-                    </div>
-                    <div className="space-y-1 text-xs sm:text-[13px] text-slate-200 leading-snug">
+                  <section key={sIdx} className={`${sectionPadding} space-y-2`}>
+                    <h4 className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
+                      <Lightbulb size={13} className="shrink-0" />
+                      <span>{sec.title || 'Supportive Care & Next Steps'}</span>
+                    </h4>
+                    <div className="space-y-1.5 text-sm sm:text-[15px] text-slate-700 dark:text-slate-200 leading-relaxed">
                       {sec.lines.map((l, lIdx) => {
                         const t = l.trim();
                         if (!t) return null;
                         return (
-                          <div key={lIdx} className="flex items-start gap-2 pl-0.5">
-                            <CheckCircle2 size={13} className="text-emerald-400 mt-0.5 shrink-0" />
-                            <span>{t.replace(/^[•\-]\s*/, '')}</span>
+                          <div key={lIdx} className="flex items-start gap-2.5 pl-0.5">
+                            <CheckCircle2
+                              size={14}
+                              className="text-emerald-600 dark:text-emerald-400 mt-1 shrink-0"
+                            />
+                            <span>{renderEditorialText(t)}</span>
                           </div>
                         );
                       })}
                     </div>
-                  </div>
+                  </section>
                 );
               }
 
-              // 3.5 EMERGENCY RED FLAGS
+              // 2.5 EMERGENCY WARNING SIGNS (Open canvas typographic alert, zero red card)
               if (sec.type === 'warning') {
                 return (
-                  <div key={sIdx} className="rounded-xl p-2.5 sm:p-3 bg-rose-950/30 border border-rose-500/40 space-y-2">
+                  <section key={sIdx} className={`${sectionPadding} space-y-2`}>
                     <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <div className="flex items-center gap-1.5 text-rose-300 text-[11px] font-bold tracking-wide uppercase">
-                        <AlertTriangle size={14} className="text-rose-400 animate-pulse" />
-                        <span>{sec.title || "Emergency Red Flags"}</span>
-                      </div>
-                      <span className="text-[10px] text-rose-300 bg-rose-900/40 px-2 py-0.5 rounded font-mono">
-                        Immediate Hospital Escalation
+                      <h4 className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-rose-700 dark:text-rose-400">
+                        <AlertTriangle size={13} className="shrink-0" />
+                        <span>{sec.title || 'Emergency Warning Signs'}</span>
+                      </h4>
+                      <span className="text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                        Seek immediate care if present
                       </span>
                     </div>
-                    <div className="space-y-1 text-xs sm:text-[13px] text-rose-100/90 leading-snug">
+                    <div className="space-y-1.5 text-sm sm:text-[15px] text-rose-900 dark:text-rose-100/95 leading-relaxed">
                       {sec.lines.map((l, lIdx) => {
                         const t = l.trim();
                         if (!t) return null;
                         return (
-                          <div key={lIdx} className="flex items-start gap-2 pl-0.5">
-                            <span className="text-rose-400 font-bold shrink-0">⚠️</span>
-                            <span>{t.replace(/^[•\-⚠️🚨]\s*/, '')}</span>
+                          <div key={lIdx} className="flex items-start gap-2.5 pl-0.5">
+                            <span className="w-1.5 h-1.5 rounded-full bg-rose-600 dark:bg-rose-400 mt-2 shrink-0" />
+                            <span>{renderEditorialText(t)}</span>
                           </div>
                         );
                       })}
                     </div>
                     <div className="pt-1 flex items-center justify-between flex-wrap gap-2 text-xs">
-                      <span className="text-[10.5px] text-rose-300/80">
-                        If danger signs persist, present to the nearest Regional Referral Hospital.
+                      <span className="text-slate-500 dark:text-slate-400">
+                        Present to the nearest Regional Referral Hospital if danger signs appear.
                       </span>
                       <button
                         type="button"
-                        onClick={() => onSendPrompt("🚨 I am experiencing emergency warning symptoms. What triage steps should I take immediately?")}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-medium text-[11px] transition-colors cursor-pointer"
+                        onClick={() =>
+                          onSendPrompt(
+                            'I am experiencing emergency warning symptoms. What immediate stabilization and triage steps should I take?'
+                          )
+                        }
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:text-rose-700 dark:hover:text-rose-300 underline underline-offset-4 cursor-pointer whitespace-nowrap"
                       >
-                        <AlertTriangle size={11} />
-                        <span>Emergency Triage Steps</span>
-                        <ArrowRight size={11} />
+                        <span>Emergency triage steps</span>
+                        <ArrowRight size={12} />
                       </button>
                     </div>
-                  </div>
+                  </section>
                 );
               }
 
-              // 3.6 DIAGNOSTIC FOLLOW-UP QUESTIONS
+              // 2.6 DIAGNOSTIC FOLLOW-UP QUESTIONS (Open canvas, interactive on click)
               if (sec.type === 'questions') {
                 return (
-                  <div key={sIdx} className="p-2.5 rounded-lg bg-slate-900/30 border border-purple-500/20 space-y-1">
-                    <div className="flex items-center gap-1.5 text-purple-300 text-[11px] font-bold uppercase">
-                      <HelpCircle size={12} className="text-purple-400" />
-                      <span>{sec.title || "Diagnostic Follow-Up"}</span>
-                    </div>
-                    <div className="space-y-1 text-xs sm:text-[13px] text-cyan-200 font-medium">
+                  <section key={sIdx} className={`${sectionPadding} space-y-1.5`}>
+                    <h4 className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-violet-700 dark:text-violet-300">
+                      <HelpCircle size={13} className="shrink-0" />
+                      <span>{sec.title || 'Follow-Up Questions'}</span>
+                    </h4>
+                    <div className="space-y-1.5 text-sm sm:text-[15px] text-slate-800 dark:text-slate-100 leading-relaxed">
                       {sec.lines.map((l, lIdx) => {
-                        const t = l.trim();
+                        const t = l.trim().replace(/^[❓•\-]\s*/u, '');
                         if (!t) return null;
                         return (
-                          <div key={lIdx} className="flex items-start gap-2">
-                            <span className="text-purple-400">❓</span>
-                            <span>{t.replace(/^❓\s*/, '')}</span>
-                          </div>
+                          <p key={lIdx} className="font-medium text-slate-800 dark:text-slate-100">
+                            {t}
+                          </p>
                         );
                       })}
                     </div>
-                  </div>
+                  </section>
                 );
               }
 
-              // 3.7 GENERAL SECTION
+              // 2.7 GENERAL OPEN SECTION
               return (
-                <div key={sIdx} className="space-y-1.5 text-xs sm:text-[13.5px] leading-snug text-slate-200">
+                <section key={sIdx} className={`${sectionPadding} space-y-2 text-sm sm:text-[15px] leading-relaxed text-slate-800 dark:text-slate-200`}>
+                  {sec.title && (
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                      {sec.title}
+                    </h4>
+                  )}
                   {sec.lines.map((line, lIdx) => {
                     const trimmed = line.trim();
-                    if (!trimmed) return <div key={lIdx} className="h-1" />;
+                    if (!trimmed) return null;
                     if (trimmed.startsWith('•') || trimmed.startsWith('-')) {
                       return (
-                        <div key={lIdx} className="flex items-start gap-2 pl-0.5">
-                          <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 mt-1.5 shrink-0 inline-block" />
-                          <span>{trimmed.replace(/^[•\-]\s*/, '')}</span>
+                        <div key={lIdx} className="flex items-start gap-2.5 pl-0.5">
+                          <span className="w-1.5 h-1.5 rounded-full bg-blue-600 dark:bg-cyan-400 mt-2 shrink-0" />
+                          <span>{renderEditorialText(trimmed)}</span>
                         </div>
                       );
                     }
-                    return <p key={lIdx}>{trimmed}</p>;
+                    return <p key={lIdx}>{renderEditorialText(trimmed)}</p>;
                   })}
-                </div>
+                </section>
               );
             })}
           </div>
         ) : (
-          /* Plain Open-Web Text Style */
-          <div className="space-y-1.5 text-xs sm:text-[13.5px] leading-snug text-slate-800 dark:text-slate-200">
+          /* Clean Open-Canvas Conversational Response */
+          <div className="space-y-2.5 text-sm sm:text-[15px] leading-relaxed text-slate-800 dark:text-slate-100">
             {cleanedText.split('\n').map((line, idx) => {
               const trimmed = line.trim();
               if (!trimmed) return <div key={idx} className="h-1" />;
 
-              // Clinical section header line
-              if (/^[🩺🧬💊💡⚠️❓🚨📋📌]/.test(trimmed)) {
+              // Clinical subheading line
+              if (LEADING_EMOJI_RE.test(trimmed)) {
+                const cleanHeading = stripLeadingDecorators(trimmed);
+                if (!cleanHeading) return null;
                 return (
-                  <div key={idx} className="pt-1.5 font-bold text-cyan-300 dark:text-cyan-300 text-xs sm:text-[13px] flex items-center gap-1.5">
-                    <span>{trimmed}</span>
-                  </div>
+                  <h4
+                    key={idx}
+                    className="pt-2 text-xs sm:text-[13px] font-bold uppercase tracking-wider text-teal-700 dark:text-cyan-300"
+                  >
+                    {cleanHeading}
+                  </h4>
                 );
               }
 
               if (trimmed.startsWith('•') || trimmed.startsWith('-')) {
                 return (
-                  <div key={idx} className="flex items-start gap-2 text-slate-800 dark:text-slate-200 pl-1">
-                    <span className="text-blue-600 dark:text-cyan-400 mt-0.5 shrink-0 text-[10px]">●</span>
-                    <span className="font-normal text-xs sm:text-[13.5px] leading-snug">
-                      {trimmed.replace(/^[•\-]\s*/, '')}
-                    </span>
+                  <div key={idx} className="flex items-start gap-2.5 text-slate-700 dark:text-slate-200 pl-0.5">
+                    <span className="w-1.5 h-1.5 rounded-full bg-blue-600 dark:bg-cyan-400 mt-2 shrink-0" />
+                    <span className="leading-relaxed">{renderEditorialText(trimmed)}</span>
                   </div>
                 );
               }
 
-              if (trimmed.startsWith('❓') || (trimmed.endsWith('?') && (trimmed.toLowerCase().includes('how') || trimmed.toLowerCase().includes('have you') || trimmed.toLowerCase().includes('do you')))) {
+              if (/^\d+\.\s+/.test(trimmed)) {
+                const numMatch = trimmed.match(/^(\d+\.)\s+(.*)$/);
+                if (numMatch) {
+                  return (
+                    <div key={idx} className="flex items-start gap-2.5 text-slate-700 dark:text-slate-200 pl-0.5">
+                      <span className="text-xs font-bold text-blue-600 dark:text-cyan-400 mt-0.5 tabular-nums shrink-0">
+                        {numMatch[1]}
+                      </span>
+                      <span className="leading-relaxed">{renderEditorialText(numMatch[2])}</span>
+                    </div>
+                  );
+                }
+              }
+
+              if (
+                trimmed.startsWith('❓') ||
+                (trimmed.endsWith('?') &&
+                  (trimmed.toLowerCase().includes('how') ||
+                    trimmed.toLowerCase().includes('have you') ||
+                    trimmed.toLowerCase().includes('do you')))
+              ) {
                 return (
-                  <div key={idx} className="flex items-start gap-2 my-1.5 text-blue-700 dark:text-cyan-200 font-medium text-xs sm:text-[13px]">
-                    <span className="shrink-0 text-sm">❓</span>
-                    <span>{trimmed.replace(/^❓\s*/, '')}</span>
-                  </div>
+                  <p key={idx} className="pt-1 font-medium text-blue-700 dark:text-cyan-300 leading-relaxed">
+                    {trimmed.replace(/^❓\s*/, '')}
+                  </p>
                 );
               }
 
               return (
-                <p key={idx} className="text-slate-800 dark:text-slate-200 font-normal leading-snug">
-                  {trimmed}
+                <p key={idx} className="text-slate-800 dark:text-slate-100 font-normal leading-relaxed">
+                  {renderEditorialText(trimmed)}
                 </p>
               );
             })}
           </div>
         )}
 
-        {/* Streaming Cursor while generating from background */}
+        {/* Legacy Saved-Session Structured Takeaways Rendered Without Cards */}
+        {!msg.isStreaming && msg.structuredCard && msg.structuredCard.items.length > 0 && (
+          <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800/70 space-y-2">
+            {msg.structuredCard.items.map((item, idx) => (
+              <div key={idx} className="flex items-start gap-2.5 text-xs sm:text-[13px] text-slate-700 dark:text-slate-300">
+                <span className="w-1.5 h-1.5 rounded-full bg-teal-600 dark:bg-cyan-400 mt-1.5 shrink-0" />
+                <div>
+                  <span className="font-semibold text-slate-900 dark:text-white">{item.title}: </span>
+                  <span>{item.desc}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Streaming Cursor */}
         {msg.isStreaming && (
-          <span className="inline-block w-2 h-4.5 ml-1 bg-cyan-400 animate-pulse align-middle rounded-xs shadow-[0_0_8px_rgba(34,211,238,0.8)]" />
+          <span className="inline-block w-1.5 h-4 ml-1 bg-blue-600 dark:bg-cyan-400 animate-pulse align-middle rounded-xs" />
         )}
       </div>
 
-      {/* 4. Interactive Quick-Response Follow-up Chips (One-Tap Replies) */}
+      {/* 3. Cardless Follow-Up Quick Actions */}
       {!msg.isStreaming && interactiveSuggestions.length > 0 && (
-        <div className="pt-2 space-y-1.5">
-          <div className="flex items-center gap-1.5 text-slate-400 text-xs font-medium px-0.5">
-            <Sparkles size={12} className="text-cyan-400" />
-            <span>Interactive Diagnostic Answers (Tap to respond):</span>
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            {interactiveSuggestions.map((suggestion, sIdx) => (
-              <button
-                key={sIdx}
-                type="button"
-                onClick={() => onSendPrompt(suggestion)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium bg-slate-900/80 hover:bg-slate-800 text-cyan-200 hover:text-white border border-slate-700/70 hover:border-cyan-400 transition-all cursor-pointer shadow-xs active:scale-95 text-left group"
-              >
-                <span>{suggestion}</span>
-                <ChevronRight size={12} className="text-cyan-400 opacity-60 group-hover:opacity-100 group-hover:translate-x-0.5 transition-transform" />
-              </button>
-            ))}
-          </div>
+        <div className="pt-1 flex flex-wrap gap-2">
+          {interactiveSuggestions.map((suggestion, sIdx) => (
+            <button
+              key={sIdx}
+              type="button"
+              onClick={() => onSendPrompt(suggestion)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:text-blue-700 dark:hover:text-cyan-300 border border-slate-200/90 dark:border-slate-800 hover:border-blue-400/70 dark:hover:border-cyan-500/50 hover:bg-slate-100/70 dark:hover:bg-slate-800/40 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <span>{suggestion}</span>
+              <ArrowUpRight size={12} className="text-slate-400 dark:text-slate-500 shrink-0" />
+            </button>
+          ))}
         </div>
       )}
 
-      {/* 5. Minimalist Action Controls Toolbar on Plain Page Background */}
+      {/* 4. Minimalist Open-Canvas Action Controls */}
       {!msg.isStreaming && (
-        <div className="flex items-center gap-1.5 pt-2 text-slate-400 text-xs flex-wrap">
-          {/* Copy Note */}
+        <div className="flex items-center gap-1 pt-1 text-slate-500 dark:text-slate-400 text-xs flex-wrap">
           <button
             type="button"
             onClick={handleCopy}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg hover:text-white hover:bg-slate-800/60 border border-transparent hover:border-slate-700/60 transition-all cursor-pointer text-[11px] font-medium"
-            title="Copy clinical response"
+            className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-slate-800/60 transition-colors cursor-pointer text-[11px] font-medium whitespace-nowrap"
+            title="Copy response"
           >
             {copied ? (
               <>
-                <Check size={13} className="text-emerald-400" />
-                <span className="text-emerald-400">Copied!</span>
+                <Check size={13} className="text-emerald-600 dark:text-emerald-400" />
+                <span className="text-emerald-600 dark:text-emerald-400">Copied</span>
               </>
             ) : (
               <>
@@ -771,27 +915,20 @@ export const ModernBotResponseSpace: React.FC<ModernBotResponseSpaceProps> = ({
             )}
           </button>
 
-          {/* Listen / Voice Reading with Waveform Animation */}
           <button
             type="button"
             onClick={() => onSpeak(cleanedText)}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border transition-all cursor-pointer text-[11px] font-medium ${
-              isSpeaking 
-                ? 'bg-cyan-500/20 border-cyan-400/60 text-cyan-300 shadow-xs' 
-                : 'hover:text-white hover:bg-slate-800/60 border-transparent hover:border-slate-700/60'
+            className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg transition-colors cursor-pointer text-[11px] font-medium whitespace-nowrap ${
+              isSpeaking
+                ? 'text-blue-700 dark:text-cyan-300 bg-blue-500/10 dark:bg-cyan-500/15'
+                : 'hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-slate-800/60'
             }`}
-            title={isSpeaking ? "Stop voice narration" : "Listen to audio consultation"}
+            title={isSpeaking ? 'Stop voice narration' : 'Listen to response'}
           >
             {isSpeaking ? (
               <>
-                <VolumeX size={13} className="text-cyan-400 animate-pulse" />
-                <div className="flex items-end gap-0.5 h-3">
-                  <span className="w-0.5 h-full bg-cyan-400 animate-pulse" />
-                  <span className="w-0.5 h-2 bg-cyan-400 animate-pulse" style={{ animationDelay: '150ms' }} />
-                  <span className="w-0.5 h-3.5 bg-cyan-400 animate-pulse" style={{ animationDelay: '300ms' }} />
-                  <span className="w-0.5 h-1.5 bg-cyan-400 animate-pulse" style={{ animationDelay: '450ms' }} />
-                </div>
-                <span>Reading</span>
+                <VolumeX size={13} className="text-blue-600 dark:text-cyan-400" />
+                <span>Stop audio</span>
               </>
             ) : (
               <>
@@ -801,36 +938,49 @@ export const ModernBotResponseSpace: React.FC<ModernBotResponseSpaceProps> = ({
             )}
           </button>
 
-          {/* Regenerate Response */}
           {onRegenerate && (
             <button
               type="button"
               onClick={onRegenerate}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg hover:text-white hover:bg-slate-800/60 border border-transparent hover:border-slate-700/60 transition-all cursor-pointer text-[11px] font-medium"
-              title="Regenerate clinical opinion"
+              className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-slate-800/60 transition-colors cursor-pointer text-[11px] font-medium whitespace-nowrap"
+              title="Regenerate response"
             >
               <RotateCcw size={13} />
-              <span className="hidden sm:inline">Regenerate</span>
+              <span>Regenerate</span>
             </button>
           )}
 
-          {/* Thumbs Up / Down Feedback */}
-          <div className="flex items-center gap-1 ml-auto">
+          {msg.citations && msg.citations.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowCitations(!showCitations)}
+              className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-slate-800/60 transition-colors cursor-pointer text-[11px] font-medium whitespace-nowrap"
+            >
+              <BookOpen size={13} />
+              <span>Sources ({msg.citations.length})</span>
+            </button>
+          )}
+
+          <div className="flex items-center gap-0.5 ml-auto">
             <button
               type="button"
               onClick={() => handleFeedback('up')}
-              className={`p-1.5 rounded-lg hover:text-white hover:bg-slate-800/60 transition-all cursor-pointer ${
-                feedback === 'up' ? 'text-emerald-400 bg-emerald-500/20' : 'text-slate-400'
+              className={`p-1.5 rounded-lg hover:bg-slate-200/60 dark:hover:bg-slate-800/60 transition-colors cursor-pointer ${
+                feedback === 'up'
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-slate-400 dark:text-slate-500 hover:text-slate-900 dark:hover:text-white'
               }`}
-              title="Helpful clinical response"
+              title="Helpful response"
             >
               <ThumbsUp size={13} />
             </button>
             <button
               type="button"
               onClick={() => handleFeedback('down')}
-              className={`p-1.5 rounded-lg hover:text-white hover:bg-slate-800/60 transition-all cursor-pointer ${
-                feedback === 'down' ? 'text-rose-400 bg-rose-500/20' : 'text-slate-400'
+              className={`p-1.5 rounded-lg hover:bg-slate-200/60 dark:hover:bg-slate-800/60 transition-colors cursor-pointer ${
+                feedback === 'down'
+                  ? 'text-rose-600 dark:text-rose-400'
+                  : 'text-slate-400 dark:text-slate-500 hover:text-slate-900 dark:hover:text-white'
               }`}
               title="Needs improvement"
             >
@@ -838,64 +988,105 @@ export const ModernBotResponseSpace: React.FC<ModernBotResponseSpaceProps> = ({
             </button>
           </div>
 
-          {/* Feedback Micro-Toast */}
           <AnimatePresence>
             {feedbackToast && (
               <motion.span
-                initial={{ opacity: 0, y: 3 }}
+                initial={{ opacity: 0, y: 2 }}
                 animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -3 }}
-                className="text-[10px] text-emerald-400 font-medium px-2 py-0.5 rounded bg-emerald-950/60 border border-emerald-500/40 ml-1"
+                exit={{ opacity: 0, y: -2 }}
+                className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium ml-1"
               >
-                Thank you for clinical feedback
+                {feedbackToast}
               </motion.span>
             )}
           </AnimatePresence>
         </div>
       )}
 
-      {/* 6. Evidence Citations (WHO / Uganda Clinical Guidelines) */}
-      {!msg.isStreaming && msg.citations && msg.citations.length > 0 && (
-        <div className="rounded-xl p-3 bg-slate-100/80 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-2">
-          <div className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400 flex items-center gap-1.5">
-            <FileText size={13} className="text-teal-600 dark:text-cyan-400" />
-            <span>Referenced Clinical Guidelines ({msg.citations.length})</span>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {msg.citations.map((cit) => {
-              const isOutdated = cit.isOutdated ?? (typeof cit.year === 'number' && cit.year < 2022);
-              return (
-                <div
-                  key={cit.id}
-                  className={`px-2.5 py-1.5 rounded-lg border text-xs ${
-                    isOutdated
-                      ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200'
-                      : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200'
-                  }`}
-                >
-                  <div className="font-semibold flex items-center gap-1.5 flex-wrap">
-                    <span>{cit.title || cit.condition}</span>
-                    {isOutdated && (
-                      <span className="px-1.5 py-0.5 rounded bg-amber-200/70 dark:bg-amber-900 text-[10px] font-bold">
-                        Outdated — Needs Review
+      {/* 4.5 Cardless Inline Mistake-Correction Form (Opens on ThumbsDown) */}
+      <AnimatePresence>
+        {!msg.isStreaming && showCorrectionForm && (
+          <motion.form
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: 'auto' }}
+            exit={{ opacity: 0, height: 0 }}
+            onSubmit={handleSubmitCorrection}
+            className="overflow-hidden pt-2 border-t border-slate-200/70 dark:border-slate-800/70 space-y-2"
+          >
+            <p className="text-xs font-medium text-slate-700 dark:text-slate-300">
+              What should Doctorian AI correct or remember for next time?
+            </p>
+            <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
+              <input
+                type="text"
+                value={correctionInput}
+                onChange={(e) => setCorrectionInput(e.target.value)}
+                placeholder="Type the accurate medical fact or correction..."
+                className="flex-1 min-w-[200px] px-3 py-1.5 rounded-lg text-xs bg-transparent border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-blue-500 dark:focus:border-cyan-400"
+              />
+              <button
+                type="submit"
+                disabled={!correctionInput.trim()}
+                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                Teach AI
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowCorrectionForm(false)}
+                className="px-2 py-1.5 rounded-lg text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                Dismiss
+              </button>
+            </div>
+          </motion.form>
+        )}
+      </AnimatePresence>
+
+      {/* 5. Unboxed Evidence Citations List (Expanded on tap) */}
+      <AnimatePresence>
+        {!msg.isStreaming && showCitations && msg.citations && msg.citations.length > 0 && (
+          <motion.div
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: 'auto' }}
+            exit={{ opacity: 0, height: 0 }}
+            className="overflow-hidden"
+          >
+            <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800/70 space-y-1.5">
+              {msg.citations.map((cit, idx) => {
+                const isOutdated = cit.isOutdated ?? (typeof cit.year === 'number' && cit.year < 2022);
+                return (
+                  <div key={cit.id || idx} className="text-xs text-slate-600 dark:text-slate-400 flex items-baseline gap-2">
+                    <span className="text-slate-400 dark:text-slate-600 font-mono text-[11px]">[{idx + 1}]</span>
+                    <div className="min-w-0">
+                      <span className="font-medium text-slate-800 dark:text-slate-200">
+                        {cit.title || cit.condition}
                       </span>
-                    )}
+                      <span className="text-slate-400 dark:text-slate-500">
+                        {' '}
+                        · {cit.sourceOrg || cit.source} · {cit.version || cit.section} ({cit.publicationDate ?? cit.year})
+                      </span>
+                      {isOutdated && (
+                        <span className="ml-2 text-amber-600 dark:text-amber-400 font-medium">
+                          (Needs guideline review)
+                        </span>
+                      )}
+                    </div>
                   </div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                    {cit.sourceOrg || cit.source} • {cit.version || cit.section} • Published {cit.publicationDate ?? cit.year}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
+                );
+              })}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
-      {/* 7. Medical Disclaimer */}
+      {/* 6. Understated Open-Canvas Clinical Safety Note (Zero Card Box) */}
       {!msg.isStreaming && (
-        <MedicalDisclaimer variant="inline" className="mt-3" />
+        <p className="pt-2 border-t border-slate-200/60 dark:border-slate-800/60 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed flex items-start gap-1.5">
+          <Stethoscope size={12} className="text-slate-400 dark:text-slate-500 shrink-0 mt-0.5" />
+          <span>{OFFICIAL_CLINICAL_DISCLAIMER}</span>
+        </p>
       )}
-
-    </div>
+    </article>
   );
 };

@@ -1,0 +1,84 @@
+services:
+  postgres-primary:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${SQL_DB_NAME:-doctorian_ehr}
+      POSTGRES_USER: ${SQL_USER:-doctorian_app}
+      POSTGRES_PASSWORD: ${SQL_PASSWORD:?Set SQL_PASSWORD in environment}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_primary_data:/var/lib/postgresql/data
+      - ./migrations/postgres:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${SQL_USER:-doctorian_app} -d ${SQL_DB_NAME:-doctorian_ehr}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  pgbouncer:
+    image: edoburu/pgbouncer:latest
+    restart: unless-stopped
+    depends_on:
+      postgres-primary:
+        condition: service_healthy
+    environment:
+      DB_HOST: postgres-primary
+      DB_PORT: 5432
+      DB_USER: ${SQL_USER:-doctorian_app}
+      DB_PASSWORD: ${SQL_PASSWORD:?Set SQL_PASSWORD in environment}
+      DB_NAME: ${SQL_DB_NAME:-doctorian_ehr}
+      POOL_MODE: transaction
+      MAX_CLIENT_CONN: 5000
+      DEFAULT_POOL_SIZE: 60
+    ports:
+      - "6432:5432"
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "1gb", "--maxmemory-policy", "allkeys-lru"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  ehr-api:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      pgbouncer:
+        condition: service_started
+      redis:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      EHR_PORT: 4000
+      SQL_HOST: postgres-primary
+      SQL_PGBOUNCER_HOST: pgbouncer
+      SQL_PGBOUNCER_PORT: 5432
+      SQL_DB_NAME: ${SQL_DB_NAME:-doctorian_ehr}
+      SQL_USER: ${SQL_USER:-doctorian_app}
+      SQL_PASSWORD: ${SQL_PASSWORD:?Set SQL_PASSWORD in environment}
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in environment}
+      EHR_ENCRYPTION_KEY: ${EHR_ENCRYPTION_KEY:?Set EHR_ENCRYPTION_KEY in environment}
+    ports:
+      - "4000-4003:4000"
+    deploy:
+      replicas: 2
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:4000/api/v1/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  pg_primary_data:
+  redis_data:

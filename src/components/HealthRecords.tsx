@@ -20,6 +20,7 @@ import { MedicalQrScannerModal, MedicalProfileData } from './MedicalQrScannerMod
 import { PatientProfileViewer } from './PatientProfileViewer';
 import { RecentScannedProfilesWidget } from './RecentScannedProfilesWidget';
 import { saveQrScanToHistory } from '../utils/recentQrScans';
+import { PatientRecordsManager } from './PatientRecordsManager';
 
 // ─── Types ────────────────────────────────────────────────
 interface Medication {
@@ -286,7 +287,12 @@ const ToastContainer: React.FC<{ toasts: Toast[]; onDismiss: (id: string) => voi
 
 // ─── Main Component ────────────────────────────────────────
 
-export const HealthRecords: React.FC<{ user?: any; onNavigate?: (v: any) => void; onOpenVault?: () => void }> = ({ user, onNavigate, onOpenVault }) => {
+export const HealthRecords: React.FC<{
+  user?: any;
+  onNavigate?: (v: any) => void;
+  onOpenVault?: () => void;
+  addToast?: (msg: string, type?: 'success' | 'error' | 'info' | 'warning') => void;
+}> = ({ user, onNavigate, addToast }) => {
   const [prescription, setPrescription] = useState<Prescription>({
     id: generateId(), doctorName: 'Dr. Smith', date: new Date().toISOString().split('T')[0],
     patient: { ...defaultPatient }, medications: [emptyMedication()], notes: '', diagnosis: '',
@@ -415,6 +421,7 @@ export const HealthRecords: React.FC<{ user?: any; onNavigate?: (v: any) => void
     return () => { isMounted = false; };
   }, [showToast]);
   const [showPrintPreview, setShowPrintPreview] = useState(false);
+  const [workspaceMode, setWorkspaceMode] = useState<'ehr' | 'studio'>('ehr');
   const [activeTab, setActiveTab] = useState<'compose' | 'saved' | 'templates' | 'qr_scanner'>('compose');
   const [isQrScannerOpen, setIsQrScannerOpen] = useState(false);
   const [scannedPatientProfile, setScannedPatientProfile] = useState<MedicalProfileData | null>(null);
@@ -656,6 +663,24 @@ export const HealthRecords: React.FC<{ user?: any; onNavigate?: (v: any) => void
   });
 
   // ─── Render ─────────────────────────────────────────────
+  if (workspaceMode === 'ehr') {
+    return (
+      <>
+        <ToastContainer toasts={toasts} onDismiss={id => setToasts(prev => prev.filter(t => t.id !== id))} />
+        <PatientRecordsManager
+          user={user}
+          onNavigate={onNavigate}
+          onOpenLegacyStudio={() => setWorkspaceMode('studio')}
+          onOpenQrScanner={() => {
+            setWorkspaceMode('studio');
+            setIsQrScannerOpen(true);
+          }}
+          addToast={(msg, type) => (addToast ? addToast(msg, type) : showToast(msg, type))}
+        />
+      </>
+    );
+  }
+
   return (
     <main className="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 relative z-10">
       <ToastContainer toasts={toasts} onDismiss={id => setToasts(prev => prev.filter(t => t.id !== id))} />
@@ -705,6 +730,13 @@ export const HealthRecords: React.FC<{ user?: any; onNavigate?: (v: any) => void
             <p className="text-slate-400 dark:text-slate-500 text-sm mt-0.5">Comprehensive medical history and prescription tracking</p>
           </div>
           <div className="flex items-center gap-2 sm:gap-3 flex-wrap">
+            <button
+              onClick={() => setWorkspaceMode('ehr')}
+              className="flex items-center gap-2 bg-[#0B1F3A] hover:bg-[#142F54] text-white px-4 py-2.5 sm:py-3 rounded-2xl font-bold text-[11px] uppercase tracking-wider cursor-pointer shrink-0"
+            >
+              <Shield className="w-4 h-4 text-[#14B8A6]" />
+              <span>Enterprise EHR</span>
+            </button>
             {/* Scan Medical QR Button (Non-blocking, on Health page) */}
             <button 
               onClick={() => setIsQrScannerOpen(true)}

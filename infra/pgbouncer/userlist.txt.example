@@ -1,0 +1,3 @@
+; Generate SCRAM-SHA-256 verifier via PostgreSQL `CREATE ROLE` / `pg_shadow`:
+; "doctorian_app" "<SCRAM-SHA-256-verifier-from-pg_shadow>"
+; "doctorian_admin" "<SCRAM-SHA-256-verifier-from-pg_shadow>"

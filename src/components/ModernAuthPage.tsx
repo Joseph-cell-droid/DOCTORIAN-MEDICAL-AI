@@ -372,7 +372,12 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
 
     setIsLoading(true);
     try {
-      const result: any = await api.auth.login(loginIdentifier.trim(), loginPassword);
+      const result: any = await api.auth.login(loginIdentifier.trim(), loginPassword, {
+        portalRole,
+        licenseNumber: portalRole === 'doctor' ? medicalLicenseId.trim().toUpperCase() : undefined,
+        securityPin: portalRole === 'doctor' ? clinicalPin.trim() : undefined,
+        adminMasterKey: portalRole === 'admin' ? adminMasterKey.trim() : undefined,
+      });
 
       if (result?.requireTwoWayVerification) {
         setTwoWayChallenge({
@@ -1086,11 +1091,45 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                 </div>
 
                 {/* Card Header: Welcome Back! / Sign in to your account */}
-                <div className="text-center mb-5">
+                <div className="text-center mb-4">
                   <h2 className="text-2xl font-black tracking-tight text-white">{t('Welcome Back!')}</h2>
                   <p className="text-xs sm:text-sm text-slate-300 mt-1 font-medium">
                     {t('Sign in to your account')}
                   </p>
+                </div>
+
+                {/* Role Identity Selector in Sign In */}
+                <div className="flex items-center gap-1 p-1 rounded-xl bg-[#061533] border border-slate-700/60 mb-4 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectRole('user')}
+                    className={`flex-1 py-1.5 rounded-lg font-semibold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                      portalRole === 'user' ? 'bg-cyan-500 text-slate-950 font-bold shadow-xs' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <User size={13} />
+                    <span>{t('Patient')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectRole('doctor')}
+                    className={`flex-1 py-1.5 rounded-lg font-semibold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                      portalRole === 'doctor' ? 'bg-emerald-500 text-slate-950 font-bold shadow-xs' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <Stethoscope size={13} />
+                    <span>{t('Doctor')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectRole('admin')}
+                    className={`flex-1 py-1.5 rounded-lg font-semibold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                      portalRole === 'admin' ? 'bg-purple-500 text-slate-950 font-bold shadow-xs' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <ShieldAlert size={13} />
+                    <span>{t('Admin')}</span>
+                  </button>
                 </div>
 
                 {/* Restricted Role Alert Badge (Doctor / Admin) */}

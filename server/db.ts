@@ -20,7 +20,7 @@ export function initDatabase() {
       email TEXT UNIQUE NOT NULL,
       password_hash TEXT NOT NULL,
       display_name TEXT NOT NULL,
-      role TEXT NOT NULL CHECK (role IN ('patient', 'doctor', 'nurse', 'admin', 'guest')),
+      role TEXT NOT NULL CHECK (role IN ('patient', 'doctor', 'nurse', 'laboratory', 'pharmacist', 'hospital_admin', 'system_admin', 'admin', 'guest')),
       specialty TEXT,
       facility TEXT,
       phone TEXT,
@@ -512,6 +512,35 @@ export function initDatabase() {
     db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_neural_messages_client_msg_id ON neural_messages(client_msg_id) WHERE client_msg_id IS NOT NULL");
   } catch {}
 
+  // Safe non-destructive upgrade for pre-existing users CHECK constraint to support all 7 enterprise roles
+  try {
+    const usersSqlRow = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='users'").get() as { sql?: string } | undefined;
+    if (usersSqlRow?.sql && !usersSqlRow.sql.includes("'hospital_admin'")) {
+      const cols = (db.prepare('PRAGMA table_info(users)').all() as Array<{ name: string }>).map((c) => c.name);
+      const colList = cols.join(', ');
+      db.pragma('foreign_keys = OFF');
+      const rebuildTx = db.transaction(() => {
+        const newSchemaSql = usersSqlRow.sql!
+          .replace(/CREATE TABLE\s+(?:IF NOT EXISTS\s+)?(?:"?users"?)/i, 'CREATE TABLE users_new_ehr')
+          .replace(
+            /CHECK\s*\(\s*role\s+IN\s*\([^)]+\)\s*\)/i,
+            "CHECK (role IN ('patient', 'doctor', 'nurse', 'laboratory', 'pharmacist', 'hospital_admin', 'system_admin', 'admin', 'guest'))"
+          );
+        db.exec(newSchemaSql);
+        db.exec(`INSERT INTO users_new_ehr (${colList}) SELECT ${colList} FROM users`);
+        db.exec('DROP TABLE users');
+        db.exec('ALTER TABLE users_new_ehr RENAME TO users');
+      });
+      rebuildTx();
+      db.pragma('foreign_keys = ON');
+    }
+  } catch (err) {
+    console.warn('users role constraint upgrade skipped:', err);
+    try {
+      db.pragma('foreign_keys = ON');
+    } catch {}
+  }
+
   // Ensure every registered user without quota gets exact 1 GB free allocation and baseline SMS credits
   try {
     db.exec("UPDATE users SET storageQuotaBytes = 1073741824 WHERE storageQuotaBytes IS NULL OR storageQuotaBytes <= 0");
@@ -573,23 +602,31 @@ export function ensureHospitalBeds(hospitalId: string) {
 }
 
 function seedInitialClinicalData() {
-  const userCount = (db.prepare('SELECT COUNT(*) as cnt FROM users').get() as { cnt: number }).cnt;
-  if (userCount === 0) {
+  try {
     const defaultHash = bcrypt.hashSync('Doctorian@2026!', 10);
     const insertUser = db.prepare(`
-      INSERT INTO users (id, email, password_hash, display_name, role, specialty, facility, phone, license_number, status)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')
+      INSERT OR IGNORE INTO users (id, email, password_hash, display_name, role, specialty, facility, phone, license_number, status, license_verified)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)
     `);
 
-    insertUser.run('usr-patient-01', 'patient@doctorian.org', defaultHash, 'Grace Namukasa', 'patient', null, 'Mulago Outpatient Clinic', '+256 772 410 220', null);
-    insertUser.run('usr-doctor-01', 'doctor@doctorian.org', defaultHash, 'Dr. Sarah M. Nakitto', 'doctor', 'Internal Medicine & Infectious Diseases', 'Mulago National Referral Hospital', '+256 772 881 104', 'UMDPC-UG-4821');
-    insertUser.run('usr-nurse-01', 'nurse@doctorian.org', defaultHash, 'Sr. Beatrice Achieng', 'nurse', 'Triage & Community Nursing', 'Mbale Regional Referral Hospital', '+256 752 309 411', 'UNMC-UG-9104');
-    insertUser.run('usr-admin-01', 'admin@doctorian.org', defaultHash, 'Samuel K. Mugisha', 'admin', 'Hospital Operations Director', 'Doctorian East Africa Network', '+256 701 640 990', 'ADMIN-UG-001');
-    db.exec("UPDATE users SET license_verified = 1 WHERE id IN ('usr-doctor-01', 'usr-nurse-01', 'usr-admin-01')");
-  } else {
-    // Ensure pre-seeded baseline clinicians retain license_verified=1 after migration
+    insertUser.run('usr-patient-01', 'patient@doctorian.org', defaultHash, 'Grace Namukasa', 'patient', null, 'Mulago Outpatient Clinic', '+256 772 410 220', null, 0);
+    insertUser.run('usr-doctor-01', 'doctor@doctorian.org', defaultHash, 'Dr. Sarah M. Nakitto', 'doctor', 'Internal Medicine & Infectious Diseases', 'Mulago National Referral Hospital', '+256 772 881 104', 'UMDPC-UG-4821', 1);
+    insertUser.run('usr-nurse-01', 'nurse@doctorian.org', defaultHash, 'Sr. Beatrice Achieng', 'nurse', 'Triage & Community Nursing', 'Mbale Regional Referral Hospital', '+256 752 309 411', 'UNMC-UG-9104', 1);
+    insertUser.run('usr-admin-01', 'admin@doctorian.org', defaultHash, 'Samuel K. Mugisha', 'admin', 'Hospital Operations Director', 'Doctorian East Africa Network', '+256 701 640 990', 'ADMIN-UG-001', 1);
     db.exec("UPDATE users SET license_verified = 1 WHERE id IN ('usr-doctor-01', 'usr-nurse-01', 'usr-admin-01') AND license_verified = 0");
-  }
+  } catch {}
+
+  // Idempotent seed for additional enterprise EHR roles (laboratory, pharmacist, hospital_admin)
+  try {
+    const entHash = bcrypt.hashSync('Doctorian@2026!', 10);
+    const insEnt = db.prepare(`
+      INSERT OR IGNORE INTO users (id, email, password_hash, display_name, role, specialty, facility, phone, license_number, status, license_verified, mfa_enabled)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 1, 1)
+    `);
+    insEnt.run('usr-lab-01', 'laboratory@doctorian.org', entHash, 'Dr. Moses Okurut (Lab)', 'laboratory', 'Clinical Pathology & Microbiology', 'Mulago National Referral Hospital', '+256 772 510 301', 'AHPC-LAB-3310');
+    insEnt.run('usr-pharm-01', 'pharmacist@doctorian.org', entHash, 'Pharm. Diana Katusiime', 'pharmacist', 'Clinical Pharmacy & Dispensing', 'Mulago National Referral Hospital', '+256 772 620 402', 'PSU-PH-2209');
+    insEnt.run('usr-hospadmin-01', 'hospadmin@doctorian.org', entHash, 'Patrick B. Ssemogerere', 'hospital_admin', 'Hospital Records & Compliance', 'Mbarara Regional Referral Hospital', '+256 772 730 503', 'HADM-MRRH-002');
+  } catch {}
 
   const patientCount = (db.prepare('SELECT COUNT(*) as cnt FROM patients').get() as { cnt: number }).cnt;
   if (patientCount === 0) {

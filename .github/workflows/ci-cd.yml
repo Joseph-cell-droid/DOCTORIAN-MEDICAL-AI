@@ -1,0 +1,29 @@
+name: Doctorian Enterprise EHR CI/CD
+
+on:
+  push:
+    branches: [main, staging]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run test:ehr
+      - run: npm run build
+
+  docker-backend-verify:
+    needs: verify-and-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Fastify EHR Docker image
+        run: docker build -t doctorian-ehr-api:${{ github.sha }} .

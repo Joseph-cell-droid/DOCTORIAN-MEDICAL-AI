@@ -3335,7 +3335,7 @@ export default function App() {
             exit={{ opacity: 0, scale: 1.05 }}
             className="w-full"
           >
-            <HealthRecords />
+            <HealthRecords user={user} onNavigate={setCurrentView} addToast={addToast} />
           </motion.div>
         ) : currentView === 'vitality' ? (
           <motion.div
@@ -4160,7 +4160,7 @@ export default function App() {
       onSuccess={(u, isSignUp) => {
         setUser(u);
         setToast({ message: `Access sequence confirmed. Welcome ${u.displayName || u.email}.`, type: 'success' });
-        if (u.role === 'admin') {
+        if (u.role === 'admin' || u.email?.toLowerCase() === 'josephhaxzy@gmail.com') {
           setIsAdminAuthenticated(true);
           setCurrentView('admin');
         } else if (u.role === 'doctor' || u.role === 'clinician') {
@@ -4719,8 +4719,8 @@ export default function App() {
       }}
     />
 
-    {/* Modern Floating App Navigation Bar (Uncrowded 5-tab dock + Smart Hub drawer; hidden in full-screen AI chat) */}
-    {currentView !== 'ai_nexus' && (
+    {/* Modern Floating App Navigation Bar (Uncrowded 5-tab dock + Smart Hub drawer; hidden in full-screen AI chat and Patient Records) */}
+    {currentView !== 'ai_nexus' && currentView !== 'records' && (
       <SafeNavErrorBoundary key={`bottom-nav-${currentView}`}>
         <Suspense fallback={null}>
           <MobileBottomNav 

@@ -1,0 +1,25 @@
+-- Rollback 006: Drop Scale Indexes
+DROP INDEX IF EXISTS idx_sync_conflicts_pending;
+DROP INDEX IF EXISTS idx_audit_hospital_created;
+DROP INDEX IF EXISTS idx_audit_patient_created;
+DROP INDEX IF EXISTS idx_vital_signs_idempotency;
+DROP INDEX IF EXISTS idx_vital_signs_patient_recorded;
+DROP INDEX IF EXISTS idx_medical_docs_patient_time;
+DROP INDEX IF EXISTS idx_ehr_lab_results_patient_time;
+DROP INDEX IF EXISTS idx_lab_orders_patient_status;
+DROP INDEX IF EXISTS idx_med_admin_rx_time;
+DROP INDEX IF EXISTS idx_ehr_rx_patient_status;
+DROP INDEX IF EXISTS idx_allergies_patient_active;
+DROP INDEX IF EXISTS idx_diagnoses_patient_status;
+DROP INDEX IF EXISTS idx_consultations_patient_created;
+DROP INDEX IF EXISTS idx_encounters_patient_started;
+DROP INDEX IF EXISTS idx_patient_grants_active;
+DROP INDEX IF EXISTS idx_hospital_memberships_user_active;
+DROP INDEX IF EXISTS idx_ehr_patients_fullname_trgm;
+DROP INDEX IF EXISTS idx_ehr_patients_fullname_lower;
+DROP INDEX IF EXISTS idx_ehr_patients_phone;
+DROP INDEX IF EXISTS idx_ehr_patients_nin_hash;
+DROP INDEX IF EXISTS idx_ehr_patients_user_id;
+DROP INDEX IF EXISTS idx_ehr_patients_home_hospital_updated;
+DROP INDEX IF EXISTS idx_ehr_patients_doctorian_id;
+UPDATE schema_migrations SET rolled_back_at = NOW() WHERE version = '006';

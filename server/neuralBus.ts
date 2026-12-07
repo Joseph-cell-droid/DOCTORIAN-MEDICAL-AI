@@ -189,7 +189,8 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
 
 function authenticateSocket(req: IncomingMessage): { userId: string; role: string; displayName: string } {
   try {
-    const reqUrl = new URL(req.url || '/', 'http://localhost:3000');
+    const baseOrigin = process.env.APP_URL || `http://localhost:${process.env.PORT || 3000}`;
+    const reqUrl = new URL(req.url || '/', baseOrigin);
     const queryToken = reqUrl.searchParams.get('token');
     const cookies = parseCookies(req.headers.cookie);
     const token = queryToken || cookies.doctorian_token;
@@ -509,7 +510,8 @@ export function initNeuralBus(httpServer: http.Server) {
 
   httpServer.on('upgrade', (request, socket, head) => {
     try {
-      const reqUrl = new URL(request.url || '/', 'http://localhost:3000');
+      const baseOrigin = process.env.APP_URL || `http://localhost:${process.env.PORT || 3000}`;
+      const reqUrl = new URL(request.url || '/', baseOrigin);
       if (reqUrl.pathname === '/ws/neural') {
         wssInstance!.handleUpgrade(request, socket, head, (ws) => {
           wssInstance!.emit('connection', ws, request);

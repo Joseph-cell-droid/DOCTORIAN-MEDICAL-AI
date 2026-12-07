@@ -405,7 +405,19 @@ export function csrfGuardMiddleware(req: Request, res: Response, next: NextFunct
     if (origin && host) {
       try {
         const originHost = new URL(origin).host;
-        if (originHost !== host) {
+        const allowedHosts = new Set<string>([host]);
+        for (const envUrl of [
+          process.env.APP_URL,
+          process.env.SHARED_APP_URL,
+          'https://ais-dev-pd3xrehugkrrt23h54pwit-449076696503.europe-west2.run.app',
+          'https://ais-pre-pd3xrehugkrrt23h54pwit-449076696503.europe-west2.run.app'
+        ]) {
+          if (!envUrl) continue;
+          try {
+            allowedHosts.add(new URL(envUrl).host);
+          } catch {}
+        }
+        if (!allowedHosts.has(originHost)) {
           recordSecurityEvent('ORIGIN_MISMATCH_BLOCKED', 'high', getClientIp(req), null, `Blocked cross-origin mutation from ${origin}`);
           return res.status(403).json({ error: 'Cross-origin request blocked by security policy.' });
         }
@@ -600,20 +612,20 @@ export function validateRegistrationInput(input: {
     }
   }
 
-  if (input.role === 'doctor' || input.role === 'nurse') {
+  if (['doctor', 'nurse', 'laboratory', 'pharmacist', 'hospital_admin'].includes(String(input.role || ''))) {
     const lic = String(input.licenseNumber || '').trim();
-    if (!lic || !/^(UMDPC|UNMC|AHPC|MD|RN|CO|DR)[-_A-Za-z0-9]{3,24}$/i.test(lic)) {
+    if (!lic || !/^(UMDPC|UNMC|AHPC|PSU|HADM|MD|RN|CO|DR|LAB|PH)[-_A-Za-z0-9]{3,24}$/i.test(lic)) {
       return {
         ok: false,
-        error: 'Clinician registration requires a valid medical council license ID (e.g. UMDPC-MD-12345 or UNMC-RN-4567).'
+        error: 'Clinician & hospital staff registration requires a valid medical council or facility license ID (e.g. UMDPC-MD-12345, UNMC-RN-4567, AHPC-LAB-3310, PSU-PH-2209).'
       };
     }
     if (!securityPin) {
-      return { ok: false, error: 'Doctor registration requires a 6-digit Clinical Confirmation Security PIN to sign prescriptions.' };
+      return { ok: false, error: 'Clinical & hospital staff registration requires a 6-digit Confirmation Security PIN.' };
     }
   }
 
-  if (input.role === 'admin') {
+  if (input.role === 'admin' || input.role === 'system_admin') {
     const key = String(input.adminMasterKey || '').trim();
     const envMaster = (process.env.ADMIN_MASTER_KEY || '').trim();
     const validKeys = [
@@ -640,27 +652,58 @@ export function validateRegistrationInput(input: {
   return { ok: true, normalizedEmail: email, normalizedName: displayName };
 }
 
-export function issueRegistrationChallenge(req: Request): {
+export function issueRegistrationChallenge(req: Request, format: 'math' | 'visual_code' | 'icon_tap' | 'slider' = 'math'): {
   challengeId: string;
+  format: 'math' | 'visual_code' | 'icon_tap' | 'slider';
   salt: string;
   difficulty: number;
   puzzleQuestion: string;
+  visualCode?: string;
+  iconOptions?: Array<{ id: string; label: string }>;
+  issuedAt: number;
   expiresAt: number;
   signature: string;
+  supportedFormats: string[];
 } {
   const challengeId = `reg_${Date.now()}_${crypto.randomBytes(8).toString('hex')}`;
   const salt = crypto.randomBytes(12).toString('hex');
   const difficulty = 3; // SHA-256 hex starts with '000' (~20ms browser WebCrypto, blocks blind bot spam)
 
-  const a = 3 + crypto.randomInt(1, 14);
-  const b = 2 + crypto.randomInt(1, 11);
-  const op = crypto.randomInt(0, 2) === 0 ? '+' : '×';
-  const expected = op === '+' ? a + b : a * b;
-  const puzzleQuestion = `${a} ${op} ${b} = ?`;
+  let puzzleQuestion = '';
+  let expected = '';
+  let visualCode: string | undefined;
+  let iconOptions: Array<{ id: string; label: string }> | undefined;
+
+  if (format === 'visual_code') {
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    visualCode = Array.from({ length: 5 }, () => alphabet[crypto.randomInt(0, alphabet.length)]).join('');
+    puzzleQuestion = 'Enter the 5 security characters shown in the shield image';
+    expected = visualCode;
+  } else if (format === 'icon_tap') {
+    const pool = [
+      { id: 'heart', label: 'Heart Pulse' },
+      { id: 'stethoscope', label: 'Stethoscope' },
+      { id: 'pill', label: 'Medication Capsule' },
+      { id: 'shield', label: 'Medical Shield' }
+    ];
+    iconOptions = pool.sort(() => crypto.randomInt(0, 3) - 1);
+    const chosen = iconOptions[crypto.randomInt(0, iconOptions.length)];
+    puzzleQuestion = `Tap the ${chosen.label} icon to confirm you are human`;
+    expected = chosen.id.toUpperCase();
+  } else if (format === 'slider') {
+    puzzleQuestion = 'Slide the verification bar to 100% (Human Check)';
+    expected = 'SLIDER_VERIFIED_100';
+  } else {
+    const a = 3 + crypto.randomInt(1, 14);
+    const b = 2 + crypto.randomInt(1, 11);
+    const op = crypto.randomInt(0, 2) === 0 ? '+' : '×';
+    expected = String(op === '+' ? a + b : a * b);
+    puzzleQuestion = `${a} ${op} ${b} = ?`;
+  }
 
   const answerHash = crypto
     .createHmac('sha256', SERVER_SECRETS.hmacSecret)
-    .update(`${challengeId}:${expected}`)
+    .update(`${challengeId}:${expected.trim().toUpperCase()}`)
     .digest('hex');
 
   const issuedAt = Date.now();
@@ -676,7 +719,19 @@ export function issueRegistrationChallenge(req: Request): {
     .update(`${challengeId}:${salt}:${difficulty}:${expiresAt}`)
     .digest('hex');
 
-  return { challengeId, salt, difficulty, puzzleQuestion, expiresAt, signature };
+  return {
+    challengeId,
+    format,
+    salt,
+    difficulty,
+    puzzleQuestion,
+    visualCode,
+    iconOptions,
+    issuedAt,
+    expiresAt,
+    signature,
+    supportedFormats: ['math', 'visual_code', 'icon_tap', 'slider']
+  };
 }
 
 export function verifyRegistrationChallenge(
@@ -686,6 +741,8 @@ export function verifyRegistrationChallenge(
     powNonce?: string | number;
     puzzleAnswer?: string | number;
     honeypot?: string;
+    challengeSalt?: string;
+    expectedAnswerHash?: string;
   }
 ): { ok: boolean; error?: string } {
   const ip = getClientIp(req);
@@ -698,10 +755,54 @@ export function verifyRegistrationChallenge(
 
   const challengeId = String(payload.challengeId || '').trim();
   const powNonce = String(payload.powNonce ?? '').trim();
-  const puzzleAnswer = String(payload.puzzleAnswer ?? '').trim();
+  const puzzleAnswer = String(payload.puzzleAnswer ?? '').trim().toUpperCase();
 
   if (!challengeId || !powNonce || !puzzleAnswer) {
     return { ok: false, error: 'Anti-bot security verification challenge is required before creating an account.' };
+  }
+
+  // Offline / Cross-Platform PoW-backed human verification flow (`off_<issuedAt>_<hex>`)
+  const offMatch = challengeId.match(/^off_(\d{10,16})_([a-f0-9]{8,32})$/i);
+  if (offMatch) {
+    const issuedAt = Number(offMatch[1]);
+    const salt = String(payload.challengeSalt || '').trim();
+    const expectedAnswerHash = String(payload.expectedAnswerHash || '').trim();
+    if (!salt || !/^[a-f0-9]{12,64}$/i.test(salt)) {
+      return { ok: false, error: 'Invalid offline verification salt. Please refresh Human Verification.' };
+    }
+    if (Date.now() - issuedAt < 650) {
+      recordSecurityEvent('BOT_FAST_SUBMIT_BLOCKED', 'high', ip, null, `Fast offline human check (<650ms) on ${challengeId}`);
+      return { ok: false, error: 'Submission occurred too quickly for human verification. Please wait a moment and try again.' };
+    }
+    if (Date.now() - issuedAt > 24 * 60 * 60 * 1000) {
+      return { ok: false, error: 'Offline human verification expired. Please generate a fresh challenge.' };
+    }
+
+    const existing = db.prepare('SELECT id FROM security_challenges WHERE id = ?').get(challengeId) as any;
+    if (existing) {
+      recordSecurityEvent('CHALLENGE_REPLAY_ATTEMPT', 'high', ip, null, `Replay on offline challenge ${challengeId}`);
+      return { ok: false, error: 'Security challenge already used. Please generate a fresh human verification.' };
+    }
+
+    const powDigest = crypto.createHash('sha256').update(`${challengeId}:${salt}:${powNonce}`).digest('hex');
+    if (!powDigest.startsWith('000')) {
+      recordSecurityEvent('POW_VERIFICATION_FAILED', 'high', ip, null, `Invalid offline PoW nonce on ${challengeId}`);
+      return { ok: false, error: 'Proof-of-Work security check failed. Please retry.' };
+    }
+
+    if (expectedAnswerHash) {
+      const computedAnswer = crypto.createHash('sha256').update(`${challengeId}:${salt}:${puzzleAnswer}`).digest('hex');
+      if (!timingSafeCompare(computedAnswer, expectedAnswerHash)) {
+        return { ok: false, error: 'Human verification answer is incorrect. Please check and retry.' };
+      }
+    }
+
+    db.prepare(`
+      INSERT INTO security_challenges (id, purpose, email, salt, answer_hash, difficulty, attempts, expires_at, consumed, ip, issued_at)
+      VALUES (?, 'registration', NULL, ?, ?, 3, 0, ?, 1, ?, ?)
+    `).run(challengeId, salt, expectedAnswerHash || powDigest, issuedAt + 24 * 3600 * 1000, ip, issuedAt);
+
+    return { ok: true };
   }
 
   const row = db

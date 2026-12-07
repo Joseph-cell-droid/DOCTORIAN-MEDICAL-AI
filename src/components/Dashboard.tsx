@@ -110,8 +110,29 @@ export const Dashboard: React.FC<DashboardProps> = ({
   // Search query state
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearchActive, setIsSearchActive] = useState(false);
-  const [bubbleMode, setBubbleMode] = useState<'crystal' | 'morphing' | 'duo'>('duo');
+  const [bubbleMode, setBubbleMode] = useState<'crystal' | 'morphing' | 'duo'>('crystal');
   const [bubbleFeedback, setBubbleFeedback] = useState<string | null>(null);
+
+  const HEALTH_ADVISORIES = [
+    'Optimal hydration (2.5L - 3L daily) maintains cellular perfusion, vascular elasticity, and renal clearance.',
+    'Regular 30-minute aerobic cardiovascular activity reduces resting systolic blood pressure and systemic inflammation.',
+    'Sufficient 7-9 hours of restorative sleep consolidates memory and regulates metabolic endocrine homeostasis.',
+    'Balanced dietary fiber intake promotes gastrointestinal microbiome diversity and lipid profile stability.',
+    'Routine vital sign telemetry screening prevents silent hypertension and early cardiovascular complications.',
+    'Mindful stress management and deep breathing modulate sympathetic nervous system tone and cortisol levels.',
+    'Regular physical stretching preserves joint articulation, muscle tone, and microvascular blood circulation.',
+    'Routine preventive health checkups and vaccinations establish robust herd immunity and early disease detection.',
+    'Cardiorespiratory endurance training enhances myocardial efficiency and maximum oxygen uptake (VO2 max).',
+    'Maintaining electrolyte equilibrium (sodium, potassium, calcium) ensures optimal neuromuscular electrical impulse conduction.'
+  ];
+  const [activeAdvisoryIndex, setActiveAdvisoryIndex] = useState(0);
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setActiveAdvisoryIndex((prev) => (prev + 1) % HEALTH_ADVISORIES.length);
+    }, 60000); // changes every 1 minute
+    return () => clearInterval(timer);
+  }, []);
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
   const [isVideoModalOpen, setIsVideoModalOpen] = useState(false);
   const [isVoiceModalOpen, setIsVoiceModalOpen] = useState(false);
@@ -568,44 +589,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
               </div>
             )}
 
-            {/* Smart Bubble Mode Switcher (Accessible on All Screen Sizes) */}
-            <div className="relative sm:absolute sm:top-2.5 sm:right-3 z-20 flex items-center justify-center sm:justify-end gap-1 p-1 rounded-xl bg-slate-900/75 dark:bg-slate-950/85 border border-cyan-500/35 backdrop-blur-md shadow-md mx-auto sm:mx-0 mb-3 sm:mb-0 w-fit">
-              <button
-                type="button"
-                onClick={() => setBubbleMode('crystal')}
-                className={`px-2 py-0.5 rounded-lg text-[10px] font-bold transition-all cursor-pointer ${
-                  bubbleMode === 'crystal'
-                    ? 'bg-gradient-to-r from-blue-600 to-cyan-500 text-white shadow-sm'
-                    : 'text-slate-300 hover:text-white'
-                }`}
-                title="Crystalline Floating Bubbles"
-              >
-                🫧 {t('Crystals')}
-              </button>
-              <button
-                type="button"
-                onClick={() => setBubbleMode('morphing')}
-                className={`px-2 py-0.5 rounded-lg text-[10px] font-bold transition-all cursor-pointer ${
-                  bubbleMode === 'morphing'
-                    ? 'bg-gradient-to-r from-blue-600 to-cyan-500 text-white shadow-sm'
-                    : 'text-slate-300 hover:text-white'
-                }`}
-                title="Smart Bio-Morphing Formations (DNA, Heart, ECG, Synapse)"
-              >
-                🧬 {t('Morphing')}
-              </button>
-              <button
-                type="button"
-                onClick={() => setBubbleMode('duo')}
-                className={`px-2 py-0.5 rounded-lg text-[10px] font-bold transition-all cursor-pointer ${
-                  bubbleMode === 'duo'
-                    ? 'bg-gradient-to-r from-blue-600 to-cyan-500 text-white shadow-sm'
-                    : 'text-slate-300 hover:text-white'
-                }`}
-                title="Combined Smart Duo Bubbles"
-              >
-                ✨ {t('Duo')}
-              </button>
+            {/* Smart Health Design Badge (Replaces Morphing/Duo with Live Bio-Resonance Frequency Grid) */}
+            <div className="relative sm:absolute sm:top-2.5 sm:right-3 z-20 flex items-center gap-1.5 px-3 py-1 rounded-xl bg-slate-900/80 dark:bg-slate-950/90 border border-cyan-500/40 backdrop-blur-md shadow-md mx-auto sm:mx-0 mb-3 sm:mb-0 w-fit text-cyan-200 text-[10px] font-black uppercase tracking-wider">
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+              <span>{t('Bio-Resonance Active')}</span>
             </div>
 
             {/* Micro Floating Bubble Interaction Feedback */}
@@ -914,9 +901,23 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     </span>
                   </div>
                 </div>
-                <p className="text-xs text-blue-100 font-medium leading-snug line-clamp-2">
-                  {directionText}
-                </p>
+                <div className="space-y-1">
+                  <p className="text-[11px] text-cyan-300 font-bold uppercase tracking-wider">
+                    {directionText}
+                  </p>
+                  <AnimatePresence mode="wait">
+                    <motion.p
+                      key={activeAdvisoryIndex}
+                      initial={{ opacity: 0, y: 4 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -4 }}
+                      transition={{ duration: 0.4 }}
+                      className="text-xs text-blue-100 font-medium leading-snug line-clamp-2 italic"
+                    >
+                      💡 {HEALTH_ADVISORIES[activeAdvisoryIndex]}
+                    </motion.p>
+                  </AnimatePresence>
+                </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 bg-white/15 backdrop-blur-md rounded-full border border-white/20 text-[10.5px] font-semibold text-white">
                     <Calendar size={11} className="text-cyan-300" />

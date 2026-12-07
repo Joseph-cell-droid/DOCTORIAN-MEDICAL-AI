@@ -320,36 +320,49 @@
 
 .doctorian-crystal-bubble {
   position: absolute;
-  border-radius: 9999px;
-  pointer-events: none;
-  background: radial-gradient(
-    circle at 30% 28%,
-    rgba(255, 255, 255, 0.95) 0%,
-    rgba(125, 211, 252, 0.55) 36%,
-    rgba(99, 102, 241, 0.25) 74%,
-    rgba(56, 189, 248, 0.12) 100%
+  clip-path: polygon(50% 0%, 92% 22%, 98% 70%, 50% 100%, 12% 78%, 4% 28%);
+  pointer-events: auto;
+  cursor: pointer;
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.98) 0%,
+    rgba(244, 63, 94, 0.75) 20%,
+    rgba(56, 189, 248, 0.8) 45%,
+    rgba(16, 185, 129, 0.7) 70%,
+    rgba(234, 179, 8, 0.75) 85%,
+    rgba(168, 85, 247, 0.8) 100%
   );
-  border: 1px solid rgba(14, 165, 233, 0.42);
+  border: 1.5px solid rgba(255, 255, 255, 0.95);
   box-shadow:
-    inset 0 1px 2px rgba(255, 255, 255, 0.9),
-    0 2px 8px rgba(14, 165, 233, 0.18);
+    inset 0 1px 4px rgba(255, 255, 255, 0.95),
+    0 0 18px rgba(244, 63, 94, 0.35),
+    0 0 35px rgba(56, 189, 248, 0.45);
   animation: doctorian-crystal-drift var(--bubble-duration, 7s) ease-in-out infinite;
   animation-delay: var(--bubble-delay, 0s);
   will-change: transform, opacity;
+  transition: transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1), filter 0.25s ease;
+}
+
+.doctorian-crystal-bubble:hover {
+  transform: scale(1.35) rotate(15deg);
+  filter: brightness(1.25) saturate(1.4);
 }
 
 .dark .doctorian-crystal-bubble {
-  background: radial-gradient(
-    circle at 30% 28%,
-    rgba(255, 255, 255, 0.9) 0%,
-    rgba(34, 211, 238, 0.5) 38%,
-    rgba(167, 139, 250, 0.26) 76%,
-    rgba(56, 189, 248, 0.1) 100%
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.95) 0%,
+    rgba(251, 113, 133, 0.85) 22%,
+    rgba(34, 211, 238, 0.85) 48%,
+    rgba(52, 211, 153, 0.8) 72%,
+    rgba(250, 204, 21, 0.8) 88%,
+    rgba(192, 132, 252, 0.85) 100%
   );
-  border: 1px solid rgba(165, 243, 252, 0.45);
+  border: 1.5px solid rgba(255, 255, 255, 0.9);
   box-shadow:
-    inset 0 1px 2px rgba(255, 255, 255, 0.85),
-    0 0 12px rgba(34, 211, 238, 0.35);
+    inset 0 1px 4px rgba(255, 255, 255, 0.98),
+    0 0 24px rgba(34, 211, 238, 0.6),
+    0 0 45px rgba(192, 132, 252, 0.45);
 }
 
 /* Upper-Bar Alarm Bell Ringing Feedback */

@@ -37,7 +37,11 @@ import {
   Check, 
   Rocket,
   ShieldCheck,
-  Server
+  Server,
+  Mail,
+  ShieldAlert,
+  UserPlus,
+  Ban
 } from 'lucide-react';
 import { api, User } from '../api';
 
@@ -189,6 +193,94 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ addToast, onNavi
   }>({ chainValid: true, totalEvents: 0, blockedThreatEvents: 0, activeTrackedSessions: 0 });
   const [verifyingId, setVerifyingId] = useState<string | null>(null);
 
+  // All Users & Active Accounts Navigator State
+  const [directoryUsers, setDirectoryUsers] = useState<any[]>([]);
+  const [directoryStats, setDirectoryStats] = useState({
+    total: 0,
+    totalOnline: 0,
+    totalOffline: 0,
+    globalTotal: 0,
+    patients: 0,
+    doctors: 0,
+    admins: 0,
+    pending: 0
+  });
+  const [userSearch, setUserSearch] = useState('');
+  const [userRoleFilter, setUserRoleFilter] = useState<'all' | 'patient' | 'doctor' | 'admin'>('all');
+  const [onlineOnlyFilter, setOnlineOnlyFilter] = useState(false);
+  const [userPage, setUserPage] = useState(1);
+  const [userTotalPages, setUserTotalPages] = useState(1);
+  const [isUsersLoading, setIsUsersLoading] = useState(false);
+
+  // Live Admin Notification Alerts Inbox (josephhaxzy@gmail.com)
+  const [adminInboxAlerts, setAdminInboxAlerts] = useState<any[]>([]);
+  const [adminInboxEmail, setAdminInboxEmail] = useState('josephhaxzy@gmail.com');
+
+  const loadDirectoryUsers = async (
+    page = userPage,
+    search = userSearch,
+    role = userRoleFilter,
+    onlineOnly = onlineOnlyFilter
+  ) => {
+    setIsUsersLoading(true);
+    try {
+      const res = await api.admin.listUsers(page, 12, search, '', {
+        role: role === 'all' ? undefined : role,
+        onlineOnly
+      });
+      if (Array.isArray(res.users)) {
+        setDirectoryUsers(res.users);
+        setUserTotalPages(res.pages || 1);
+        setDirectoryStats({
+          total: res.total || 0,
+          totalOnline: res.totalOnline || 0,
+          totalOffline: res.totalOffline || 0,
+          globalTotal: res.globalTotal || 0,
+          patients: res.breakdown?.patients || 0,
+          doctors: res.breakdown?.doctors || 0,
+          admins: res.breakdown?.admins || 0,
+          pending: res.breakdown?.pending || 0
+        });
+      }
+    } catch {
+      // ignore offline
+    } finally {
+      setIsUsersLoading(false);
+    }
+  };
+
+  const loadAdminSecurityAlerts = async () => {
+    try {
+      const data = await api.admin.getSecurityAlerts();
+      if (data?.adminEmail) setAdminInboxEmail(data.adminEmail);
+      if (Array.isArray(data?.alerts)) {
+        setAdminInboxAlerts(data.alerts);
+      }
+    } catch {
+      // ignore offline
+    }
+  };
+
+  const handleAdminUserStatusChange = async (userId: string, nextStatus: 'active' | 'suspended') => {
+    try {
+      await api.admin.updateUser(userId, { status: nextStatus });
+      addToast?.(`Account status updated to ${nextStatus.toUpperCase()}.`, 'success');
+      loadDirectoryUsers();
+    } catch (err: any) {
+      addToast?.(err?.message || 'Failed to update account status.', 'error');
+    }
+  };
+
+  const handleAdminUserRoleChange = async (userId: string, nextRole: 'patient' | 'doctor' | 'admin') => {
+    try {
+      await api.admin.updateUser(userId, { role: nextRole });
+      addToast?.(`Account role updated to ${nextRole.toUpperCase()}.`, 'success');
+      loadDirectoryUsers();
+    } catch (err: any) {
+      addToast?.(err?.message || 'Failed to update account role.', 'error');
+    }
+  };
+
   const loadSecurityAndPending = async () => {
     try {
       const [pending, sec] = await Promise.all([
@@ -221,6 +313,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ addToast, onNavi
         approve ? 'success' : 'info'
       );
       loadSecurityAndPending();
+      loadDirectoryUsers();
     } catch (err: any) {
       addToast?.(err?.message || 'Verification action failed.', 'error');
     } finally {
@@ -245,7 +338,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ addToast, onNavi
     };
     fetchRealData();
     loadSecurityAndPending();
+    loadDirectoryUsers(1, '', 'all', false);
+    loadAdminSecurityAlerts();
   }, []);
+
+  useEffect(() => {
+    loadDirectoryUsers(userPage, userSearch, userRoleFilter, onlineOnlyFilter);
+  }, [userPage, userSearch, userRoleFilter, onlineOnlyFilter]);
 
   // Update Live Clock Every Second
   useEffect(() => {
@@ -415,9 +514,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ addToast, onNavi
     setActionLoading(null);
   };
 
-  // Navigation Items matching Screenshot
+  // Navigation Items
   const navItems = [
     { name: 'Dashboard', icon: Sliders, hasChevron: false },
+    { name: 'Users & Active Accounts', icon: Users, hasChevron: true },
+    { name: 'Admin Alert Inbox', icon: Mail, hasChevron: true },
     { name: 'AI Control Center', icon: Cpu, hasChevron: true },
     { name: 'Patient Management', icon: Users, hasChevron: true },
     { name: 'Doctor Network', icon: Stethoscope, hasChevron: false },
@@ -580,15 +681,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ addToast, onNavi
 
               <div className="flex-1 min-w-0">
                 <h2 className="text-sm font-black text-white uppercase tracking-wide truncate">
-                  HAXZYON JAYVEX
+                  AKORA JOSEPH
                 </h2>
+                <p className="text-[10px] font-mono text-cyan-300 truncate">{adminInboxEmail}</p>
                 <div className="flex items-center gap-1.5 mt-0.5">
                   <span className="text-amber-400 text-xs">👑</span>
                   <span className="text-xs font-bold text-amber-300 tracking-tight">Super Admin</span>
                 </div>
                 <div className="flex items-center gap-1.5 mt-1">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                  <span className="text-[10px] font-semibold text-emerald-400">Online</span>
+                  <span className="text-[10px] font-semibold text-emerald-400">Online • Receiving Alerts</span>
                 </div>
               </div>
             </div>
@@ -618,8 +720,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ addToast, onNavi
                       };
                       if (item.name === 'System Settings') {
                         onNavigate?.('systems_hub');
-                      } else if (item.name === 'Dashboard') {
-                        setActiveNav('Dashboard');
+                      } else if (item.name === 'Dashboard' || item.name === 'Users & Active Accounts' || item.name === 'Admin Alert Inbox') {
+                        setActiveNav(item.name);
+                        if (item.name === 'Users & Active Accounts') {
+                          loadDirectoryUsers();
+                          setTimeout(() => document.getElementById('admin-users-navigator')?.scrollIntoView({ behavior: 'smooth' }), 60);
+                        } else if (item.name === 'Admin Alert Inbox') {
+                          loadAdminSecurityAlerts();
+                          setTimeout(() => document.getElementById('admin-security-inbox')?.scrollIntoView({ behavior: 'smooth' }), 60);
+                        }
                       } else if (routeMap[item.name]) {
                         onNavigate?.(routeMap[item.name]);
                       } else if (addToast) {
@@ -1515,6 +1624,312 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ addToast, onNavi
                   Open Full Cryptographic Security Ledger →
                 </button>
               </div>
+            </div>
+
+            {/* ----------------------------------------------------- */}
+            {/* ROW 6: ALL USERS & ACTIVE ACCOUNTS NAVIGATOR          */}
+            {/* ----------------------------------------------------- */}
+            <div id="admin-users-navigator" className="p-4 sm:p-5 rounded-2xl bg-[#0b1736]/85 border border-cyan-500/30 backdrop-blur-xl shadow-lg space-y-4">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <Users size={18} className="text-cyan-400" />
+                    <h4 className="text-sm font-black text-white uppercase tracking-wider">
+                      All Registered Users & Active Accounts Navigator
+                    </h4>
+                  </div>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Navigate Patients, Doctors, and Administrators • Track real-time active sessions and manage security states
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+                  <span className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 font-bold">
+                    Total: {directoryStats.globalTotal}
+                  </span>
+                  <span className="px-2.5 py-1 rounded-lg bg-emerald-950/70 border border-emerald-500/40 text-emerald-300 font-bold flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                    Online Active: {directoryStats.totalOnline}
+                  </span>
+                  <span className="px-2.5 py-1 rounded-lg bg-cyan-950/60 border border-cyan-500/30 text-cyan-300 font-bold">
+                    Patients: {directoryStats.patients}
+                  </span>
+                  <span className="px-2.5 py-1 rounded-lg bg-indigo-950/60 border border-indigo-500/30 text-indigo-300 font-bold">
+                    Doctors: {directoryStats.doctors}
+                  </span>
+                  <span className="px-2.5 py-1 rounded-lg bg-purple-950/60 border border-purple-500/30 text-purple-300 font-bold">
+                    Admins: {directoryStats.admins}
+                  </span>
+                </div>
+              </div>
+
+              {/* Search & Filter Toolbar */}
+              <div className="flex flex-col md:flex-row gap-2.5">
+                <div className="relative flex-1">
+                  <Search size={14} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={userSearch}
+                    onChange={(e) => {
+                      setUserPage(1);
+                      setUserSearch(e.target.value);
+                    }}
+                    placeholder="Search name, email, hospital, specialty, phone, or UMDPC license..."
+                    className="w-full pl-9 pr-4 py-2 rounded-xl bg-[#070e24] border border-blue-500/30 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(['all', 'patient', 'doctor', 'admin'] as const).map((r) => (
+                    <button
+                      key={r}
+                      type="button"
+                      onClick={() => {
+                        setUserPage(1);
+                        setUserRoleFilter(r);
+                      }}
+                      className={`px-3 py-2 rounded-xl text-xs font-bold capitalize transition-all cursor-pointer ${
+                        userRoleFilter === r
+                          ? 'bg-cyan-500 text-slate-950'
+                          : 'bg-[#070e24] border border-blue-500/20 text-slate-300 hover:border-cyan-400/50'
+                      }`}
+                    >
+                      {r === 'all' ? 'All Roles' : `${r}s`}
+                    </button>
+                  ))}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUserPage(1);
+                      setOnlineOnlyFilter(!onlineOnlyFilter);
+                    }}
+                    className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
+                      onlineOnlyFilter
+                        ? 'bg-emerald-500 text-slate-950'
+                        : 'bg-[#070e24] border border-emerald-500/30 text-emerald-300 hover:bg-emerald-950/40'
+                    }`}
+                  >
+                    <span className={`w-2 h-2 rounded-full ${onlineOnlyFilter ? 'bg-slate-950' : 'bg-emerald-400 animate-pulse'}`} />
+                    <span>Online Only</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => loadDirectoryUsers()}
+                    className="px-3 py-2 rounded-xl bg-[#070e24] border border-blue-500/30 text-cyan-300 hover:text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RefreshCw size={13} className={isUsersLoading ? 'animate-spin' : ''} />
+                    <span>Refresh</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Users Table */}
+              <div className="overflow-x-auto rounded-xl border border-blue-500/20 bg-[#070e24]/90">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-blue-500/20 text-[10px] uppercase tracking-wider text-slate-400 bg-[#060b18]/60">
+                      <th className="py-2.5 px-3">Account & Identity</th>
+                      <th className="py-2.5 px-3">Role</th>
+                      <th className="py-2.5 px-3">Facility / License / PIN</th>
+                      <th className="py-2.5 px-3">Activity</th>
+                      <th className="py-2.5 px-3 text-right">Controls</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-blue-500/10">
+                    {directoryUsers.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-6 text-center text-slate-400">
+                          {isUsersLoading ? 'Loading registered accounts...' : 'No accounts match the active filter.'}
+                        </td>
+                      </tr>
+                    ) : (
+                      directoryUsers.map((u) => (
+                        <tr key={u.id} className="hover:bg-blue-950/30 transition-colors">
+                          <td className="py-2.5 px-3">
+                            <div className="flex items-center gap-2.5">
+                              <span
+                                className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                                  u.isOnline ? 'bg-emerald-400 shadow-[0_0_8px_#34d399]' : 'bg-slate-600'
+                                }`}
+                                title={u.isOnline ? 'Active Session Online' : 'Offline'}
+                              />
+                              <div className="min-w-0">
+                                <p className="font-bold text-white truncate max-w-[200px]">
+                                  {u.displayName || u.display_name || u.email}
+                                </p>
+                                <p className="text-[11px] font-mono text-cyan-300/90 truncate max-w-[220px]">
+                                  {u.email}
+                                </p>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <select
+                              value={u.role}
+                              onChange={(e) => handleAdminUserRoleChange(u.id, e.target.value as any)}
+                              className="px-2 py-1 rounded-lg bg-[#0b1736] border border-blue-500/30 text-[11px] font-bold text-white uppercase cursor-pointer"
+                            >
+                              <option value="patient">PATIENT</option>
+                              <option value="doctor">DOCTOR</option>
+                              <option value="admin">ADMIN</option>
+                            </select>
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <div className="space-y-0.5 text-[11px]">
+                              <p className="text-slate-300 truncate max-w-[180px]">{u.facility || 'Doctorian Network'}</p>
+                              <div className="flex items-center gap-1.5 font-mono text-[10px]">
+                                {u.licenseNumber && (
+                                  <span className="px-1.5 py-0.5 rounded bg-cyan-950 text-cyan-300 border border-cyan-500/30">
+                                    {u.licenseNumber}
+                                  </span>
+                                )}
+                                {u.securityPinConfigured && (
+                                  <span className="px-1.5 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-500/30">
+                                    6-PIN SET
+                                  </span>
+                                )}
+                                {u.mfaEnabled && (
+                                  <span className="px-1.5 py-0.5 rounded bg-purple-950 text-purple-300 border border-purple-500/30">
+                                    2FA
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                                u.status === 'active'
+                                  ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                                  : u.status === 'pending_verification'
+                                  ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                                  : 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
+                              }`}
+                            >
+                              {u.isOnline ? 'ONLINE' : u.status}
+                            </span>
+                            {u.lastLoginAt && (
+                              <p className="text-[10px] text-slate-500 font-mono mt-0.5">
+                                {u.lastLoginIp || ''}
+                              </p>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 text-right">
+                            <div className="flex items-center justify-end gap-1.5">
+                              {u.status === 'suspended' ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleAdminUserStatusChange(u.id, 'active')}
+                                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold cursor-pointer"
+                                >
+                                  Activate
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => handleAdminUserStatusChange(u.id, 'suspended')}
+                                  className="px-2.5 py-1 rounded-lg bg-rose-600/80 hover:bg-rose-600 text-white text-[10px] font-bold cursor-pointer"
+                                >
+                                  Suspend
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              {userTotalPages > 1 && (
+                <div className="flex items-center justify-between text-xs text-slate-400">
+                  <span>
+                    Page {userPage} of {userTotalPages} ({directoryStats.total} matching accounts)
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={userPage <= 1}
+                      onClick={() => setUserPage((p) => Math.max(1, p - 1))}
+                      className="px-3 py-1 rounded-lg bg-[#070e24] border border-blue-500/30 text-white disabled:opacity-40 cursor-pointer"
+                    >
+                      Prev
+                    </button>
+                    <button
+                      type="button"
+                      disabled={userPage >= userTotalPages}
+                      onClick={() => setUserPage((p) => Math.min(userTotalPages, p + 1))}
+                      className="px-3 py-1 rounded-lg bg-[#070e24] border border-blue-500/30 text-white disabled:opacity-40 cursor-pointer"
+                    >
+                      Next
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* ----------------------------------------------------- */}
+            {/* ROW 7: ADMIN SECURITY NOTIFICATION INBOX (josephhaxzy@gmail.com) */}
+            {/* ----------------------------------------------------- */}
+            <div id="admin-security-inbox" className="p-4 sm:p-5 rounded-2xl bg-[#0b1736]/85 border border-purple-500/30 backdrop-blur-xl shadow-lg space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <div className="p-2 rounded-xl bg-purple-500/20 border border-purple-400/40 text-purple-300">
+                    <Mail size={16} />
+                  </div>
+                  <div>
+                    <h4 className="text-sm font-black text-white uppercase tracking-wider">
+                      Admin Registration & Login Alert Stream ({adminInboxEmail})
+                    </h4>
+                    <p className="text-[11px] text-slate-400">
+                      Every registration, login, and security challenge automatically dispatches here and to {adminInboxEmail}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={loadAdminSecurityAlerts}
+                  className="px-3 py-1.5 rounded-xl bg-purple-600/20 border border-purple-500/40 text-purple-200 hover:bg-purple-600/30 text-xs font-bold flex items-center gap-1.5 cursor-pointer self-start"
+                >
+                  <RefreshCw size={12} />
+                  <span>Sync Alerts</span>
+                </button>
+              </div>
+
+              {adminInboxAlerts.length === 0 ? (
+                <div className="p-4 rounded-xl bg-[#070e24] border border-blue-500/20 text-xs text-slate-400">
+                  No registration or login security messages recorded yet. New account registrations and logins will appear here in real time.
+                </div>
+              ) : (
+                <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                  {adminInboxAlerts.map((alert) => (
+                    <div
+                      key={alert.id}
+                      className="p-3 rounded-xl bg-[#070e24]/95 border border-purple-500/25 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <p className="text-xs font-bold text-cyan-300 truncate">
+                          {alert.subject || 'Security Activity Alert'}
+                        </p>
+                        <p className="text-[11px] text-slate-200 leading-relaxed">
+                          {alert.content}
+                        </p>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <span className="px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/30 text-[10px] font-black uppercase">
+                          {alert.priority || 'urgent'}
+                        </span>
+                        <p className="text-[10px] text-slate-500 font-mono mt-1">
+                          {alert.created_at ? new Date(alert.created_at).toLocaleString() : ''}
+                        </p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
           </main>

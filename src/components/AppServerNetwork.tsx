@@ -36,7 +36,12 @@ import {
   Pin,
   PinOff,
   Info,
-  HeartPulse
+  HeartPulse,
+  BarChart2,
+  Mic,
+  MicOff,
+  Star,
+  SmilePlus
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { api, User, NetworkMessage } from '../api';
@@ -69,6 +74,22 @@ import {
   type OfflineCommMessage
 } from '../utils/offlineCommServer';
 import { loadMultiAccountPrescriptions } from '../utils/prescriptionOfflineEngine';
+import {
+  SMART_REACTION_EMOJIS,
+  loadMessageReactions,
+  toggleMessageReaction,
+  loadPinnedThreadMessages,
+  togglePinnedThreadMessage,
+  loadStarredMessageIds,
+  toggleStarredMessageId,
+  loadPollVotes,
+  castPollVote,
+  encodePollMessage,
+  parsePollMessage,
+  computeSmartReplyChips,
+  formatChatDayDivider,
+  type PinnedMessageEntry
+} from '../utils/groupChatSmartFeatures';
 
 interface AppServerNetworkProps {
   currentUser: User | null;
@@ -228,6 +249,19 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
   const [showGroupInfoDrawer, setShowGroupInfoDrawer] = useState(false);
   const [typingBanner, setTypingBanner] = useState<{ senderName: string; channel: string; targetUserId?: string | null; ts: number } | null>(null);
   const lastTypingEmitRef = useRef<number>(0);
+
+  // Smart messenger features (reactions, pinned messages, starred filter, live polls, voice dictation)
+  const [reactionsMap, setReactionsMap] = useState<Record<string, Record<string, string[]>>>(() => loadMessageReactions());
+  const [pinnedMsgMap, setPinnedMsgMap] = useState<Record<string, PinnedMessageEntry>>(() => loadPinnedThreadMessages());
+  const [starredIds, setStarredIds] = useState<string[]>(() => loadStarredMessageIds());
+  const [pollVotesMap, setPollVotesMap] = useState<Record<string, Record<string, number>>>(() => loadPollVotes());
+  const [starredOnlyFilter, setStarredOnlyFilter] = useState(false);
+  const [reactionPickerMsgId, setReactionPickerMsgId] = useState<string | null>(null);
+  const [showPollComposer, setShowPollComposer] = useState(false);
+  const [pollQuestion, setPollQuestion] = useState('');
+  const [pollOptions, setPollOptions] = useState<string[]>(['Yes — Ready', 'Needs Review', 'Follow-up Required']);
+  const [isDictating, setIsDictating] = useState(false);
+  const recognitionRef = useRef<any>(null);
 
   // Zero-Internet Direct LAN P2P WebRTC state
   const [p2pPeers, setP2pPeers] = useState<Array<{ id: string; label: string; state: string; connectedAt?: string }>>(() => getOfflineP2PPeers());
@@ -456,6 +490,8 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
     setUnreadCounts(getThreadUnreadCounts());
     setReplyingTo(null);
     setShowGroupInfoDrawer(false);
+    setReactionPickerMsgId(null);
+    setStarredOnlyFilter(false);
     void loadMessages();
     const interval = setInterval(() => {
       if (navigator.onLine && localStorage.getItem('medical_forced_offline') !== 'true' && !isGuestOrLoggedOut) {
@@ -622,6 +658,84 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
     } else if (selectedPeer) {
       sendChatTyping('direct', selectedPeer.id, active, senderName);
       sendP2PTypingIndicator('direct', selectedPeer.id, senderName, active);
+    }
+  };
+
+  const handleToggleDictation = () => {
+    if (isDictating && recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {}
+      setIsDictating(false);
+      return;
+    }
+    const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRec) {
+      onShowToast?.('Voice dictation is not supported in this browser.', 'info');
+      return;
+    }
+    try {
+      const rec = new SpeechRec();
+      rec.lang = 'en-US';
+      rec.interimResults = false;
+      rec.maxAlternatives = 1;
+      rec.onresult = (event: any) => {
+        const transcript = event?.results?.[0]?.[0]?.transcript;
+        if (transcript) {
+          setMessageText((prev) => (prev ? `${prev.trim()} ${transcript}` : transcript));
+          emitComposerTyping(true);
+        }
+      };
+      rec.onerror = () => {
+        setIsDictating(false);
+        onShowToast?.('Could not capture microphone speech.', 'error');
+      };
+      rec.onend = () => {
+        setIsDictating(false);
+      };
+      recognitionRef.current = rec;
+      rec.start();
+      setIsDictating(true);
+    } catch {
+      setIsDictating(false);
+      onShowToast?.('Microphone access is unavailable.', 'error');
+    }
+  };
+
+  const handlePublishPoll = async () => {
+    const cleanQ = pollQuestion.trim();
+    const cleanOpts = pollOptions.map((o) => o.trim()).filter(Boolean);
+    if (!cleanQ || cleanOpts.length < 2 || (!selectedRoom && !selectedPeer)) {
+      onShowToast?.('Enter a poll question and at least 2 options.', 'error');
+      return;
+    }
+    const payload = encodePollMessage({
+      pollId: `poll_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      question: cleanQ,
+      options: cleanOpts.slice(0, 4),
+      createdBy: currentUser?.displayName || 'Participant'
+    });
+    setIsSending(true);
+    try {
+      await api.network.sendMessage({
+        recipientId: selectedRoom ? selectedRoom.id : selectedPeer!.id,
+        recipientName: selectedRoom ? selectedRoom.name : selectedPeer!.displayName,
+        channel: selectedRoom ? selectedRoom.channel : 'direct',
+        content: payload,
+        subject: 'Live Clinical Poll',
+        messageType: 'text',
+        priority: 'normal'
+      });
+      setPollQuestion('');
+      setPollOptions(['Yes — Ready', 'Needs Review', 'Follow-up Required']);
+      setShowPollComposer(false);
+      refreshOfflineTelemetry();
+      await loadMessages();
+      onShowToast?.('Live clinical poll posted to thread.', 'success');
+    } catch (err: any) {
+      onShowToast?.(err?.message || 'Failed to publish poll', 'error');
+    } finally {
+      setIsSending(false);
     }
   };
 
@@ -808,14 +922,24 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
     })
     .sort((a, b) => Number(pinnedIds.includes(b.id)) - Number(pinnedIds.includes(a.id)));
 
-  const displayedMessages = threadSearchQuery.trim()
-    ? messages.filter(
-        (m) =>
-          m.content?.toLowerCase().includes(threadSearchQuery.toLowerCase()) ||
-          m.senderName?.toLowerCase().includes(threadSearchQuery.toLowerCase()) ||
-          m.subject?.toLowerCase().includes(threadSearchQuery.toLowerCase())
-      )
-    : messages;
+  const currentThreadKey = selectedPeerId ? resolveThreadKeyForPeerOrRoom(selectedPeerId, myLocalId) : '';
+  const currentPinnedMessage = currentThreadKey ? pinnedMsgMap[currentThreadKey] : undefined;
+
+  const displayedMessages = messages.filter((m) => {
+    if (starredOnlyFilter && !starredIds.includes(m.id)) return false;
+    if (!threadSearchQuery.trim()) return true;
+    const q = threadSearchQuery.toLowerCase();
+    return (
+      m.content?.toLowerCase().includes(q) ||
+      m.senderName?.toLowerCase().includes(q) ||
+      m.subject?.toLowerCase().includes(q)
+    );
+  });
+
+  const smartReplyChips = computeSmartReplyChips(
+    messages[messages.length - 1]?.content,
+    Boolean(selectedRoom)
+  );
 
   const isTypingInCurrentThread = Boolean(
     typingBanner &&
@@ -1278,6 +1402,22 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
 
                       <button
                         type="button"
+                        onClick={() => setStarredOnlyFilter((v) => !v)}
+                        title={starredOnlyFilter ? 'Show all messages' : 'Filter starred messages'}
+                        className={`min-h-[36px] px-2.5 py-2 rounded-xl border text-xs font-bold cursor-pointer flex items-center justify-center gap-1 shadow-xs transition-colors ${
+                          starredOnlyFilter
+                            ? 'bg-amber-500 border-amber-500 text-white'
+                            : 'bg-white/90 dark:bg-slate-900/85 border-slate-200/90 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <Star size={13} className={starredOnlyFilter ? 'fill-white' : ''} />
+                        {starredIds.length > 0 && (
+                          <span className="font-mono text-[10px]">{starredIds.length}</span>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={() => setShowGroupInfoDrawer((v) => !v)}
                         title="Group & Mesh Info"
                         className={`min-h-[36px] min-w-[36px] p-2 rounded-xl border shadow-xs cursor-pointer flex items-center justify-center transition-colors ${
@@ -1375,8 +1515,32 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                     </div>
                   )}
 
-                  {/* Open-Canvas Message Feed (NO outer card box — messages float cleanly directly on the app canvas background) */}
-                  <div className="relative z-10 flex-1 py-4 px-0.5 sm:px-2 overflow-y-auto min-h-[300px] lg:max-h-[calc(100dvh-395px)] space-y-3">
+                  {/* Pinned Message Thread Banner */}
+                  {currentPinnedMessage && (
+                    <div className="relative z-10 mt-2.5 px-3.5 py-2 rounded-2xl bg-emerald-50/95 dark:bg-emerald-950/60 border border-emerald-300/70 dark:border-emerald-700/60 flex items-center justify-between gap-2 text-xs shadow-2xs">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Pin size={13} className="text-emerald-700 dark:text-emerald-300 shrink-0" />
+                        <div className="min-w-0">
+                          <span className="font-black text-emerald-800 dark:text-emerald-200 mr-1.5">
+                            Pinned · {currentPinnedMessage.senderName}:
+                          </span>
+                          <span className="text-slate-700 dark:text-slate-200 truncate">
+                            {currentPinnedMessage.content}
+                          </span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setPinnedMsgMap(togglePinnedThreadMessage(currentThreadKey, null))}
+                        className="text-[11px] font-bold text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer shrink-0"
+                      >
+                        Unpin
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Sleek Messenger Feed Canvas */}
+                  <div className="relative z-10 flex-1 mt-2.5 py-4 px-3 sm:px-5 overflow-y-auto min-h-[320px] lg:max-h-[calc(100dvh-410px)] space-y-3 rounded-3xl bg-[#efeae2]/75 dark:bg-[#0b141a]/85 border border-slate-200/80 dark:border-slate-800/80 shadow-inner">
                     {selectedPeer && (threadBlockedInfo.blocked || selectedPeer.connectionStatus.startsWith('blocked')) ? (
                       <div className="p-6 rounded-2xl bg-rose-50/95 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-center space-y-2 my-6 shadow-sm">
                         <ShieldAlert className="w-8 h-8 text-rose-500 mx-auto" />
@@ -1454,101 +1618,305 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                         ) : null}
                       </div>
                     ) : displayedMessages.length === 0 ? (
-                      <div className="max-w-md mx-auto my-12 px-5 py-4 rounded-2xl bg-white/80 dark:bg-slate-900/75 backdrop-blur-md border border-slate-200/70 dark:border-slate-800/80 text-center text-xs text-slate-600 dark:text-slate-300 shadow-xs">
-                        {threadSearchQuery
+                      <div className="max-w-md mx-auto my-12 px-5 py-4 rounded-2xl bg-white/90 dark:bg-slate-900/85 backdrop-blur-md border border-slate-200/70 dark:border-slate-800/80 text-center text-xs text-slate-600 dark:text-slate-300 shadow-xs">
+                        {starredOnlyFilter
+                          ? 'No starred messages in this thread yet. Tap Star on any message to bookmark it.'
+                          : threadSearchQuery
                           ? `No messages matching "${threadSearchQuery}".`
                           : selectedRoom
-                          ? `${selectedRoom.name} is ready on the open channel. Messages deliver immediately online, via local cross-tab/LAN P2P, or queue safely offline.`
+                          ? `${selectedRoom.name} is ready. Messages deliver immediately online, via local cross-tab/LAN P2P, or queue safely offline.`
                           : `Start your conversation with ${selectedPeer?.displayName}.`}
                       </div>
                     ) : (
-                      displayedMessages.map((m) => {
+                      displayedMessages.map((m, idx) => {
                         const msgAny = m as OfflineCommMessage;
                         const isMine = m.senderId === myLocalId;
                         const isQueuedOffline = Boolean(msgAny.offlineQueued || msgAny.deliveryStatus === 'QUEUED_OFFLINE');
                         const isLocalP2P = msgAny.deliveryMode === 'lan_p2p' || msgAny.deliveryStatus === 'DELIVERED_LOCAL_P2P';
                         const quote = msgAny.replyTo || (msgAny.attachments as any)?.replyTo;
+                        const prevMsg = idx > 0 ? displayedMessages[idx - 1] : null;
+                        const dayLabel = formatChatDayDivider(m.createdAt);
+                        const prevDayLabel = prevMsg ? formatChatDayDivider(prevMsg.createdAt) : '';
+                        const showDayDivider = idx === 0 || dayLabel !== prevDayLabel;
+                        const parsedPoll = parsePollMessage(m.content);
+                        const isStructuredClinical =
+                          !parsedPoll &&
+                          (m.content?.startsWith('[VITALS SNAPSHOT') || m.subject === 'Shared Prescription Summary');
+                        const msgReactions = reactionsMap[m.id] || {};
+                        const hasReactions = Object.keys(msgReactions).length > 0;
+                        const isStarred = starredIds.includes(m.id);
+                        const isMsgPinned = currentPinnedMessage?.id === m.id;
+                        const pollVoteRecord = parsedPoll ? pollVotesMap[parsedPoll.pollId] || {} : {};
+                        const myVoteIndex = parsedPoll ? pollVoteRecord[myLocalId] : undefined;
+                        const totalVotes = Object.keys(pollVoteRecord).length;
+
                         return (
-                          <div key={m.id} className={`flex flex-col ${isMine ? 'items-end' : 'items-start'} group`}>
-                            <div
-                              className={`max-w-[88%] sm:max-w-xl px-4 py-3 rounded-2xl text-xs sm:text-[13px] leading-relaxed relative transition-shadow ${
-                                isMine
-                                  ? 'bg-gradient-to-br from-[#075E54] via-[#0a7468] to-[#0b8a79] dark:from-[#046c5c] dark:to-[#067e6d] text-white rounded-tr-xs shadow-md shadow-emerald-950/15'
-                                  : 'bg-white/95 dark:bg-slate-900/90 backdrop-blur-md text-slate-900 dark:text-slate-100 border border-slate-200/80 dark:border-slate-700/70 rounded-tl-xs shadow-sm'
-                              }`}
-                            >
-                              {!isMine && (
-                                <p className="text-[11px] font-black text-emerald-700 dark:text-emerald-300 mb-1">
-                                  {m.senderName} · <span className="font-semibold opacity-75 capitalize">{m.senderRole}</span>
-                                </p>
-                              )}
-                              {quote && (
-                                <div className={`mb-2 px-3 py-2 rounded-xl border text-[11px] ${
+                          <React.Fragment key={m.id}>
+                            {showDayDivider && (
+                              <div className="flex justify-center py-1">
+                                <span className="px-3 py-1 rounded-lg bg-white/90 dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700 text-[10px] font-bold text-slate-600 dark:text-slate-300 shadow-2xs">
+                                  {dayLabel}
+                                </span>
+                              </div>
+                            )}
+                            <div className={`flex flex-col ${isMine ? 'items-end' : 'items-start'} group`}>
+                              <div
+                                className={`max-w-[90%] sm:max-w-xl px-4 py-3 rounded-2xl text-xs sm:text-[13px] leading-relaxed relative transition-shadow ${
                                   isMine
-                                    ? 'bg-black/20 border-emerald-300/35 text-emerald-50'
-                                    : 'bg-slate-100/90 dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
-                                }`}>
-                                  <p className="font-bold truncate">{quote.senderName}</p>
-                                  <p className="opacity-85 line-clamp-2">{quote.content}</p>
-                                </div>
-                              )}
-                              {m.subject && (
-                                <p className={`font-black text-[11px] mb-1 ${isMine ? 'text-emerald-200' : 'text-slate-700 dark:text-emerald-200'}`}>
-                                  {m.subject}
-                                </p>
-                              )}
-                              <p className="whitespace-pre-wrap break-words">{m.content}</p>
-                              <div className={`flex items-center justify-between gap-4 mt-1.5 text-[10px] font-mono tabular-nums ${
-                                isMine ? 'text-emerald-100/85' : 'text-slate-500 dark:text-slate-400'
-                              }`}>
-                                <button
-                                  type="button"
-                                  onClick={() => setReplyingTo({ id: m.id, senderName: m.senderName, content: m.content.slice(0, 120) })}
-                                  className="opacity-80 hover:opacity-100 inline-flex items-center gap-1 font-sans font-bold cursor-pointer"
-                                  title="Reply to message"
+                                    ? 'bg-gradient-to-br from-[#075E54] via-[#0a7468] to-[#0b8a79] dark:from-[#046c5c] dark:to-[#067e6d] text-white rounded-tr-xs shadow-md shadow-emerald-950/15'
+                                    : 'bg-white/95 dark:bg-slate-900/95 backdrop-blur-md text-slate-900 dark:text-slate-100 border border-slate-200/80 dark:border-slate-700/70 rounded-tl-xs shadow-sm'
+                                }`}
+                              >
+                                {!isMine && (
+                                  <div className="flex items-center gap-2 mb-1">
+                                    <span className="text-[11px] font-black text-emerald-700 dark:text-emerald-300">
+                                      {m.senderName}
+                                    </span>
+                                    <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/10 dark:bg-emerald-500/20 text-[9px] font-bold uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
+                                      {m.senderRole}
+                                    </span>
+                                  </div>
+                                )}
+
+                                {quote && (
+                                  <div
+                                    className={`mb-2 px-3 py-2 rounded-xl border-l-4 text-[11px] ${
+                                      isMine
+                                        ? 'bg-black/20 border-emerald-300 text-emerald-50'
+                                        : 'bg-slate-100/90 dark:bg-slate-800/80 border-emerald-600 text-slate-700 dark:text-slate-200'
+                                    }`}
+                                  >
+                                    <p className="font-bold truncate">{quote.senderName}</p>
+                                    <p className="opacity-85 line-clamp-2">{quote.content}</p>
+                                  </div>
+                                )}
+
+                                {m.subject && !parsedPoll && (
+                                  <p
+                                    className={`font-black text-[11px] mb-1 ${
+                                      isMine ? 'text-emerald-200' : 'text-emerald-700 dark:text-emerald-300'
+                                    }`}
+                                  >
+                                    {m.subject}
+                                  </p>
+                                )}
+
+                                {parsedPoll ? (
+                                  <div className="space-y-2 min-w-[230px]">
+                                    <div className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider opacity-85">
+                                      <BarChart2 size={12} />
+                                      <span>Clinical Poll · {totalVotes} vote{totalVotes === 1 ? '' : 's'}</span>
+                                    </div>
+                                    <p className="font-bold text-xs sm:text-sm leading-snug">{parsedPoll.question}</p>
+                                    <div className="space-y-1.5">
+                                      {parsedPoll.options.map((opt, optIdx) => {
+                                        const count = Object.values(pollVoteRecord).filter((v) => v === optIdx).length;
+                                        const pct = totalVotes > 0 ? Math.round((count / totalVotes) * 100) : 0;
+                                        const isSelected = myVoteIndex === optIdx;
+                                        return (
+                                          <button
+                                            key={optIdx}
+                                            type="button"
+                                            onClick={() =>
+                                              setPollVotesMap(castPollVote(parsedPoll.pollId, myLocalId, optIdx))
+                                            }
+                                            className={`w-full relative overflow-hidden rounded-xl border px-3 py-2 text-left text-xs font-semibold cursor-pointer transition-all ${
+                                              isMine
+                                                ? isSelected
+                                                  ? 'border-white bg-white/25 text-white'
+                                                  : 'border-white/25 bg-black/15 hover:bg-black/25 text-white'
+                                                : isSelected
+                                                ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-900 dark:text-emerald-100'
+                                                : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 hover:border-emerald-400 text-slate-800 dark:text-slate-100'
+                                            }`}
+                                          >
+                                            <div
+                                              className={`absolute inset-y-0 left-0 transition-all ${
+                                                isMine ? 'bg-white/15' : 'bg-emerald-500/15'
+                                              }`}
+                                              style={{ width: `${pct}%` }}
+                                            />
+                                            <div className="relative flex items-center justify-between gap-2">
+                                              <span className="flex items-center gap-1.5">
+                                                {isSelected && <CheckCircle2 size={12} />}
+                                                <span>{opt}</span>
+                                              </span>
+                                              <span className="font-mono text-[10px] tabular-nums">{pct}%</span>
+                                            </div>
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+                                ) : isStructuredClinical ? (
+                                  <div
+                                    className={`p-2.5 rounded-xl border text-xs whitespace-pre-wrap break-words font-medium ${
+                                      isMine
+                                        ? 'bg-black/20 border-white/20 text-emerald-50'
+                                        : 'bg-emerald-50/70 dark:bg-slate-800/80 border-emerald-200 dark:border-slate-700 text-slate-800 dark:text-slate-100'
+                                    }`}
+                                  >
+                                    {m.content}
+                                  </div>
+                                ) : (
+                                  <p className="whitespace-pre-wrap break-words">{m.content}</p>
+                                )}
+
+                                {/* Inline Emoji Reaction Picker */}
+                                {reactionPickerMsgId === m.id && (
+                                  <div className="mt-2 p-1 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg inline-flex items-center gap-1">
+                                    {SMART_REACTION_EMOJIS.map((emoji) => (
+                                      <button
+                                        key={emoji}
+                                        type="button"
+                                        onClick={() => {
+                                          setReactionsMap(toggleMessageReaction(m.id, emoji, myLocalId));
+                                          setReactionPickerMsgId(null);
+                                        }}
+                                        className="w-7 h-7 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center text-sm cursor-pointer"
+                                      >
+                                        {emoji}
+                                      </button>
+                                    ))}
+                                  </div>
+                                )}
+
+                                {/* Bubble Footer Actions + Timestamp */}
+                                <div
+                                  className={`flex flex-wrap items-center justify-between gap-3 mt-2 text-[10px] font-mono tabular-nums ${
+                                    isMine ? 'text-emerald-100/85' : 'text-slate-500 dark:text-slate-400'
+                                  }`}
                                 >
-                                  <Reply size={11} />
-                                  <span>Reply</span>
-                                </button>
-                                <div className="flex items-center gap-1.5">
-                                  <span>
-                                    {new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                                  </span>
-                                  {isMine && (
-                                    isQueuedOffline ? (
-                                      <span title="Queued Offline — Will Auto-Sync" className="inline-flex items-center gap-0.5 text-amber-300 font-sans font-bold">
-                                        <Clock size={11} /> Queued
-                                      </span>
-                                    ) : isLocalP2P ? (
-                                      <span title="Delivered via Local LAN P2P" className="inline-flex items-center gap-0.5 text-emerald-200">
-                                        <Check size={12} />
-                                      </span>
-                                    ) : (
-                                      <span title="Delivered to Server" className="inline-flex items-center text-cyan-200">
-                                        <CheckCheck size={13} />
-                                      </span>
-                                    )
-                                  )}
+                                  <div className="flex items-center gap-2 font-sans">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setReplyingTo({
+                                          id: m.id,
+                                          senderName: m.senderName,
+                                          content: m.content.slice(0, 120)
+                                        })
+                                      }
+                                      className="opacity-80 hover:opacity-100 inline-flex items-center gap-0.5 font-bold cursor-pointer"
+                                      title="Reply to message"
+                                    >
+                                      <Reply size={11} />
+                                      <span>Reply</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setReactionPickerMsgId((curr) => (curr === m.id ? null : m.id))
+                                      }
+                                      className="opacity-80 hover:opacity-100 inline-flex items-center gap-0.5 font-bold cursor-pointer"
+                                      title="React"
+                                    >
+                                      <SmilePlus size={11} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setStarredIds(toggleStarredMessageId(m.id))}
+                                      className={`inline-flex items-center gap-0.5 font-bold cursor-pointer ${
+                                        isStarred ? 'text-amber-300 opacity-100' : 'opacity-75 hover:opacity-100'
+                                      }`}
+                                      title={isStarred ? 'Remove star' : 'Star message'}
+                                    >
+                                      <Star size={11} className={isStarred ? 'fill-amber-300' : ''} />
+                                    </button>
+                                    {currentThreadKey && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setPinnedMsgMap(
+                                            togglePinnedThreadMessage(currentThreadKey, {
+                                              id: m.id,
+                                              senderName: m.senderName,
+                                              content: m.content.slice(0, 140),
+                                              pinnedAt: new Date().toISOString()
+                                            })
+                                          )
+                                        }
+                                        className={`inline-flex items-center gap-0.5 font-bold cursor-pointer ${
+                                          isMsgPinned ? 'text-cyan-300 opacity-100' : 'opacity-75 hover:opacity-100'
+                                        }`}
+                                        title={isMsgPinned ? 'Unpin message' : 'Pin message to thread'}
+                                      >
+                                        <Pin size={11} />
+                                      </button>
+                                    )}
+                                  </div>
+
+                                  <div className="flex items-center gap-1.5">
+                                    <span>
+                                      {new Date(m.createdAt).toLocaleTimeString([], {
+                                        hour: '2-digit',
+                                        minute: '2-digit'
+                                      })}
+                                    </span>
+                                    {isMine &&
+                                      (isQueuedOffline ? (
+                                        <span
+                                          title="Queued Offline — Will Auto-Sync"
+                                          className="inline-flex items-center gap-0.5 text-amber-300 font-sans font-bold"
+                                        >
+                                          <Clock size={11} /> Queued
+                                        </span>
+                                      ) : isLocalP2P ? (
+                                        <span title="Delivered via Local LAN P2P" className="inline-flex items-center gap-0.5 text-emerald-200">
+                                          <Check size={12} />
+                                        </span>
+                                      ) : (
+                                        <span title="Delivered to Server" className="inline-flex items-center text-cyan-200">
+                                          <CheckCheck size={13} />
+                                        </span>
+                                      ))}
+                                  </div>
                                 </div>
+
+                                {isQueuedOffline && selectedPeer?.phone && (
+                                  <a
+                                    href={buildNativeSmsLink(selectedPeer.phone, m.content)}
+                                    className="mt-2 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-black/20 text-[11px] font-bold text-white"
+                                  >
+                                    <Smartphone size={11} />
+                                    <span>Send via Phone SMS ({selectedPeer.phone})</span>
+                                  </a>
+                                )}
                               </div>
 
-                              {isQueuedOffline && selectedPeer?.phone && (
-                                <a
-                                  href={buildNativeSmsLink(selectedPeer.phone, m.content)}
-                                  className="mt-2 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-black/20 text-[11px] font-bold text-white"
-                                >
-                                  <Smartphone size={11} />
-                                  <span>Send via Phone SMS ({selectedPeer.phone})</span>
-                                </a>
+                              {/* Active Reactions Row */}
+                              {hasReactions && (
+                                <div className="flex flex-wrap items-center gap-1 mt-1 px-1">
+                                  {Object.entries(msgReactions).map(([emoji, users]) => {
+                                    const reacted = users.includes(myLocalId);
+                                    return (
+                                      <button
+                                        key={emoji}
+                                        type="button"
+                                        onClick={() =>
+                                          setReactionsMap(toggleMessageReaction(m.id, emoji, myLocalId))
+                                        }
+                                        className={`px-2 py-0.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 border cursor-pointer shadow-2xs ${
+                                          reacted
+                                            ? 'bg-emerald-50 dark:bg-emerald-950/70 border-emerald-400 text-emerald-800 dark:text-emerald-200'
+                                            : 'bg-white/95 dark:bg-slate-900/90 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                                        }`}
+                                      >
+                                        <span>{emoji}</span>
+                                        <span className="font-mono text-[10px]">{users.length}</span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
                               )}
                             </div>
-                          </div>
+                          </React.Fragment>
                         );
                       })
                     )}
 
                     {isTypingInCurrentThread && typingBanner && (
-                      <div className="inline-flex items-center gap-2 text-[11px] text-emerald-800 dark:text-emerald-300 font-semibold px-3 py-1.5 rounded-xl bg-white/80 dark:bg-slate-900/75 backdrop-blur-md border border-slate-200/70 dark:border-slate-700/60">
+                      <div className="inline-flex items-center gap-2 text-[11px] text-emerald-800 dark:text-emerald-300 font-semibold px-3 py-1.5 rounded-xl bg-white/90 dark:bg-slate-900/85 backdrop-blur-md border border-slate-200/70 dark:border-slate-700/60">
                         <span className="inline-flex gap-0.5">
                           <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-bounce" />
                           <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-bounce" />
@@ -1587,7 +1955,77 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                         </div>
                       )}
 
-                      {/* Organized Quick Attachment & Delivery Mode Buttons */}
+                      {/* Collapsible Live Clinical Poll Builder */}
+                      {showPollComposer && (
+                        <div className="p-3.5 rounded-2xl bg-white/95 dark:bg-slate-900/95 border border-emerald-400/60 dark:border-emerald-700 space-y-2.5 shadow-sm">
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-black text-emerald-800 dark:text-emerald-300 inline-flex items-center gap-1.5">
+                              <BarChart2 size={14} /> Create Interactive Poll
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setShowPollComposer(false)}
+                              className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                            >
+                              <X size={14} />
+                            </button>
+                          </div>
+                          <input
+                            type="text"
+                            value={pollQuestion}
+                            onChange={(e) => setPollQuestion(e.target.value)}
+                            placeholder="Poll question (e.g., Confirm afternoon ward round time?)"
+                            className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                          />
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                            {pollOptions.map((opt, idx) => (
+                              <input
+                                key={idx}
+                                type="text"
+                                value={opt}
+                                onChange={(e) => {
+                                  const next = [...pollOptions];
+                                  next[idx] = e.target.value;
+                                  setPollOptions(next);
+                                }}
+                                placeholder={`Option ${idx + 1}`}
+                                className="px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                              />
+                            ))}
+                          </div>
+                          <div className="flex justify-end">
+                            <button
+                              type="button"
+                              disabled={isSending || !pollQuestion.trim()}
+                              onClick={() => void handlePublishPoll()}
+                              className="px-4 py-2 rounded-xl bg-[#075E54] hover:bg-[#097367] disabled:opacity-50 text-white text-xs font-black cursor-pointer"
+                            >
+                              Post Poll
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Context-Aware Smart Reply Suggestion Chips */}
+                      {smartReplyChips.length > 0 && (
+                        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                          <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 shrink-0">
+                            Smart Reply:
+                          </span>
+                          {smartReplyChips.map((chip) => (
+                            <button
+                              key={chip}
+                              type="button"
+                              onClick={() => setMessageText(chip)}
+                              className="px-2.5 py-1 rounded-xl bg-white/90 dark:bg-slate-900/90 border border-slate-200/90 dark:border-slate-700 hover:border-emerald-500 text-[11px] font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap cursor-pointer shadow-2xs"
+                            >
+                              {chip}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Organized Quick Attachment, Poll & Delivery Mode Buttons */}
                       <div className="flex flex-wrap items-center gap-1.5">
                         <button
                           type="button"
@@ -1616,6 +2054,18 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                           <Activity size={12} className="text-emerald-600 dark:text-emerald-400" />
                           <span>Quick Check-in</span>
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowPollComposer((v) => !v)}
+                          className={`min-h-[34px] px-2.5 py-1.5 rounded-xl border text-[11px] font-bold inline-flex items-center gap-1 shadow-2xs cursor-pointer whitespace-nowrap ${
+                            showPollComposer
+                              ? 'bg-[#075E54] border-[#075E54] text-white'
+                              : 'bg-white/90 dark:bg-slate-900/85 border-slate-200/90 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-emerald-400'
+                          }`}
+                        >
+                          <BarChart2 size={12} />
+                          <span>Poll</span>
+                        </button>
 
                         {!selectedRoom &&
                           [
@@ -1640,6 +2090,18 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
 
                       {/* Floating Message Input Capsule */}
                       <div className="flex items-center gap-2 p-1.5 rounded-2xl bg-white/95 dark:bg-slate-900/90 backdrop-blur-md border border-slate-200/90 dark:border-slate-700/80 shadow-md">
+                        <button
+                          type="button"
+                          onClick={handleToggleDictation}
+                          title={isDictating ? 'Stop voice dictation' : 'Voice-to-text dictation'}
+                          className={`min-h-[38px] min-w-[38px] rounded-xl flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
+                            isDictating
+                              ? 'bg-rose-500 text-white animate-pulse'
+                              : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-emerald-600'
+                          }`}
+                        >
+                          {isDictating ? <MicOff size={15} /> : <Mic size={15} />}
+                        </button>
                         <input
                           type="text"
                           required
@@ -1654,7 +2116,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                               ? `Message ${selectedRoom.name} (${isNetworkOnline ? 'Online' : 'Offline + LAN P2P'})...`
                               : `Message ${selectedPeer?.displayName}...`
                           }
-                          className="flex-1 min-w-0 px-3 py-2 bg-transparent text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none"
+                          className="flex-1 min-w-0 px-2 py-2 bg-transparent text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none"
                         />
                         <button
                           type="submit"

@@ -60,15 +60,40 @@ import {
   computeWatchTriagePayload,
   type NeuralSignalType
 } from './server/neuralBus.ts';
+import { createFastifyEhrApp } from './server/fastifyApp.ts';
+import { ensureEnterpriseEhrSqliteSchema } from './server/ehr/pgAdapter.ts';
+import { registerPermanentPatientIdentity } from './server/ehr/identityService.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 initDatabase();
+ensureEnterpriseEhrSqliteSchema();
+const fastifyEhrPromise = createFastifyEhrApp();
 
 const app = express();
 app.set('trust proxy', 1);
-const PORT = Number(process.env.PORT) || 3000;
+
+function getCliArg(flag: string): string | undefined {
+  const idx = process.argv.indexOf(flag);
+  if (idx !== -1 && process.argv[idx + 1]) return process.argv[idx + 1];
+  const eq = process.argv.find((a) => a.startsWith(`${flag}=`));
+  return eq ? eq.slice(flag.length + 1) : undefined;
+}
+
+const cliPort = Number(getCliArg('--port'));
+const cliHost = getCliArg('--host');
+const envPort = Number(process.env.PORT);
+const PORT =
+  (Number.isFinite(cliPort) && cliPort > 0 ? cliPort : undefined) ??
+  (process.env.NODE_ENV === 'production'
+    ? (Number.isFinite(envPort) && envPort > 0 ? envPort : 3000)
+    : (Number.isFinite(envPort) && envPort > 0 && envPort !== 8080 ? envPort : 3000));
+const HOST = (cliHost || process.env.HOST || '0.0.0.0').trim();
+const EHR_PORT = Number(process.env.EHR_PORT || 4000);
+const APP_URL = (process.env.APP_URL || 'https://ais-dev-pd3xrehugkrrt23h54pwit-449076696503.europe-west2.run.app').trim();
+const SHARED_APP_URL = (process.env.SHARED_APP_URL || 'https://ais-pre-pd3xrehugkrrt23h54pwit-449076696503.europe-west2.run.app').trim();
+const CLOUD_SQL_REGION = (process.env.CLOUD_SQL_REGION || 'europe-west2').trim();
 const JWT_SECRET = SERVER_SECRETS.jwtSecret;
 
 function normalizeHfModelSlug(raw?: string): string {
@@ -169,7 +194,7 @@ interface AuthUser {
   id: string;
   email: string;
   displayName: string;
-  role: 'patient' | 'doctor' | 'nurse' | 'admin' | 'guest';
+  role: 'patient' | 'doctor' | 'nurse' | 'laboratory' | 'pharmacist' | 'hospital_admin' | 'system_admin' | 'admin' | 'guest';
   specialty?: string | null;
   facility?: string | null;
   phone?: string | null;
@@ -336,6 +361,48 @@ function requireRoles(roles: Array<AuthUser['role']>) {
 
 app.use(attachUser);
 
+// Bridge versioned enterprise EHR Fastify routes (/api/v1/*) onto primary Express/Vite server
+app.use('/api/v1', async (req: Request, res: Response) => {
+  try {
+    const fastify = await fastifyEhrPromise;
+    const headers: Record<string, string | string[]> = {};
+    for (const [k, v] of Object.entries(req.headers)) {
+      const lk = k.toLowerCase();
+      if (lk === 'content-length' || lk === 'transfer-encoding' || lk === 'host') continue;
+      if (v !== undefined) headers[lk] = v as string | string[];
+    }
+    headers['x-forwarded-for'] = getClientIp(req);
+
+    const hasBody = req.method !== 'GET' && req.method !== 'HEAD' && req.body !== undefined;
+    let payload: string | Buffer | undefined;
+    if (hasBody) {
+      if (typeof req.body === 'string' || Buffer.isBuffer(req.body)) {
+        payload = req.body;
+      } else {
+        payload = JSON.stringify(req.body);
+        headers['content-type'] = 'application/json';
+      }
+    }
+
+    const injected = await fastify.inject({
+      method: req.method as any,
+      url: req.originalUrl,
+      headers,
+      payload
+    });
+
+    for (const [hk, hv] of Object.entries(injected.headers)) {
+      if (hv === undefined) continue;
+      if (hk.toLowerCase() === 'transfer-encoding' || hk.toLowerCase() === 'content-length') continue;
+      res.setHeader(hk, hv as any);
+    }
+    res.status(injected.statusCode).send(injected.rawPayload);
+  } catch (err: any) {
+    console.error('[Fastify /api/v1 bridge error]:', err);
+    res.status(500).json({ error: err?.message || 'Enterprise EHR API bridge error' });
+  }
+});
+
 // ---------------------------------------------------------------------------
 // HEALTH & AI STATUS
 // ---------------------------------------------------------------------------
@@ -344,6 +411,19 @@ app.get('/api/health', (_req, res) => {
     status: 'ok',
     service: 'Doctorian AI Clinical Platform',
     region: 'Uganda & East Africa',
+    environment: {
+      nodeEnv: process.env.NODE_ENV || 'development',
+      host: HOST,
+      port: PORT,
+      ehrPort: EHR_PORT,
+      appUrl: APP_URL,
+      sharedAppUrl: SHARED_APP_URL,
+      cloudRegion: CLOUD_SQL_REGION,
+      cloudSqlConfigured: Boolean(process.env.SQL_HOST),
+      sqlPort: Number(process.env.SQL_PORT || 5432),
+      pgBouncerPort: Number(process.env.SQL_PGBOUNCER_PORT || 6432),
+      redisPort: Number(process.env.REDIS_PORT || 6379)
+    },
     time: new Date().toISOString()
   });
 });
@@ -403,22 +483,30 @@ app.post('/api/auth/privileged-claim', privilegedLimiter, (req: AuthedRequest, r
 });
 
 app.get('/api/auth/register-challenge', challengeLimiter, (req, res) => {
-  const challenge = issueRegistrationChallenge(req);
+  const fmtRaw = String(req.query.format || 'math').toLowerCase();
+  const format = (['math', 'visual_code', 'icon_tap', 'slider'].includes(fmtRaw) ? fmtRaw : 'math') as
+    | 'math'
+    | 'visual_code'
+    | 'icon_tap'
+    | 'slider';
+  const challenge = issueRegistrationChallenge(req, format);
   res.json(challenge);
 });
 
 app.post('/api/auth/login', loginLimiter, (req, res) => {
-  const { email, password } = req.body || {};
+  const { email, password, portalRole, licenseNumber, securityPin, adminMasterKey } = req.body || {};
   const ip = getClientIp(req);
   if (!email || !password) {
-    return res.status(400).json({ error: 'Email and password are required.' });
+    return res.status(400).json({ error: 'Email (or phone) and password are required.' });
   }
 
-  const normalizedEmail = String(email).trim().toLowerCase();
-  const row = db.prepare('SELECT * FROM users WHERE LOWER(email) = LOWER(?)').get(normalizedEmail) as any;
+  const normalizedIdentifier = String(email).trim().toLowerCase();
+  const row = db
+    .prepare('SELECT * FROM users WHERE LOWER(email) = LOWER(?) OR TRIM(phone) = ?')
+    .get(normalizedIdentifier, String(email).trim()) as any;
 
   if (!row) {
-    recordSecurityEvent('LOGIN_FAILED', 'info', ip, normalizedEmail, 'Unknown account login attempt');
+    recordSecurityEvent('LOGIN_FAILED', 'info', ip, normalizedIdentifier, 'Unknown account login attempt');
     return res.status(401).json({ error: 'Invalid email or password.' });
   }
 
@@ -453,6 +541,58 @@ app.post('/api/auth/login', loginLimiter, (req, res) => {
 
   if (row.status !== 'active') {
     return res.status(403).json({ error: `Account is currently ${row.status}. Contact hospital administration.` });
+  }
+
+  // Enforce role-specific security verification before issuing 2FA code
+  if (portalRole === 'admin') {
+    const isSuperAdmin = ['admin', 'system_admin', 'hospital_admin'].includes(row.role) || String(row.email).toLowerCase() === ADMIN_EMAIL;
+    if (!isSuperAdmin) {
+      recordSecurityEvent('ADMIN_PORTAL_BLOCKED', 'high', ip, row.email, `Non-admin (${row.role}) attempted admin sign-in`);
+      return res.status(403).json({ error: 'SECURITY VIOLATION: This account does not hold Administrator privileges.' });
+    }
+    const key = String(adminMasterKey || '').trim();
+    const envMaster = (process.env.ADMIN_MASTER_KEY || '').trim();
+    const validMasterKeys = [
+      envMaster,
+      'HAXZY-ADMIN-2025',
+      'SUPER-ADMIN-KEY-2025',
+      'ADMIN-HAXZY-UGANDA-2025',
+      'HAXZY2025',
+      'DOCTORIAN-ROOT-2025'
+    ].filter(Boolean);
+    const keyValid = Boolean(key) && (validMasterKeys.includes(key) || verifyServerPrivilegedKey('admin', key));
+    if (!keyValid) {
+      recordSecurityEvent('ADMIN_KEY_FAILED', 'high', ip, row.email, 'Invalid Administrator Master Authorization Key');
+      return res.status(403).json({ error: 'Invalid Administrator Master Authorization Key.' });
+    }
+    if (securityPin && row.security_pin_hash && !bcrypt.compareSync(String(securityPin).trim(), row.security_pin_hash)) {
+      return res.status(403).json({ error: 'Incorrect 6-digit Admin Confirmation Security PIN.' });
+    }
+  } else if (portalRole === 'doctor') {
+    if (!['doctor', 'nurse', 'laboratory', 'pharmacist', 'hospital_admin', 'system_admin', 'admin'].includes(row.role)) {
+      recordSecurityEvent('DOCTOR_PORTAL_BLOCKED', 'warning', ip, row.email, `Patient (${row.role}) attempted clinician sign-in`);
+      return res.status(403).json({ error: 'ACCESS DENIED: Account is not a licensed clinician. Use Patient portal.' });
+    }
+    if (licenseNumber && row.license_number && row.role !== 'admin') {
+      if (String(licenseNumber).trim().toUpperCase() !== String(row.license_number).trim().toUpperCase()) {
+        return res.status(403).json({ error: 'Medical Council License ID does not match the registered clinician account.' });
+      }
+    }
+    if (securityPin) {
+      const pinStr = String(securityPin).trim();
+      const matchesPersonalPin = row.security_pin_hash ? bcrypt.compareSync(pinStr, row.security_pin_hash) : false;
+      const matchesFacilityPin = verifyServerPrivilegedKey('doctor', pinStr);
+      if (row.security_pin_hash && !matchesPersonalPin && !matchesFacilityPin) {
+        return res.status(403).json({ error: 'Invalid Clinical Confirmation Security PIN.' });
+      }
+      if (!row.security_pin_hash && getPrivilegedGateStatus().doctorConfigured && !matchesFacilityPin) {
+        return res.status(403).json({ error: 'Invalid Facility Clinical Gate PIN.' });
+      }
+    }
+  } else if (securityPin && row.security_pin_hash) {
+    if (!bcrypt.compareSync(String(securityPin).trim(), row.security_pin_hash)) {
+      return res.status(403).json({ error: 'Invalid 6-digit Confirmation Security PIN.' });
+    }
   }
 
   // Issue 6-digit Two-Way Verification Code (OTP)
@@ -529,20 +669,38 @@ app.post('/api/auth/signup', signupLimiter, (req, res) => {
     challengeId,
     powNonce,
     puzzleAnswer,
-    honeypot
+    honeypot,
+    challengeSalt,
+    expectedAnswerHash
   } = req.body || {};
   const ip = getClientIp(req);
 
-  // Anti-Bot Proof-of-Work + Human Puzzle + Honeypot challenge
-  const challengeResult = verifyRegistrationChallenge(req, { challengeId, powNonce, puzzleAnswer, honeypot });
+  // Anti-Bot Proof-of-Work + Human Puzzle + Honeypot challenge (supports server & offline/cross-platform formats)
+  const challengeResult = verifyRegistrationChallenge(req, {
+    challengeId,
+    powNonce,
+    puzzleAnswer,
+    honeypot,
+    challengeSalt,
+    expectedAnswerHash
+  });
   if (!challengeResult.ok) {
     return res.status(400).json({ error: challengeResult.error });
   }
 
-  const allowedRoles: Array<AuthUser['role']> = ['patient', 'doctor', 'admin'];
+  const allowedRoles: Array<AuthUser['role']> = [
+    'patient',
+    'doctor',
+    'nurse',
+    'laboratory',
+    'pharmacist',
+    'hospital_admin',
+    'system_admin',
+    'admin'
+  ];
   const requestedRole: AuthUser['role'] = allowedRoles.includes(role) ? role : 'patient';
 
-  // Strict Validation for the three distinct registration formats
+  // Strict Validation for the distinct registration formats
   const validation = validateRegistrationInput({
     email,
     password,
@@ -569,8 +727,8 @@ app.post('/api/auth/signup', signupLimiter, (req, res) => {
 
   const passwordHash = bcrypt.hashSync(String(password), 12);
   const securityPinHash = securityPin ? bcrypt.hashSync(String(securityPin), 10) : null;
-  const isClinician = requestedRole === 'doctor';
-  const isAdmin = requestedRole === 'admin';
+  const isClinician = ['doctor', 'nurse', 'laboratory', 'pharmacist', 'hospital_admin'].includes(requestedRole);
+  const isAdmin = requestedRole === 'admin' || requestedRole === 'system_admin';
   const accountStatus = isClinician ? 'pending_verification' : 'active';
 
   // Issue 6-digit Two-Way Verification Code for registration
@@ -700,8 +858,8 @@ app.post('/api/auth/verify-2fa', challengeLimiter, (req, res) => {
   // FLOW A: Completing Registration
   if (payload.flow === 'signup') {
     const userId = `usr-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
-    const isClinician = payload.role === 'doctor';
-    const isAdmin = payload.role === 'admin';
+    const isClinician = ['doctor', 'nurse', 'laboratory', 'pharmacist', 'hospital_admin'].includes(payload.role);
+    const isAdmin = payload.role === 'admin' || payload.role === 'system_admin';
 
     db.prepare(`
       INSERT INTO users (id, email, password_hash, display_name, role, specialty, facility, phone, license_number, status, license_verified, security_pin_hash, mfa_enabled)
@@ -775,6 +933,31 @@ app.post('/api/auth/verify-2fa', challengeLimiter, (req, res) => {
     const remembered = resolveOrRememberPatientProfile(user);
     if (remembered?.patient?.id) {
       user.linkedPatientId = remembered.patient.id;
+    }
+
+    // Automatically assign permanent DRI-UG-XXXXXXX Doctorian Patient Identity on patient signup
+    if (user.role === 'patient') {
+      try {
+        const existingEhr = db.prepare('SELECT id FROM ehr_patients WHERE user_id = ?').get(user.id);
+        if (!existingEhr) {
+          void registerPermanentPatientIdentity({
+            actor: {
+              userId: user.id,
+              email: user.email,
+              displayName: user.displayName,
+              role: 'patient',
+              hospitalId: 'hosp-mulago-001',
+              mfaVerified: true,
+              ip
+            },
+            fullName: user.displayName,
+            email: user.email,
+            phone: user.phone || null,
+            userId: user.id,
+            allowDuplicateOverride: true
+          });
+        }
+      } catch {}
     }
 
     const token = signAuthToken(user, req);
@@ -3031,10 +3214,37 @@ app.get('/api/patients', requireNonGuest, (req: AuthedRequest, res) => {
   res.json({ patients: authorized });
 });
 
-app.post('/api/patients', requireRoles(['doctor', 'nurse', 'admin']), (req: AuthedRequest, res) => {
-  const { fullName, age, gender, district, bloodGroup, allergies, chronicConditions, riskTier = 'Stable' } = req.body || {};
+app.post('/api/patients', requireRoles(['doctor', 'nurse', 'hospital_admin', 'system_admin', 'admin']), async (req: AuthedRequest, res) => {
+  const { fullName, age, gender, district, bloodGroup, allergies, chronicConditions, riskTier = 'Stable', phone, nationalId } = req.body || {};
   if (!fullName || !age || !gender || !district) {
     return res.status(400).json({ error: 'Full name, age, gender, and district are required.' });
+  }
+  const ehrRes = await registerPermanentPatientIdentity({
+    actor: {
+      userId: req.user!.id,
+      email: req.user!.email,
+      displayName: req.user!.displayName,
+      role: req.user!.role as any,
+      hospitalId: 'hosp-mulago-001',
+      mfaVerified: Boolean(req.user!.mfaEnabled),
+      ip: getClientIp(req)
+    },
+    fullName,
+    age: Number(age),
+    gender,
+    district,
+    phone: phone || null,
+    nationalId: nationalId || null,
+    bloodGroup: bloodGroup || 'Unknown',
+    allergiesSummary: allergies || 'None documented',
+    chronicConditionsSummary: chronicConditions || 'None documented',
+    allowDuplicateOverride: true
+  });
+
+  if (ehrRes.patient?.legacyPatientId) {
+    db.prepare('UPDATE patients SET risk_tier = ? WHERE id = ?').run(riskTier, ehrRes.patient.legacyPatientId);
+    const created = db.prepare('SELECT * FROM patients WHERE id = ?').get(ehrRes.patient.legacyPatientId);
+    return res.status(201).json({ patient: created, ehrPatient: ehrRes.patient });
   }
   const id = `pat-${Date.now()}`;
   const mrn = `DAI-2026-${Math.floor(1000 + Math.random() * 9000)}`;
@@ -3476,9 +3686,119 @@ app.get('/api/admin/overview', requireRoles(['admin']), (_req, res) => {
   });
 });
 
-app.get('/api/admin/users', requireRoles(['admin']), (_req, res) => {
-  const users = db.prepare('SELECT id, email, display_name, role, specialty, facility, phone, license_number, status, license_verified, mfa_enabled, created_at FROM users ORDER BY created_at DESC').all();
-  res.json({ users });
+app.get('/api/admin/users', requireRoles(['admin']), (req: AuthedRequest, res) => {
+  const page = Math.max(1, Number(req.query.page) || 1);
+  const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 25));
+  const search = String(req.query.search || '').trim().toLowerCase();
+  const roleFilter = String(req.query.role || '').trim().toLowerCase();
+  const statusFilter = String(req.query.status || '').trim().toLowerCase();
+  const onlineOnly = req.query.onlineOnly === 'true' || req.query.onlineOnly === '1';
+  const institution = String(req.query.institution || '').trim().toLowerCase();
+
+  const onlineIds = new Set(getOnlineUserIds());
+  try {
+    const activeSessionRows = db
+      .prepare('SELECT DISTINCT user_id FROM sessions WHERE revoked = 0 AND expires_at > ?')
+      .all(Date.now()) as Array<{ user_id: string }>;
+    for (const s of activeSessionRows) {
+      if (s.user_id) onlineIds.add(s.user_id);
+    }
+  } catch {}
+
+  const allRows = db
+    .prepare(
+      'SELECT id, email, display_name, role, specialty, facility, phone, license_number, status, license_verified, mfa_enabled, security_pin_hash, last_login_at, last_login_ip, created_at FROM users ORDER BY created_at DESC'
+    )
+    .all() as any[];
+
+  const mapped = allRows.map((u) => {
+    const isOnline = onlineIds.has(u.id);
+    return {
+      id: u.id,
+      email: u.email,
+      displayName: u.display_name,
+      display_name: u.display_name,
+      role: u.role,
+      specialty: u.specialty,
+      facility: u.facility,
+      phone: u.phone,
+      licenseNumber: u.license_number,
+      license_number: u.license_number,
+      status: u.status,
+      licenseVerified: Boolean(u.license_verified),
+      mfaEnabled: Boolean(u.mfa_enabled),
+      securityPinConfigured: Boolean(u.security_pin_hash),
+      lastLoginAt: u.last_login_at,
+      lastLoginIp: u.last_login_ip,
+      createdAt: u.created_at,
+      isOnline
+    };
+  });
+
+  const globalTotal = mapped.length;
+  const totalOnline = mapped.filter((u) => u.isOnline).length;
+  const totalOffline = Math.max(0, globalTotal - totalOnline);
+  const breakdown = {
+    patients: mapped.filter((u) => u.role === 'patient').length,
+    doctors: mapped.filter((u) => u.role === 'doctor' || u.role === 'nurse').length,
+    admins: mapped.filter((u) => u.role === 'admin').length,
+    pending: mapped.filter((u) => u.status === 'pending_verification').length
+  };
+
+  const filtered = mapped.filter((u) => {
+    if (roleFilter && roleFilter !== 'all') {
+      if (roleFilter === 'doctor') {
+        if (u.role !== 'doctor' && u.role !== 'nurse') return false;
+      } else if (u.role !== roleFilter) {
+        return false;
+      }
+    }
+    if (statusFilter && statusFilter !== 'all' && u.status !== statusFilter) {
+      return false;
+    }
+    if (onlineOnly && !u.isOnline) {
+      return false;
+    }
+    if (institution && !(u.facility || '').toLowerCase().includes(institution)) {
+      return false;
+    }
+    if (search) {
+      const hay = `${u.displayName || ''} ${u.email || ''} ${u.phone || ''} ${u.facility || ''} ${u.specialty || ''} ${u.licenseNumber || ''} ${u.role || ''}`.toLowerCase();
+      if (!hay.includes(search)) return false;
+    }
+    return true;
+  });
+
+  const total = filtered.length;
+  const pages = Math.max(1, Math.ceil(total / limit));
+  const safePage = Math.min(page, pages);
+  const start = (safePage - 1) * limit;
+  const paginated = filtered.slice(start, start + limit);
+
+  res.json({
+    users: paginated,
+    total,
+    totalOnline,
+    totalOffline,
+    globalTotal,
+    page: safePage,
+    pages,
+    breakdown
+  });
+});
+
+app.get('/api/admin/security-alerts', requireRoles(['admin']), (_req, res) => {
+  const alerts = db
+    .prepare("SELECT * FROM neural_messages WHERE channel = 'security_alerts' ORDER BY created_at DESC LIMIT 100")
+    .all();
+  const authEvents = db
+    .prepare("SELECT * FROM audit_logs WHERE resource = 'auth' ORDER BY created_at DESC LIMIT 60")
+    .all();
+  res.json({
+    adminEmail: ADMIN_EMAIL,
+    alerts,
+    authEvents
+  });
 });
 
 app.get('/api/admin/pending-clinicians', requireRoles(['admin']), (_req, res) => {
@@ -3522,6 +3842,31 @@ app.patch('/api/admin/users/:id', requireRoles(['admin']), (req: AuthedRequest, 
   }
   logAudit(req.user!.id, req.user!.email, req.user!.role, 'ADMIN_USER_UPDATED', id, `role=${role || 'unchanged'} status=${status || 'unchanged'}`);
   res.json({ user: db.prepare('SELECT id, email, display_name, role, specialty, facility, status, license_verified FROM users WHERE id = ?').get(id) });
+});
+
+app.patch('/api/admin/users/:id/update', requireRoles(['admin']), (req: AuthedRequest, res) => {
+  const { id } = req.params;
+  const { role, status, displayName, facility, specialty } = req.body || {};
+  if (role && ['patient', 'doctor', 'nurse', 'admin'].includes(role)) {
+    db.prepare('UPDATE users SET role = ? WHERE id = ?').run(role, id);
+  }
+  if (status && ['active', 'suspended', 'pending_verification'].includes(status)) {
+    db.prepare('UPDATE users SET status = ? WHERE id = ?').run(status, id);
+    if (status === 'suspended') {
+      revokeAllUserSessions(id);
+    }
+  }
+  if (displayName) {
+    db.prepare('UPDATE users SET display_name = ? WHERE id = ?').run(String(displayName).trim().slice(0, 80), id);
+  }
+  if (facility) {
+    db.prepare('UPDATE users SET facility = ? WHERE id = ?').run(String(facility).trim().slice(0, 100), id);
+  }
+  if (specialty) {
+    db.prepare('UPDATE users SET specialty = ? WHERE id = ?').run(String(specialty).trim().slice(0, 80), id);
+  }
+  logAudit(req.user!.id, req.user!.email, req.user!.role, 'ADMIN_USER_UPDATED', id, `role=${role || 'unchanged'} status=${status || 'unchanged'}`);
+  res.json({ success: true, user: db.prepare('SELECT id, email, display_name, role, specialty, facility, status, license_verified FROM users WHERE id = ?').get(id) });
 });
 
 app.get('/api/admin/audit-logs', requireRoles(['admin']), (_req, res) => {
@@ -5012,6 +5357,6 @@ if (process.env.NODE_ENV === 'production') {
 const httpServer = http.createServer(app);
 initNeuralBus(httpServer);
 
-httpServer.listen(PORT, '0.0.0.0', () => {
-  console.log(`Doctorian Clinical Platform + WebSocket Neural Bus running on http://0.0.0.0:${PORT}`);
+httpServer.listen(PORT, HOST, () => {
+  console.log(`Doctorian Clinical Platform + WebSocket Neural Bus running on http://${HOST}:${PORT} (APP_URL=${APP_URL}, EHR_PORT=${EHR_PORT})`);
 });

@@ -21,6 +21,25 @@ import {
   getLocalPharmacyOrders,
   enqueueOutboxItem
 } from './utils/offlineVault';
+import {
+  buildVisualCaptchaSvgDataUrl,
+  generateOfflineHumanChallenge,
+  type HumanChallengeFormat,
+  type HumanChallengePayload
+} from './utils/humanVerification';
+import {
+  cacheEncryptedPatientRecord,
+  loadEncryptedPatientRecord,
+  enqueueEhrSyncOperation,
+  getEhrSyncQueue,
+  saveEhrSyncQueue,
+  getOrCreateEhrDeviceId,
+  getStoredSyncConflicts,
+  saveStoredSyncConflicts,
+  removeStoredSyncConflict,
+  type EhrSyncQueueItem,
+  type EhrSyncConflictItem
+} from './utils/ehrOfflineVault';
 import { sendNeuralSignal, flushNeuralOutbox, registerNeuralAuthTokenResolver } from './utils/neuralClient';
 import {
   cacheDirectorySnapshot,
@@ -1088,19 +1107,33 @@ export const api = {
     return isOffline();
   },
   auth: {
-    async getRegisterChallenge(): Promise<{
-      challengeId: string;
-      salt: string;
-      difficulty: number;
-      puzzleQuestion: string;
-      expiresAt: number;
-    }> {
-      const res = await fetch(`${API_BASE}/auth/register-challenge`, {
-        credentials: "include",
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Failed to load human security challenge");
-      return data;
+    async getRegisterChallenge(format: HumanChallengeFormat = 'math'): Promise<HumanChallengePayload> {
+      if (!isOffline()) {
+        try {
+          const res = await fetch(`${API_BASE}/auth/register-challenge?format=${encodeURIComponent(format)}`, {
+            credentials: "include",
+          });
+          if (res.ok) {
+            const data = await res.json();
+            return {
+              challengeId: data.challengeId,
+              format: (data.format || format) as HumanChallengeFormat,
+              salt: data.salt,
+              difficulty: Number(data.difficulty || 3),
+              puzzleQuestion: data.puzzleQuestion,
+              visualSvgDataUrl: data.visualCode ? buildVisualCaptchaSvgDataUrl(data.visualCode) : undefined,
+              iconOptions: data.iconOptions,
+              issuedAt: Number(data.issuedAt || Date.now()),
+              expiresAt: Number(data.expiresAt || Date.now() + 600_000),
+              mode: 'server',
+              signature: data.signature
+            };
+          }
+        } catch {
+          // Cross-platform or transient network unreachable -> seamless offline cryptographic challenge fallback
+        }
+      }
+      return generateOfflineHumanChallenge(format);
     },
     async getPrivilegedStatus(): Promise<{ adminConfigured: boolean; doctorConfigured: boolean }> {
       const res = await fetch(`${API_BASE}/auth/privileged-status`, {
@@ -1170,10 +1203,12 @@ export const api = {
         powNonce?: string;
         puzzleAnswer?: string;
         honeypot?: string;
+        challengeSalt?: string;
+        expectedAnswerHash?: string;
       }
     ) {
       if (isOffline()) {
-        throw new Error("Account registration requires an active connection to the Doctorian Security Server to verify credentials.");
+        throw new Error("Offline Mode: Human Verification passed and queued locally. Reconnect to complete account provisioning on the Doctorian server.");
       }
 
       const res = await fetch(`${API_BASE}/auth/signup`, {
@@ -1194,6 +1229,8 @@ export const api = {
           powNonce: extra?.powNonce,
           puzzleAnswer: extra?.puzzleAnswer,
           honeypot: extra?.honeypot || "",
+          challengeSalt: extra?.challengeSalt,
+          expectedAnswerHash: extra?.expectedAnswerHash,
         }),
         credentials: "include",
       });
@@ -1232,7 +1269,16 @@ export const api = {
         recoveryCodes: Array.isArray(data.recoveryCodes) ? data.recoveryCodes : undefined,
       } as User & { recoveryCodes?: string[] };
     },
-    async login(email: string, password: string) {
+    async login(
+      email: string,
+      password: string,
+      extra?: {
+        portalRole?: string;
+        licenseNumber?: string;
+        securityPin?: string;
+        adminMasterKey?: string;
+      }
+    ) {
       if (isOffline()) {
         throw new Error("Sign-in requires server verification. Please reconnect to authenticate.");
       }
@@ -1240,7 +1286,14 @@ export const api = {
       const res = await fetch(`${API_BASE}/auth/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({
+          email,
+          password,
+          portalRole: extra?.portalRole,
+          licenseNumber: extra?.licenseNumber,
+          securityPin: extra?.securityPin,
+          adminMasterKey: extra?.adminMasterKey,
+        }),
         credentials: "include",
       });
       const data = await res.json();
@@ -1807,12 +1860,21 @@ export const api = {
       if (!res.ok) throw new Error(data.error || "Failed to verify clinician");
       return data.user;
     },
-    async listUsers(page = 1, limit = 15, search = "", institution = "") {
+    async listUsers(
+      page = 1,
+      limit = 25,
+      search = "",
+      institution = "",
+      filters?: { role?: string; status?: string; onlineOnly?: boolean }
+    ) {
       const params = new URLSearchParams({
         page: page.toString(),
         limit: limit.toString(),
         search,
-        institution
+        institution,
+        ...(filters?.role ? { role: filters.role } : {}),
+        ...(filters?.status ? { status: filters.status } : {}),
+        ...(filters?.onlineOnly ? { onlineOnly: "true" } : {}),
       });
       const res = await fetch(`${API_BASE}/admin/users?${params.toString()}`, {
         credentials: "include",
@@ -1826,13 +1888,26 @@ export const api = {
       }
       if (!res.ok) throw new Error(data.error || "Failed to fetch users");
       return data as {
-        users: User[];
+        users: (User & { lastLoginAt?: string; lastLoginIp?: string; securityPinConfigured?: boolean })[];
         total: number;
         totalOnline: number;
         totalOffline: number;
         globalTotal: number;
         page: number;
         pages: number;
+        breakdown?: { patients: number; doctors: number; admins: number; pending: number };
+      };
+    },
+    async getSecurityAlerts() {
+      const res = await fetch(`${API_BASE}/admin/security-alerts`, {
+        credentials: "include",
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to load admin security alerts");
+      return data as {
+        adminEmail: string;
+        alerts: any[];
+        authEvents: any[];
       };
     },
     async createUser(user: Partial<User> & { password?: string }) {
@@ -5151,6 +5226,439 @@ export const api = {
       } catch {
         return localOrders;
       }
+    }
+  },
+  ehr: {
+    getDeviceId(): string {
+      return getOrCreateEhrDeviceId();
+    },
+    async health() {
+      const res = await fetch(`${API_BASE}/v1/health`, { credentials: 'include' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'EHR health check failed');
+      return data;
+    },
+    async authMe(hospitalId?: string) {
+      const headers: Record<string, string> = {};
+      if (hospitalId) headers['x-hospital-id'] = hospitalId;
+      const res = await fetch(`${API_BASE}/v1/auth/me`, { headers, credentials: 'include' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to load EHR actor context');
+      return data;
+    },
+    async listHospitals() {
+      try {
+        const res = await fetch(`${API_BASE}/v1/hospitals`, { credentials: 'include' });
+        const data = await res.json();
+        if (res.ok && Array.isArray(data.hospitals)) {
+          setStorageItem('doctorian_ehr_hospitals_cache', data.hospitals);
+          return data.hospitals;
+        }
+      } catch {}
+      return getStorageItem<any[]>('doctorian_ehr_hospitals_cache', []);
+    },
+    async registerIdentity(payload: {
+      fullName: string;
+      dateOfBirth?: string;
+      age?: number;
+      gender?: string;
+      district?: string;
+      subCounty?: string;
+      village?: string;
+      phone?: string;
+      email?: string;
+      nationalId?: string;
+      bloodGroup?: string;
+      allergiesSummary?: string;
+      chronicConditionsSummary?: string;
+      emergencyContactName?: string;
+      emergencyContactPhone?: string;
+      homeHospitalId?: string;
+      allowDuplicateOverride?: boolean;
+    }) {
+      const res = await fetch(`${API_BASE}/v1/identity/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        credentials: 'include'
+      });
+      const data = await res.json();
+      if (res.status === 409 && data.duplicateDetected) {
+        return { duplicateDetected: true, duplicates: data.duplicates || [], error: data.error };
+      }
+      if (!res.ok) throw new Error(data.error || 'Failed to register Doctorian Patient Identity');
+      return data;
+    },
+    async resolveDuplicate(payload: {
+      primaryPatientId: string;
+      duplicatePatientId: string;
+      action: 'merge' | 'confirmed_distinct';
+      notes?: string;
+    }) {
+      const res = await fetch(`${API_BASE}/v1/identity/duplicates/resolve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        credentials: 'include'
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Duplicate identity resolution failed');
+      return data;
+    },
+    async searchPatients(params: {
+      q?: string;
+      hospitalId?: string;
+      riskTier?: string;
+      page?: number;
+      limit?: number;
+      activeHospitalId?: string;
+    } = {}) {
+      const qs = new URLSearchParams();
+      if (params.q) qs.set('q', params.q);
+      if (params.hospitalId) qs.set('hospitalId', params.hospitalId);
+      if (params.riskTier) qs.set('riskTier', params.riskTier);
+      if (params.page) qs.set('page', String(params.page));
+      if (params.limit) qs.set('limit', String(params.limit));
+
+      const headers: Record<string, string> = {};
+      if (params.activeHospitalId) headers['x-hospital-id'] = params.activeHospitalId;
+
+      try {
+        const res = await fetch(`${API_BASE}/v1/patients?${qs.toString()}`, { headers, credentials: 'include' });
+        const data = await res.json();
+        if (res.ok) {
+          setStorageItem('doctorian_ehr_patients_search_cache', data);
+          return data;
+        }
+        throw new Error(data.error || 'Patient search failed');
+      } catch (err) {
+        const cached = getStorageItem<any>('doctorian_ehr_patients_search_cache', null);
+        if (cached && Array.isArray(cached.patients)) {
+          return { ...cached, offlineCached: true };
+        }
+        throw err;
+      }
+    },
+    async getPatientRecord(patientOrDriId: string, activeHospitalId?: string) {
+      const headers: Record<string, string> = {};
+      if (activeHospitalId) headers['x-hospital-id'] = activeHospitalId;
+      try {
+        const res = await fetch(`${API_BASE}/v1/patients/${encodeURIComponent(patientOrDriId)}`, {
+          headers,
+          credentials: 'include'
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || `Access error (${res.status})`);
+        }
+        await cacheEncryptedPatientRecord(patientOrDriId, data);
+        if (data?.patient?.doctorianId && data.patient.doctorianId !== patientOrDriId) {
+          await cacheEncryptedPatientRecord(data.patient.doctorianId, data);
+        }
+        return { ...data, fromOfflineVault: false };
+      } catch (err: any) {
+        // Fallback cleanly to encrypted offline vault ONLY on network/offline failures
+        const isNetErr =
+          isOffline() ||
+          String(err?.message || '').toLowerCase().includes('fetch') ||
+          String(err?.message || '').toLowerCase().includes('network');
+        if (isNetErr) {
+          const cached = await loadEncryptedPatientRecord(patientOrDriId);
+          if (cached.record) {
+            return { ...cached.record, fromOfflineVault: true, cachedAt: cached.cachedAt };
+          }
+        }
+        throw err;
+      }
+    },
+    async updatePatientDemographics(
+      patientId: string,
+      payload: Record<string, any> & { baseVersion?: number; doctorianId?: string }
+    ) {
+      if (isOffline()) {
+        const op = await enqueueEhrSyncOperation({
+          patientId,
+          doctorianId: payload.doctorianId,
+          entityType: 'patient_demographics',
+          entityId: patientId,
+          operation: 'update',
+          baseVersion: payload.baseVersion || 1,
+          payload
+        });
+        return { queuedOffline: true, syncOperation: op };
+      }
+      const res = await fetch(`${API_BASE}/v1/patients/${encodeURIComponent(patientId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', 'x-device-id': getOrCreateEhrDeviceId() },
+        body: JSON.stringify(payload),
+        credentials: 'include'
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to update patient profile');
+      return data;
+    },
+    async addConsultation(
+      patientId: string,
+      payload: Record<string, any>,
+      opts?: { baseVersion?: number; doctorianId?: string; forceOfflineQueue?: boolean }
+    ) {
+      if (opts?.forceOfflineQueue || isOffline()) {
+        const op = await enqueueEhrSyncOperation({
+          patientId,
+          doctorianId: opts?.doctorianId,
+          entityType: 'consultation',
+          operation: 'create',
+          baseVersion: opts?.baseVersion || 1,
+          payload
+        });
+        return { queuedOffline: true, syncOperation: op };
+      }
+      const res = await fetch(`${API_BASE}/v1/records/${encodeURIComponent(patientId)}/consultations`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-device-id': getOrCreateEhrDeviceId() },
+        body: JSON.stringify({ ...payload, idempotencyKey: payload.idempotencyKey || crypto.randomUUID?.() }),
+        credentials: 'include'
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to record consultation');
+      return data;
+    },
+    async addVitals(
+      patientId: string,
+      payload: Record<string, any>,
+      opts?: { baseVersion?: number; doctorianId?: string; forceOfflineQueue?: boolean }
+    ) {
+      if (opts?.forceOfflineQueue || isOffline()) {
+        const op = await enqueueEhrSyncOperation({
+          patientId,
+          doctorianId: opts?.doctorianId,
+          entityType: 'vitals',
+          operation: 'create',
+          baseVersion: opts?.baseVersion || 1,
+          payload
+        });
+        return { queuedOffline: true, syncOperation: op };
+      }
+      const res = await fetch(`${API_BASE}/v1/records/${encodeURIComponent(patientId)}/vitals`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-device-id': getOrCreateEhrDeviceId() },
+        body: JSON.stringify(payload),
+        credentials: 'include'
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to record vital signs');
+      return data;
+    },
+    async addDiagnosis(patientId: string, payload: Record<string, any>) {
+      const res = await fetch(`${API_BASE}/v1/records/${encodeURIComponent(patientId)}/diagnoses`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-device-id': getOrCreateEhrDeviceId() },
+        body: JSON.stringify(payload),
+        credentials: 'include'
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to record diagnosis');
+      return data;
+    },
+    async addAllergy(patientId: string, payload: Record<string, any>) {
+      const res = await fetch(`${API_BASE}/v1/records/${encodeURIComponent(patientId)}/allergies`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-device-id': getOrCreateEhrDeviceId() },
+        body: JSON.stringify(payload),
+        credentials: 'include'
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to record allergy');
+      return data;
+    },
+    async addDocument(patientId: string, payload: Record<string, any>) {
+      const res = await fetch(`${API_BASE}/v1/records/${encodeURIComponent(patientId)}/documents`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-device-id': getOrCreateEhrDeviceId() },
+        body: JSON.stringify(payload),
+        credentials: 'include'
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to attach encrypted medical document');
+      return data;
+    },
+    async addPrescription(
+      patientId: string,
+      payload: Record<string, any>,
+      opts?: { baseVersion?: number; doctorianId?: string; forceOfflineQueue?: boolean }
+    ) {
+      if (opts?.forceOfflineQueue || isOffline()) {
+        const op = await enqueueEhrSyncOperation({
+          patientId,
+          doctorianId: opts?.doctorianId,
+          entityType: 'prescription',
+          operation: 'create',
+          baseVersion: opts?.baseVersion || 1,
+          payload
+        });
+        return { queuedOffline: true, syncOperation: op };
+      }
+      const res = await fetch(`${API_BASE}/v1/prescriptions/${encodeURIComponent(patientId)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-device-id': getOrCreateEhrDeviceId() },
+        body: JSON.stringify(payload),
+        credentials: 'include'
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to create prescription');
+      return data;
+    },
+    async logMedicationAdmin(rxId: string, payload: { doseGiven?: string; route?: string; status?: string; notes?: string }) {
+      const res = await fetch(`${API_BASE}/v1/prescriptions/${encodeURIComponent(rxId)}/administrations`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-device-id': getOrCreateEhrDeviceId() },
+        body: JSON.stringify(payload),
+        credentials: 'include'
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to log medication administration');
+      return data;
+    },
+    async createLabOrder(patientId: string, payload: { testName: string; category?: string; priority?: string; clinicalNotes?: string }) {
+      const res = await fetch(`${API_BASE}/v1/labs/${encodeURIComponent(patientId)}/orders`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-device-id': getOrCreateEhrDeviceId() },
+        body: JSON.stringify(payload),
+        credentials: 'include'
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to create laboratory order');
+      return data;
+    },
+    async addLabResult(patientId: string, payload: Record<string, any>) {
+      const res = await fetch(`${API_BASE}/v1/labs/${encodeURIComponent(patientId)}/results`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-device-id': getOrCreateEhrDeviceId() },
+        body: JSON.stringify(payload),
+        credentials: 'include'
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to publish laboratory result');
+      return data;
+    },
+    async createAccessGrant(payload: {
+      patientId: string;
+      hospitalId: string;
+      grantType: 'explicit_consent' | 'referral' | 'emergency_break_glass';
+      scopes?: string[];
+      reason: string;
+      expiresInHours?: number;
+    }) {
+      const res = await fetch(`${API_BASE}/v1/permissions/grants`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-device-id': getOrCreateEhrDeviceId() },
+        body: JSON.stringify(payload),
+        credentials: 'include'
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to issue hospital access grant');
+      return data;
+    },
+    async revokeAccessGrant(grantId: string) {
+      const res = await fetch(`${API_BASE}/v1/permissions/grants/${encodeURIComponent(grantId)}/revoke`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+        credentials: 'include'
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to revoke access grant');
+      return data;
+    },
+    async listAuditLogs(params: { patientId?: string; hospitalId?: string; breakGlassOnly?: boolean; page?: number; limit?: number } = {}) {
+      const qs = new URLSearchParams();
+      if (params.patientId) qs.set('patientId', params.patientId);
+      if (params.hospitalId) qs.set('hospitalId', params.hospitalId);
+      if (params.breakGlassOnly) qs.set('breakGlassOnly', 'true');
+      if (params.page) qs.set('page', String(params.page));
+      if (params.limit) qs.set('limit', String(params.limit));
+      const res = await fetch(`${API_BASE}/v1/audit/logs?${qs.toString()}`, { credentials: 'include' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to load audit trail');
+      return data;
+    },
+    async getOfflineQueue(): Promise<EhrSyncQueueItem[]> {
+      return getEhrSyncQueue();
+    },
+    getStoredConflicts(): EhrSyncConflictItem[] {
+      return getStoredSyncConflicts();
+    },
+    async registerDevice(deviceName = 'Doctorian Clinical Web/Android Vault') {
+      const res = await fetch(`${API_BASE}/v1/sync/devices/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceId: getOrCreateEhrDeviceId(), platform: 'web_android_pwa', deviceName }),
+        credentials: 'include'
+      });
+      return res.json();
+    },
+    async syncPendingQueue() {
+      const queue = await getEhrSyncQueue();
+      if (queue.length === 0) {
+        return { applied: [], deduplicated: [], conflicts: [], errors: [], remaining: 0 };
+      }
+      await fetch(`${API_BASE}/v1/sync/devices/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceId: getOrCreateEhrDeviceId(), platform: 'web_android_pwa' }),
+        credentials: 'include'
+      }).catch(() => {});
+
+      const res = await fetch(`${API_BASE}/v1/sync/batch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-device-id': getOrCreateEhrDeviceId() },
+        body: JSON.stringify({
+          operations: queue.map((q) => ({
+            idempotencyKey: q.idempotencyKey,
+            deviceId: q.deviceId,
+            patientId: q.patientId,
+            entityType: q.entityType,
+            entityId: q.entityId,
+            operation: q.operation,
+            baseVersion: q.baseVersion,
+            payload: q.payload
+          }))
+        }),
+        credentials: 'include'
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Batch sync failed');
+
+      const doneKeys = new Set([
+        ...(data.applied || []).map((a: any) => a.idempotencyKey),
+        ...(data.deduplicated || []).map((d: any) => d.idempotencyKey),
+        ...(data.conflicts || []).map((c: any) => c.idempotencyKey)
+      ]);
+      const remaining = queue.filter((q) => !doneKeys.has(q.idempotencyKey));
+      await saveEhrSyncQueue(remaining);
+
+      if (Array.isArray(data.conflicts) && data.conflicts.length > 0) {
+        const existingConflicts = getStoredSyncConflicts();
+        const incoming: EhrSyncConflictItem[] = data.conflicts.map((c: any) => ({
+          ...c,
+          detectedAt: new Date().toISOString()
+        }));
+        saveStoredSyncConflicts([...incoming, ...existingConflicts]);
+      }
+
+      return { ...data, remaining: remaining.length };
+    },
+    async resolveSyncConflict(conflictId: string, strategy: 'merged_as_addendum' | 'kept_server' | 'accepted_client') {
+      const res = await fetch(`${API_BASE}/v1/sync/conflicts/${encodeURIComponent(conflictId)}/resolve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ strategy }),
+        credentials: 'include'
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Conflict resolution failed');
+      removeStoredSyncConflict(conflictId);
+      return data;
     }
   }
 };

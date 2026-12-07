@@ -135,27 +135,12 @@ export const isValidClinicianLicense = (licenseNumber: string): boolean => {
   return /^(UMDPC|UNMC|AHPC|MD|RN|CO|DR)[-_A-Za-z0-9]{3,24}$/i.test(clean);
 };
 
-async function sha256Hex(text: string): Promise<string> {
-  const bytes = new TextEncoder().encode(text);
-  if (typeof window !== 'undefined' && window.crypto?.subtle) {
-    const hashBuffer = await window.crypto.subtle.digest('SHA-256', bytes);
-    return Array.from(new Uint8Array(hashBuffer))
-      .map((b) => b.toString(16).padStart(2, '0'))
-      .join('');
-  }
-  // Minimal deterministic fallback if crypto.subtle unavailable in insecure context
-  let h1 = 0x811c9dc5;
-  for (let i = 0; i < bytes.length; i++) {
-    h1 ^= bytes[i];
-    h1 = Math.imul(h1, 0x01000193);
-  }
-  return (h1 >>> 0).toString(16).padStart(8, '0');
-}
+import { sha256ClientHex } from './humanVerification';
 
 export async function solveRegistrationPow(challengeId: string, salt: string, difficulty = 3): Promise<string> {
   const targetPrefix = '0'.repeat(Math.max(1, difficulty));
   for (let nonce = 0; nonce < 250000; nonce++) {
-    const hash = await sha256Hex(`${challengeId}:${salt}:${nonce}`);
+    const hash = await sha256ClientHex(`${challengeId}:${salt}:${nonce}`);
     if (hash.startsWith(targetPrefix)) {
       return String(nonce);
     }

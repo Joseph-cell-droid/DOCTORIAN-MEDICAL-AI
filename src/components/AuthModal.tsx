@@ -17,6 +17,13 @@ import {
   isDisposableEmail,
   isValidClinicianLicense
 } from '../utils/security';
+import {
+  generateOfflineHumanChallenge,
+  verifyHumanChallengeAnswerLocally,
+  saveOfflinePendingSignup,
+  type HumanChallengeFormat,
+  type HumanChallengePayload
+} from '../utils/humanVerification';
 import { Logo } from './Logo';
 import { useAppLanguage } from '../utils/translations';
 
@@ -54,13 +61,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [signupSpecialty, setSignupSpecialty] = useState('Cardiology');
   const [signupPhone, setSignupPhone] = useState('+256 700 123 456');
   const [signupLicense, setSignupLicense] = useState('UMDPC-MD-2026');
-  const [regChallenge, setRegChallenge] = useState<{
-    challengeId: string;
-    salt: string;
-    difficulty: number;
-    puzzleQuestion: string;
-  } | null>(null);
+  const [humanFormat, setHumanFormat] = useState<HumanChallengeFormat>('math');
+  const [regChallenge, setRegChallenge] = useState<HumanChallengePayload | null>(null);
   const [puzzleAnswer, setPuzzleAnswer] = useState('');
+  const [sliderValue, setSliderValue] = useState(0);
+  const [humanVerifiedLocally, setHumanVerifiedLocally] = useState(false);
   const [honeypot, setHoneypot] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [isBiometricLoading, setIsBiometricLoading] = useState(false);
@@ -83,21 +88,38 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [agreedToTerms, setAgreedToTerms] = useState(false);
   const [showTermsOverlay, setShowTermsOverlay] = useState<'terms' | 'privacy' | null>(null);
 
-  const loadRegistrationChallenge = async () => {
+  const loadRegistrationChallenge = async (targetFormat: HumanChallengeFormat = humanFormat) => {
+    setHumanVerifiedLocally(false);
+    setPuzzleAnswer('');
+    setSliderValue(0);
     try {
-      const ch = await api.auth.getRegisterChallenge();
+      const ch = await api.auth.getRegisterChallenge(targetFormat);
       setRegChallenge(ch);
-      setPuzzleAnswer('');
     } catch {
-      setRegChallenge(null);
+      const offlineCh = await generateOfflineHumanChallenge(targetFormat);
+      setRegChallenge(offlineCh);
     }
   };
 
   useEffect(() => {
     if (isOpen && view === 'signup') {
-      loadRegistrationChallenge();
+      void loadRegistrationChallenge(humanFormat);
     }
   }, [isOpen, view]);
+
+  useEffect(() => {
+    let active = true;
+    if (!regChallenge || !puzzleAnswer.trim()) {
+      setHumanVerifiedLocally(false);
+      return;
+    }
+    verifyHumanChallengeAnswerLocally(regChallenge, puzzleAnswer).then((res) => {
+      if (active) setHumanVerifiedLocally(res.ok);
+    });
+    return () => {
+      active = false;
+    };
+  }, [regChallenge, puzzleAnswer]);
 
   useEffect(() => {
     if (isOpen && initialView) {
@@ -235,6 +257,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         if (!regChallenge || !puzzleAnswer.trim()) {
           throw new Error("Please solve the Anti-Bot Human Verification challenge first.");
         }
+        const localHumanCheck = await verifyHumanChallengeAnswerLocally(regChallenge, puzzleAnswer);
+        if (!localHumanCheck.ok) {
+          throw new Error("Human verification answer does not match. Please verify the format challenge and retry.");
+        }
         if (!agreedToTerms) {
           throw new Error("Please accept the Terms of Service & Clinical Privacy Agreement to proceed.");
         }
@@ -248,21 +274,44 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         const formattedName = signupRole === 'doctor' && !displayName.toLowerCase().startsWith('dr.')
           ? `Dr. ${displayName}`
           : displayName;
+
+        const signupExtraPayload = {
+          licenseNumber: signupRole === 'doctor' ? signupLicense.trim().toUpperCase() : undefined,
+          specialty: signupRole === 'doctor' ? signupSpecialty : undefined,
+          securityPin: '123456',
+          challengeId: regChallenge.challengeId,
+          powNonce,
+          puzzleAnswer: localHumanCheck.normalizedAnswer || puzzleAnswer.trim(),
+          honeypot,
+          challengeSalt: regChallenge.salt,
+          expectedAnswerHash: regChallenge.expectedAnswerHash
+        };
+
+        if (api.isOffline()) {
+          saveOfflinePendingSignup({
+            id: `off_reg_${Date.now()}`,
+            email: email.trim().toLowerCase(),
+            displayName: formattedName,
+            role: signupRole === 'doctor' ? 'doctor' : 'patient',
+            phone: signupPhone,
+            createdAt: new Date().toISOString(),
+            humanChallengeFormat: regChallenge.format,
+            humanVerifiedOffline: true,
+            payload: signupExtraPayload
+          });
+          setSuccessMessage(
+            `Human verification (${regChallenge.format.replace('_', ' ')}) passed offline! Your registration for ${email.trim()} is queued securely and ready once online.`
+          );
+          return;
+        }
+
         const signupRes = (await api.auth.signup(
           email,
           password,
           formattedName,
           signupRole === 'doctor' ? 'doctor' : 'patient',
           signupPhone,
-          {
-            licenseNumber: signupRole === 'doctor' ? signupLicense.trim().toUpperCase() : undefined,
-            specialty: signupRole === 'doctor' ? signupSpecialty : undefined,
-            securityPin: '123456',
-            challengeId: regChallenge.challengeId,
-            powNonce,
-            puzzleAnswer: puzzleAnswer.trim(),
-            honeypot
-          }
+          signupExtraPayload
         )) as any;
 
         let user: UserType = signupRes;
@@ -1193,7 +1242,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     </div>
                   )}
 
-                  {/* Anti-Bot Human Shield (Sign Up view) */}
+                  {/* Anti-Bot Human Shield (Offline + Multi-Format on Sign Up view) */}
                   {view === 'signup' && (
                     <>
                       <input
@@ -1206,34 +1255,170 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                         aria-hidden="true"
                         className="sr-only absolute -left-[9999px] w-px h-px opacity-0"
                       />
-                      <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-750 space-y-2 text-left">
-                        <div className="flex items-center justify-between text-[11px]">
+                      <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-750 space-y-2.5 text-left">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                           <span className="font-semibold text-blue-600 dark:text-cyan-400 flex items-center gap-1.5">
-                            <ShieldCheck size={14} className="text-emerald-500" />
-                            <span>Anti-Bot Human Shield</span>
+                            <ShieldCheck size={14} className={humanVerifiedLocally ? 'text-emerald-500' : 'text-blue-500'} />
+                            <span>Human Verification</span>
+                            <span className={`px-1.5 py-0.5 rounded-md text-[9px] font-bold ${
+                              regChallenge?.mode === 'offline_local'
+                                ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            }`}>
+                              {regChallenge?.mode === 'offline_local' ? 'Offline Ready' : 'Live + Offline Ready'}
+                            </span>
                           </span>
                           <button
                             type="button"
-                            onClick={loadRegistrationChallenge}
-                            className="text-[10px] text-blue-600 dark:text-cyan-400 hover:underline cursor-pointer"
+                            onClick={() => void loadRegistrationChallenge(humanFormat)}
+                            className="inline-flex items-center gap-1 text-[10px] font-semibold text-blue-600 dark:text-cyan-400 hover:underline cursor-pointer"
                           >
-                            Refresh Puzzle
+                            <RefreshCw size={10} />
+                            <span>New Format</span>
                           </button>
                         </div>
-                        <div className="flex items-center gap-2">
-                          <span className="px-3 py-2 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold text-slate-900 dark:text-white shrink-0">
-                            {regChallenge ? regChallenge.puzzleQuestion : 'Loading...'}
-                          </span>
-                          <input
-                            type="text"
-                            inputMode="numeric"
-                            required
-                            value={puzzleAnswer}
-                            onChange={(e) => setPuzzleAnswer(e.target.value)}
-                            placeholder="Enter sum / product"
-                            className="flex-1 px-3 py-2 bg-white dark:bg-slate-800 border border-slate-250 dark:border-slate-700 rounded-lg text-xs text-slate-900 dark:text-white outline-none focus:border-blue-600 font-mono"
-                          />
+
+                        {/* Human Verification Format Switcher */}
+                        <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">
+                          {(
+                            [
+                              { id: 'math', label: 'Math' },
+                              { id: 'visual_code', label: 'Code SVG' },
+                              { id: 'icon_tap', label: 'Icon Tap' },
+                              { id: 'slider', label: 'Slider' }
+                            ] as const
+                          ).map((fmt) => (
+                            <button
+                              key={fmt.id}
+                              type="button"
+                              onClick={() => {
+                                setHumanFormat(fmt.id);
+                                void loadRegistrationChallenge(fmt.id);
+                              }}
+                              className={`py-1 px-1.5 rounded-lg text-[10px] font-bold transition-all cursor-pointer truncate ${
+                                humanFormat === fmt.id
+                                  ? 'bg-blue-600 text-white shadow-2xs'
+                                  : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                              }`}
+                            >
+                              {fmt.label}
+                            </button>
+                          ))}
                         </div>
+
+                        {/* Format 1: Math Arithmetic */}
+                        {regChallenge?.format === 'math' && (
+                          <div className="flex items-center gap-2">
+                            <span className="px-3 py-2 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold text-slate-900 dark:text-white shrink-0">
+                              {regChallenge.puzzleQuestion}
+                            </span>
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              required
+                              value={puzzleAnswer}
+                              onChange={(e) => setPuzzleAnswer(e.target.value)}
+                              placeholder="Enter answer"
+                              className="flex-1 min-w-0 px-3 py-2 bg-white dark:bg-slate-800 border border-slate-250 dark:border-slate-700 rounded-lg text-xs text-slate-900 dark:text-white outline-none focus:border-blue-600 font-mono"
+                            />
+                          </div>
+                        )}
+
+                        {/* Format 2: Visual Security Code SVG (works 100% offline) */}
+                        {regChallenge?.format === 'visual_code' && (
+                          <div className="space-y-2">
+                            <p className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                              {regChallenge.puzzleQuestion}
+                            </p>
+                            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                              {regChallenge.visualSvgDataUrl && (
+                                <img
+                                  src={regChallenge.visualSvgDataUrl}
+                                  alt="Offline Human Security Code"
+                                  className="h-[46px] w-[170px] rounded-lg border border-slate-200 dark:border-slate-700 object-contain bg-slate-50 shrink-0"
+                                />
+                              )}
+                              <input
+                                type="text"
+                                required
+                                maxLength={6}
+                                value={puzzleAnswer}
+                                onChange={(e) => setPuzzleAnswer(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
+                                placeholder="Type 5 characters"
+                                className="flex-1 min-w-0 px-3 py-2 bg-white dark:bg-slate-800 border border-slate-250 dark:border-slate-700 rounded-lg text-xs text-slate-900 dark:text-white outline-none focus:border-blue-600 font-mono uppercase tracking-widest"
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Format 3: Clinical Icon Tap (mobile/touch friendly) */}
+                        {regChallenge?.format === 'icon_tap' && (
+                          <div className="space-y-2">
+                            <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                              {regChallenge.puzzleQuestion}
+                            </p>
+                            <div className="grid grid-cols-4 gap-1.5">
+                              {(regChallenge.iconOptions || []).map((opt) => {
+                                const selected = puzzleAnswer.toUpperCase() === opt.id.toUpperCase();
+                                return (
+                                  <button
+                                    key={opt.id}
+                                    type="button"
+                                    onClick={() => setPuzzleAnswer(opt.id.toUpperCase())}
+                                    className={`p-2 rounded-xl border text-center flex flex-col items-center gap-1 transition-all cursor-pointer ${
+                                      selected
+                                        ? 'bg-blue-600 border-blue-600 text-white shadow-xs'
+                                        : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-blue-400'
+                                    }`}
+                                  >
+                                    {opt.id === 'heart' && <Sparkles size={15} />}
+                                    {opt.id === 'stethoscope' && <Stethoscope size={15} />}
+                                    {opt.id === 'pill' && <KeyRound size={15} />}
+                                    {opt.id === 'shield' && <Shield size={15} />}
+                                    <span className="text-[9px] font-bold truncate w-full">{opt.label.split(' ')[0]}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Format 4: Human Slider Verification */}
+                        {regChallenge?.format === 'slider' && (
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span className="font-medium text-slate-600 dark:text-slate-300">
+                                {regChallenge.puzzleQuestion}
+                              </span>
+                              <span className="font-mono font-bold text-blue-600 dark:text-cyan-400">
+                                {sliderValue}%
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={100}
+                              value={sliderValue}
+                              onChange={(e) => {
+                                const val = Number(e.target.value);
+                                setSliderValue(val);
+                                setPuzzleAnswer(val >= 96 ? 'SLIDER_VERIFIED_100' : '');
+                              }}
+                              className="w-full accent-emerald-600 cursor-pointer"
+                            />
+                          </div>
+                        )}
+
+                        {!regChallenge && (
+                          <div className="text-xs text-slate-500 py-1">Initializing offline-ready human check...</div>
+                        )}
+
+                        {humanVerifiedLocally && (
+                          <div className="flex items-center gap-1.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-400 pt-0.5">
+                            <CheckCircle2 size={12} />
+                            <span>Human presence verified ({humanFormat.replace('_', ' ')})</span>
+                          </div>
+                        )}
                       </div>
                     </>
                   )}

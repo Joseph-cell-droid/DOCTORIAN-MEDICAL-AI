@@ -38,7 +38,7 @@ interface LiveAlarmNotificationItem {
 }
 
 interface LiveAlarmNotificationCenterProps {
-  user: User;
+  user: User | null;
   isOpen: boolean;
   onToggle: () => void;
   onClose: () => void;
@@ -293,7 +293,7 @@ export const LiveAlarmNotificationCenter: React.FC<LiveAlarmNotificationCenterPr
         typeof window !== 'undefined' &&
         'Notification' in window &&
         window.Notification.permission === 'granted' &&
-        sig.senderId !== user.id
+        sig.senderId !== user?.id
       ) {
         try {
           new window.Notification(mapped.title, {
@@ -328,7 +328,7 @@ export const LiveAlarmNotificationCenter: React.FC<LiveAlarmNotificationCenterPr
       window.removeEventListener('doctorian-neural-hydrated', handleHydrated);
       window.removeEventListener('doctorian-neural-status', handleMeshStatus);
     };
-  }, [user.id, soundEnabled]);
+  }, [user?.id, soundEnabled]);
 
   const unreadCount = useMemo(
     () => items.filter((item) => !readIds.has(item.id)).length,
@@ -418,15 +418,15 @@ export const LiveAlarmNotificationCenter: React.FC<LiveAlarmNotificationCenterPr
         subject: cleanSubject,
         content: cleanContent,
         priority,
-        senderName: user.displayName || 'Clinical User',
-        senderRole: user.role || 'patient',
-        senderId: user.id
+        senderName: user?.displayName || 'Clinical User',
+        senderRole: user?.role || 'patient',
+        senderId: user?.id || 'guest'
       });
 
       // Also record in offline-resilient notification archive
       void api.notifications.create({
         title: cleanSubject,
-        content: `${cleanContent} — Sent by ${user.displayName || 'User'}`,
+        content: `${cleanContent} — Sent by ${user?.displayName || 'User'}`,
         type: priority === 'normal' ? 'info' : 'warning'
       }).catch(() => {});
 

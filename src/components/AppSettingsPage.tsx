@@ -180,6 +180,8 @@ export const AppSettingsPage: React.FC<AppSettingsPageProps> = ({
     setOfflineModeEnabled(next);
     if (typeof window !== 'undefined') {
       localStorage.setItem('medical_forced_offline', next ? 'true' : 'false');
+      window.dispatchEvent(new Event('storage'));
+      window.dispatchEvent(new Event('offline_forced_changed'));
     }
     toast(next ? 'Offline Mode active (Local Cache)' : 'Live Cloud connected', 'info');
   };

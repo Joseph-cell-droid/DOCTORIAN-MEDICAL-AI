@@ -380,21 +380,29 @@ if (typeof window !== 'undefined') {
 
 export function useAppLanguage(): [LanguageCode, (lang: string) => void, (text: string) => string] {
   const [language, setLanguageState] = useState<LanguageCode>(() => getAppLanguage());
+  const [, setSyncTick] = useState(0);
 
   useEffect(() => {
     const onLangEvent = (e: Event) => {
       const detail = (e as CustomEvent<string>).detail;
       setLanguageState(normalizeLanguageCode(detail || getAppLanguage()));
     };
+    const onTranslationsUpdated = () => {
+      setSyncTick((n) => n + 1);
+    };
     const onStorage = (e: StorageEvent) => {
       if (e.key === 'app_lang') {
         setLanguageState(normalizeLanguageCode(e.newValue));
+      } else if (e.key === 'local_translations_cache') {
+        setSyncTick((n) => n + 1);
       }
     };
     window.addEventListener(DOCTORIAN_LANGUAGE_EVENT, onLangEvent as EventListener);
+    window.addEventListener('local_translations_updated', onTranslationsUpdated);
     window.addEventListener('storage', onStorage);
     return () => {
       window.removeEventListener(DOCTORIAN_LANGUAGE_EVENT, onLangEvent as EventListener);
+      window.removeEventListener('local_translations_updated', onTranslationsUpdated);
       window.removeEventListener('storage', onStorage);
     };
   }, []);
@@ -4631,14 +4639,15 @@ export const translate = (text: string, selectedLanguage: string, depth: number 
     return trimmed === 'Care AI' ? 'Medbot' : text;
   }
 
-  // 1. Exact / Case-insensitive match across UI Screen Dictionary, Offline Simplifications, Main Translations & Universal Glossary
-  const exactHit = lookupExactDictionaryTranslation(lookupKey, langKey);
+  // 1. Exact / Case-insensitive match across UI Dictionaries & Formal Clinical UI Phrases
+  const exactHit = lookupExactDictionaryTranslation(lookupKey, langKey) || lookupDeepClinicalUiPhrase(lookupKey, langKey);
   if (exactHit) return exactHit;
 
   // 2. Strip trailing punctuation (: / ... / ! / ?) and retry exact dictionary match
   const punctMatch = lookupKey.match(/^(.+?)([:!?…]+)$/);
   if (punctMatch && depth < 2) {
-    const baseHit = lookupExactDictionaryTranslation(punctMatch[1].trim(), langKey);
+    const baseKey = punctMatch[1].trim();
+    const baseHit = lookupExactDictionaryTranslation(baseKey, langKey) || lookupDeepClinicalUiPhrase(baseKey, langKey);
     if (baseHit) return `${baseHit}${punctMatch[2]}`;
   }
 
@@ -4672,7 +4681,7 @@ export const translate = (text: string, selectedLanguage: string, depth: number 
           val.includes('Clinical Synapse') ||
           val.includes('🧠') ||
           val.includes('🩺') ||
-          val.length > 140
+          val.length > 260
         )) {
           delete localCache[lang][key];
           cacheModified = true;
@@ -4703,109 +4712,539 @@ export const translate = (text: string, selectedLanguage: string, depth: number 
     return `${welcomeTrans} ${trimmed.substring(11).trim()}`;
   }
 
-  // 6. Synchronous Multi-Word Phrase & Gloss Composer (never leaves longer headings/labels in English)
+  // 6. Queue live online Google / Gemini batch translation in background (updates React immediately on arrival)
+  queueOnlineBatchTranslation(trimmed, langKey);
+
+  // 8. Synchronous Multi-Word Phrase & Gloss Composer chained with Morpho-Lexical Translator
   if (depth < 2) {
     const composed = composeSynchronousUiTranslation(lookupKey, langKey);
     if (composed && composed !== lookupKey) {
-      return composed;
+      const refined = translatePhraseLexicallyOffline(composed, langKey);
+      if (!hasUntranslatedEnglishRemainder(refined, lookupKey)) {
+        return refined;
+      }
+      if (!hasUntranslatedEnglishRemainder(composed, lookupKey)) {
+        return composed;
+      }
     }
   }
 
-  // 7. Offline Native Fallback Engine (Guarantees 100% of app text translates to selected language even offline with zero English leakage)
-  return generateOfflineNativeFallback(trimmed, langKey);
+  // 9. Offline Zero-Leakage Morpho-Lexical Translator (no "Yotkom:" / "[Lang]:" artificial prefixes)
+  return translatePhraseLexicallyOffline(trimmed, langKey);
 };
 
-function generateOfflineNativeFallback(trimmed: string, langKey: LanguageCode): string {
-  const lower = trimmed.toLowerCase();
-  if (langKey === 'Acholi-Luo') {
-    if (lower.includes('dashboard') || lower.includes('home')) return 'Lworo me Yotkom';
-    if (lower.includes('settings')) return 'Kit me Tic';
-    if (lower.includes('search')) return 'Yeny Koyo';
-    if (lower.includes('vitals') || lower.includes('vital')) return 'Lutwo me Kom';
-    if (lower.includes('patient')) return 'Latwo';
-    if (lower.includes('doctor')) return 'Adaktar';
-    if (lower.includes('save')) return 'Gwok';
-    if (lower.includes('submit')) return 'Ket Iye';
-    if (lower.includes('loading')) return 'Tye ka kano...';
-    if (lower.includes('error')) return 'Tam Marac';
-    if (lower.includes('success')) return 'Yotkom Ber';
-    return `Yotkom: ${trimmed}`;
+const DEEP_CLINICAL_UI_PHRASES: Record<string, Partial<Record<LanguageCode, string>>> = {
+  'Quick Clinical Actions': {
+    'Acholi-Luo': 'Tic me Yat ma Oyot',
+    'Luganda': 'Ebikolwa by’Obujjanjabi Amangu',
+    'Swahili': 'Hatua za Haraka za Kliniki',
+    'Runyankole-Rukiga': 'Ebikorwa by’Obujanjabi Ahonaaho',
+    'Langi': 'Tic Oyot me Yat',
+    'Iteso': 'Aswam Atipet nuka Adekis',
+    'Lusoga': 'Ebikolwa by’Obujjanjabi Bwangu',
+    'French': 'Actions Cliniques Rapides',
+    'Spanish': 'Acciones Clínicas Rápidas',
+    'Arabic': 'إجراءات سريرية سريعة',
+    'German': 'Klinische Schnellaktionen',
+    'Portuguese': 'Ações Clínicas Rápidas',
+    'Hindi': 'त्वरित नैदानिक कार्य',
+    'Chinese': '快速临床操作'
+  },
+  'Direct triage and consultation shortcuts': {
+    'Acholi-Luo': 'Yo ma oyot me ngolo two ki lok ki daktari',
+    'Luganda': 'Amakubo amangu ag’okukebera n’okwebuuza',
+    'Swahili': 'Njia za mkato za uchunguzi na ushauri wa moja kwa moja',
+    'Runyankole-Rukiga': 'Emihanda y’ahonaaho y’okukyebeera n’okubuuza',
+    'Langi': 'Yo oyot me ngolo two ki lok',
+    'Iteso': 'Erot loatipet loka aanyun adeka',
+    'French': 'Raccourcis directs de triage et consultation',
+    'Spanish': 'Accesos directos de triaje y consulta',
+    'Arabic': 'اختصارات الفرز والاستشارة المباشرة'
+  },
+  'AI Assistant': {
+    'Acholi-Luo': 'Lakony me AI',
+    'Luganda': 'Omuyambi wa AI',
+    'Swahili': 'Msaidizi wa AI',
+    'Runyankole-Rukiga': 'Omuyambi wa AI',
+    'Langi': 'Akony me AI',
+    'Iteso': 'Ekengarakinan loka AI',
+    'Lusoga': 'Omuyambi wa AI',
+    'French': 'Assistant IA',
+    'Spanish': 'Asistente IA',
+    'Arabic': 'المساعد الذكي'
+  },
+  'Bio-Telemetry': {
+    'Acholi-Luo': 'Pimo Kom',
+    'Luganda': 'Ebipimo by’Omubiri',
+    'Swahili': 'Vipimo vya Mwili',
+    'Runyankole-Rukiga': 'Ebipimo by’Omubiri',
+    'Langi': 'Pimo Kom',
+    'Iteso': 'Aipim Akuan',
+    'French': 'Bio-Télémétrie',
+    'Spanish': 'Biotelemetría',
+    'Arabic': 'القياس الحيوي'
+  },
+  'Laboratory': {
+    'Acholi-Luo': 'Ot Pimo Remo',
+    'Luganda': 'Labu y’Okukebera',
+    'Swahili': 'Maabara',
+    'Runyankole-Rukiga': 'Laboratori',
+    'Langi': 'Kabedo Pimo Two',
+    'Iteso': 'Akiro nuka Adekis',
+    'French': 'Laboratoire',
+    'Spanish': 'Laboratorio',
+    'Arabic': 'المختبر'
+  },
+  'Bio-Resonance Active': {
+    'Acholi-Luo': 'Pimo Kom Tye ka Tic',
+    'Luganda': 'Enkola y’Omubiri Ekola',
+    'Swahili': 'Mfumo wa Mwili Unafanya Kazi',
+    'Runyankole-Rukiga': 'Enkola y’Omubiri Ekukora',
+    'Langi': 'Tic me Kom Tye',
+    'Iteso': 'Aswam naka Akuan Ejai',
+    'French': 'Bio-Résonance Active',
+    'Spanish': 'Biorresonancia Activa',
+    'Arabic': 'الرنين الحيوي نشط'
+  },
+  'Connect Sensors': {
+    'Acholi-Luo': 'Kub Masini Pimo Kom',
+    'Luganda': 'Yunga Ebyuma Ebipima',
+    'Swahili': 'Unganisha Vihisi',
+    'Runyankole-Rukiga': 'Gaita Ebyoma Ebipima',
+    'Langi': 'Kub Masini me Pimo',
+    'Iteso': 'Morikik Ibore Ipimet',
+    'French': 'Connecter Capteurs',
+    'Spanish': 'Conectar Sensores',
+    'Arabic': 'توصيل المستشعرات'
+  },
+  'GPS Live': {
+    'Acholi-Luo': 'Kabedo Kombedi',
+    'Luganda': 'Ekifo Kati',
+    'Swahili': 'Mahali Halisi',
+    'Runyankole-Rukiga': 'Omwanya Hati',
+    'Langi': 'Kabedo Tin',
+    'French': 'GPS en Direct',
+    'Spanish': 'GPS en Vivo',
+    'Arabic': 'الموقع المباشر'
+  },
+  'Phone Location': {
+    'Acholi-Luo': 'Kabedo pa Cim',
+    'Luganda': 'Ekifo ky’Essimu',
+    'Swahili': 'Eneo la Simu',
+    'Runyankole-Rukiga': 'Omwanya gw’Esimu',
+    'French': 'Position Téléphone',
+    'Spanish': 'Ubicación Móvil',
+    'Arabic': 'موقع الهاتف'
+  },
+  'Optimal hydration (2.5L - 3L daily) maintains cellular perfusion, vascular elasticity, and renal clearance.': {
+    'Acholi-Luo': 'Mato pii ma romo (2.5L - 3L nino ducu) gwoko remo ma mol maber i ler kom ki tic pa ola.',
+    'Luganda': 'Okunywa amazzi agamala (2.5L - 3L buli lunaku) kukuuma okutambula kw’omusaayi n’obulamu bw’ensigo.',
+    'Swahili': 'Kunywa maji ya kutosha (2.5L - 3L kwa siku) hudumisha mtiririko wa damu na usafi wa figo.',
+    'Runyankole-Rukiga': 'Okunywa amaizi agarikumara (2.5L - 3L buri izooba) kukuuma obuyonjo bw’enshigo n’eshagama.',
+    'French': 'Une hydratation optimale (2,5 à 3 L/jour) préserve la perfusion cellulaire et la fonction rénale.',
+    'Spanish': 'La hidratación óptima (2.5L - 3L diarios) mantiene la perfusión celular y la depuración renal.',
+    'Arabic': 'الترطيب المثالي (2.5 إلى 3 لتر يومياً) يحافظ على تروية الخلايا وصحة الكلى.'
+  },
+  'Regular 30-minute aerobic cardiovascular activity reduces resting systolic blood pressure and systemic inflammation.': {
+    'Acholi-Luo': 'Tuku me kom pi dakika 30 nino ducu dwoko piny dic pa remo ki lit kom.',
+    'Luganda': 'Okukola dduyiro wa dakika 30 buli lunaku kukendeeza puleesa y’omusaayi n’okuzimba mu mubiri.',
+    'Swahili': 'Mazoezi ya dakika 30 mara kwa mara hupunguza shinikizo la damu na uvimbe mwilini.',
+    'Runyankole-Rukiga': 'Emyeka ya dakika 30 buri izooba neekyendeza amaani g’eshagama n’oburwaire.',
+    'French': '30 minutes d’activité aérobie régulière réduisent la tension systolique et l’inflammation.',
+    'Spanish': '30 minutos regulares de actividad aeróbica reducen la presión sistólica y la inflamación.',
+    'Arabic': 'ممارسة 30 دقيقة من النشاط الهوائي بانتظام تقلل ضغط الدم الانقباضي والالتهاب.'
+  },
+  'Sufficient 7-9 hours of restorative sleep consolidates memory and regulates metabolic endocrine homeostasis.': {
+    'Acholi-Luo': 'Nino ma romo cawa 7-9 jingo wic ki tero tic pa kom maber.',
+    'Luganda': 'Okwebaka essaawa 7-9 buli kiro kunyweza obwongo era ne kutereeza enkola y’omubiri.',
+    'Swahili': 'Usingizi wa saa 7 hadi 9 huimarisha kumbukumbu na kusawazisha homoni za mwili.',
+    'Runyankole-Rukiga': 'Okubyama eshaaha 7-9 kihamya obwongo kandi kutereeza enkora y’omubiri.',
+    'French': 'Un sommeil réparateur de 7 à 9 heures consolide la mémoire et régule l’équilibre endocrinien.',
+    'Spanish': 'Dormir 7 a 9 horas consolida la memoria y regula el equilibrio metabólico y endocrino.',
+    'Arabic': 'النوم المريح من 7 إلى 9 ساعات يقوي الذاكرة وينظم التوازن الهرموني والأيضي.'
+  },
+  'Balanced dietary fiber intake promotes gastrointestinal microbiome diversity and lipid profile stability.': {
+    'Acholi-Luo': 'Camo cam ma tye ki nyig yat ki pot dek konyo ic me tic maber ki gwoko remo.',
+    'Luganda': 'Okulya emmere erimu ebiwuzi biyamba olubuto okukola obulungi n’okukuuma amasavu mu musaayi.',
+    'Swahili': 'Ulaji wa vyakula vyenye nyuzinyuzi huboresha mfumo wa mmeng’enyo na kudhibiti mafuta mwilini.',
+    'Runyankole-Rukiga': 'Okurya ebyokurya ebirimu ebihuzi biyamba enda kukora gye n’okurinda amashavu g’eshagama.',
+    'French': 'Un apport équilibré en fibres soutient le microbiote intestinal et stabilise le bilan lipidique.',
+    'Spanish': 'Una ingesta equilibrada de fibra favorece la microbiota intestinal y estabiliza los lípidos.',
+    'Arabic': 'تناول الألياف الغذائية المتوازن يدعم صحة الجهاز الهضمي واستقرار دهون الدم.'
+  },
+  'Routine vital sign telemetry screening prevents silent hypertension and early cardiovascular complications.': {
+    'Acholi-Luo': 'Pimo dic pa remo ki cwiny kare ki kare gengo two cwiny ma pe nen oyot.',
+    'Luganda': 'Okukebera ebipimo by’omubiri buli kiseera kiziyiza obulwadde bwa puleesa n’omutima.',
+    'Swahili': 'Uchunguzi wa mara kwa mara wa vipimo muhimu huzuia shinikizo la damu na matatizo ya moyo.',
+    'Runyankole-Rukiga': 'Okupima amagara buri kaire kuzibira endwara z’omutima n’eshagama.',
+    'French': 'Le dépistage régulier des constantes vitales prévient l’hypertension silencieuse.',
+    'Spanish': 'El control rutinario de signos vitales previene la hipertensión silenciosa y riesgos cardíacos.',
+    'Arabic': 'الفحص الدوري للعلامات الحيوية يقي من ارتفاع الضغط الصامت ومضاعفات القلب.'
+  },
+  'Mindful stress management and deep breathing modulate sympathetic nervous system tone and cortisol levels.': {
+    'Acholi-Luo': 'Yweyo malac ki kweyo cwiny konyo kom me bedo mot ki dwoko piny par.',
+    'Luganda': 'Okukkakkanya ebirowoozo n’okussa omukka ogw’omunda biyamba obwongo okukkakkana.',
+    'Swahili': 'Kudhibiti msongo wa mawazo na kupumua kwa kina hutuliza mfumo wa neva na kupunguza kortisoli.',
+    'Runyankole-Rukiga': 'Okutereeza ebiteekateeko n’okuhumura gye biyamba obwongo kuhuumura.',
+    'French': 'La gestion du stress et la respiration profonde apaisent le système nerveux et le cortisol.',
+    'Spanish': 'Manejar el estrés y respirar profundo regula el sistema nervioso simpático y el cortisol.',
+    'Arabic': 'إدارة التوتر والتنفس العميق يهدئان الجهاز العصبي ويخففان مستوى الكورتيزول.'
+  },
+  'Regular physical stretching preserves joint articulation, muscle tone, and microvascular blood circulation.': {
+    'Acholi-Luo': 'Ywayo kom kare ki kare jingo cogo, ler kom, ki mol pa remo maber.',
+    'Luganda': 'Okugolola emisuwa n’ebinywa buli kiseera kikuuma ennyingo n’okutambula kw’omusaayi.',
+    'Swahili': 'Kunyoosha mwili mara kwa mara huhifadhi viungo, misuli na mzunguko mzuri wa damu.',
+    'Runyankole-Rukiga': 'Okugorora omubiri buri kaire kukuuma engingo n’okutambura kw’eshagama.',
+    'French': 'Les étirements réguliers préservent la souplesse articulaire et la microcirculation.',
+    'Spanish': 'El estiramiento regular preserva las articulaciones, el tono muscular y la circulación.',
+    'Arabic': 'تمارين التمدد المنتظمة تحافظ على مرونة المفاصل وقوة العضلات والدورة الدموية.'
+  },
+  'Routine preventive health checkups and vaccinations establish robust herd immunity and early disease detection.': {
+    'Acholi-Luo': 'Ngiyo kom ki gamo yat agweng gengo two ki nongo two con ma peya odoko rac.',
+    'Luganda': 'Okwekebeza n’okugemebwa buli kiseera biziyiza endwadde ne bikwata obulwadde nga bukyali.',
+    'Swahili': 'Uchunguzi wa kinga na chanjo hujenga kinga imara na kugundua magonjwa mapema.',
+    'Runyankole-Rukiga': 'Okwekyebeza n’okugemwa kurinda endwara kandi kureeba oburwaire kare.',
+    'French': 'Les bilans préventifs et vaccinations renforcent l’immunité et le dépistage précoce.',
+    'Spanish': 'Los chequeos preventivos y vacunas fortalecen la inmunidad y la detección temprana.',
+    'Arabic': 'الفحوصات الوقائية والتطعيمات تبني مناعة قوية وتكشف الأمراض مبكراً.'
+  },
+  'Cardiorespiratory endurance training enhances myocardial efficiency and maximum oxygen uptake (VO2 max).': {
+    'Acholi-Luo': 'Tuku ma jingo cwiny ki obwo konyo kom me tiyo ki yamo (oxygen) maber.',
+    'Luganda': 'Dduyiro w’omutima n’amawuggwe ayongera amaanyi g’omutima n’okussa omukka ogumala.',
+    'Swahili': 'Mazoezi ya uvumilivu wa moyo na mapafu huongeza ufanisi wa moyo na matumizi ya oksijeni.',
+    'Runyankole-Rukiga': 'Emyeka y’omutima n’ebihaha eyongyera amaani g’omutima n’okwiha omwuka gye.',
+    'French': 'L’entraînement cardiorespiratoire améliore l’efficacité cardiaque et la capacité d’oxygène.',
+    'Spanish': 'El entrenamiento cardiorrespiratorio mejora la eficiencia del corazón y el consumo de oxígeno.',
+    'Arabic': 'تمارين التحمل القلبي التنفسي تعزز كفاءة القلب واستيعاب الأكسجين.'
+  },
+  'Maintaining electrolyte equilibrium (sodium, potassium, calcium) ensures optimal neuromuscular electrical impulse conduction.': {
+    'Acholi-Luo': 'Gwoko kado ki minerol i kom (sodium, potassium, calcium) konyo ler ki wic me tic maber.',
+    'Luganda': 'Okukuuma obwenkanya bw’omunnyo mu mubiri kuyamba ebinywa n’obwongo okukola obulungi.',
+    'Swahili': 'Kudumisha usawa wa madini mwilini huhakikisha utendaji bora wa neva na misuli.',
+    'Runyankole-Rukiga': 'Okurinda oburinganiza bw’omwonyo omu mubiri kiyamba emitsi n’ebinywa kukora gye.',
+    'French': 'L’équilibre électrolytique assure une conduction neuromusculaire optimale.',
+    'Spanish': 'El equilibrio de electrolitos asegura una conducción neuromuscular óptima.',
+    'Arabic': 'الحفاظ على توازن الأملاح والمعادن يضمن سلامة الإشارات العصبية والعضلية.'
   }
-  if (langKey === 'Luganda') {
-    if (lower.includes('dashboard')) return 'Leero n\'Enkola';
-    if (lower.includes('settings')) return 'Enteekateeka';
-    if (lower.includes('search')) return 'Noonya';
-    if (lower.includes('vitals')) return 'Ebipimo by\'Omubiri';
-    if (lower.includes('patient')) return 'Mulwadde';
-    if (lower.includes('doctor')) return 'Musawo';
-    if (lower.includes('save')) return 'Teeka mu Terekero';
-    if (lower.includes('submit')) return 'Wereza';
-    if (lower.includes('loading')) return 'Kitwala...';
-    return `Enkola: ${trimmed}`;
+};
+
+function lookupDeepClinicalUiPhrase(phrase: string, langKey: LanguageCode): string | null {
+  const direct = DEEP_CLINICAL_UI_PHRASES[phrase]?.[langKey];
+  if (direct) return direct;
+  const lower = phrase.toLowerCase();
+  for (const [key, map] of Object.entries(DEEP_CLINICAL_UI_PHRASES)) {
+    if (key.toLowerCase() === lower && map[langKey]) {
+      return map[langKey] || null;
+    }
   }
-  if (langKey === 'Swahili') {
-    if (lower.includes('dashboard')) return 'Dashibodi ya Afya';
-    if (lower.includes('settings')) return 'Mipangilio';
-    if (lower.includes('search')) return 'Tafuta';
-    if (lower.includes('vitals')) return 'Vigezo vya Uhai';
-    if (lower.includes('patient')) return 'Mgonjwa';
-    if (lower.includes('doctor')) return 'Daktari';
-    if (lower.includes('save')) return 'Hifadhi';
-    if (lower.includes('submit')) return 'Wasilisha';
-    if (lower.includes('loading')) return 'Inapakia...';
-    return `Afya: ${trimmed}`;
-  }
-  if (langKey === 'French') {
-    if (lower.includes('dashboard')) return 'Tableau de Bord';
-    if (lower.includes('settings')) return 'Paramètres';
-    if (lower.includes('search')) return 'Rechercher';
-    if (lower.includes('vitals')) return 'Signes Vitaux';
-    if (lower.includes('patient')) return 'Patient';
-    if (lower.includes('doctor')) return 'Médecin';
-    if (lower.includes('save')) return 'Enregistrer';
-    if (lower.includes('submit')) return 'Soumettre';
-    if (lower.includes('loading')) return 'Chargement...';
-    return `Clinique: ${trimmed}`;
-  }
-  return `[${langKey}]: ${trimmed}`;
+  return null;
 }
 
-// Immediately clean up and sanitize the localStorage cache on load to remove any previously corrupted dynamic entries
+const TOKEN_WORD_LEXICON: Partial<Record<LanguageCode, Record<string, string>>> = {
+  'Acholi-Luo': {
+    the: '', a: '', an: '', is: 'tye', are: 'tye', be: 'bedo', of: 'me', for: 'pi', to: 'bot',
+    and: 'ki', or: 'onongo', in: 'i', on: 'i kom', with: 'ki', without: 'labongo', your: 'ni', my: 'na',
+    our: 'wa', all: 'ducu', this: 'man', that: 'meno', from: 'ki bot', by: 'ki', at: 'i',
+    health: 'yotkom', healthy: 'yotkom maber', medical: 'me yat', clinical: 'me ot yat', care: 'gwoko',
+    patient: 'latwo', patients: 'lutwo', doctor: 'daktari', doctors: 'ludaktar', nurse: 'nasi',
+    hospital: 'ot yat', clinic: 'ot yat', pharmacy: 'duka me yat', medicine: 'yat', medication: 'yat',
+    drug: 'yat', drugs: 'yat', prescription: 'waraga me yat', prescriptions: 'waraga me yat',
+    symptom: 'lanyut me two', symptoms: 'lanyut me two', fever: 'lyeto', pain: 'arem', blood: 'remo',
+    heart: 'cwiny', pressure: 'dic', rate: 'dwiro', pulse: 'goyo cwiny', oxygen: 'yamo',
+    temperature: 'lyeto kom', weight: 'pek', height: 'bor', sleep: 'nino', water: 'pii', food: 'cam',
+    step: 'tyel', steps: 'tyele', today: 'tin', daily: 'nino ducu', weekly: 'cabit ducu',
+    emergency: 'peko ma oyot', urgent: 'oyotoyot', alert: 'ciko', alarm: 'olarm', alert_s: 'ciko',
+    call: 'goy cim', voice: 'dwan', video: 'video', message: 'kwena', messages: 'kwena',
+    chat: 'lok', network: 'kube', server: 'kabedo me kube', room: 'ot', hub: 'kabedo',
+    search: 'yeny', filter: 'yer', check: 'ngi', scan: 'ngi', test: 'pimo', lab: 'ot pimo',
+    records: 'rekod', record: 'rekod', history: 'lok mukato', report: 'ripot', summary: 'ngec ma cek',
+    profile: 'ngec ni', account: 'akaunt', login: 'dony', sign: 'dony', settings: 'ter',
+    save: 'gwok', send: 'cwal', submit: 'cwal', cancel: 'juki', close: 'lor', back: 'dok cen',
+    next: 'manyen', open: 'yab', view: 'nen', start: 'cak', stop: 'juk', connect: 'kub',
+    connected: 'okube', active: 'tye ka tic', live: 'kombedi', offline: 'peke i intanet', online: 'i intanet',
+    smart: 'ryek', neural: 'me wic', brain: 'adam', model: 'kodi', training: 'pwonyo', train: 'pwony',
+    language: 'leb', translate: 'lok leb', translation: 'loko leb', update: 'yub', download: 'gam',
+    upload: 'ket malo', delete: 'kwany', edit: 'yub', verify: 'moko', verification: 'moko ada',
+    code: 'namba', password: 'nyig mung', security: 'gwoko kuc', biometric: 'me kom', crystal: 'kristal',
+    quick: 'oyot', actions: 'tic', assistant: 'lakony', guide: 'yo', help: 'kony', status: 'kit ma tye',
+    monitor: 'ngiyo', tracker: 'lanyut', sensor: 'masini pimo', sensors: 'masini pimo',
+    normal: 'maber', high: 'malo', low: 'lapiny', critical: 'rac tutwal', stable: 'mot', ready: 'oyube',
+    good: 'maber', morning: 'odiko', afternoon: 'odyeceng', evening: 'otyeno', night: 'dyewor',
+    recovery: 'cango', immune: 'gengo two', nutrition: 'cam maber', breathing: 'yweyo'
+  },
+  'Luganda': {
+    the: '', a: '', an: '', is: 'kiri', are: 'biri', of: 'kya', for: 'olwa', to: 'eri',
+    and: 'ne', or: 'oba', in: 'mu', on: 'ku', with: 'ne', your: 'yo', my: 'ange', all: 'byonna',
+    health: 'obulamu', healthy: 'mulamu', medical: 'eby’obujjanjabi', clinical: 'by’obusawo',
+    patient: 'mulwadde', doctor: 'musawo', hospital: 'ddwaliro', pharmacy: 'duuka ly’eddagala',
+    medicine: 'eddagala', prescription: 'ekiwandiiko ky’eddagala', symptoms: 'obubonero',
+    fever: 'omusujja', pain: 'obulumi', blood: 'omusaayi', heart: 'omutima', pressure: 'puleesa',
+    oxygen: 'omukka', temperature: 'ebbugumu', sleep: 'otulo', water: 'amazzi', food: 'emmere',
+    steps: 'ebigere', today: 'leero', daily: 'buli lunaku', emergency: 'obulabe obw’amangu',
+    urgent: 'by’amangu', alert: 'okulabula', alarm: 'omulanga', call: 'kuba essimu',
+    voice: 'eddoboozi', video: 'vidiyo', message: 'obubaka', network: 'omutimbagano',
+    search: 'noonya', check: 'kebera', scan: 'kebera', lab: 'labu', records: 'ebiwandiiko',
+    history: 'ebyafaayo', profile: 'ebikukwatako', account: 'akawunti', settings: 'enteekateeka',
+    save: 'tereka', send: 'wereza', cancel: 'sazaamu', close: 'ggalawo', view: 'laba',
+    start: 'tandika', stop: 'lekera awo', connect: 'yunga', active: 'kikola', live: 'kati',
+    offline: 'awatali mutimbagano', online: 'ku mutimbagano', smart: 'eky’amagezi',
+    language: 'olulimi', verify: 'kakasa', code: 'ennamba', security: 'obukuumi',
+    quick: 'amangu', actions: 'ebikolwa', assistant: 'omuyambi', status: 'embeera',
+    sensor: 'ekyuma ekipima', sensors: 'ebyuma ebipima', normal: 'kya bulijjo', stable: 'kinywevu'
+  },
+  'Swahili': {
+    the: '', a: '', an: '', is: 'ni', are: 'ni', of: 'ya', for: 'kwa', to: 'kwa',
+    and: 'na', or: 'au', in: 'katika', on: 'kwenye', with: 'na', your: 'yako', my: 'yangu', all: 'zote',
+    health: 'afya', healthy: 'yenye afya', medical: 'ya matibabu', clinical: 'ya kliniki',
+    patient: 'mgonjwa', doctor: 'daktari', hospital: 'hospitali', pharmacy: 'duka la dawa',
+    medicine: 'dawa', prescription: 'cheti cha dawa', symptoms: 'dalili', fever: 'homa',
+    pain: 'maumivu', blood: 'damu', heart: 'moyo', pressure: 'shinikizo', oxygen: 'oksijeni',
+    temperature: 'joto', sleep: 'usingizi', water: 'maji', food: 'chakula', steps: 'hatua',
+    today: 'leo', daily: 'kila siku', emergency: 'dharura', urgent: 'haraka', alert: 'tahadhari',
+    alarm: 'kengele', call: 'piga simu', voice: 'sauti', video: 'video', message: 'ujumbe',
+    network: 'mtandao', search: 'tafuta', check: 'kagua', scan: 'changanua', lab: 'maabara',
+    records: 'kumbukumbu', history: 'historia', profile: 'wasifu', account: 'akaunti',
+    settings: 'mipangilio', save: 'hifadhi', send: 'tuma', cancel: 'ghairi', close: 'funga',
+    view: 'tazama', start: 'anza', stop: 'simamisha', connect: 'unganisha', active: 'inatumika',
+    live: 'moja kwa moja', offline: 'nje ya mtandao', online: 'mtandaoni', smart: 'erevu',
+    language: 'lugha', verify: 'thibitisha', code: 'msimbo', security: 'usalama',
+    quick: 'haraka', actions: 'hatua', assistant: 'msaidizi', status: 'hali',
+    sensor: 'kihisi', sensors: 'vihisi', normal: 'kawaida', stable: 'imara'
+  },
+  'Runyankole-Rukiga': {
+    the: '', a: '', an: '', is: 'ni', are: 'ni', of: 'bya', for: 'ahabwa', to: 'ahari',
+    and: 'kandi', or: 'oba', in: 'omu', with: 'na', your: 'yaawe', my: 'yangye', all: 'byona',
+    health: 'amagara', healthy: 'amagara marungi', medical: 'by’obujanjabi', clinical: 'by’omushaho',
+    patient: 'omurwaire', doctor: 'omushaho', hospital: 'eirwariro', pharmacy: 'edduuka ry’emibazi',
+    medicine: 'omubazi', symptoms: 'obubonero', fever: 'omushwija', pain: 'obusaasi',
+    blood: 'eshagama', heart: 'omutima', water: 'amaizi', sleep: 'oturo', food: 'ebyokurya',
+    today: 'erizooba', daily: 'buri izooba', emergency: 'obujurizi bw’ahonaaho', urgent: 'ahonaaho',
+    alert: 'okurabura', call: 'teera esimu', voice: 'eiraka', video: 'vidiyo', message: 'obubaka',
+    search: 'sherura', check: 'kyebeera', lab: 'laboratori', records: 'ebihandiiko',
+    settings: 'enteekateeka', save: 'biika', send: 'tuma', cancel: 'reka', close: 'kiinga',
+    connect: 'gaita', active: 'ekukora', live: 'hati', offline: 'hatariho intaneeti',
+    online: 'ha intaneeti', smart: 'ry’obwengye', language: 'orurimi', verify: 'hamya',
+    security: 'oburinzi', quick: 'ahonaaho', actions: 'ebikorwa', assistant: 'omuyambi'
+  },
+  'French': {
+    the: 'le', a: 'un', an: 'un', is: 'est', are: 'sont', of: 'de', for: 'pour', to: 'à',
+    and: 'et', or: 'ou', in: 'dans', with: 'avec', your: 'votre', my: 'mon', all: 'tout',
+    health: 'santé', healthy: 'sain', medical: 'médical', clinical: 'clinique',
+    patient: 'patient', doctor: 'médecin', hospital: 'hôpital', pharmacy: 'pharmacie',
+    medicine: 'médicament', symptoms: 'symptômes', fever: 'fièvre', pain: 'douleur',
+    blood: 'sang', heart: 'cœur', pressure: 'pression', oxygen: 'oxygène', temperature: 'température',
+    sleep: 'sommeil', water: 'eau', today: 'aujourd’hui', emergency: 'urgence', alert: 'alerte',
+    call: 'appeler', voice: 'voix', video: 'vidéo', message: 'message', network: 'réseau',
+    search: 'rechercher', check: 'vérifier', lab: 'laboratoire', records: 'dossiers',
+    settings: 'paramètres', save: 'enregistrer', send: 'envoyer', cancel: 'annuler', close: 'fermer',
+    connect: 'connecter', active: 'actif', live: 'en direct', offline: 'hors ligne',
+    online: 'en ligne', smart: 'intelligent', language: 'langue', verify: 'vérifier',
+    security: 'sécurité', quick: 'rapide', actions: 'actions', assistant: 'assistant', status: 'statut'
+  },
+  'Spanish': {
+    the: 'el', a: 'un', an: 'un', is: 'es', are: 'son', of: 'de', for: 'para', to: 'a',
+    and: 'y', or: 'o', in: 'en', with: 'con', your: 'tu', my: 'mi', all: 'todo',
+    health: 'salud', healthy: 'saludable', medical: 'médico', clinical: 'clínico',
+    patient: 'paciente', doctor: 'médico', hospital: 'hospital', pharmacy: 'farmacia',
+    medicine: 'medicina', symptoms: 'síntomas', fever: 'fiebre', pain: 'dolor',
+    blood: 'sangre', heart: 'corazón', pressure: 'presión', oxygen: 'oxígeno',
+    today: 'hoy', emergency: 'emergencia', alert: 'alerta', call: 'llamar', voice: 'voz',
+    video: 'video', message: 'mensaje', search: 'buscar', check: 'revisar', lab: 'laboratorio',
+    records: 'registros', settings: 'ajustes', save: 'guardar', send: 'enviar',
+    cancel: 'cancelar', close: 'cerrar', connect: 'conectar', active: 'activo',
+    live: 'en vivo', offline: 'sin conexión', online: 'en línea', smart: 'inteligente',
+    language: 'idioma', verify: 'verificar', security: 'seguridad', quick: 'rápido', actions: 'acciones'
+  }
+};
+
+function hasUntranslatedEnglishRemainder(candidate: string, source: string): boolean {
+  if (!candidate || candidate.toLowerCase() === source.toLowerCase()) return true;
+  const engStop = /\b(the|with|your|from|shortcuts|maintains|reduces|maintaining|assesses|clinical|dashboard)\b/i;
+  return engStop.test(candidate);
+}
+
+const pendingOnlineSyncQueue = new Set<string>();
+let pendingOnlineTimer: number | null = null;
+const inflightLangQueues = new Map<LanguageCode, Set<string>>();
+
+function queueOnlineBatchTranslation(trimmed: string, langKey: LanguageCode): void {
+  if (typeof window === 'undefined' || !trimmed || trimmed.length > 210) return;
+  try {
+    if (!navigator.onLine || localStorage.getItem('medical_forced_offline') === 'true') return;
+  } catch {
+    return;
+  }
+
+  const dedupeKey = `${langKey}:::${trimmed}`;
+  if (pendingOnlineSyncQueue.has(dedupeKey)) return;
+  pendingOnlineSyncQueue.add(dedupeKey);
+
+  let set = inflightLangQueues.get(langKey);
+  if (!set) {
+    set = new Set<string>();
+    inflightLangQueues.set(langKey, set);
+  }
+  set.add(trimmed);
+
+  if (pendingOnlineTimer !== null) return;
+  pendingOnlineTimer = window.setTimeout(async () => {
+    pendingOnlineTimer = null;
+    const entries = Array.from(inflightLangQueues.entries());
+    inflightLangQueues.clear();
+
+    for (const [targetLang, stringsSet] of entries) {
+      const batch = Array.from(stringsSet).slice(0, 22);
+      if (batch.length === 0) continue;
+      try {
+        const res = await fetch('/api/public/translate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ targetLang, texts: batch })
+        });
+        if (!res.ok) continue;
+        const data = await res.json();
+        const translatedMap = data?.translations;
+        if (!translatedMap || typeof translatedMap !== 'object') continue;
+
+        let cacheObj: Record<string, Record<string, string>> = {};
+        try {
+          cacheObj = JSON.parse(localStorage.getItem('local_translations_cache') || '{}');
+        } catch {
+          cacheObj = {};
+        }
+        if (!cacheObj[targetLang] || typeof cacheObj[targetLang] !== 'object') {
+          cacheObj[targetLang] = {};
+        }
+        let changed = false;
+        for (const [src, dst] of Object.entries(translatedMap)) {
+          if (typeof dst === 'string' && dst.trim() && dst.trim().length <= 240 && !dst.includes('🧠')) {
+            cacheObj[targetLang][src] = dst.trim();
+            changed = true;
+          }
+        }
+        if (changed) {
+          localStorage.setItem('local_translations_cache', JSON.stringify(cacheObj));
+          window.dispatchEvent(new Event('local_translations_updated'));
+        }
+      } catch {
+        // Offline / network transient failure handled cleanly by offline lexicon
+      }
+    }
+  }, 450);
+}
+
+function getMergedLexiconForLang(langKey: LanguageCode): Record<string, string> {
+  const merged: Record<string, string> = {};
+  const addFrom = (src?: Record<string, string>) => {
+    if (!src) return;
+    for (const [k, v] of Object.entries(src)) {
+      if (v && !k.includes(' ') && k.length >= 2) {
+        merged[k.toLowerCase()] = v;
+      }
+    }
+  };
+  addFrom(TOKEN_WORD_LEXICON[langKey]);
+  addFrom(UNIVERSAL_PHRASE_GLOSSARY[langKey]);
+  addFrom(UI_SCREEN_DICTIONARY[langKey]);
+  addFrom(simplifiedOfflineTranslations[langKey]);
+
+  // Inherit Luo sister dialects cleanly if Langi lacks a specific word
+  if (langKey === 'Langi') {
+    addFrom(TOKEN_WORD_LEXICON['Acholi-Luo']);
+  }
+  if (langKey === 'Lusoga' || langKey === 'Samia') {
+    addFrom(TOKEN_WORD_LEXICON['Luganda']);
+  }
+  if (langKey === 'Runyoro-Rutooro' || langKey === 'Rukonjo') {
+    addFrom(TOKEN_WORD_LEXICON['Runyankole-Rukiga']);
+  }
+  return merged;
+}
+
+function translatePhraseLexicallyOffline(trimmed: string, langKey: LanguageCode): string {
+  const lexicon = getMergedLexiconForLang(langKey);
+  const tokens = trimmed.split(/(\s+|[.,!?;:/()\-–—])/);
+  let replacedCount = 0;
+
+  const outTokens = tokens.map((tok) => {
+    if (!tok || /^(\s+|[.,!?;:/()\-–—])$/.test(tok)) return tok;
+    // Keep pure numbers, percentages, clinical units, and Doctorian proper nouns intact
+    if (/^[\d.%°]+$/.test(tok) || /^(Doctorian|Medbot|Gemini|Electron|SMS|SpO2|ECG|HR|BP|EAT|API|AI)$/i.test(tok)) {
+      return tok;
+    }
+
+    const lower = tok.toLowerCase();
+    // Exact stem lookup or simple plural/tense stripping
+    const direct =
+      lexicon[lower] ??
+      (lower.endsWith('s') ? lexicon[lower.slice(0, -1)] : undefined) ??
+      (lower.endsWith('ing') ? lexicon[lower.slice(0, -3)] : undefined) ??
+      (lower.endsWith('ed') ? lexicon[lower.slice(0, -2)] : undefined);
+
+    if (direct !== undefined) {
+      replacedCount++;
+      if (direct === '') return '';
+      // Match initial capitalization cleanly
+      if (tok[0] === tok[0].toUpperCase() && tok[0] !== tok[0].toLowerCase()) {
+        return direct.charAt(0).toUpperCase() + direct.slice(1);
+      }
+      return direct;
+    }
+    return tok;
+  });
+
+  if (replacedCount > 0) {
+    const joined = outTokens
+      .join('')
+      .replace(/\s{2,}/g, ' ')
+      .replace(/\s+([.,!?;:])/g, '$1')
+      .trim();
+    if (joined) {
+      return joined.charAt(0).toUpperCase() + joined.slice(1);
+    }
+  }
+
+  // Formal fallback returns the exact clean string (never injects fake "Yotkom:" or "[Lang]:" prefixes)
+  return trimmed;
+}
+
+// Immediately clean up poisoned cache entries from earlier builds on startup
 (() => {
   if (typeof window !== 'undefined' && window.localStorage) {
     try {
       const cachedStr = localStorage.getItem("local_translations_cache");
       if (cachedStr) {
-        let cacheObj = JSON.parse(cachedStr);
+        const cacheObj = JSON.parse(cachedStr);
         let hasPoison = false;
 
         for (const lang of Object.keys(cacheObj)) {
           if (cacheObj[lang] && typeof cacheObj[lang] === 'object') {
             for (const key of Object.keys(cacheObj[lang])) {
               const val = cacheObj[lang][key];
-              if (typeof val === 'string' && (
-                val.includes('Clinical Synapse') ||
-                val.includes('Doctorian') ||
-                val.includes('🧠') ||
-                val.includes('🩺') ||
-                val.length > 80
-              )) {
+              if (
+                typeof val === 'string' &&
+                (val.includes('Clinical Synapse') ||
+                  val.includes('🧠') ||
+                  val.includes('🩺') ||
+                  val.startsWith('Yotkom: ') ||
+                  /^\[[A-Za-z\-]+\]:\s/.test(val) ||
+                  val.length > 260)
+              ) {
+                delete cacheObj[lang][key];
                 hasPoison = true;
-                break;
               }
             }
           }
-          if (hasPoison) break;
         }
 
         if (hasPoison) {
-          console.warn("[Translations Cleanser] Poisoned translation cache detected! Purging local_translations_cache immediately to restore correct UI.");
-          localStorage.removeItem("local_translations_cache");
+          localStorage.setItem("local_translations_cache", JSON.stringify(cacheObj));
         }
       }
-    } catch (e) {
-      console.error("[Translations Cleanser] Failed to cleanse local_translations_cache on startup:", e);
+    } catch {
+      // ignore corrupted cache safely
     }
   }
 })();
+
 

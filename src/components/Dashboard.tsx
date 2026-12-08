@@ -75,7 +75,6 @@ import { HospitalLocationGuideModal } from './HospitalLocationGuideModal';
 import { useNearestHospital } from '../hooks/useNearestHospital';
 import { useLiveDashboardSummary } from '../hooks/useLiveDashboardSummary';
 import { useAppLanguage } from '../utils/translations';
-import { ShapeMorphingBubbles } from './ShapeMorphingBubbles';
 
 interface DashboardProps {
   onNavigate: (view: any) => void;
@@ -110,7 +109,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
   // Search query state
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearchActive, setIsSearchActive] = useState(false);
-  const [bubbleMode, setBubbleMode] = useState<'crystal' | 'morphing' | 'duo'>('crystal');
   const [bubbleFeedback, setBubbleFeedback] = useState<string | null>(null);
 
   const HEALTH_ADVISORIES = [
@@ -536,58 +534,51 @@ export const Dashboard: React.FC<DashboardProps> = ({
               className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_80%_70%_at_50%_0%,rgba(56,189,248,0.14),transparent_70%)] dark:bg-[radial-gradient(ellipse_80%_70%_at_50%_0%,rgba(34,211,238,0.16),transparent_70%)]"
             />
 
-            {/* Smart Bio-Morphing Formations Canvas (DNA, Heart Pulse, ECG, Synapse) */}
-            {(bubbleMode === 'morphing' || bubbleMode === 'duo') && (
-              <div className="absolute inset-0 pointer-events-auto opacity-55 dark:opacity-70 z-0">
-                <ShapeMorphingBubbles className="w-full h-full" bubbleCount={36} />
-              </div>
-            )}
-
-            {/* Moving Interactive Crystal Bubbles Layer with Hover Glints */}
-            {(bubbleMode === 'crystal' || bubbleMode === 'duo') && (
-              <div aria-hidden="true" className="pointer-events-auto absolute inset-0 overflow-hidden z-[1]">
-                {[
-                  { left: '5%', bottom: '-4px', size: 13, duration: '6.8s', delay: '0s', drift: '14px', label: 'Vital Oxygen Bubble · 99% SpO2' },
-                  { left: '12%', bottom: '10px', size: 8, duration: '5.4s', delay: '1.2s', drift: '-10px', label: 'Neural Synapse · Active Flow' },
-                  { left: '19%', bottom: '-2px', size: 16, duration: '8.2s', delay: '0.6s', drift: '16px', label: 'Cellular ATP Matrix · Optimal' },
-                  { left: '26%', bottom: '6px', size: 10, duration: '6.1s', delay: '2.1s', drift: '-14px', label: 'Cardiac Rhythm · 72 BPM Sinus' },
-                  { left: '34%', bottom: '-6px', size: 14, duration: '7.5s', delay: '0.9s', drift: '12px', label: 'Hydration Carrier · Bio-Saline' },
-                  { left: '42%', bottom: '8px', size: 7, duration: '5.2s', delay: '2.8s', drift: '-8px', label: 'Immune Defense · Lymphatic Guard' },
-                  { left: '50%', bottom: '-3px', size: 18, duration: '8.6s', delay: '1.7s', drift: '15px', label: 'Core Guardian Orb · Protected' },
-                  { left: '58%', bottom: '4px', size: 9, duration: '5.9s', delay: '0.4s', drift: '-12px', label: 'Metabolic Balance · Regulated' },
-                  { left: '66%', bottom: '-4px', size: 15, duration: '7.8s', delay: '2.4s', drift: '11px', label: 'Genomic Longevity · Telomere Stable' },
-                  { left: '74%', bottom: '12px', size: 8, duration: '5.6s', delay: '1.1s', drift: '-13px', label: 'Electrolyte Micro-Drop · Balanced' },
-                  { left: '82%', bottom: '-2px', size: 13, duration: '6.9s', delay: '3.1s', drift: '14px', label: 'Pulmonary Vitality · Clear Flow' },
-                  { left: '90%', bottom: '6px', size: 10, duration: '6.4s', delay: '0.7s', drift: '-11px', label: 'Neuro-Transmitter Node · Serene' },
-                  { left: '15%', bottom: '26%', size: 9, duration: '7.2s', delay: '3.5s', drift: '10px', label: 'Micro-Nutrient Depot · Absorbed' },
-                  { left: '47%', bottom: '24%', size: 12, duration: '6.7s', delay: '2.6s', drift: '-12px', label: 'Bio-Magnetic Resonance · Coherent' },
-                  { left: '78%', bottom: '28%', size: 9, duration: '7.4s', delay: '1.9s', drift: '9px', label: 'Physiological Harmony · Synced' },
-                  { left: '94%', bottom: '20%', size: 7, duration: '5.5s', delay: '2.9s', drift: '-9px', label: 'Cellular Renewal · Active' }
-                ].map((b, idx) => (
-                  <button
-                    key={idx}
-                    type="button"
-                    onClick={() => {
-                      setBubbleFeedback(b.label);
-                      window.setTimeout(() => setBubbleFeedback(null), 1900);
-                    }}
-                    className="doctorian-crystal-bubble transition-transform active:scale-90"
-                    title={`${b.label} • Click to activate vitality pulse`}
-                    style={
-                      {
-                        left: b.left,
-                        bottom: b.bottom,
-                        width: `${b.size}px`,
-                        height: `${b.size}px`,
-                        '--bubble-duration': b.duration,
-                        '--bubble-delay': b.delay,
-                        '--drift-x': b.drift
-                      } as React.CSSProperties
-                    }
-                  />
-                ))}
-              </div>
-            )}
+            {/* Moving Interactive Multi-Hue Prismatic Crystal Layer */}
+            <div aria-hidden="true" className="pointer-events-auto absolute inset-0 overflow-hidden z-[1]">
+              {[
+                { left: '5%', bottom: '-4px', size: 14, duration: '6.8s', delay: '0s', drift: '14px', label: 'Vital Oxygen Crystal · 99% SpO2', bg: 'linear-gradient(135deg, #fff 0%, #38bdf8 40%, #0284c7 100%)', glow: 'rgba(56, 189, 248, 0.7)' },
+                { left: '12%', bottom: '10px', size: 9, duration: '5.4s', delay: '1.2s', drift: '-10px', label: 'Neural Synapse Crystal · Active Flow', bg: 'linear-gradient(135deg, #fff 0%, #c084fc 40%, #7e22ce 100%)', glow: 'rgba(192, 132, 252, 0.7)' },
+                { left: '19%', bottom: '-2px', size: 17, duration: '8.2s', delay: '0.6s', drift: '16px', label: 'Cellular ATP Ruby · Optimal', bg: 'linear-gradient(135deg, #fff 0%, #fb7185 40%, #e11d48 100%)', glow: 'rgba(244, 63, 94, 0.7)' },
+                { left: '26%', bottom: '6px', size: 11, duration: '6.1s', delay: '2.1s', drift: '-14px', label: 'Cardiac Rhythm Emerald · 72 BPM Sinus', bg: 'linear-gradient(135deg, #fff 0%, #34d399 40%, #059669 100%)', glow: 'rgba(16, 185, 129, 0.7)' },
+                { left: '34%', bottom: '-6px', size: 15, duration: '7.5s', delay: '0.9s', drift: '12px', label: 'Hydration Topaz · Bio-Saline', bg: 'linear-gradient(135deg, #fff 0%, #facc15 40%, #d97706 100%)', glow: 'rgba(250, 204, 21, 0.7)' },
+                { left: '42%', bottom: '8px', size: 8, duration: '5.2s', delay: '2.8s', drift: '-8px', label: 'Immune Defense Sapphire · Guard', bg: 'linear-gradient(135deg, #fff 0%, #60a5fa 40%, #2563eb 100%)', glow: 'rgba(96, 165, 250, 0.7)' },
+                { left: '50%', bottom: '-3px', size: 19, duration: '8.6s', delay: '1.7s', drift: '15px', label: 'Core Guardian Diamond · Protected', bg: 'linear-gradient(135deg, #fff 0%, #22d3ee 40%, #6366f1 100%)', glow: 'rgba(34, 211, 238, 0.75)' },
+                { left: '58%', bottom: '4px', size: 10, duration: '5.9s', delay: '0.4s', drift: '-12px', label: 'Metabolic Coral · Regulated', bg: 'linear-gradient(135deg, #fff 0%, #fb923c 40%, #ea580c 100%)', glow: 'rgba(251, 146, 60, 0.7)' },
+                { left: '66%', bottom: '-4px', size: 16, duration: '7.8s', delay: '2.4s', drift: '11px', label: 'Genomic Amethyst · Telomere Stable', bg: 'linear-gradient(135deg, #fff 0%, #e879f9 40%, #a21caf 100%)', glow: 'rgba(232, 121, 249, 0.7)' },
+                { left: '74%', bottom: '12px', size: 9, duration: '5.6s', delay: '1.1s', drift: '-13px', label: 'Electrolyte Jade · Balanced', bg: 'linear-gradient(135deg, #fff 0%, #4ade80 40%, #16a34a 100%)', glow: 'rgba(74, 222, 128, 0.7)' },
+                { left: '82%', bottom: '-2px', size: 14, duration: '6.9s', delay: '3.1s', drift: '14px', label: 'Pulmonary Aquamarine · Clear Flow', bg: 'linear-gradient(135deg, #fff 0%, #2dd4bf 40%, #0d9488 100%)', glow: 'rgba(45, 212, 191, 0.7)' },
+                { left: '90%', bottom: '6px', size: 11, duration: '6.4s', delay: '0.7s', drift: '-11px', label: 'Neuro Rose Quartz · Serene', bg: 'linear-gradient(135deg, #fff 0%, #f472b6 40%, #db2777 100%)', glow: 'rgba(244, 114, 182, 0.7)' },
+                { left: '15%', bottom: '26%', size: 10, duration: '7.2s', delay: '3.5s', drift: '10px', label: 'Micro-Nutrient Amber · Absorbed', bg: 'linear-gradient(135deg, #fff 0%, #fbbf24 40%, #b45309 100%)', glow: 'rgba(251, 191, 36, 0.7)' },
+                { left: '47%', bottom: '24%', size: 13, duration: '6.7s', delay: '2.6s', drift: '-12px', label: 'Bio-Resonance Cobalt · Coherent', bg: 'linear-gradient(135deg, #fff 0%, #818cf8 40%, #4338ca 100%)', glow: 'rgba(129, 140, 248, 0.7)' },
+                { left: '78%', bottom: '28%', size: 10, duration: '7.4s', delay: '1.9s', drift: '9px', label: 'Physiological Mint · Synced', bg: 'linear-gradient(135deg, #fff 0%, #a3e635 40%, #4d7c0f 100%)', glow: 'rgba(163, 230, 53, 0.7)' },
+                { left: '94%', bottom: '20%', size: 8, duration: '5.5s', delay: '2.9s', drift: '-9px', label: 'Cellular Renewal Opal · Active', bg: 'linear-gradient(135deg, #fff 0%, #38bdf8 35%, #f43f5e 75%, #a855f7 100%)', glow: 'rgba(168, 85, 247, 0.7)' }
+              ].map((b, idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  onClick={() => {
+                    setBubbleFeedback(t(b.label));
+                    window.setTimeout(() => setBubbleFeedback(null), 1900);
+                  }}
+                  className="doctorian-crystal-bubble transition-transform active:scale-90"
+                  title={t(b.label)}
+                  style={
+                    {
+                      left: b.left,
+                      bottom: b.bottom,
+                      width: `${b.size}px`,
+                      height: `${b.size}px`,
+                      '--bubble-duration': b.duration,
+                      '--bubble-delay': b.delay,
+                      '--drift-x': b.drift,
+                      '--crystal-bg': b.bg,
+                      '--crystal-glow': b.glow
+                    } as React.CSSProperties
+                  }
+                />
+              ))}
+            </div>
 
             {/* Smart Health Design Badge (Replaces Morphing/Duo with Live Bio-Resonance Frequency Grid) */}
             <div className="relative sm:absolute sm:top-2.5 sm:right-3 z-20 flex items-center gap-1.5 px-3 py-1 rounded-xl bg-slate-900/80 dark:bg-slate-950/90 border border-cyan-500/40 backdrop-blur-md shadow-md mx-auto sm:mx-0 mb-3 sm:mb-0 w-fit text-cyan-200 text-[10px] font-black uppercase tracking-wider">
@@ -639,11 +630,24 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 <span className="doctorian-greeting-prism-sub font-semibold">{t(greetingData.shift)}</span>
               </div>
 
-              <p className="text-xs sm:text-sm font-bold tracking-tight">
-                <span className="doctorian-greeting-prism-sub">
-                  {t('Stay healthy, stay strong!')}
-                </span>
-              </p>
+              <div className="doctorian-marquee-viewport max-w-xl mx-auto py-0.5">
+                <div className="doctorian-marquee-track text-xs sm:text-sm font-bold tracking-tight text-slate-700 dark:text-cyan-100">
+                  <span className="inline-flex items-center gap-3 pr-10">
+                    <span className="text-cyan-600 dark:text-cyan-300 font-extrabold">{t('Stay healthy, stay strong!')}</span>
+                    <span aria-hidden="true" className="text-slate-400">·</span>
+                    <span>{t(HEALTH_ADVISORIES[activeAdvisoryIndex])}</span>
+                    <span aria-hidden="true" className="text-slate-400">·</span>
+                    <span>{t(HEALTH_ADVISORIES[(activeAdvisoryIndex + 1) % HEALTH_ADVISORIES.length])}</span>
+                  </span>
+                  <span aria-hidden="true" className="inline-flex items-center gap-3 pr-10">
+                    <span className="text-cyan-600 dark:text-cyan-300 font-extrabold">{t('Stay healthy, stay strong!')}</span>
+                    <span className="text-slate-400">·</span>
+                    <span>{t(HEALTH_ADVISORIES[activeAdvisoryIndex])}</span>
+                    <span className="text-slate-400">·</span>
+                    <span>{t(HEALTH_ADVISORIES[(activeAdvisoryIndex + 1) % HEALTH_ADVISORIES.length])}</span>
+                  </span>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -903,20 +907,26 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 </div>
                 <div className="space-y-1">
                   <p className="text-[11px] text-cyan-300 font-bold uppercase tracking-wider">
-                    {directionText}
+                    {t(directionText)}
                   </p>
-                  <AnimatePresence mode="wait">
-                    <motion.p
-                      key={activeAdvisoryIndex}
-                      initial={{ opacity: 0, y: 4 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: -4 }}
-                      transition={{ duration: 0.4 }}
-                      className="text-xs text-blue-100 font-medium leading-snug line-clamp-2 italic"
-                    >
-                      💡 {HEALTH_ADVISORIES[activeAdvisoryIndex]}
-                    </motion.p>
-                  </AnimatePresence>
+                  <div className="doctorian-marquee-viewport py-0.5">
+                    <div className="doctorian-marquee-track text-xs text-blue-100 font-medium italic">
+                      <span className="inline-flex items-center gap-3 pr-10">
+                        <span>{t('Stay healthy, stay strong!')}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{t(HEALTH_ADVISORIES[activeAdvisoryIndex])}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{t(HEALTH_ADVISORIES[(activeAdvisoryIndex + 1) % HEALTH_ADVISORIES.length])}</span>
+                      </span>
+                      <span aria-hidden="true" className="inline-flex items-center gap-3 pr-10">
+                        <span>{t('Stay healthy, stay strong!')}</span>
+                        <span>·</span>
+                        <span>{t(HEALTH_ADVISORIES[activeAdvisoryIndex])}</span>
+                        <span>·</span>
+                        <span>{t(HEALTH_ADVISORIES[(activeAdvisoryIndex + 1) % HEALTH_ADVISORIES.length])}</span>
+                      </span>
+                    </div>
+                  </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 bg-white/15 backdrop-blur-md rounded-full border border-white/20 text-[10.5px] font-semibold text-white">

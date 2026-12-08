@@ -2205,6 +2205,117 @@ class ElectronLocalNeuralAI {
       languageTag: lang.tag
     };
   }
+
+  /**
+   * Multi-Reference Clinical Verification & Cross-Module Collaboration Benchmark
+   * Evaluates Electron TF.js + BM25 + Drug Safety across 4 distinct app references.
+   */
+  public evaluateMultiReferenceDomains(): {
+    runAt: string;
+    overallScore: number;
+    passedChecks: number;
+    totalChecks: number;
+    corpusSize: number;
+    tfjsActive: boolean;
+    references: Array<{
+      id: string;
+      referenceName: string;
+      appModule: string;
+      prompt: string;
+      matchedTopic: string;
+      confidence: number;
+      passed: boolean;
+      evidence: string;
+    }>;
+  } {
+    this.ensureInitialized();
+    const probes = [
+      {
+        id: 'ucg_diagnosis',
+        referenceName: 'UCG-2023 & Clinical Diagnosis',
+        appModule: 'Medbot & Symptom Checker',
+        prompt: 'High fever, chills, and headache suspected malaria management',
+        targetLanguage: 'English',
+        expectRegex: /malaria|fever|artemether|lumefantrine|rdt|paracetamol/i
+      },
+      {
+        id: 'pharmacology_safety',
+        referenceName: 'Pharmacology & Drug Interactions',
+        appModule: 'E-Pharmacy & Prescriptions',
+        prompt: 'Can a patient combine warfarin and aspirin tablets safely?',
+        targetLanguage: 'English',
+        expectRegex: /bleed|interact|warfarin|aspirin|caution|avoid|contraindicat/i
+      },
+      {
+        id: 'ugandan_lexicon',
+        referenceName: 'Ugandan Languages & Voice Consult',
+        appModule: 'Gemini Live Voice & Localization',
+        prompt: 'Oli otya omusawo, nnina omusujja',
+        targetLanguage: 'Luganda',
+        expectRegex: /omusu|musawo|fever|malaria|mpozi|webale|bulungi|check|obulwadde/i
+      },
+      {
+        id: 'telemetry_hospital_triage',
+        referenceName: 'Vitals Telemetry & Hospital Referral',
+        appModule: 'Bio-Monitor & Nearest Hospital',
+        prompt: 'BP 185/120 mmHg and SpO2 88% nearest hospital in Kampala',
+        targetLanguage: 'English',
+        expectRegex: /hypertensive|oxygen|hypoxemia|mulago|emergency|112|999|hospital/i
+      }
+    ];
+
+    const references = probes.map((p) => {
+      const res = this.answerSync(p.prompt, p.targetLanguage, []);
+      const passed = p.expectRegex.test(res.text) && res.confidence >= 0.4;
+      return {
+        id: p.id,
+        referenceName: p.referenceName,
+        appModule: p.appModule,
+        prompt: p.prompt,
+        matchedTopic: res.matchedTopic || p.referenceName,
+        confidence: Number((res.confidence * 100).toFixed(1)),
+        passed,
+        evidence: res.text.replace(/\s+/g, ' ').slice(0, 145) + (res.text.length > 145 ? '...' : '')
+      };
+    });
+
+    const passedChecks = references.filter((r) => r.passed).length;
+    const report = {
+      runAt: new Date().toISOString(),
+      overallScore: Math.round((passedChecks / references.length) * 100),
+      passedChecks,
+      totalChecks: references.length,
+      corpusSize: this.docs.length,
+      tfjsActive: Boolean(this.tfjsModel),
+      references
+    };
+
+    safeWriteJson('doctorian_hybrid_benchmark_v1', report);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('doctorian-ai-trained', { detail: { type: 'benchmark', report } }));
+    }
+    return report;
+  }
+
+  public getHybridSyncStats(): {
+    distilledEpisodes: number;
+    userCorrections: number;
+    lastDistilledAt: string | null;
+    lastDistilledTopic: string | null;
+    lastBenchmark: any | null;
+  } {
+    this.ensureInitialized();
+    const distilled = this.learnedEpisodes.filter((e) => e.source === 'online_distilled');
+    const corrections = this.learnedEpisodes.filter((e) => e.source === 'user_correction' || e.source === 'user_taught');
+    const latest = distilled[distilled.length - 1] || null;
+    return {
+      distilledEpisodes: distilled.length,
+      userCorrections: corrections.length,
+      lastDistilledAt: latest?.timestamp || null,
+      lastDistilledTopic: latest?.query || null,
+      lastBenchmark: safeReadJson<any>('doctorian_hybrid_benchmark_v1', null)
+    };
+  }
 }
 
 export const electronModel = new ElectronLocalNeuralAI();
@@ -2226,7 +2337,11 @@ export function recordElectronFeedback(params: {
   rating: 'up' | 'down';
   correctionNote?: string;
 }): { learned: boolean; stats: LocalCpuEngineStats } {
-  return electronModel.recordFeedback(params);
+  const res = electronModel.recordFeedback(params);
+  if (typeof window !== 'undefined' && res.learned) {
+    window.dispatchEvent(new CustomEvent('doctorian-ai-trained', { detail: { type: 'feedback', stats: res.stats } }));
+  }
+  return res;
 }
 export const recordLocalCpuFeedback = recordElectronFeedback;
 
@@ -2238,10 +2353,29 @@ export function registerElectronMessageMeta(
 }
 export const registerLocalAiMessageMeta = registerElectronMessageMeta;
 
-export function distillOnlineAnswerToElectron(query: string, assistantResponse: string): void {
+export function distillOnlineAnswerToElectron(
+  query: string,
+  assistantResponse: string,
+  sourceProvider: string = 'gemini'
+): void {
   electronModel.distillOnlineInteraction(query, assistantResponse);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('doctorian-ai-trained', {
+        detail: { type: 'distill', provider: sourceProvider, query: query.slice(0, 80) }
+      })
+    );
+  }
 }
 export const distillOnlineAnswerToLocalCpu = distillOnlineAnswerToElectron;
+
+export function runElectronMultiReferenceBenchmark() {
+  return electronModel.evaluateMultiReferenceDomains();
+}
+
+export function getElectronHybridSyncStats() {
+  return electronModel.getHybridSyncStats();
+}
 
 export function getElectronStats(): LocalCpuEngineStats {
   return electronModel.getStats();

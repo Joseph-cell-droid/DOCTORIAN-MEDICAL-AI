@@ -31,7 +31,9 @@ import { api } from '../api';
 import {
   syncAndTrainLocalKnowledge,
   getLocalCpuStats,
-  trainElectronDeepModelWithTfjs
+  trainElectronDeepModelWithTfjs,
+  runElectronMultiReferenceBenchmark,
+  getElectronHybridSyncStats
 } from '../services/localCpuModel';
 import { HUGGINGFACE_DATASET_CATALOG } from '../data/huggingfaceMedicalDatasets';
 
@@ -86,9 +88,43 @@ export const NeuralTrainingHub: React.FC<{ user?: any }> = ({ user }) => {
       .catch(() => {});
   }, [isAdmin]);
 
-  // Smart Training Optimizer States
+  // Smart Training Optimizer & Hybrid Ensemble Benchmark States
   const [smartAnalysis, setSmartAnalysis] = useState<any>(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [hybridBenchmark, setHybridBenchmark] = useState<ReturnType<typeof runElectronMultiReferenceBenchmark> | null>(() => {
+    try {
+      return getElectronHybridSyncStats().lastBenchmark || null;
+    } catch {
+      return null;
+    }
+  });
+  const [hybridSyncStats, setHybridSyncStats] = useState(() => {
+    try {
+      return getElectronHybridSyncStats();
+    } catch {
+      return { distilledEpisodes: 0, userCorrections: 0, lastDistilledAt: null, lastDistilledTopic: null, lastBenchmark: null };
+    }
+  });
+
+  useEffect(() => {
+    const refreshHybridStats = () => {
+      try {
+        const next = getElectronHybridSyncStats();
+        setHybridSyncStats(next);
+        if (next.lastBenchmark) setHybridBenchmark(next.lastBenchmark);
+      } catch {}
+    };
+    window.addEventListener('doctorian-ai-trained', refreshHybridStats);
+    return () => window.removeEventListener('doctorian-ai-trained', refreshHybridStats);
+  }, []);
+
+  const handleRunMultiReferenceBenchmark = () => {
+    const report = runElectronMultiReferenceBenchmark();
+    setHybridBenchmark(report);
+    setHybridSyncStats(getElectronHybridSyncStats());
+    setSuccessMsg(`Verified Electron across ${report.passedChecks}/${report.totalChecks} app references (${report.overallScore}% readiness)!`);
+    setTimeout(() => setSuccessMsg(''), 4000);
+  };
   
   // Data Augmentation States
   const [augmentCategory, setAugmentCategory] = useState('clinical');
@@ -1380,8 +1416,69 @@ export const NeuralTrainingHub: React.FC<{ user?: any }> = ({ user }) => {
       ) : (
         /* Smart AI Optimizer Tab View */
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 transition-all animate-fadeIn">
-          {/* Left Panel: Auto-ML Calibration Engine & Metrics */}
+          {/* Left Panel: Hybrid Multi-Reference Evidence + Auto-ML Calibration Engine */}
           <div className="lg:col-span-2 space-y-6">
+            {/* Hybrid Electron + Gemini Multi-Reference Cross-Domain Proof */}
+            <div className="bg-white dark:bg-slate-900 rounded-[2rem] p-6 sm:p-8 border border-slate-200 dark:border-slate-800 shadow-xl space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-4">
+                <div className="flex items-center gap-3">
+                  <div className="p-3 bg-cyan-50 dark:bg-cyan-950/40 rounded-2xl border border-cyan-200/60 dark:border-cyan-800/40">
+                    <Cpu size={22} className="text-cyan-600 dark:text-cyan-400" />
+                  </div>
+                  <div>
+                    <h3 className="font-extrabold text-slate-900 dark:text-white text-lg leading-tight">
+                      Hybrid Electron + Gemini Ensemble Verification
+                    </h3>
+                    <p className="text-slate-500 text-xs font-semibold">
+                      Distilled Gemini Episodes: <span className="font-mono tabular-nums text-cyan-600 dark:text-cyan-400">{hybridSyncStats.distilledEpisodes}</span> · User Corrections: <span className="font-mono tabular-nums text-emerald-600 dark:text-emerald-400">{hybridSyncStats.userCorrections}</span>
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleRunMultiReferenceBenchmark}
+                  className="px-5 py-2.5 bg-slate-900 dark:bg-cyan-600 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 hover:opacity-90 transition-all cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <CheckCircle2 size={15} />
+                  <span>Verify 4 App References</span>
+                </button>
+              </div>
+
+              {hybridBenchmark ? (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                    <span>
+                      Cross-Reference Accuracy: <strong className="font-mono tabular-nums text-emerald-600 dark:text-emerald-400">{hybridBenchmark.overallScore}% ({hybridBenchmark.passedChecks}/{hybridBenchmark.totalChecks} verified)</strong>
+                    </span>
+                    <span className="font-mono text-[11px] text-slate-400">
+                      {hybridBenchmark.corpusSize} indexed nodes · {hybridBenchmark.tfjsActive ? 'TF.js Dense Active' : 'CPU Matrix Active'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {hybridBenchmark.references.map((refItem) => (
+                      <div
+                        key={refItem.id}
+                        className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-extrabold text-slate-900 dark:text-white truncate">{refItem.referenceName}</span>
+                          <span className={`text-[11px] font-mono font-bold whitespace-nowrap ${refItem.passed ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600'}`}>
+                            {refItem.passed ? 'PASS' : 'REVIEW'} · {refItem.confidence}%
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">{refItem.appModule}</p>
+                        <p className="text-[11px] text-slate-700 dark:text-slate-300 line-clamp-2 leading-relaxed">{refItem.evidence}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                  Click "Verify 4 App References" to benchmark Electron's collaboration across Clinical Diagnosis (UCG-2023), Pharmacology Interactions, Ugandan Languages, and Vitals Telemetry Referral.
+                </p>
+              )}
+            </div>
+
             <div className="bg-white dark:bg-slate-900 rounded-[2rem] p-8 border border-slate-200 dark:border-slate-800 shadow-xl space-y-6">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-6">
                 <div className="flex items-center gap-3">

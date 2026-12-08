@@ -19,7 +19,18 @@ export interface RememberedAccount {
 
 export interface OfflineOutboxItem {
   id: string;
-  kind: 'neural_signal' | 'pharmacy_order' | 'clinical_mutation' | 'telephony_call_sms';
+  kind:
+    | 'neural_signal'
+    | 'pharmacy_order'
+    | 'clinical_mutation'
+    | 'telephony_call_sms'
+    | 'telephony_sms'
+    | 'emergency_sms'
+    | 'emergency_call'
+    | 'ambulance_dispatch'
+    | 'whatsapp_alert'
+    | 'emergency_sos'
+    | 'server_sms_dispatch';
   endpoint: string;
   method: 'POST' | 'PATCH' | 'DELETE';
   payload: any;

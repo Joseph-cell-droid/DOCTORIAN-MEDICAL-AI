@@ -32,35 +32,55 @@ import {
   Play,
   Pause,
   HeartPulse,
-  Sparkles
+  Sparkles,
+  Languages,
+  BellRing,
+  Radio
 } from 'lucide-react';
 import { api, type TelephonyContact, type SmsDispatchRecord } from '../api';
+import { triggerDoctorMentorCallAlarm } from '../utils/doctorMentorAlarmEngine';
 import { UGANDAN_CLINICIAN_PERSONAS, ClinicianPersona } from '../utils/ugandanMedicalLexicon';
 import { speechEngine } from '../utils/speechEngine';
-import { SUPPORTED_LANGUAGES, getAppLanguage, normalizeLanguageCode } from '../utils/translations';
+import { SUPPORTED_LANGUAGES, getAppLanguage, getLanguageFontProfile, normalizeLanguageCode } from '../utils/translations';
 import {
   createCallRoomId,
   generateClinicalCallReply,
+  generatePostCallSoapSummary,
   getCallHistoryRecords,
   getGreetingForLanguage,
   getLocalPatientContext,
   playSoftCallTone,
   saveCallHistoryRecord,
+  savePostCallSoapSummary,
   TelehealthWebRTCSession,
   CallTranscriptEntry,
-  PersistedCallRecord
+  PersistedCallRecord,
+  PostCallSoapSummary
 } from '../utils/telehealthCallEngine';
 
 interface DoctorianVideoConsultationModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSwitchToVoice?: () => void;
+  initialRoomId?: string;
 }
+
+const VIDEO_BCP47_MAP: Record<string, { stt: string; tts: string }> = {
+  English: { stt: 'en-US', tts: 'en-US' },
+  Swahili: { stt: 'sw-KE', tts: 'sw-KE' },
+  Luganda: { stt: 'en-UG', tts: 'en-UG' },
+  'Acholi-Luo': { stt: 'en-UG', tts: 'en-UG' },
+  'Runyankole-Rukiga': { stt: 'en-UG', tts: 'en-UG' },
+  French: { stt: 'fr-FR', tts: 'fr-FR' },
+  Spanish: { stt: 'es-ES', tts: 'es-ES' },
+  Arabic: { stt: 'ar-SA', tts: 'ar-SA' }
+};
 
 export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultationModalProps> = ({
   isOpen,
   onClose,
-  onSwitchToVoice
+  onSwitchToVoice,
+  initialRoomId
 }) => {
   const [selectedClinician, setSelectedClinician] = useState<ClinicianPersona>(UGANDAN_CLINICIAN_PERSONAS[0]);
   const [language, setLanguage] = useState<string>(() => normalizeLanguageCode(getAppLanguage()));
@@ -82,14 +102,18 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
   const [isPiPSwapped, setIsPiPSwapped] = useState(false);
   const [showCaptions, setShowCaptions] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [liveVoiceTranslate, setLiveVoiceTranslate] = useState<boolean>(true);
+  const [interimSpoken, setInterimSpoken] = useState<string>('');
 
   // Side drawer tabs
-  const [activeTab, setActiveTab] = useState<'dialogue' | 'sms' | 'vitals' | 'room'>('dialogue');
+  const [activeTab, setActiveTab] = useState<'dialogue' | 'sms' | 'vitals' | 'soap' | 'room'>('dialogue');
+  const [activeSoap, setActiveSoap] = useState<PostCallSoapSummary | null>(null);
+  const [copiedSoap, setCopiedSoap] = useState(false);
 
   // Call timing & WebRTC state
   const [callSeconds, setCallSeconds] = useState(0);
   const [startedAt] = useState(() => new Date().toISOString());
-  const [roomId, setRoomId] = useState(() => createCallRoomId());
+  const [roomId, setRoomId] = useState(() => initialRoomId || createCallRoomId());
   const [joinRoomInput, setJoinRoomInput] = useState('');
   const [peerState, setPeerState] = useState<'ai_consult' | 'ringing' | 'connected' | 'ended'>('ai_consult');
   const [copiedRoom, setCopiedRoom] = useState(false);
@@ -366,6 +390,7 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
       });
 
       setIsThinking(false);
+      setInterimSpoken('');
       setLiveCaption(reply);
       setLiveCaptionTranslated(translation);
 
@@ -380,15 +405,18 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
       setTranscript((prev) => [...prev, docEntry]);
 
       if (isSpeakerOn) {
-        speechEngine.speak(reply, {
+        const bcp = (VIDEO_BCP47_MAP[language] || VIDEO_BCP47_MAP.English).tts;
+        const spokenOutput = liveVoiceTranslate && language !== 'English' && translation ? translation : reply;
+        speechEngine.speak(spokenOutput, {
           rate: 0.96,
+          lang: bcp,
           onStart: () => setIsClinicianSpeaking(true),
           onEnd: () => setIsClinicianSpeaking(false),
           onError: () => setIsClinicianSpeaking(false)
         });
       }
     },
-    [callSeconds, isOfflineMode, isSpeakerOn, language, patientCtx.name, patientCtx.vitals, selectedClinician]
+    [callSeconds, isOfflineMode, isSpeakerOn, language, liveVoiceTranslate, patientCtx.name, patientCtx.vitals, selectedClinician]
   );
 
   // Real Microphone Analyser & Speech-to-Text when Mic toggled ON
@@ -397,6 +425,7 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
       speechEngine.stopListening();
       speechEngine.stopMicrophoneAnalyser();
       if (micRafRef.current) cancelAnimationFrame(micRafRef.current);
+      setInterimSpoken('');
       setMicSpectrum([14, 20, 26, 22, 30, 24, 18, 14]);
       return;
     }
@@ -420,15 +449,21 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
     });
 
     if (speechEngine.isSTTSupported()) {
+      const sttLang = (VIDEO_BCP47_MAP[language] || VIDEO_BCP47_MAP.English).stt;
       speechEngine.startListening(
         {
           onResult: (spoken, isFinal) => {
-            if (isFinal && spoken.trim().length > 2) {
+            if (!isFinal) {
+              setInterimSpoken(spoken);
+              return;
+            }
+            setInterimSpoken('');
+            if (spoken.trim().length > 2) {
               void handleClinicianTurn(spoken);
             }
           }
         },
-        { continuous: true, lang: language === 'Swahili' ? 'sw-KE' : 'en-US' }
+        { continuous: true, lang: sttLang }
       );
     }
 
@@ -808,12 +843,34 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
       }
     ]);
     if (isSpeakerOn) {
-      speechEngine.speak(g.primary, {
+      const bcp = (VIDEO_BCP47_MAP[language] || VIDEO_BCP47_MAP.English).tts;
+      const spokenGreeting = liveVoiceTranslate && language !== 'English' && g.translation ? g.translation : g.primary;
+      speechEngine.speak(spokenGreeting, {
         rate: 0.96,
+        lang: bcp,
         onStart: () => setIsClinicianSpeaking(true),
         onEnd: () => setIsClinicianSpeaking(false)
       });
     }
+  };
+
+  const handleDispatchEmergencyAlarm = () => {
+    void triggerDoctorMentorCallAlarm({
+      targetRole: 'both',
+      doctorName: selectedClinician.name,
+      doctorPhone: selectedSmsContact?.role === 'doctor' ? selectedSmsContact.phone : '+256787674140',
+      mentorName: 'Patient Mentor',
+      mentorPhone: '+256700000112',
+      senderName: patientCtx.name,
+      priority: 'stat_emergency',
+      reason: `Gemini Live Video STAT Escalation (${language}) from Room ${roomId}`,
+      vitals: {
+        heartRate: patientCtx.vitals.hr,
+        spo2: patientCtx.vitals.spo2
+      },
+      autoEscalateSeconds: 0
+    });
+    setSmsStatusBanner(`STAT clinical alarm dispatched for Room ${roomId}.`);
   };
 
   const handleToggleScreenShare = async () => {
@@ -864,11 +921,40 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
     setTimeout(() => setRxSentNotice(null), 4000);
   };
 
+  const handleGenerateVideoSoap = useCallback(() => {
+    const soap = generatePostCallSoapSummary({
+      roomId,
+      mode: 'video',
+      durationSec: callSeconds,
+      patientName: patientCtx.name,
+      clinician: selectedClinician,
+      language,
+      vitals: patientCtx.vitals,
+      transcript
+    });
+    savePostCallSoapSummary(soap);
+    setActiveSoap(soap);
+    setActiveTab('soap');
+    return soap;
+  }, [callSeconds, language, patientCtx.name, patientCtx.vitals, roomId, selectedClinician, transcript]);
+
   const handleHangUp = () => {
     playSoftCallTone('end');
     speechEngine.stopListening();
     speechEngine.stopSpeaking();
     speechEngine.stopMicrophoneAnalyser();
+
+    const soap = generatePostCallSoapSummary({
+      roomId,
+      mode: 'video',
+      durationSec: callSeconds,
+      patientName: patientCtx.name,
+      clinician: selectedClinician,
+      language,
+      vitals: patientCtx.vitals,
+      transcript
+    });
+    savePostCallSoapSummary(soap);
 
     saveCallHistoryRecord({
       id: `call-${Date.now()}`,
@@ -879,7 +965,7 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
       durationSec: callSeconds,
       startedAt,
       roomId,
-      summary: liveCaption,
+      summary: `SOAP (${soap.trajectory}, NEWS2 ${soap.news2Score}) · ${liveCaption}`,
       transcript: transcript.slice(-12)
     });
     setSavedHistory(getCallHistoryRecords());
@@ -899,20 +985,25 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
         initial={{ opacity: 0, scale: 0.97, y: 12 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
         exit={{ opacity: 0, scale: 0.97, y: 12 }}
-        transition={{ duration: 0.2 }}
+        transition={{ duration: 0.22 }}
         className={`w-full ${
-          isFullscreen ? 'max-w-[98vw] h-[96vh]' : 'max-w-7xl h-[92vh] max-h-[860px]'
-        } rounded-3xl bg-[#070D19] border border-slate-800 text-slate-100 shadow-2xl overflow-hidden flex flex-col`}
+          isFullscreen ? 'max-w-[98vw] h-[96vh]' : 'max-w-7xl h-[92vh] max-h-[880px]'
+        } rounded-3xl bg-[#050914] border border-cyan-500/20 text-slate-100 shadow-[0_0_90px_rgba(37,99,235,0.18)] overflow-hidden flex flex-col`}
       >
-        {/* TOP HEADER BAR — Clean 3-zone layout */}
-        <header className="px-4 sm:px-6 py-3 bg-[#0C1425] border-b border-slate-800 flex items-center justify-between gap-4 shrink-0">
+        {/* TOP HEADER BAR — Gemini Live Spatial Video Studio */}
+        <header className="px-4 sm:px-6 py-3 bg-[#080E1D]/95 backdrop-blur-xl border-b border-white/10 flex items-center justify-between gap-4 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
-            <img
-              src={selectedClinician.avatar}
-              alt={selectedClinician.name}
-              referrerPolicy="no-referrer"
-              className="w-10 h-10 rounded-xl object-cover border border-slate-700 shrink-0"
-            />
+            <div className="relative shrink-0">
+              <img
+                src={selectedClinician.avatar}
+                alt={selectedClinician.name}
+                referrerPolicy="no-referrer"
+                className="w-10 h-10 rounded-full object-cover border border-cyan-400/50"
+              />
+              {isClinicianSpeaking && (
+                <span className="absolute -inset-1 rounded-full border-2 border-cyan-400/70 animate-ping pointer-events-none" />
+              )}
+            </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <h2 className="text-sm sm:text-base font-bold text-white truncate">
@@ -923,8 +1014,8 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
                 </span>
               </div>
               <p className="text-xs text-slate-400 truncate">
-                {selectedClinician.specialty} · Room {roomId}
-                {isOfflineMode ? ' · Offline Clinical Engine' : ''}
+                {selectedClinician.specialty} · Gemini Live Video · Room {roomId}
+                {isOfflineMode ? ' · Offline Engine' : ''}
               </p>
             </div>
           </div>
@@ -940,7 +1031,7 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
                 setLiveCaptionTranslated(g.translation);
               }}
               aria-label="Select consultation language"
-              className="bg-slate-900 border border-slate-700 text-slate-200 text-xs font-medium rounded-xl px-2.5 sm:px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500 max-w-[140px] sm:max-w-none"
+              className="bg-slate-900/90 border border-white/10 text-slate-200 text-xs font-medium rounded-xl px-2.5 sm:px-3 py-2 focus:outline-none focus:ring-2 focus:ring-cyan-500 max-w-[140px] sm:max-w-none"
             >
               {SUPPORTED_LANGUAGES.map((lang) => (
                 <option key={lang.code} value={lang.code}>
@@ -948,6 +1039,30 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
                 </option>
               ))}
             </select>
+
+            <button
+              type="button"
+              onClick={() => setLiveVoiceTranslate((v) => !v)}
+              className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer border transition-colors ${
+                liveVoiceTranslate
+                  ? 'bg-cyan-500/20 border-cyan-400/40 text-cyan-200'
+                  : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-white'
+              }`}
+              title="Speak and caption replies in the selected language"
+            >
+              <Languages className="w-3.5 h-3.5 text-cyan-300" />
+              <span className="hidden lg:inline">Voice Translate</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleDispatchEmergencyAlarm}
+              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-amber-200 text-xs font-semibold hidden sm:flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              title="Trigger Doctor Mentor urgent care alert"
+            >
+              <BellRing className="w-3.5 h-3.5 text-amber-300" />
+              <span className="hidden xl:inline">Alert Team</span>
+            </button>
 
             <button
               type="button"
@@ -965,7 +1080,7 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
                 className="hidden md:flex px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Phone className="w-3.5 h-3.5 text-cyan-400" />
-                <span>Switch to Voice</span>
+                <span>Voice Studio</span>
               </button>
             )}
           </div>
@@ -990,10 +1105,16 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
           </div>
         </header>
 
-        {/* MAIN 2-ZONE WORKSPACE: Video Stage + Smart Consultation Drawer */}
+        {/* MAIN 2-ZONE WORKSPACE: Gemini Live Video Stage + Consultation Drawer */}
         <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-4 p-3 sm:p-5 overflow-hidden">
-          {/* LEFT 8 COLS: Primary HD Video Canvas + Live PiP + Captions */}
-          <div className="lg:col-span-8 flex flex-col min-h-[280px] sm:min-h-[380px] relative rounded-2xl bg-[#050A14] border border-slate-800 overflow-hidden">
+          {/* LEFT 8 COLS: Primary HD Video Canvas + Live PiP + Spatial Captions */}
+          <div
+            className={`lg:col-span-8 flex flex-col min-h-[280px] sm:min-h-[380px] relative rounded-2xl bg-[#040812] border overflow-hidden transition-all ${
+              isClinicianSpeaking || isThinking
+                ? 'border-cyan-400/50 shadow-[0_0_45px_rgba(34,211,238,0.18)]'
+                : 'border-white/10'
+            }`}
+          >
             {/* Primary Frame */}
             <div className="relative flex-1 w-full h-full overflow-hidden flex items-center justify-center">
               {/* Offscreen live renderer driving interactive <video> stream */}
@@ -1047,7 +1168,7 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
               {/* Contrast Scrim */}
               <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/15 to-slate-950/55 pointer-events-none" />
 
-              {/* Top Left Call State & Offline Telemetry Text (Unboxed clean typography) */}
+              {/* Top Left Call State & Offline Telemetry Text */}
               <div className="absolute top-4 left-4 right-4 flex items-center justify-between gap-3 pointer-events-none">
                 <div className="bg-slate-950/75 backdrop-blur-md border border-white/10 rounded-xl px-3.5 py-2 flex items-center gap-3 text-xs text-slate-200 pointer-events-auto">
                   <span className="flex items-center gap-1.5 font-semibold text-emerald-400">
@@ -1059,7 +1180,7 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
                         ? `Calling Room ${roomId}...`
                         : isOfflineMode
                         ? 'Offline Consultation Core'
-                        : 'Encrypted Clinical Stream'}
+                        : 'Encrypted Spatial Stream'}
                     </span>
                   </span>
                   <span aria-hidden="true" className="text-slate-600">·</span>
@@ -1084,10 +1205,18 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
                     />
                   ))}
                   <span className="text-[11px] font-mono text-slate-300 ml-1.5">
-                    {isClinicianSpeaking ? 'Clinician Speaking' : isMicOn ? 'Mic Live' : 'Mic Muted'}
+                    {isClinicianSpeaking ? 'Speaking' : isMicOn ? 'Mic Live' : 'Mic Muted'}
                   </span>
                 </div>
               </div>
+
+              {/* Interim Live Speech Pill */}
+              {interimSpoken && (
+                <div className="absolute top-16 left-4 z-10 px-3 py-1.5 rounded-full bg-cyan-500/20 border border-cyan-400/40 backdrop-blur-md flex items-center gap-2 text-xs text-cyan-100 pointer-events-none">
+                  <Radio className="w-3.5 h-3.5 text-cyan-300 animate-pulse" />
+                  <span className="truncate max-w-xs">{interimSpoken}</span>
+                </div>
+              )}
 
               {/* Closed Captions Overlay */}
               <AnimatePresence>
@@ -1098,14 +1227,21 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
                     exit={{ opacity: 0, y: 8 }}
                     className="absolute bottom-4 left-4 right-36 sm:right-52 z-10 pointer-events-none"
                   >
-                    <div className="bg-slate-950/85 backdrop-blur-md border border-white/10 rounded-2xl px-4 py-3 max-w-2xl">
-                      <p className="text-xs font-semibold text-cyan-300 mb-0.5">
-                        {selectedClinician.name} · {language}
-                        {isThinking ? ' · Preparing response...' : ''}
+                    <div
+                      className="bg-slate-950/85 backdrop-blur-xl border border-cyan-400/20 rounded-2xl px-4 py-3 max-w-2xl shadow-xl"
+                      dir={getLanguageFontProfile(language).dir}
+                    >
+                      <p className="text-xs font-semibold text-cyan-300 mb-0.5 flex items-center gap-1.5">
+                        <Sparkles className="w-3 h-3" />
+                        <span>
+                          {selectedClinician.name} · {language}
+                          {liveVoiceTranslate && language !== 'English' ? ' · Voice Translate' : ''}
+                          {isThinking ? ' · Preparing response...' : ''}
+                        </span>
                       </p>
                       <p className="text-sm text-white leading-snug">{liveCaption}</p>
                       {liveCaptionTranslated && language !== 'English' && (
-                        <p className="text-xs text-slate-300 mt-1">{liveCaptionTranslated}</p>
+                        <p className="text-xs text-cyan-200 mt-1 border-t border-white/10 pt-1">{liveCaptionTranslated}</p>
                       )}
                     </div>
                   </motion.div>
@@ -1226,11 +1362,11 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
           {/* RIGHT 4 COLS: Smart Clinical Consultation Panel */}
           <aside className="lg:col-span-4 flex flex-col min-h-0 rounded-2xl bg-[#0C1425] border border-slate-800 overflow-hidden">
             {/* Segmented Tab Control */}
-            <div className="p-2 bg-[#08101E] border-b border-slate-800 grid grid-cols-4 gap-1 shrink-0">
+            <div className="p-2 bg-[#08101E] border-b border-slate-800 grid grid-cols-5 gap-1 shrink-0">
               <button
                 type="button"
                 onClick={() => setActiveTab('dialogue')}
-                className={`py-2 px-1.5 rounded-xl text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                className={`py-2 px-1 rounded-xl text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                   activeTab === 'dialogue' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'
                 }`}
               >
@@ -1239,29 +1375,41 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
               <button
                 type="button"
                 onClick={() => setActiveTab('sms')}
-                className={`py-2 px-1.5 rounded-xl text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                className={`py-2 px-1 rounded-xl text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                   activeTab === 'sms' ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-white'
                 }`}
               >
-                Call &amp; SMS
+                SMS
               </button>
               <button
                 type="button"
                 onClick={() => setActiveTab('vitals')}
-                className={`py-2 px-1.5 rounded-xl text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                className={`py-2 px-1 rounded-xl text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                   activeTab === 'vitals' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'
                 }`}
               >
-                Vitals &amp; Rx
+                Vitals
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!activeSoap) handleGenerateVideoSoap();
+                  else setActiveTab('soap');
+                }}
+                className={`py-2 px-1 rounded-xl text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  activeTab === 'soap' ? 'bg-cyan-600 text-white' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                SOAP
               </button>
               <button
                 type="button"
                 onClick={() => setActiveTab('room')}
-                className={`py-2 px-1.5 rounded-xl text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                className={`py-2 px-1 rounded-xl text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                   activeTab === 'room' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'
                 }`}
               >
-                Peer &amp; Log
+                Log
               </button>
             </div>
 
@@ -1555,6 +1703,106 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
               </div>
             )}
 
+            {/* Tab: Post-Call SOAP Note & Multilingual Summary */}
+            {activeTab === 'soap' && (
+              <div className="flex-1 overflow-y-auto p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-cyan-300">
+                      Video Consultation SOAP
+                    </h3>
+                    <p className="text-[11px] text-slate-400">
+                      Auto-structured with live vitals &amp; {language} instructions
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleGenerateVideoSoap()}
+                    className="px-2.5 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-[11px] font-semibold cursor-pointer"
+                  >
+                    Regenerate
+                  </button>
+                </div>
+
+                {activeSoap ? (
+                  <div className="space-y-2.5 text-xs">
+                    <div className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-between font-mono tabular-nums text-[11px]">
+                      <span className="text-cyan-300">NEWS2 {activeSoap.news2Score}/20</span>
+                      <span className="text-slate-500">·</span>
+                      <span className="text-slate-200">qSOFA {activeSoap.qsofaScore}/3</span>
+                      <span className="text-slate-500">·</span>
+                      <span className="text-emerald-300">{activeSoap.trajectory}</span>
+                    </div>
+
+                    <div className="p-3 rounded-xl bg-slate-900 border border-slate-800 space-y-2 leading-relaxed">
+                      <p><span className="font-bold text-cyan-300">S:</span> {activeSoap.subjective}</p>
+                      <p><span className="font-bold text-cyan-300">O:</span> <span className="font-mono">{activeSoap.objective}</span></p>
+                      <p><span className="font-bold text-cyan-300">A:</span> {activeSoap.assessment}</p>
+                      <p><span className="font-bold text-cyan-300">P:</span> {activeSoap.plan}</p>
+                    </div>
+
+                    <div className="p-3 rounded-xl bg-cyan-950/40 border border-cyan-500/30 space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-bold text-cyan-300">
+                          Patient Summary ({activeSoap.language})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const bcp = (VIDEO_BCP47_MAP[language] || VIDEO_BCP47_MAP.English).tts;
+                            speechEngine.speak(activeSoap.patientAdviceTranslated, {
+                              rate: 0.96,
+                              lang: bcp,
+                              onStart: () => setIsClinicianSpeaking(true),
+                              onEnd: () => setIsClinicianSpeaking(false)
+                            });
+                          }}
+                          className="text-[11px] font-semibold text-emerald-300 hover:text-emerald-200 flex items-center gap-1 cursor-pointer"
+                        >
+                          <Volume2 className="w-3 h-3" />
+                          <span>Speak Advice</span>
+                        </button>
+                      </div>
+                      <p className="text-xs text-slate-100 leading-relaxed">{activeSoap.patientAdviceTranslated}</p>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(activeSoap.fullText);
+                          setCopiedSoap(true);
+                          setTimeout(() => setCopiedSoap(false), 1800);
+                        }}
+                        className="min-h-[38px] rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-white flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        {copiedSoap ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                        <span>{copiedSoap ? 'Copied SOAP' : 'Copy SOAP'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const blob = new Blob([activeSoap.fullText], { type: 'text/plain;charset=utf-8' });
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement('a');
+                          a.href = url;
+                          a.download = `Doctorian_Video_SOAP_${roomId}.txt`;
+                          a.click();
+                          URL.revokeObjectURL(url);
+                        }}
+                        className="min-h-[38px] rounded-xl bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <FileText className="w-3.5 h-3.5" />
+                        <span>Export .TXT</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-400">Generating structured consultation SOAP record...</p>
+                )}
+              </div>
+            )}
+
             {/* Tab 3: Live WebRTC Peer Room Invite & Call History */}
             {activeTab === 'room' && (
               <div className="flex-1 overflow-y-auto p-4 space-y-4">
@@ -1658,11 +1906,11 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
 
             <button
               type="button"
-              onClick={() => setActiveTab('vitals')}
+              onClick={() => handleGenerateVideoSoap()}
               className="min-h-[44px] px-3.5 rounded-2xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-200 text-xs font-semibold flex items-center gap-2 cursor-pointer whitespace-nowrap"
             >
               <FileText className="w-4 h-4 text-emerald-400" />
-              <span className="hidden sm:inline">Vitals & Rx</span>
+              <span className="hidden sm:inline">SOAP Note</span>
             </button>
           </div>
 

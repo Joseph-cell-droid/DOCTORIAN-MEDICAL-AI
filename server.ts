@@ -3076,12 +3076,25 @@ app.post('/api/clinical/analyze-image', async (req: AuthedRequest, res) => {
 
     const cleanBase64 = imageBase64.includes(',') ? imageBase64.split(',')[1] : imageBase64;
     const ai = getGeminiClient();
+    const modalityLower = String(modality || '').toLowerCase();
+    const isMedicationScan = modalityLower.includes('medication') || modalityLower.includes('prescription');
+    const isMonitorScan = modalityLower.includes('glucometer') || modalityLower.includes('meter') || modalityLower.includes('monitor');
+    const isStripScan = modalityLower.includes('strip') || modalityLower.includes('mrdt') || modalityLower.includes('urinalysis');
+
+    const modalitySpecificGuidance = isMedicationScan
+      ? 'Focus on reading visible Drug Name (Generic & Brand), Strength (mg/mL), Frequency/Dosage Instructions, Expiry Date (MM/YYYY), Batch/Lot clarity, and contraindication or pediatric dosing flags.'
+      : isMonitorScan
+      ? 'Focus on reading displayed numeric Systolic/Diastolic BP (mmHg), Heart Rate (bpm), or Blood Glucose (mg/dL or mmol/L), checking unit scale clarity, and comparing against urgent thresholds (BP >=180/120 or SBP <90, Glucose <70 mg/dL or >=300 mg/dL).'
+      : isStripScan
+      ? 'Verify whether the Control (C) line is clearly visible first (invalid test if Control line is absent), note Test (T / Pf / Pan) band appearance or dipstick color pads, and remind about read-time window.'
+      : 'Assess anatomical symmetry, exposure/focus quality, focal opacities, border contours, or wound granulation/erythema.';
 
     const safetyInstruction = [
-      'You are a medical imaging decision-support assistant. Provide structured preliminary visual observations only.',
+      'You are a medical imaging & bedside scan decision-support assistant. Provide structured preliminary visual observations only.',
       'NEVER declare a definitive/confirmed diagnosis. NEVER invent confidence percentages.',
+      modalitySpecificGuidance,
       'Include sections: 1. Image Quality & Orientation Check, 2. Visual Observations, 3. Possible Considerations (Differential), 4. Recommended Correlative Tests & Radiologist/Clinician Review, 5. Urgent Red Flags, 6. Clinical Disclaimer.',
-      'Reference WHO and Uganda Clinical Guidelines where relevant.'
+      'Reference WHO and Uganda Clinical Guidelines (UCG 2023) where relevant.'
     ].join('\n');
 
     if (ai) {
@@ -3120,25 +3133,39 @@ app.post('/api/clinical/analyze-image', async (req: AuthedRequest, res) => {
       }
     }
 
+    const fallbackObservations = isMedicationScan
+      ? 'Local label-verification mode active. Confirm on the physical package: (a) legible generic/brand compound name, (b) exact tablet/syrup strength (mg or mg/5mL), (c) printed EXP date (do not dispense if expired or smudged), and (d) weight-based pediatric or renal dosing match.'
+      : isMonitorScan
+      ? 'Local device-readout checklist active. Verify unit labels carefully (mmHg vs kPa; mg/dL vs mmol/L) and confirm cuff/finger placement at heart level after 5 minutes of rest before repeating an out-of-range reading.'
+      : isStripScan
+      ? 'Local rapid-strip checklist active. Inspect the Control (C) band first — if Control is faint or absent, discard and repeat with a fresh cassette. Read Malaria mRDT / Urinalysis pad colors strictly within the manufacturer timing window (15–20 min).'
+      : 'Automated cloud vision interpretation is currently in local fallback mode. Inspect anatomical symmetry, exposure adequacy, focal opacities, lesion borders, or test-strip control bands directly.';
+
+    const fallbackConsiderations = isMedicationScan
+      ? 'Cross-check against active patient allergies, pregnancy/lactation warnings, and current antihypertensive/antidiabetic regimens before administering the dose.'
+      : isMonitorScan
+      ? 'Repeat abnormal readings after 5 minutes rest. If glucose reads < 3.9 mmol/L (70 mg/dL) with confusion/sweating treat hypoglycemia promptly; if BP >= 180/120 mmHg assess for chest pain, vision change, or severe headache.'
+      : 'Correlate image features with physical exam, vital signs, and microbiology (e.g., mRDT, GeneXpert MTB/RIF, CBC, or histopathology depending on modality).';
+
     return res.json({
       analysis: [
         `1. Image Quality & Orientation Check`,
-        `Uploaded ${modality} accepted for structured checklist review (${clinicalNotes || 'no additional notes provided'}).`,
+        `Captured ${modality} accepted for structured checklist review (${clinicalNotes || 'no additional notes provided'}).`,
         ``,
         `2. Visual Observations`,
-        `Automated cloud vision interpretation is currently in local fallback mode. Inspect anatomical symmetry, exposure adequacy, focal opacities, lesion borders, or test-strip control bands directly.`,
+        fallbackObservations,
         ``,
         `3. Possible Considerations (Not a Confirmed Diagnosis)`,
-        `Correlate image features with physical exam, vital signs, and microbiology (e.g., mRDT, GeneXpert MTB/RIF, CBC, or histopathology depending on modality).`,
+        fallbackConsiderations,
         ``,
         `4. Recommended Correlative Tests & Clinician Review`,
-        `Submit the original DICOM/photo to the facility medical officer or regional referral radiologist for formal reporting.`,
+        `Verify directly with the dispensing pharmacist, facility medical officer, or regional referral specialist before treatment adjustments.`,
         ``,
         `5. Urgent Red Flags`,
-        `Escalate immediately if accompanied by SpO2 < 92%, hemodynamic shock, severe dyspnea, or rapid neurological decline.`,
+        `Escalate immediately if accompanied by SpO2 < 92%, Systolic BP < 90 or >= 180 mmHg, hypoglycemia < 70 mg/dL, severe dyspnea, or neurological decline.`,
         ``,
         `6. Clinical Disclaimer`,
-        `Doctorian AI provides healthcare information and clinical decision support. It does not replace professional medical judgment, physical examination, or specialist image interpretation.`
+        `Doctorian AI provides healthcare information and clinical decision support. It does not replace professional medical judgment, physical examination, or specialist interpretation.`
       ].join('\n'),
       provider: 'Local Clinical Checklist Fallback',
       model: 'ucg-imaging-checklist',
@@ -4948,6 +4975,8 @@ app.get('/api/offline-assets', (_req, res) => {
     '/logo-96.png',
     '/logo-72.png',
     '/logo-48.png',
+    '/pwa-maskable-192x192.png',
+    '/pwa-maskable-512x512.png',
     '/apple-touch-icon.png',
     '/downloads/Doctorian-Offline-Package-Suite.json'
   ];
@@ -4992,7 +5021,11 @@ app.get('/api/offline-assets', (_req, res) => {
     '/api/billing/plans',
     '/api/pharmacy/orders',
     '/api/network/users',
-    '/api/telephony/directory'
+    '/api/telephony/directory',
+    '/api/hospitals',
+    '/api/comm/rooms',
+    '/api/alerts/doctor-mentor-alarms',
+    '/api/ai/status'
   ];
 
   const packageSizes = Object.values(PACKAGE_ARTIFACTS).map((item) => ({
@@ -5349,7 +5382,7 @@ if (process.env.NODE_ENV === 'production') {
 } else {
   const { createServer } = await import('vite');
   const vite = await createServer({
-    server: { middlewareMode: true }
+    server: { middlewareMode: true, hmr: false }
   });
   app.use(vite.middlewares);
 }

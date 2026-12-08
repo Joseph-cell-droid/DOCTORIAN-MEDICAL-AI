@@ -7,6 +7,127 @@ export interface VoiceOption {
   gender: 'female' | 'male' | 'neutral';
 }
 
+export interface VoiceCalibrationRule {
+  id: string;
+  spoken: string;
+  clinical: string;
+  regionHint?: string;
+  isDefault?: boolean;
+}
+
+const VOICE_CALIBRATION_STORAGE_KEY = 'doctorian_voice_calibration_v1';
+
+export const DEFAULT_VOICE_CALIBRATION_RULES: VoiceCalibrationRule[] = [
+  { id: 'cal-omusujja', spoken: 'omusujja', clinical: 'malaria fever', regionHint: 'Luganda', isDefault: true },
+  { id: 'cal-omushwija', spoken: 'omushwija', clinical: 'malaria fever', regionHint: 'Runyankole', isDefault: true },
+  { id: 'cal-lyeto', spoken: 'lyeto', clinical: 'fever', regionHint: 'Acholi / Langi', isDefault: true },
+  { id: 'cal-daktari', spoken: 'daktari', clinical: 'doctor', regionHint: 'Swahili / East Africa', isDefault: true },
+  { id: 'cal-daktar', spoken: 'daktar', clinical: 'doctor', regionHint: 'Luo', isDefault: true },
+  { id: 'cal-puleesa', spoken: 'puleesa', clinical: 'blood pressure', regionHint: 'Luganda', isDefault: true },
+  { id: 'cal-presha', spoken: 'presha', clinical: 'blood pressure', regionHint: 'Kiswahili / Colloquial', isDefault: true },
+  { id: 'cal-pressure', spoken: 'pressure', clinical: 'blood pressure', regionHint: 'Uganda English', isDefault: true },
+  { id: 'cal-ekifuba', spoken: 'ekifuba', clinical: 'chest cough', regionHint: 'Luganda', isDefault: true },
+  { id: 'cal-kifuba', spoken: 'kifuba', clinical: 'chest cough', regionHint: 'Bantu / Swahili', isDefault: true },
+  { id: 'cal-omutwe', spoken: 'omutwe', clinical: 'headache', regionHint: 'Luganda', isDefault: true },
+  { id: 'cal-olubuto', spoken: 'olubuto', clinical: 'stomach pain', regionHint: 'Luganda', isDefault: true }
+];
+
+export function getVoiceCalibrationRules(): VoiceCalibrationRule[] {
+  if (typeof window === 'undefined' || typeof localStorage === 'undefined') {
+    return [...DEFAULT_VOICE_CALIBRATION_RULES];
+  }
+  try {
+    const raw = localStorage.getItem(VOICE_CALIBRATION_STORAGE_KEY);
+    if (!raw) return [...DEFAULT_VOICE_CALIBRATION_RULES];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [...DEFAULT_VOICE_CALIBRATION_RULES];
+    const customOnly = parsed.filter(
+      (r: any) => r && typeof r.spoken === 'string' && typeof r.clinical === 'string'
+    );
+    const seenIds = new Set(customOnly.map((r: any) => r.id));
+    return [
+      ...customOnly,
+      ...DEFAULT_VOICE_CALIBRATION_RULES.filter((d) => !seenIds.has(d.id))
+    ];
+  } catch {
+    return [...DEFAULT_VOICE_CALIBRATION_RULES];
+  }
+}
+
+export function addVoiceCalibrationRule(
+  spoken: string,
+  clinical: string,
+  regionHint: string = 'Custom Accent'
+): VoiceCalibrationRule[] {
+  const cleanSpoken = spoken.trim();
+  const cleanClinical = clinical.trim();
+  const current = getVoiceCalibrationRules();
+  if (!cleanSpoken || !cleanClinical) return current;
+
+  const newRule: VoiceCalibrationRule = {
+    id: `cal-custom-${Date.now()}`,
+    spoken: cleanSpoken,
+    clinical: cleanClinical,
+    regionHint: regionHint.trim() || 'Custom Accent',
+    isDefault: false
+  };
+  const next = [newRule, ...current.filter((r) => r.spoken.toLowerCase() !== cleanSpoken.toLowerCase())];
+  if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(
+        VOICE_CALIBRATION_STORAGE_KEY,
+        JSON.stringify(next.filter((r) => !r.isDefault))
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+  return next;
+}
+
+export function removeVoiceCalibrationRule(id: string): VoiceCalibrationRule[] {
+  const current = getVoiceCalibrationRules();
+  const next = current.filter((r) => r.id !== id || r.isDefault);
+  if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(
+        VOICE_CALIBRATION_STORAGE_KEY,
+        JSON.stringify(next.filter((r) => !r.isDefault))
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+  return next;
+}
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function applyVoiceCalibration(transcript: string): {
+  calibrated: string;
+  matchedRules: string[];
+} {
+  let output = transcript;
+  const matchedRules: string[] = [];
+  const rules = getVoiceCalibrationRules().sort((a, b) => b.spoken.length - a.spoken.length);
+
+  for (const rule of rules) {
+    if (!rule.spoken.trim()) continue;
+    const regex = new RegExp(`\\b${escapeRegExp(rule.spoken.trim())}\\b`, 'gi');
+    if (regex.test(output)) {
+      // Avoid duplicating if the clinical replacement already exists adjacent
+      const clinicalLower = rule.clinical.toLowerCase();
+      if (!output.toLowerCase().includes(clinicalLower)) {
+        output = output.replace(regex, rule.clinical);
+        matchedRules.push(`${rule.spoken} → ${rule.clinical}`);
+      }
+    }
+  }
+  return { calibrated: output, matchedRules };
+}
+
 class SpeechEngine {
   private recognition: any = null;
   private synthesis: SpeechSynthesis | null = null;
@@ -74,12 +195,13 @@ class SpeechEngine {
 
   // --- TEXT TO SPEECH (TTS) ---
   public speak(
-    text: string, 
-    options?: { 
-      rate?: number; 
-      pitch?: number; 
-      volume?: number; 
-      onStart?: () => void; 
+    text: string,
+    options?: {
+      rate?: number;
+      pitch?: number;
+      volume?: number;
+      lang?: string;
+      onStart?: () => void;
       onEnd?: () => void;
       onError?: (err: any) => void;
     }
@@ -103,10 +225,23 @@ class SpeechEngine {
     if (!cleanText) return;
 
     const utterance = new SpeechSynthesisUtterance(cleanText);
-    if (this.selectedVoice) {
+    const targetLang = options?.lang;
+    if (targetLang) {
+      utterance.lang = targetLang;
+      const voices = this.synthesis.getVoices();
+      const langPrefix = targetLang.split('-')[0].toLowerCase();
+      const langVoice =
+        voices.find((v) => v.lang.toLowerCase() === targetLang.toLowerCase()) ||
+        voices.find((v) => v.lang.toLowerCase().startsWith(langPrefix));
+      if (langVoice) {
+        utterance.voice = langVoice;
+      } else if (this.selectedVoice) {
+        utterance.voice = this.selectedVoice;
+      }
+    } else if (this.selectedVoice) {
       utterance.voice = this.selectedVoice;
     }
-    
+
     utterance.rate = options?.rate ?? 1.0;
     utterance.pitch = options?.pitch ?? 1.0;
     utterance.volume = options?.volume ?? 1.0;
@@ -196,7 +331,8 @@ class SpeechEngine {
 
       const activeText = finalTranscript || interimTranscript;
       if (activeText.trim()) {
-        callbacks.onResult(activeText, !!finalTranscript);
+        const { calibrated } = applyVoiceCalibration(activeText);
+        callbacks.onResult(calibrated, !!finalTranscript);
       }
     };
 

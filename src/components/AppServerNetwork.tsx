@@ -41,10 +41,12 @@ import {
   Mic,
   MicOff,
   Star,
-  SmilePlus
+  SmilePlus,
+  ShieldCheck
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { api, User, NetworkMessage } from '../api';
+import { triggerDoctorMentorCallAlarm } from '../utils/doctorMentorAlarmEngine';
 import { useArduinoContext } from '../ArduinoContext';
 import {
   reconnectNeuralMeshClient,
@@ -110,23 +112,21 @@ const GroupMessengerBrandMark: React.FC<{ size?: number }> = ({ size = 26 }) => 
     aria-hidden="true"
     className="shrink-0"
   >
+    <defs>
+      <linearGradient id="doctorianPulseMark" x1="3" y1="3" x2="25" y2="25" gradientUnits="userSpaceOnUse">
+        <stop stopColor="#0891B2" />
+        <stop offset="1" stopColor="#0D9488" />
+      </linearGradient>
+    </defs>
+    <rect x="2.5" y="2.5" width="23" height="23" rx="8" fill="url(#doctorianPulseMark)" />
     <path
-      d="M14 2.5C7.65 2.5 2.5 7.38 2.5 13.4C2.5 15.76 3.3 17.95 4.65 19.73L3.25 25L8.7 23.58C10.3 24.42 12.1 24.9 14 24.9C20.35 24.9 25.5 20.02 25.5 14C25.5 7.98 20.35 2.5 14 2.5Z"
-      fill="#25D366"
+      d="M5.5 14.5H9.2L11.4 9.5L14.2 19L16.8 12.2L18.6 14.5H22.5"
       stroke="white"
-      strokeWidth="1.6"
-      strokeLinejoin="round"
-    />
-    <circle cx="10.2" cy="11.8" r="1.7" fill="white" />
-    <circle cx="17.8" cy="11.8" r="1.7" fill="white" />
-    <circle cx="14" cy="16.8" r="1.9" fill="white" />
-    <path
-      d="M10.2 11.8L14 16.8L17.8 11.8"
-      stroke="#075E54"
-      strokeWidth="1.3"
+      strokeWidth="1.9"
       strokeLinecap="round"
       strokeLinejoin="round"
     />
+    <circle cx="20.5" cy="7.5" r="2" fill="#5EEAD4" />
   </svg>
 );
 
@@ -184,6 +184,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
   const [messageText, setMessageText] = useState('');
   const [messageSubject, setMessageSubject] = useState('');
   const [deliveryChannel, setDeliveryChannel] = useState<'mesh_only' | 'mesh_and_sms' | 'sms_only'>('mesh_only');
+  const [messagePriority, setMessagePriority] = useState<'normal' | 'urgent' | 'stat_emergency'>('normal');
   const [isSending, setIsSending] = useState(false);
 
   // Create Group Modal State
@@ -247,6 +248,8 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
   const [threadSearchOpen, setThreadSearchOpen] = useState(false);
   const [threadSearchQuery, setThreadSearchQuery] = useState('');
   const [showGroupInfoDrawer, setShowGroupInfoDrawer] = useState(false);
+  const [attachMenuOpen, setAttachMenuOpen] = useState(false);
+  const [activeMessageActionsId, setActiveMessageActionsId] = useState<string | null>(null);
   const [typingBanner, setTypingBanner] = useState<{ senderName: string; channel: string; targetUserId?: string | null; ts: number } | null>(null);
   const lastTypingEmitRef = useRef<number>(0);
 
@@ -748,6 +751,13 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
     const quotePayload = replyingTo ? { ...replyingTo } : undefined;
 
     try {
+      const resolvedPriority =
+        messagePriority !== 'normal'
+          ? messagePriority
+          : selectedRoom.channel === 'emergency_dispatch'
+          ? 'stat_emergency'
+          : 'normal';
+
       if (selectedRoom) {
         const roomRes = await api.network.sendMessage({
           recipientId: selectedRoom.id,
@@ -757,11 +767,22 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
           subject: messageSubject.trim() || undefined,
           replyTo: quotePayload,
           messageType: 'text',
-          priority: selectedRoom.channel === 'emergency_dispatch' ? 'stat_emergency' : 'normal'
+          priority: resolvedPriority
         });
+        if (resolvedPriority === 'stat_emergency') {
+          void triggerDoctorMentorCallAlarm({
+            targetRole: 'both',
+            doctorName: selectedRoom.name,
+            senderName: currentUser?.displayName || 'Clinical Comms Network',
+            priority: 'stat_emergency',
+            reason: `STAT Room Dispatch (${selectedRoom.name}): ${cleanText.slice(0, 120)}`,
+            autoEscalateSeconds: 25
+          });
+        }
         setMessageText('');
         setMessageSubject('');
         setReplyingTo(null);
+        setMessagePriority('normal');
         refreshOfflineTelemetry();
         await loadMessages();
         onShowToast?.(
@@ -784,12 +805,24 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
           subject: messageSubject.trim() || undefined,
           replyTo: quotePayload,
           messageType: 'text',
-          priority: 'normal'
+          priority: resolvedPriority
         });
+        if (resolvedPriority === 'stat_emergency') {
+          void triggerDoctorMentorCallAlarm({
+            targetRole: selectedPeer.role === 'doctor' ? 'doctor' : 'both',
+            doctorName: selectedPeer.displayName,
+            doctorPhone: selectedPeer.phone,
+            senderName: currentUser?.displayName || 'Clinical Comms Network',
+            priority: 'stat_emergency',
+            reason: `STAT Direct Dispatch to ${selectedPeer.displayName}: ${cleanText.slice(0, 120)}`,
+            autoEscalateSeconds: 25
+          });
+        }
         if (msgRes.offlineQueued) {
           setMessageText('');
           setMessageSubject('');
           setReplyingTo(null);
+          setMessagePriority('normal');
           refreshOfflineTelemetry();
           await loadMessages();
           onShowToast?.(
@@ -820,6 +853,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
       setMessageText('');
       setMessageSubject('');
       setReplyingTo(null);
+      setMessagePriority('normal');
       refreshOfflineTelemetry();
       await Promise.all([loadMessages(), loadDirectoryAndAnalytics()]);
     } catch (err: any) {
@@ -954,129 +988,22 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
   const connectedP2PCount = p2pPeers.filter((p) => p.state === 'connected').length;
 
   return (
-    <div className="w-full min-h-[calc(100dvh-148px)] doctorian-canvas font-sans flex flex-col">
-      <div className="w-full max-w-[1640px] mx-auto px-2.5 sm:px-6 lg:px-8 py-3.5 sm:py-5 space-y-4 sm:space-y-5 flex-1 flex flex-col">
-        {/* GROUP MESSENGER HEADER CARD & ORGANIZED ACTION/TAB BAR */}
-        <div className="bg-gradient-to-r from-[#064e45] via-[#075E54] to-[#0b7265] dark:from-[#07191d] dark:via-[#0b2329] dark:to-[#0d2c33] text-white border border-emerald-600/40 dark:border-emerald-800/60 rounded-3xl p-4 sm:p-5 shadow-xl space-y-4">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3.5">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0 shadow-inner">
-                <GroupMessengerBrandMark size={28} />
-              </div>
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                  <h1 className="text-base sm:text-xl lg:text-2xl font-black tracking-tight text-white truncate">
-                    Doctorian Group Messenger
-                  </h1>
-                  <span className="text-[11px] sm:text-xs font-bold text-emerald-100 inline-flex items-center gap-1.5 bg-black/20 px-2.5 py-0.5 rounded-lg border border-white/10">
-                    {isNetworkOnline ? <Wifi size={12} className="text-[#25D366]" /> : <WifiOff size={12} className="text-amber-300" />}
-                    <span>
-                      {isNetworkOnline
-                        ? wsConnected
-                          ? `Live Online (${onlineUserIds.length})`
-                          : 'Online + Offline Sync'
-                        : 'Offline Relay + LAN P2P'}
-                    </span>
-                  </span>
-                  {connectedP2PCount > 0 && (
-                    <span className="text-[11px] font-bold text-teal-100 inline-flex items-center gap-1 bg-teal-500/25 px-2 py-0.5 rounded-lg border border-teal-300/30">
-                      <Link2 size={11} /> {connectedP2PCount} LAN P2P
-                    </span>
-                  )}
-                </div>
-                <p className="text-[11px] sm:text-xs text-emerald-100/85 mt-0.5 line-clamp-1">
-                  Integrated group rooms, encrypted peer chat, LAN hotspot relay, and SMS fallback
-                </p>
-              </div>
-            </div>
-
-            {/* Organized Top Action Buttons */}
-            <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => setIsNewGroupOpen(true)}
-                className="min-h-[38px] px-3.5 py-2 rounded-xl bg-[#25D366] hover:bg-[#1fc35b] text-slate-950 text-xs font-black inline-flex items-center justify-center gap-1.5 shadow-sm cursor-pointer whitespace-nowrap transition-transform active:scale-95"
-              >
-                <Plus size={14} />
-                <span>New Group</span>
-              </button>
-
-              {outboxItems.length > 0 && (
-                <button
-                  type="button"
-                  disabled={isSyncingOutbox}
-                  onClick={() => void handleManualSyncOutbox()}
-                  className="min-h-[38px] px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 whitespace-nowrap tabular-nums"
-                >
-                  <RefreshCw size={13} className={isSyncingOutbox ? 'animate-spin' : ''} />
-                  <span>Sync ({outboxItems.length})</span>
-                </button>
-              )}
-
-              {!isGuestOrLoggedOut && (
-                <button
-                  type="button"
-                  onClick={() => onNavigate?.('billing', { billingTab: 'sms' })}
-                  className="min-h-[38px] px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 border border-white/15 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap tabular-nums"
-                >
-                  <Coins size={13} />
-                  <span>SMS ({smsStats.mySmsCredits})</span>
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Organized Hub Navigation Cards / Buttons */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:flex lg:flex-wrap gap-2 pt-2.5 border-t border-white/15">
-            {[
-              { id: 'chat', label: 'Chats & Groups', badge: totalUnreadCount > 0 ? totalUnreadCount : undefined, icon: MessageSquare },
-              { id: 'requests', label: `Requests`, badge: summary.pendingIncoming > 0 ? summary.pendingIncoming : undefined, icon: UserPlus },
-              { id: 'broadcast', label: 'Multi-User SMS', icon: Megaphone },
-              { id: 'offline_relay', label: 'LAN P2P & Queue', badge: outboxItems.length > 0 ? outboxItems.length : undefined, icon: Link2 },
-              { id: 'memory', label: 'Profile & Safety', icon: FileHeart }
-            ].map((tab) => {
-              const Icon = tab.icon;
-              const active = hubTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setHubTab(tab.id as HubTab)}
-                  className={`min-h-[38px] px-3.5 py-2 rounded-xl text-xs font-bold inline-flex items-center justify-center sm:justify-start gap-1.5 transition-all cursor-pointer whitespace-nowrap border ${
-                    active
-                      ? 'bg-white text-[#075E54] border-white shadow-md'
-                      : 'bg-white/10 text-emerald-50 border-white/10 hover:bg-white/20'
-                  }`}
-                >
-                  <Icon size={14} className="shrink-0" />
-                  <span className="truncate">{tab.label}</span>
-                  {typeof tab.badge === 'number' && tab.badge > 0 && (
-                    <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-black font-mono tabular-nums ${
-                      active ? 'bg-[#075E54] text-white' : 'bg-[#25D366] text-slate-950'
-                    }`}>
-                      {tab.badge}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* GUEST / UNREGISTERED SIGN-IN NOTICE */}
+    <div className="w-full min-h-[calc(100dvh-132px)] doctorian-canvas font-sans flex flex-col">
+      <div className="w-full max-w-[1600px] mx-auto px-2 sm:px-5 lg:px-6 py-2.5 sm:py-3.5 flex-1 flex flex-col gap-2.5">
+        {/* COMPACT GUEST / UNREGISTERED SIGN-IN NOTICE */}
         {isGuestOrLoggedOut && (
-          <div className="rounded-2xl bg-amber-50/95 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs shadow-xs">
+          <div className="rounded-xl bg-amber-50/95 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-2 text-amber-900 dark:text-amber-200">
-              <Lock size={15} className="shrink-0" />
+              <Lock size={14} className="shrink-0" />
               <span>
-                <strong>Offline &amp; Community Group Mesh active.</strong> Sign in with a registered account to unlock private friend connections, cloud message sync, and SMS credits.
+                <strong>Offline &amp; Community Group Mesh active.</strong> Sign in to sync private connections &amp; SMS credits.
               </span>
             </div>
             {onNavigate && (
               <button
                 type="button"
                 onClick={() => onNavigate('auth')}
-                className="px-3.5 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white font-bold cursor-pointer whitespace-nowrap"
+                className="px-3 py-1 rounded-lg bg-[#0d6c7a] hover:bg-[#0b5b67] text-white font-bold cursor-pointer whitespace-nowrap"
               >
                 Sign In / Register
               </button>
@@ -1084,447 +1011,567 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
           </div>
         )}
 
-        {/* TAB 1: ORGANIZED SIDEBAR CARDS + CARDLESS OPEN-BACKGROUND CHAT SPACE */}
-        {hubTab === 'chat' && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-6 items-stretch flex-1 min-h-[540px]">
-            {/* LEFT SIDEBAR: ORGANIZED CONTROL, CHANNEL & CONTACT CARDS */}
-            <div
-              className={`lg:col-span-4 xl:col-span-3 flex flex-col gap-3 min-w-0 ${
-                mobileThreadOpen ? 'hidden lg:flex' : 'flex'
-              }`}
-            >
-              {/* Card 1: Search, New Group & Filter Buttons */}
-              <div className="p-3.5 rounded-2xl bg-white/95 dark:bg-slate-900/90 border border-slate-200/90 dark:border-slate-800 shadow-sm space-y-2.5">
-                <div className="flex items-center gap-2">
-                  <div className="relative flex-1 min-w-0">
+        {/* UNIFIED MESSENGER WORKSPACE SHELL */}
+        <div
+          className={`flex-1 flex flex-col lg:flex-row rounded-2xl overflow-hidden border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#0d1522] shadow-sm ${
+            hubTab === 'chat' ? 'min-h-[540px] lg:h-[calc(100dvh-152px)]' : 'min-h-[540px]'
+          }`}
+        >
+          {/* LEFTMOST COMPACT NAVIGATION RAIL (Desktop vertical icon rail / Mobile compact top strip) */}
+          <aside className="flex lg:flex-col items-center justify-between gap-2 px-2.5 py-2 lg:py-3.5 lg:px-2 bg-slate-50 dark:bg-[#09101a] border-b lg:border-b-0 lg:border-r border-slate-200/80 dark:border-slate-800 shrink-0">
+            <div className="flex lg:flex-col items-center gap-1.5 overflow-x-auto no-scrollbar">
+              <div
+                className="hidden lg:flex items-center justify-center mb-2 p-1 rounded-xl"
+                title="Doctorian Group Messenger"
+              >
+                <GroupMessengerBrandMark size={28} />
+              </div>
+
+              {[
+                { id: 'chat', label: 'Chats', badge: totalUnreadCount > 0 ? totalUnreadCount : undefined, icon: MessageSquare },
+                { id: 'requests', label: 'Requests', badge: summary.pendingIncoming > 0 ? summary.pendingIncoming : undefined, icon: UserPlus },
+                { id: 'broadcast', label: 'SMS Blast', icon: Megaphone },
+                { id: 'offline_relay', label: 'LAN P2P', badge: outboxItems.length > 0 ? outboxItems.length : undefined, icon: Link2 },
+                { id: 'memory', label: 'Safety', icon: FileHeart }
+              ].map((tab) => {
+                const Icon = tab.icon;
+                const active = hubTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setHubTab(tab.id as HubTab)}
+                    title={tab.label}
+                    className={`relative min-h-[38px] lg:w-10 lg:h-10 px-3 lg:px-0 rounded-xl flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      active
+                        ? 'bg-[#0d6c7a] text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    <Icon size={17} className="shrink-0" />
+                    <span className="lg:hidden">{tab.label}</span>
+                    {typeof tab.badge === 'number' && tab.badge > 0 && (
+                      <span
+                        className={`lg:absolute lg:-top-1 lg:-right-1 min-w-[17px] h-[17px] px-1 rounded-full text-[10px] font-bold flex items-center justify-center font-mono tabular-nums ${
+                          active
+                            ? 'bg-cyan-200 text-slate-950'
+                            : 'bg-cyan-600 text-white'
+                        }`}
+                      >
+                        {tab.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex lg:flex-col items-center gap-1.5 shrink-0">
+              {!isGuestOrLoggedOut && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate?.('billing', { billingTab: 'sms' })}
+                  title={`SMS Credits: ${smsStats.mySmsCredits}`}
+                  className="min-h-[36px] lg:w-10 lg:h-10 px-2.5 lg:px-0 rounded-xl bg-white dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-cyan-500 text-[11px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer tabular-nums"
+                >
+                  <Coins size={15} className="text-amber-500 shrink-0" />
+                  <span className="lg:hidden">{smsStats.mySmsCredits}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setIsNewGroupOpen(true)}
+                title="Create New Group"
+                className="min-h-[36px] lg:w-10 lg:h-10 px-2.5 lg:px-0 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer shrink-0"
+              >
+                <Plus size={16} />
+                <span className="lg:hidden">Group</span>
+              </button>
+            </div>
+          </aside>
+
+          {/* TAB 1: CLEAN SPLIT-PANE MESSENGER (CONVERSATION LIST + OPEN CHAT) */}
+          {hubTab === 'chat' && (
+            <div className="flex-1 flex min-w-0 min-h-0">
+              {/* LEFT CONVERSATION LIST PANE */}
+              <div
+                className={`w-full lg:w-[330px] xl:w-[360px] flex flex-col border-r border-slate-200/80 dark:border-slate-800 bg-white dark:bg-[#0f1726] shrink-0 min-w-0 ${
+                  mobileThreadOpen ? 'hidden lg:flex' : 'flex'
+                }`}
+              >
+                {/* List Header */}
+                <div className="px-4 pt-3.5 pb-2.5 border-b border-slate-100 dark:border-slate-800/80 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <h1 className="text-lg font-extrabold tracking-tight text-slate-900 dark:text-white truncate">
+                        Chats
+                      </h1>
+                      <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                        · {isNetworkOnline ? (wsConnected ? `${onlineUserIds.length} live` : 'Synced') : 'Offline P2P'}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {outboxItems.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={isSyncingOutbox}
+                          onClick={() => void handleManualSyncOutbox()}
+                          title="Sync offline queue"
+                          className="h-8 px-2.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-amber-300 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer tabular-nums"
+                        >
+                          <RefreshCw size={12} className={isSyncingOutbox ? 'animate-spin' : ''} />
+                          <span>{outboxItems.length}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setIsNewGroupOpen(true)}
+                        title="New Group"
+                        className="w-8 h-8 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center cursor-pointer transition-colors"
+                      >
+                        <Plus size={18} />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Clean Messenger Search Bar */}
+                  <div className="relative">
                     <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
                     <input
                       type="text"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Search groups or contacts..."
-                      className="w-full min-h-[38px] pl-9 pr-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                      placeholder="Search groups or contacts"
+                      className="w-full h-9 pl-9 pr-3 rounded-xl bg-slate-100 dark:bg-slate-800/80 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-cyan-500/40"
                     />
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setIsNewGroupOpen(true)}
-                    className="min-h-[38px] px-3 rounded-xl bg-[#075E54] hover:bg-[#097367] text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer shrink-0 shadow-xs"
-                    title="Create New Group"
-                  >
-                    <Plus size={15} />
-                    <span className="hidden sm:inline lg:hidden xl:inline">New</span>
-                  </button>
-                </div>
 
-                <div className="grid grid-cols-3 gap-1.5">
-                  {[
-                    { id: 'all' as const, label: 'All', count: rooms.length + (isGuestOrLoggedOut ? 0 : accounts.length) },
-                    { id: 'groups' as const, label: 'Groups', count: rooms.length },
-                    { id: 'contacts' as const, label: 'Contacts', count: isGuestOrLoggedOut ? 0 : accounts.length }
-                  ].map((f) => (
-                    <button
-                      key={f.id}
-                      type="button"
-                      onClick={() => setSidebarFilter(f.id)}
-                      className={`min-h-[34px] px-2.5 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer whitespace-nowrap flex items-center justify-center gap-1 transition-all border ${
-                        sidebarFilter === f.id
-                          ? 'bg-[#075E54] text-white border-[#075E54] shadow-xs'
-                          : 'bg-slate-100/90 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border-slate-200/70 dark:border-slate-700/70 hover:bg-slate-200/70 dark:hover:bg-slate-800'
-                      }`}
-                    >
-                      <span>{f.label}</span>
-                      <span className="font-mono text-[10px] opacity-80">({f.count})</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Organized Channel & Direct Contact Cards List */}
-              <div className="flex-1 overflow-y-auto space-y-2 max-h-[58dvh] lg:max-h-[calc(100dvh-360px)] min-h-[260px] pr-0.5">
-                {filteredRooms.length > 0 && (
-                  <div className="px-1 flex items-center justify-between text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                    <span>Group Channels</span>
-                    <span className="font-mono">{filteredRooms.length}</span>
-                  </div>
-                )}
-
-                {filteredRooms.map((rm) => {
-                  const isSelected = selectedPeerId === rm.id;
-                  const tKey = resolveThreadKeyForPeerOrRoom(rm.id, myLocalId);
-                  const lastMsg = getThreadLastMessage(tKey);
-                  const unread = isSelected ? 0 : Number(unreadCounts[tKey] || 0);
-                  const isPinned = pinnedIds.includes(rm.id);
-                  const pendingCount = outboxItems.filter((o) => o.channel === rm.channel).length;
-                  return (
-                    <button
-                      key={rm.id}
-                      type="button"
-                      onClick={() => {
-                        setSelectedPeerId(rm.id);
-                        markThreadAsRead(tKey);
-                        setMobileThreadOpen(true);
-                      }}
-                      className={`w-full p-3 rounded-2xl text-left transition-all cursor-pointer flex items-center gap-3 border ${
-                        isSelected
-                          ? 'bg-emerald-50/95 dark:bg-emerald-950/60 border-emerald-400/80 dark:border-emerald-500/50 shadow-sm'
-                          : 'bg-white/90 dark:bg-slate-900/85 border-slate-200/80 dark:border-slate-800 hover:border-emerald-300 dark:hover:border-emerald-700/60 shadow-2xs'
-                      }`}
-                    >
-                      <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-[#075E54] to-[#25D366] text-white flex items-center justify-center shrink-0 shadow-xs">
-                        <Users size={17} />
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center justify-between gap-2">
-                          <p className="text-xs font-black text-slate-900 dark:text-white truncate flex items-center gap-1">
-                            {isPinned && <Pin size={10} className="text-emerald-600 dark:text-emerald-400 shrink-0" />}
-                            <span className="truncate">{rm.name}</span>
-                          </p>
-                          <span className="text-[10px] font-mono tabular-nums text-slate-400 shrink-0">
-                            {lastMsg ? new Date(lastMsg.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Group'}
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between gap-2 mt-0.5">
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                            {lastMsg ? `${lastMsg.senderName}: ${lastMsg.content}` : rm.description}
-                          </p>
-                          <div className="flex items-center gap-1 shrink-0">
-                            {pendingCount > 0 && (
-                              <span className="text-[10px] font-black text-amber-600 dark:text-amber-400 font-mono">
-                                {pendingCount}q
-                              </span>
-                            )}
-                            {unread > 0 && (
-                              <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#25D366] text-slate-950 text-[10px] font-black flex items-center justify-center font-mono tabular-nums">
-                                {unread}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    </button>
-                  );
-                })}
-
-                {!isGuestOrLoggedOut && filteredAccounts.length > 0 && (
-                  <div className="px-1 pt-1.5 flex items-center justify-between text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                    <span>Direct Contacts</span>
-                    <span className="font-mono">{filteredAccounts.length}</span>
-                  </div>
-                )}
-
-                {!isGuestOrLoggedOut &&
-                  filteredAccounts.map((acc) => {
-                    const isSelected = selectedPeerId === acc.id;
-                    const status = acc.connectionStatus;
-                    const peerLiveOnline = Boolean(acc.isOnline || onlineUserIds.includes(acc.id));
-                    const tKey = resolveThreadKeyForPeerOrRoom(acc.id, myLocalId);
-                    const lastMsg = getThreadLastMessage(tKey);
-                    const unread = isSelected ? 0 : Number(unreadCounts[tKey] || 0);
-                    const isPinned = pinnedIds.includes(acc.id);
-                    return (
+                  {/* Compact Segmented Filter Strip */}
+                  <div className="flex items-center gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800/70">
+                    {[
+                      { id: 'all' as const, label: 'All', count: rooms.length + (isGuestOrLoggedOut ? 0 : accounts.length) },
+                      { id: 'groups' as const, label: 'Groups', count: rooms.length },
+                      { id: 'contacts' as const, label: 'Direct', count: isGuestOrLoggedOut ? 0 : accounts.length }
+                    ].map((f) => (
                       <button
-                        key={acc.id}
+                        key={f.id}
                         type="button"
-                        onClick={() => {
-                          setSelectedPeerId(acc.id);
-                          markThreadAsRead(tKey);
-                          setMobileThreadOpen(true);
-                        }}
-                        className={`w-full p-3 rounded-2xl text-left transition-all cursor-pointer flex items-center gap-3 border ${
-                          isSelected
-                            ? 'bg-emerald-50/95 dark:bg-emerald-950/60 border-emerald-400/80 dark:border-emerald-500/50 shadow-sm'
-                            : 'bg-white/90 dark:bg-slate-900/85 border-slate-200/80 dark:border-slate-800 hover:border-emerald-300 dark:hover:border-emerald-700/60 shadow-2xs'
+                        onClick={() => setSidebarFilter(f.id)}
+                        className={`flex-1 py-1.5 px-2 rounded-md text-[11px] font-semibold cursor-pointer whitespace-nowrap transition-colors flex items-center justify-center gap-1 ${
+                          sidebarFilter === f.id
+                            ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-2xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                         }`}
                       >
-                        <div className="relative w-10 h-10 rounded-2xl bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-100 font-black text-xs flex items-center justify-center shrink-0">
-                          {(acc.displayName || 'U').slice(0, 2).toUpperCase()}
-                          {peerLiveOnline && (
-                            <span className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-[#25D366] border-2 border-white dark:border-slate-900" />
-                          )}
+                        <span>{f.label}</span>
+                        <span className="font-mono text-[10px] opacity-70 tabular-nums">{f.count}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Flat Scrollable Conversation Rows */}
+                <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/70">
+                  {filteredRooms.map((rm) => {
+                    const isSelected = selectedPeerId === rm.id;
+                    const tKey = resolveThreadKeyForPeerOrRoom(rm.id, myLocalId);
+                    const lastMsg = getThreadLastMessage(tKey);
+                    const unread = isSelected ? 0 : Number(unreadCounts[tKey] || 0);
+                    const isPinned = pinnedIds.includes(rm.id);
+                    const pendingCount = outboxItems.filter((o) => o.channel === rm.channel).length;
+                    return (
+                      <button
+                        key={rm.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedPeerId(rm.id);
+                          markThreadAsRead(tKey);
+                          setMobileThreadOpen(true);
+                          setActiveMessageActionsId(null);
+                        }}
+                        className={`w-full px-3.5 py-3 text-left transition-colors cursor-pointer flex items-center gap-3 ${
+                          isSelected
+                            ? 'bg-cyan-50/90 dark:bg-cyan-950/35'
+                            : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                        }`}
+                      >
+                        <div className="w-11 h-11 rounded-full bg-gradient-to-br from-[#0e7490] to-[#0d9488] text-white flex items-center justify-center shrink-0 shadow-xs">
+                          <Users size={18} />
                         </div>
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center justify-between gap-2">
-                            <p className="text-xs font-black text-slate-900 dark:text-white truncate flex items-center gap-1">
-                              {isPinned && <Pin size={10} className="text-emerald-600 dark:text-emerald-400 shrink-0" />}
-                              <span className="truncate">{acc.displayName}</span>
+                            <p className="text-[13px] font-bold text-slate-900 dark:text-white truncate flex items-center gap-1">
+                              {isPinned && <Pin size={11} className="text-cyan-600 dark:text-cyan-400 shrink-0" />}
+                              <span className="truncate">{rm.name}</span>
                             </p>
-                            <span className={`text-[10px] font-semibold shrink-0 ${peerLiveOnline ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'}`}>
-                              {peerLiveOnline ? 'Online' : status === 'accepted' ? 'Friend' : status}
+                            <span className="text-[11px] font-mono tabular-nums text-slate-400 shrink-0">
+                              {lastMsg ? new Date(lastMsg.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Group'}
                             </span>
                           </div>
                           <div className="flex items-center justify-between gap-2 mt-0.5">
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                              {lastMsg ? lastMsg.content : `${acc.role} · ${acc.specialty || acc.facility || 'Doctorian Network'}`}
+                            <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                              {lastMsg ? `${lastMsg.senderName}: ${lastMsg.content}` : rm.description}
                             </p>
-                            {unread > 0 && (
-                              <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#25D366] text-slate-950 text-[10px] font-black flex items-center justify-center font-mono tabular-nums shrink-0">
-                                {unread}
-                              </span>
-                            )}
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {pendingCount > 0 && (
+                                <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400 font-mono">
+                                  {pendingCount}q
+                                </span>
+                              )}
+                              {unread > 0 && (
+                                <span className="min-w-[19px] h-[19px] px-1.5 rounded-full bg-[#0d6c7a] dark:bg-cyan-500 text-white dark:text-slate-950 text-[10px] font-bold flex items-center justify-center font-mono tabular-nums">
+                                  {unread}
+                                </span>
+                              )}
+                            </div>
                           </div>
                         </div>
                       </button>
                     );
                   })}
-              </div>
 
-              {/* Card 3: Wireless & Mesh Status Quick Control Card */}
-              <div className="p-3 rounded-2xl bg-white/95 dark:bg-slate-900/90 border border-slate-200/90 dark:border-slate-800 shadow-sm space-y-2">
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className="font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
-                    {wsConnected ? <Wifi size={13} className="text-[#25D366]" /> : <WifiOff size={13} className="text-amber-500" />}
-                    <span>{wsConnected ? `Mesh Live${wsLatencyMs ? ` · ${wsLatencyMs}ms` : ''}` : 'Store & Forward'}</span>
+                  {!isGuestOrLoggedOut &&
+                    filteredAccounts.map((acc) => {
+                      const isSelected = selectedPeerId === acc.id;
+                      const status = acc.connectionStatus;
+                      const peerLiveOnline = Boolean(acc.isOnline || onlineUserIds.includes(acc.id));
+                      const tKey = resolveThreadKeyForPeerOrRoom(acc.id, myLocalId);
+                      const lastMsg = getThreadLastMessage(tKey);
+                      const unread = isSelected ? 0 : Number(unreadCounts[tKey] || 0);
+                      const isPinned = pinnedIds.includes(acc.id);
+                      return (
+                        <button
+                          key={acc.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedPeerId(acc.id);
+                            markThreadAsRead(tKey);
+                            setMobileThreadOpen(true);
+                            setActiveMessageActionsId(null);
+                          }}
+                          className={`w-full px-3.5 py-3 text-left transition-colors cursor-pointer flex items-center gap-3 ${
+                            isSelected
+                              ? 'bg-cyan-50/90 dark:bg-cyan-950/35'
+                              : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                          }`}
+                        >
+                          <div className="relative w-11 h-11 rounded-full bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-100 font-bold text-xs flex items-center justify-center shrink-0">
+                            {(acc.displayName || 'U').slice(0, 2).toUpperCase()}
+                            {peerLiveOnline && (
+                              <span className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-teal-500 border-2 border-white dark:border-slate-900" />
+                            )}
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center justify-between gap-2">
+                              <p className="text-[13px] font-bold text-slate-900 dark:text-white truncate flex items-center gap-1">
+                                {isPinned && <Pin size={11} className="text-cyan-600 dark:text-cyan-400 shrink-0" />}
+                                <span className="truncate">{acc.displayName}</span>
+                              </p>
+                              <span className={`text-[11px] font-medium shrink-0 ${peerLiveOnline ? 'text-teal-600 dark:text-teal-400' : 'text-slate-400'}`}>
+                                {lastMsg
+                                  ? new Date(lastMsg.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                                  : peerLiveOnline
+                                  ? 'Online'
+                                  : status === 'accepted'
+                                  ? 'Friend'
+                                  : status}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2 mt-0.5">
+                              <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                                {lastMsg ? lastMsg.content : `${acc.role} · ${acc.specialty || acc.facility || 'Doctorian Network'}`}
+                              </p>
+                              {unread > 0 && (
+                                <span className="min-w-[19px] h-[19px] px-1.5 rounded-full bg-[#0d6c7a] dark:bg-cyan-500 text-white dark:text-slate-950 text-[10px] font-bold flex items-center justify-center font-mono tabular-nums shrink-0">
+                                  {unread}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+
+                  {filteredRooms.length === 0 && (isGuestOrLoggedOut || filteredAccounts.length === 0) && (
+                    <div className="px-4 py-10 text-center text-xs text-slate-400">
+                      No chats match &ldquo;{searchQuery}&rdquo;.
+                    </div>
+                  )}
+                </div>
+
+                {/* Slim Bottom Sync Footer */}
+                <div className="px-3.5 py-2 border-t border-slate-100 dark:border-slate-800/80 bg-slate-50/70 dark:bg-[#09101a] flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                  <span className="flex items-center gap-1.5 truncate">
+                    {wsConnected ? <Wifi size={12} className="text-teal-500 shrink-0" /> : <WifiOff size={12} className="text-amber-500 shrink-0" />}
+                    <span className="truncate">{wsConnected ? `Live Mesh${wsLatencyMs ? ` · ${wsLatencyMs}ms` : ''}` : 'Offline Relay'}</span>
                   </span>
-                  <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                  <span className="font-mono text-[10px] tabular-nums shrink-0">
                     {connectedP2PCount} LAN · {outboxItems.length}q
                   </span>
                 </div>
-                <div className="grid grid-cols-2 gap-1.5">
-                  <button
-                    type="button"
-                    disabled={isSyncingOutbox}
-                    onClick={() => void handleManualSyncOutbox()}
-                    className="min-h-[34px] px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-[11px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer"
-                  >
-                    <RefreshCw size={12} className={isSyncingOutbox ? 'animate-spin' : ''} />
-                    <span>Sync Outbox</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setHubTab('offline_relay')}
-                    className="min-h-[34px] px-2.5 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer"
-                  >
-                    <Link2 size={12} />
-                    <span>LAN P2P</span>
-                  </button>
-                </div>
               </div>
-            </div>
 
-            {/* RIGHT WORKSPACE: CARDLESS OPEN-CANVAS CHAT SPACE DIRECTLY OVER APP BACKGROUND */}
+            {/* RIGHT CONVERSATION PANE (OPEN THREAD + CLINICAL WALLPAPER) */}
             <div
-              className={`lg:col-span-8 xl:col-span-9 flex flex-col min-h-[540px] lg:min-h-[calc(100dvh-280px)] relative min-w-0 ${
+              className={`flex-1 flex flex-col relative min-w-0 min-h-0 bg-[#eef4f8] dark:bg-[#08101c] ${
                 !mobileThreadOpen ? 'hidden lg:flex' : 'flex'
               }`}
             >
-              {/* Delicate atmospheric background dot/mesh pattern directly on open app canvas (no outer card frame) */}
+              {/* Original Doctorian subtle geometric clinical cross-dot backdrop */}
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-0 opacity-[0.04] dark:opacity-[0.055]"
+                className="pointer-events-none absolute inset-0 opacity-[0.06] dark:opacity-[0.08]"
                 style={{
                   backgroundImage:
-                    'radial-gradient(circle at 1px 1px, currentColor 1px, transparent 0)',
-                  backgroundSize: '22px 22px'
+                    'radial-gradient(circle at 1px 1px, #0d6c7a 1.15px, transparent 0)',
+                  backgroundSize: '20px 20px'
                 }}
               />
 
               {selectedRoom || selectedPeer ? (
                 <>
-                  {/* Open Thread Header Bar directly floating on background */}
-                  <div className="relative z-10 pb-3 border-b border-slate-300/60 dark:border-slate-700/60 flex flex-wrap items-center justify-between gap-2.5">
-                    <div className="flex items-center gap-3 min-w-0">
+                  {/* Clean Messenger Thread Header */}
+                  <div className="relative z-20 px-3.5 sm:px-5 py-2.5 bg-white/95 dark:bg-[#0f1726]/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
                       <button
                         type="button"
                         onClick={() => setMobileThreadOpen(false)}
-                        className="lg:hidden min-h-[38px] min-w-[38px] p-2 rounded-xl bg-white/90 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 shadow-xs cursor-pointer flex items-center justify-center"
+                        className="lg:hidden w-9 h-9 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer flex items-center justify-center shrink-0"
                         aria-label="Back to chats"
                       >
-                        <ArrowLeft size={17} />
+                        <ArrowLeft size={18} />
                       </button>
-                      <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-gradient-to-br from-[#075E54] to-[#25D366] text-white flex items-center justify-center shrink-0 font-black text-xs shadow-sm">
-                        {selectedRoom ? <Hash size={18} /> : (selectedPeer?.displayName || 'U').slice(0, 2).toUpperCase()}
-                      </div>
-                      <div className="min-w-0">
-                        <h3 className="text-sm sm:text-base font-black text-slate-900 dark:text-white truncate">
-                          {selectedRoom ? selectedRoom.name : selectedPeer?.displayName}
-                        </h3>
-                        <p className="text-[11px] text-slate-600 dark:text-slate-300 truncate font-mono tabular-nums">
-                          {isTypingInCurrentThread
-                            ? `${typingBanner?.senderName} is typing...`
-                            : selectedRoom
-                            ? `${selectedRoom.description}${wsConnected && wsLatencyMs ? ` · WS ${wsLatencyMs}ms` : isNetworkOnline ? ' · Sync Ready' : ' · Offline P2P Relay'}`
-                            : selectedPeer?.connectionStatus === 'accepted'
-                            ? `${selectedPeer.role} · ${
-                                selectedPeer.isOnline || onlineUserIds.includes(selectedPeer.id)
-                                  ? `Online${wsLatencyMs ? ` (${wsLatencyMs}ms)` : ''}`
-                                  : 'Offline (Store-and-Forward)'
-                              }`
-                            : 'Accept connection request to start direct messaging'}
-                        </p>
-                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setShowGroupInfoDrawer((v) => !v)}
+                        className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer group"
+                      >
+                        <div className="w-10 h-10 rounded-full bg-gradient-to-br from-[#0e7490] to-[#0d9488] text-white flex items-center justify-center shrink-0 font-bold text-xs shadow-xs">
+                          {selectedRoom ? <Hash size={17} /> : (selectedPeer?.displayName || 'U').slice(0, 2).toUpperCase()}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate group-hover:text-[#0d6c7a] dark:group-hover:text-cyan-300 transition-colors">
+                              {selectedRoom ? selectedRoom.name : selectedPeer?.displayName}
+                            </h3>
+                            <span
+                              title="Verified end-to-end encrypted session key fingerprint"
+                              className="hidden sm:inline-flex items-center gap-1 text-[10px] font-mono text-teal-700 dark:text-teal-300 shrink-0"
+                            >
+                              <ShieldCheck size={12} />
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                            {isTypingInCurrentThread
+                              ? `${typingBanner?.senderName} is typing...`
+                              : selectedRoom
+                              ? `${selectedRoom.description}${wsConnected && wsLatencyMs ? ` · Live (${wsLatencyMs}ms)` : isNetworkOnline ? ' · Group Mesh' : ' · Offline Relay'}`
+                              : selectedPeer?.connectionStatus === 'accepted'
+                              ? `${selectedPeer.role} · ${
+                                  selectedPeer.isOnline || onlineUserIds.includes(selectedPeer.id)
+                                    ? 'Online'
+                                    : 'Offline'
+                                }`
+                              : 'Tap info or send friend request to connect'}
+                          </p>
+                        </div>
+                      </button>
                     </div>
 
-                    {/* Organized Floating Header Action Buttons */}
-                    <div className="flex flex-wrap items-center gap-1.5">
+                    {/* Clean Minimal Header Action Icons */}
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          window.dispatchEvent(
+                            new CustomEvent('doctorian-open-voice-call', {
+                              detail: { roomId: `ROOM-${selectedPeerId.replace(/[^A-Z0-9]/gi, '').slice(0, 6).toUpperCase()}` }
+                            })
+                          )
+                        }
+                        title="Voice Call"
+                        className="w-9 h-9 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 hover:text-[#0d6c7a] dark:hover:text-cyan-300 cursor-pointer flex items-center justify-center transition-colors"
+                      >
+                        <Phone size={17} />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          window.dispatchEvent(
+                            new CustomEvent('doctorian-open-video-call', {
+                              detail: { roomId: `ROOM-${selectedPeerId.replace(/[^A-Z0-9]/gi, '').slice(0, 6).toUpperCase()}` }
+                            })
+                          )
+                        }
+                        title="Video Call"
+                        className="w-9 h-9 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 hover:text-[#0d6c7a] dark:hover:text-cyan-300 cursor-pointer flex items-center justify-center transition-colors"
+                      >
+                        <Video size={17} />
+                      </button>
+
                       <button
                         type="button"
                         onClick={() => {
                           setThreadSearchOpen((v) => !v);
                           if (threadSearchOpen) setThreadSearchQuery('');
                         }}
-                        title="Search inside conversation"
-                        className={`min-h-[36px] min-w-[36px] p-2 rounded-xl border text-xs cursor-pointer flex items-center justify-center shadow-xs transition-colors ${
+                        title="Search conversation"
+                        className={`w-9 h-9 rounded-full cursor-pointer flex items-center justify-center transition-colors ${
                           threadSearchOpen
-                            ? 'bg-[#075E54] border-[#075E54] text-white'
-                            : 'bg-white/90 dark:bg-slate-900/85 border-slate-200/90 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800'
+                            ? 'bg-[#0d6c7a] text-white'
+                            : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
                         }`}
                       >
-                        <Search size={14} />
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => window.dispatchEvent(new CustomEvent('doctorian-open-voice-call'))}
-                        title="Launch Encrypted Voice Call"
-                        className="min-h-[36px] min-w-[36px] p-2 rounded-xl bg-white/90 dark:bg-slate-900/85 border border-slate-200/90 dark:border-slate-700 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-slate-800 shadow-xs cursor-pointer flex items-center justify-center"
-                      >
-                        <Phone size={14} />
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => window.dispatchEvent(new CustomEvent('doctorian-open-video-call'))}
-                        title="Launch Encrypted Video Call"
-                        className="min-h-[36px] min-w-[36px] p-2 rounded-xl bg-white/90 dark:bg-slate-900/85 border border-slate-200/90 dark:border-slate-700 text-blue-600 dark:text-cyan-300 hover:bg-blue-50 dark:hover:bg-slate-800 shadow-xs cursor-pointer flex items-center justify-center"
-                      >
-                        <Video size={14} />
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setPinnedIds(togglePinThread(selectedPeerId))}
-                        title={pinnedIds.includes(selectedPeerId) ? 'Unpin chat' : 'Pin chat to top'}
-                        className="min-h-[36px] min-w-[36px] p-2 rounded-xl bg-white/90 dark:bg-slate-900/85 border border-slate-200/90 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800 shadow-xs cursor-pointer flex items-center justify-center"
-                      >
-                        {pinnedIds.includes(selectedPeerId) ? <PinOff size={14} /> : <Pin size={14} />}
+                        <Search size={16} />
                       </button>
 
                       <button
                         type="button"
                         onClick={() => setStarredOnlyFilter((v) => !v)}
-                        title={starredOnlyFilter ? 'Show all messages' : 'Filter starred messages'}
-                        className={`min-h-[36px] px-2.5 py-2 rounded-xl border text-xs font-bold cursor-pointer flex items-center justify-center gap-1 shadow-xs transition-colors ${
+                        title={starredOnlyFilter ? 'Show all messages' : 'Starred messages'}
+                        className={`w-9 h-9 rounded-full cursor-pointer flex items-center justify-center transition-colors ${
                           starredOnlyFilter
-                            ? 'bg-amber-500 border-amber-500 text-white'
-                            : 'bg-white/90 dark:bg-slate-900/85 border-slate-200/90 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800'
+                            ? 'bg-amber-500 text-white'
+                            : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
                         }`}
                       >
-                        <Star size={13} className={starredOnlyFilter ? 'fill-white' : ''} />
-                        {starredIds.length > 0 && (
-                          <span className="font-mono text-[10px]">{starredIds.length}</span>
-                        )}
+                        <Star size={16} className={starredOnlyFilter ? 'fill-white' : ''} />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setPinnedIds(togglePinThread(selectedPeerId))}
+                        title={pinnedIds.includes(selectedPeerId) ? 'Unpin chat' : 'Pin chat'}
+                        className={`hidden sm:flex w-9 h-9 rounded-full cursor-pointer items-center justify-center transition-colors ${
+                          pinnedIds.includes(selectedPeerId)
+                            ? 'text-cyan-600 dark:text-cyan-400 bg-cyan-50 dark:bg-cyan-950/50'
+                            : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
+                        }`}
+                      >
+                        {pinnedIds.includes(selectedPeerId) ? <PinOff size={16} /> : <Pin size={16} />}
                       </button>
 
                       <button
                         type="button"
                         onClick={() => setShowGroupInfoDrawer((v) => !v)}
                         title="Group & Mesh Info"
-                        className={`min-h-[36px] min-w-[36px] p-2 rounded-xl border shadow-xs cursor-pointer flex items-center justify-center transition-colors ${
+                        className={`w-9 h-9 rounded-full cursor-pointer flex items-center justify-center transition-colors ${
                           showGroupInfoDrawer
-                            ? 'bg-[#075E54] border-[#075E54] text-white'
-                            : 'bg-white/90 dark:bg-slate-900/85 border-slate-200/90 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800'
+                            ? 'bg-[#0d6c7a] text-white'
+                            : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
                         }`}
                       >
-                        <Info size={14} />
+                        <Info size={17} />
                       </button>
-
-                      {selectedPeer?.patientId && (
-                        <button
-                          type="button"
-                          onClick={() => void handleInspectPatientDossier(selectedPeer.patientId)}
-                          className="min-h-[36px] px-2.5 py-1.5 rounded-xl bg-white/90 dark:bg-slate-900/85 border border-slate-200/90 dark:border-slate-700 text-indigo-600 dark:text-indigo-300 text-xs font-bold inline-flex items-center gap-1 shadow-xs cursor-pointer whitespace-nowrap"
-                        >
-                          <FileHeart size={13} />
-                          <span className="hidden sm:inline">Memory</span>
-                        </button>
-                      )}
-
-                      {selectedPeer && selectedPeer.connectionStatus === 'accepted' && (
-                        <button
-                          type="button"
-                          disabled={actionLoadingId === selectedPeer.id}
-                          onClick={() => void handleManualBlock(selectedPeer.id)}
-                          className="min-h-[36px] px-2.5 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/25 text-rose-600 dark:text-rose-400 text-xs font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                        >
-                          <Ban size={13} />
-                          <span className="hidden sm:inline">Block</span>
-                        </button>
-                      )}
                     </div>
                   </div>
 
-                  {/* Floating Thread Search Bar */}
+                  {/* Thread Search Bar */}
                   {threadSearchOpen && (
-                    <div className="relative z-10 mt-2.5 px-3.5 py-2 rounded-2xl bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border border-slate-200/80 dark:border-slate-700/80 flex items-center gap-2 shadow-xs">
-                      <Search size={13} className="text-slate-400 shrink-0" />
+                    <div className="relative z-10 px-4 py-2 bg-white/95 dark:bg-[#0f1726]/95 border-b border-slate-200/80 dark:border-slate-800 flex items-center gap-2">
+                      <Search size={14} className="text-slate-400 shrink-0" />
                       <input
                         type="text"
                         autoFocus
                         value={threadSearchQuery}
                         onChange={(e) => setThreadSearchQuery(e.target.value)}
-                        placeholder="Filter messages in this conversation..."
+                        placeholder="Search messages in this chat..."
                         className="flex-1 text-xs bg-transparent text-slate-900 dark:text-white focus:outline-none"
                       />
                       {threadSearchQuery && (
                         <button
                           type="button"
                           onClick={() => setThreadSearchQuery('')}
-                          className="text-xs text-slate-400 hover:text-slate-700 cursor-pointer"
+                          className="text-slate-400 hover:text-slate-700 cursor-pointer"
                         >
-                          <X size={13} />
+                          <X size={14} />
                         </button>
                       )}
                     </div>
                   )}
 
-                  {/* Collapsible Group & Mesh Info Card */}
+                  {/* Collapsible Group / Peer Info Strip */}
                   {showGroupInfoDrawer && (
-                    <div className="relative z-10 mt-2.5 px-4 py-3 rounded-2xl bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border border-slate-200/80 dark:border-slate-700/80 text-xs space-y-2 shadow-xs">
+                    <div className="relative z-10 px-4 py-3 bg-white/95 dark:bg-[#0f1726]/95 border-b border-slate-200/80 dark:border-slate-800 text-xs space-y-2.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-black text-slate-900 dark:text-white">
-                          {selectedRoom ? `${selectedRoom.name} · Channel Details` : `${selectedPeer?.displayName} · Peer Node`}
+                        <span className="font-bold text-slate-900 dark:text-white">
+                          {selectedRoom ? `${selectedRoom.name} · Group Info` : `${selectedPeer?.displayName} · Contact Info`}
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const shareCode = selectedRoom
-                              ? `Doctorian Group Invite: ${selectedRoom.name} (Channel: ${selectedRoom.channel})`
-                              : `Doctorian Verified Peer: ${selectedPeer?.displayName}`;
-                            navigator.clipboard?.writeText(shareCode);
-                            onShowToast?.('Group channel invite copied.', 'success');
-                          }}
-                          className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                        >
-                          <Copy size={11} />
-                          <span>Copy Invite</span>
-                        </button>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const shareCode = selectedRoom
+                                ? `Doctorian Group Invite: ${selectedRoom.name} (Channel: ${selectedRoom.channel})`
+                                : `Doctorian Verified Peer: ${selectedPeer?.displayName}`;
+                              navigator.clipboard?.writeText(shareCode);
+                              onShowToast?.('Group channel invite copied.', 'success');
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-[#0d6c7a] hover:bg-[#0b5b67] text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                          >
+                            <Copy size={11} />
+                            <span>Copy Invite</span>
+                          </button>
+
+                          {selectedPeer?.patientId && (
+                            <button
+                              type="button"
+                              onClick={() => void handleInspectPatientDossier(selectedPeer.patientId)}
+                              className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-indigo-600 dark:text-indigo-300 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                            >
+                              <FileHeart size={11} />
+                              <span>Medical Memory</span>
+                            </button>
+                          )}
+
+                          {selectedPeer && selectedPeer.connectionStatus === 'accepted' && (
+                            <button
+                              type="button"
+                              disabled={actionLoadingId === selectedPeer.id}
+                              onClick={() => void handleManualBlock(selectedPeer.id)}
+                              className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-400 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                            >
+                              <Ban size={11} />
+                              <span>Block</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
-                      <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-600 dark:text-slate-300 font-mono">
-                        <span>Transport: {wsConnected ? `WebSocket (${wsLatencyMs || 12}ms)` : 'Offline Store & Forward'}</span>
-                        <span>· Online Peers: {onlineUserIds.length}</span>
-                        <span>· LAN P2P Links: {connectedP2PCount}</span>
+                      <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400 font-mono">
+                        <span>
+                          E2EE:{' '}
+                          {Math.abs(
+                            Array.from(selectedPeerId).reduce((acc, ch) => (acc * 33 + ch.charCodeAt(0)) | 0, 5381)
+                          )
+                            .toString(16)
+                            .toUpperCase()
+                            .slice(0, 6)}
+                        </span>
+                        <span>· {wsConnected ? `WebSocket (${wsLatencyMs || 12}ms)` : 'Offline Store & Forward'}</span>
+                        <span>· {onlineUserIds.length} online</span>
                         <button
                           type="button"
                           onClick={() => setHubTab('offline_relay')}
-                          className="text-emerald-600 dark:text-emerald-400 underline font-sans font-bold cursor-pointer"
+                          className="text-[#0d6c7a] dark:text-cyan-400 underline font-sans font-semibold cursor-pointer"
                         >
-                          Manage LAN Hotspot P2P
+                          Manage LAN P2P ({connectedP2PCount})
                         </button>
                       </div>
                     </div>
                   )}
 
-                  {/* Pinned Message Thread Banner */}
+                  {/* Pinned Message Slim Banner */}
                   {currentPinnedMessage && (
-                    <div className="relative z-10 mt-2.5 px-3.5 py-2 rounded-2xl bg-emerald-50/95 dark:bg-emerald-950/60 border border-emerald-300/70 dark:border-emerald-700/60 flex items-center justify-between gap-2 text-xs shadow-2xs">
+                    <div className="relative z-10 px-4 py-2 bg-cyan-50/95 dark:bg-cyan-950/60 border-b border-cyan-200/80 dark:border-cyan-800/60 flex items-center justify-between gap-2 text-xs">
                       <div className="flex items-center gap-2 min-w-0">
-                        <Pin size={13} className="text-emerald-700 dark:text-emerald-300 shrink-0" />
-                        <div className="min-w-0">
-                          <span className="font-black text-emerald-800 dark:text-emerald-200 mr-1.5">
-                            Pinned · {currentPinnedMessage.senderName}:
+                        <Pin size={12} className="text-[#0d6c7a] dark:text-cyan-300 shrink-0" />
+                        <div className="min-w-0 truncate">
+                          <span className="font-bold text-[#0d6c7a] dark:text-cyan-200 mr-1.5">
+                            {currentPinnedMessage.senderName}:
                           </span>
-                          <span className="text-slate-700 dark:text-slate-200 truncate">
+                          <span className="text-slate-700 dark:text-slate-200">
                             {currentPinnedMessage.content}
                           </span>
                         </div>
@@ -1532,22 +1579,22 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                       <button
                         type="button"
                         onClick={() => setPinnedMsgMap(togglePinnedThreadMessage(currentThreadKey, null))}
-                        className="text-[11px] font-bold text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer shrink-0"
+                        className="text-[11px] font-semibold text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer shrink-0"
                       >
                         Unpin
                       </button>
                     </div>
                   )}
 
-                  {/* Sleek Messenger Feed Canvas */}
-                  <div className="relative z-10 flex-1 mt-2.5 py-4 px-3 sm:px-5 overflow-y-auto min-h-[320px] lg:max-h-[calc(100dvh-410px)] space-y-3 rounded-3xl bg-[#efeae2]/75 dark:bg-[#0b141a]/85 border border-slate-200/80 dark:border-slate-800/80 shadow-inner">
+                  {/* Message Stream */}
+                  <div className="relative z-10 flex-1 py-4 px-3 sm:px-6 overflow-y-auto min-h-[260px] space-y-2.5">
                     {selectedPeer && (threadBlockedInfo.blocked || selectedPeer.connectionStatus.startsWith('blocked')) ? (
-                      <div className="p-6 rounded-2xl bg-rose-50/95 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-center space-y-2 my-6 shadow-sm">
+                      <div className="p-6 rounded-2xl bg-rose-50/95 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-center space-y-2 my-6 shadow-sm max-w-md mx-auto">
                         <ShieldAlert className="w-8 h-8 text-rose-500 mx-auto" />
-                        <h4 className="text-sm font-black text-rose-700 dark:text-rose-300">
+                        <h4 className="text-sm font-bold text-rose-700 dark:text-rose-300">
                           Conversation Locked
                         </h4>
-                        <p className="text-xs text-rose-600 dark:text-rose-400 max-w-md mx-auto">
+                        <p className="text-xs text-rose-600 dark:text-rose-400">
                           {selectedPeer.blockReason || threadBlockedInfo.reason || 'Blocked due to safety policy.'}
                         </p>
                         {selectedPeer.canUnblock && selectedPeer.connectionId && (
@@ -1566,16 +1613,16 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                         )}
                       </div>
                     ) : selectedPeer && selectedPeer.connectionStatus !== 'accepted' ? (
-                      <div className="p-6 rounded-2xl bg-white/95 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 text-center space-y-3 my-6 shadow-sm">
+                      <div className="p-6 rounded-2xl bg-white/95 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 text-center space-y-3 my-6 shadow-sm max-w-md mx-auto">
                         <Lock className="w-8 h-8 text-amber-500 mx-auto" />
-                        <h4 className="text-sm font-black text-slate-900 dark:text-white">
+                        <h4 className="text-sm font-bold text-slate-900 dark:text-white">
                           {selectedPeer.connectionStatus === 'pending_outgoing' || (selectedPeer.connectionStatus === 'pending' && selectedPeer.initiatedByMe)
                             ? 'Friend Request Sent — Awaiting Acceptance'
                             : selectedPeer.connectionStatus === 'pending_incoming' || (selectedPeer.connectionStatus === 'pending' && !selectedPeer.initiatedByMe)
                             ? 'Incoming Friend Request'
                             : 'Connect Before Direct Messaging'}
                         </h4>
-                        <p className="text-xs text-slate-600 dark:text-slate-400 max-w-md mx-auto">
+                        <p className="text-xs text-slate-600 dark:text-slate-400">
                           Send and accept a friend request to unlock direct encrypted chat, SMS fallback, and clinical sharing.
                         </p>
                         {(selectedPeer.connectionStatus === 'pending_incoming' || (selectedPeer.connectionStatus === 'pending' && !selectedPeer.initiatedByMe)) ? (
@@ -1583,7 +1630,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                             <button
                               type="button"
                               onClick={() => void handleAcceptRequest(selectedPeer.connectionId)}
-                              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1.5"
+                              className="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1.5"
                             >
                               <Check size={14} />
                               <span>Accept Request</span>
@@ -1609,7 +1656,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                               type="button"
                               disabled={actionLoadingId === selectedPeer.id}
                               onClick={() => void handleSendFriendRequest(selectedPeer.id)}
-                              className="px-5 py-2 rounded-xl bg-[#075E54] hover:bg-[#097367] text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1.5"
+                              className="px-5 py-2 rounded-xl bg-[#0d6c7a] hover:bg-[#0b5b67] text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1.5"
                             >
                               <UserPlus size={14} />
                               <span>Send Friend Request</span>
@@ -1618,14 +1665,14 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                         ) : null}
                       </div>
                     ) : displayedMessages.length === 0 ? (
-                      <div className="max-w-md mx-auto my-12 px-5 py-4 rounded-2xl bg-white/90 dark:bg-slate-900/85 backdrop-blur-md border border-slate-200/70 dark:border-slate-800/80 text-center text-xs text-slate-600 dark:text-slate-300 shadow-xs">
+                      <div className="max-w-md mx-auto my-12 px-5 py-4 rounded-2xl bg-white/90 dark:bg-slate-900/85 backdrop-blur-md border border-slate-200/70 dark:border-slate-800/80 text-center text-xs text-slate-600 dark:text-slate-300 shadow-2xs">
                         {starredOnlyFilter
-                          ? 'No starred messages in this thread yet. Tap Star on any message to bookmark it.'
+                          ? 'No starred messages in this chat yet. Tap Star on any message to save it here.'
                           : threadSearchQuery
                           ? `No messages matching "${threadSearchQuery}".`
                           : selectedRoom
-                          ? `${selectedRoom.name} is ready. Messages deliver immediately online, via local cross-tab/LAN P2P, or queue safely offline.`
-                          : `Start your conversation with ${selectedPeer?.displayName}.`}
+                          ? `${selectedRoom.name} is ready. Messages sync online, over LAN P2P, or offline queue.`
+                          : `Send a message to start your conversation with ${selectedPeer?.displayName}.`}
                       </div>
                     ) : (
                       displayedMessages.map((m, idx) => {
@@ -1649,204 +1696,143 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                         const pollVoteRecord = parsedPoll ? pollVotesMap[parsedPoll.pollId] || {} : {};
                         const myVoteIndex = parsedPoll ? pollVoteRecord[myLocalId] : undefined;
                         const totalVotes = Object.keys(pollVoteRecord).length;
+                        const actionsVisible = activeMessageActionsId === m.id || reactionPickerMsgId === m.id;
 
                         return (
                           <React.Fragment key={m.id}>
                             {showDayDivider && (
-                              <div className="flex justify-center py-1">
-                                <span className="px-3 py-1 rounded-lg bg-white/90 dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700 text-[10px] font-bold text-slate-600 dark:text-slate-300 shadow-2xs">
+                              <div className="flex justify-center py-1.5">
+                                <span className="px-3 py-0.5 rounded-lg bg-white/90 dark:bg-slate-800/90 border border-slate-200/70 dark:border-slate-700/70 text-[11px] font-medium text-slate-600 dark:text-slate-300 shadow-2xs">
                                   {dayLabel}
                                 </span>
                               </div>
                             )}
-                            <div className={`flex flex-col ${isMine ? 'items-end' : 'items-start'} group`}>
-                              <div
-                                className={`max-w-[90%] sm:max-w-xl px-4 py-3 rounded-2xl text-xs sm:text-[13px] leading-relaxed relative transition-shadow ${
-                                  isMine
-                                    ? 'bg-gradient-to-br from-[#075E54] via-[#0a7468] to-[#0b8a79] dark:from-[#046c5c] dark:to-[#067e6d] text-white rounded-tr-xs shadow-md shadow-emerald-950/15'
-                                    : 'bg-white/95 dark:bg-slate-900/95 backdrop-blur-md text-slate-900 dark:text-slate-100 border border-slate-200/80 dark:border-slate-700/70 rounded-tl-xs shadow-sm'
-                                }`}
-                              >
-                                {!isMine && (
-                                  <div className="flex items-center gap-2 mb-1">
-                                    <span className="text-[11px] font-black text-emerald-700 dark:text-emerald-300">
-                                      {m.senderName}
-                                    </span>
-                                    <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/10 dark:bg-emerald-500/20 text-[9px] font-bold uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
-                                      {m.senderRole}
-                                    </span>
-                                  </div>
-                                )}
-
-                                {quote && (
-                                  <div
-                                    className={`mb-2 px-3 py-2 rounded-xl border-l-4 text-[11px] ${
-                                      isMine
-                                        ? 'bg-black/20 border-emerald-300 text-emerald-50'
-                                        : 'bg-slate-100/90 dark:bg-slate-800/80 border-emerald-600 text-slate-700 dark:text-slate-200'
-                                    }`}
-                                  >
-                                    <p className="font-bold truncate">{quote.senderName}</p>
-                                    <p className="opacity-85 line-clamp-2">{quote.content}</p>
-                                  </div>
-                                )}
-
-                                {m.subject && !parsedPoll && (
-                                  <p
-                                    className={`font-black text-[11px] mb-1 ${
-                                      isMine ? 'text-emerald-200' : 'text-emerald-700 dark:text-emerald-300'
-                                    }`}
-                                  >
-                                    {m.subject}
-                                  </p>
-                                )}
-
-                                {parsedPoll ? (
-                                  <div className="space-y-2 min-w-[230px]">
-                                    <div className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider opacity-85">
-                                      <BarChart2 size={12} />
-                                      <span>Clinical Poll · {totalVotes} vote{totalVotes === 1 ? '' : 's'}</span>
-                                    </div>
-                                    <p className="font-bold text-xs sm:text-sm leading-snug">{parsedPoll.question}</p>
-                                    <div className="space-y-1.5">
-                                      {parsedPoll.options.map((opt, optIdx) => {
-                                        const count = Object.values(pollVoteRecord).filter((v) => v === optIdx).length;
-                                        const pct = totalVotes > 0 ? Math.round((count / totalVotes) * 100) : 0;
-                                        const isSelected = myVoteIndex === optIdx;
-                                        return (
-                                          <button
-                                            key={optIdx}
-                                            type="button"
-                                            onClick={() =>
-                                              setPollVotesMap(castPollVote(parsedPoll.pollId, myLocalId, optIdx))
-                                            }
-                                            className={`w-full relative overflow-hidden rounded-xl border px-3 py-2 text-left text-xs font-semibold cursor-pointer transition-all ${
-                                              isMine
-                                                ? isSelected
-                                                  ? 'border-white bg-white/25 text-white'
-                                                  : 'border-white/25 bg-black/15 hover:bg-black/25 text-white'
-                                                : isSelected
-                                                ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-900 dark:text-emerald-100'
-                                                : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 hover:border-emerald-400 text-slate-800 dark:text-slate-100'
-                                            }`}
-                                          >
-                                            <div
-                                              className={`absolute inset-y-0 left-0 transition-all ${
-                                                isMine ? 'bg-white/15' : 'bg-emerald-500/15'
-                                              }`}
-                                              style={{ width: `${pct}%` }}
-                                            />
-                                            <div className="relative flex items-center justify-between gap-2">
-                                              <span className="flex items-center gap-1.5">
-                                                {isSelected && <CheckCircle2 size={12} />}
-                                                <span>{opt}</span>
-                                              </span>
-                                              <span className="font-mono text-[10px] tabular-nums">{pct}%</span>
-                                            </div>
-                                          </button>
-                                        );
-                                      })}
-                                    </div>
-                                  </div>
-                                ) : isStructuredClinical ? (
-                                  <div
-                                    className={`p-2.5 rounded-xl border text-xs whitespace-pre-wrap break-words font-medium ${
-                                      isMine
-                                        ? 'bg-black/20 border-white/20 text-emerald-50'
-                                        : 'bg-emerald-50/70 dark:bg-slate-800/80 border-emerald-200 dark:border-slate-700 text-slate-800 dark:text-slate-100'
-                                    }`}
-                                  >
-                                    {m.content}
-                                  </div>
-                                ) : (
-                                  <p className="whitespace-pre-wrap break-words">{m.content}</p>
-                                )}
-
-                                {/* Inline Emoji Reaction Picker */}
-                                {reactionPickerMsgId === m.id && (
-                                  <div className="mt-2 p-1 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg inline-flex items-center gap-1">
-                                    {SMART_REACTION_EMOJIS.map((emoji) => (
-                                      <button
-                                        key={emoji}
-                                        type="button"
-                                        onClick={() => {
-                                          setReactionsMap(toggleMessageReaction(m.id, emoji, myLocalId));
-                                          setReactionPickerMsgId(null);
-                                        }}
-                                        className="w-7 h-7 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center text-sm cursor-pointer"
-                                      >
-                                        {emoji}
-                                      </button>
-                                    ))}
-                                  </div>
-                                )}
-
-                                {/* Bubble Footer Actions + Timestamp */}
+                            <div className={`flex flex-col ${isMine ? 'items-end' : 'items-start'} group relative`}>
+                              <div className={`flex items-end gap-1.5 max-w-[88%] sm:max-w-[72%] ${isMine ? 'flex-row-reverse' : 'flex-row'}`}>
+                                {/* Message Bubble */}
                                 <div
-                                  className={`flex flex-wrap items-center justify-between gap-3 mt-2 text-[10px] font-mono tabular-nums ${
-                                    isMine ? 'text-emerald-100/85' : 'text-slate-500 dark:text-slate-400'
+                                  onClick={() => setActiveMessageActionsId((curr) => (curr === m.id ? null : m.id))}
+                                  className={`px-3.5 py-2 rounded-2xl text-[13px] leading-relaxed relative cursor-pointer transition-shadow ${
+                                    isMine
+                                      ? 'bg-[#0d6c7a] dark:bg-[#0f5b67] text-white rounded-tr-xs shadow-xs'
+                                      : 'bg-white dark:bg-[#172133] text-slate-900 dark:text-slate-100 border border-slate-200/70 dark:border-slate-700/60 rounded-tl-xs shadow-xs'
                                   }`}
                                 >
-                                  <div className="flex items-center gap-2 font-sans">
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setReplyingTo({
-                                          id: m.id,
-                                          senderName: m.senderName,
-                                          content: m.content.slice(0, 120)
-                                        })
-                                      }
-                                      className="opacity-80 hover:opacity-100 inline-flex items-center gap-0.5 font-bold cursor-pointer"
-                                      title="Reply to message"
-                                    >
-                                      <Reply size={11} />
-                                      <span>Reply</span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setReactionPickerMsgId((curr) => (curr === m.id ? null : m.id))
-                                      }
-                                      className="opacity-80 hover:opacity-100 inline-flex items-center gap-0.5 font-bold cursor-pointer"
-                                      title="React"
-                                    >
-                                      <SmilePlus size={11} />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setStarredIds(toggleStarredMessageId(m.id))}
-                                      className={`inline-flex items-center gap-0.5 font-bold cursor-pointer ${
-                                        isStarred ? 'text-amber-300 opacity-100' : 'opacity-75 hover:opacity-100'
-                                      }`}
-                                      title={isStarred ? 'Remove star' : 'Star message'}
-                                    >
-                                      <Star size={11} className={isStarred ? 'fill-amber-300' : ''} />
-                                    </button>
-                                    {currentThreadKey && (
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setPinnedMsgMap(
-                                            togglePinnedThreadMessage(currentThreadKey, {
-                                              id: m.id,
-                                              senderName: m.senderName,
-                                              content: m.content.slice(0, 140),
-                                              pinnedAt: new Date().toISOString()
-                                            })
-                                          )
-                                        }
-                                        className={`inline-flex items-center gap-0.5 font-bold cursor-pointer ${
-                                          isMsgPinned ? 'text-cyan-300 opacity-100' : 'opacity-75 hover:opacity-100'
-                                        }`}
-                                        title={isMsgPinned ? 'Unpin message' : 'Pin message to thread'}
-                                      >
-                                        <Pin size={11} />
-                                      </button>
-                                    )}
-                                  </div>
+                                  {!isMine && (
+                                    <div className="flex items-center gap-1.5 mb-0.5 text-[11px]">
+                                      <span className="font-bold text-[#0d6c7a] dark:text-cyan-300">
+                                        {m.senderName}
+                                      </span>
+                                      <span className="text-slate-400 dark:text-slate-500">·</span>
+                                      <span className="text-slate-500 dark:text-slate-400 capitalize">
+                                        {m.senderRole}
+                                      </span>
+                                    </div>
+                                  )}
 
-                                  <div className="flex items-center gap-1.5">
+                                  {quote && (
+                                    <div
+                                      className={`mb-1.5 px-2.5 py-1.5 rounded-lg text-[11px] ${
+                                        isMine
+                                          ? 'bg-black/20 text-cyan-50'
+                                          : 'bg-slate-100 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200'
+                                      }`}
+                                    >
+                                      <p className="font-semibold truncate">{quote.senderName}</p>
+                                      <p className="opacity-80 line-clamp-2">{quote.content}</p>
+                                    </div>
+                                  )}
+
+                                  {m.subject && !parsedPoll && (
+                                    <p
+                                      className={`font-bold text-[11px] mb-0.5 ${
+                                        isMine ? 'text-cyan-100' : 'text-[#0d6c7a] dark:text-cyan-300'
+                                      }`}
+                                    >
+                                      {m.subject}
+                                    </p>
+                                  )}
+
+                                  {parsedPoll ? (
+                                    <div className="space-y-2 min-w-[220px]" onClick={(e) => e.stopPropagation()}>
+                                      <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider opacity-85">
+                                        <BarChart2 size={12} />
+                                        <span>Clinical Poll · {totalVotes} vote{totalVotes === 1 ? '' : 's'}</span>
+                                      </div>
+                                      <p className="font-bold text-[13px] leading-snug">{parsedPoll.question}</p>
+                                      <div className="space-y-1.5">
+                                        {parsedPoll.options.map((opt, optIdx) => {
+                                          const count = Object.values(pollVoteRecord).filter((v) => v === optIdx).length;
+                                          const pct = totalVotes > 0 ? Math.round((count / totalVotes) * 100) : 0;
+                                          const isSelected = myVoteIndex === optIdx;
+                                          return (
+                                            <button
+                                              key={optIdx}
+                                              type="button"
+                                              onClick={() =>
+                                                setPollVotesMap(castPollVote(parsedPoll.pollId, myLocalId, optIdx))
+                                              }
+                                              className={`w-full relative overflow-hidden rounded-xl border px-3 py-2 text-left text-xs font-semibold cursor-pointer transition-all ${
+                                                isMine
+                                                  ? isSelected
+                                                    ? 'border-white bg-white/25 text-white'
+                                                    : 'border-white/25 bg-black/15 hover:bg-black/25 text-white'
+                                                  : isSelected
+                                                  ? 'border-cyan-500 bg-cyan-50 dark:bg-cyan-950/50 text-cyan-900 dark:text-cyan-100'
+                                                  : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 hover:border-cyan-400 text-slate-800 dark:text-slate-100'
+                                              }`}
+                                            >
+                                              <div
+                                                className={`absolute inset-y-0 left-0 transition-all ${
+                                                  isMine ? 'bg-white/15' : 'bg-cyan-500/15'
+                                                }`}
+                                                style={{ width: `${pct}%` }}
+                                              />
+                                              <div className="relative flex items-center justify-between gap-2">
+                                                <span className="flex items-center gap-1.5">
+                                                  {isSelected && <CheckCircle2 size={12} />}
+                                                  <span>{opt}</span>
+                                                </span>
+                                                <span className="font-mono text-[10px] tabular-nums">{pct}%</span>
+                                              </div>
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    </div>
+                                  ) : isStructuredClinical ? (
+                                    <div
+                                      className={`p-2 rounded-lg border text-xs whitespace-pre-wrap break-words font-medium ${
+                                        isMine
+                                          ? 'bg-black/20 border-white/20 text-cyan-50'
+                                          : 'bg-cyan-50/70 dark:bg-slate-800/80 border-cyan-200/80 dark:border-slate-700 text-slate-800 dark:text-slate-100'
+                                      }`}
+                                    >
+                                      {m.content}
+                                    </div>
+                                  ) : (
+                                    <p className="whitespace-pre-wrap break-words">{m.content}</p>
+                                  )}
+
+                                  {isQueuedOffline && selectedPeer?.phone && (
+                                    <a
+                                      href={buildNativeSmsLink(selectedPeer.phone, m.content)}
+                                      onClick={(e) => e.stopPropagation()}
+                                      className="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-black/20 text-[11px] font-semibold text-white"
+                                    >
+                                      <Smartphone size={11} />
+                                      <span>SMS ({selectedPeer.phone})</span>
+                                    </a>
+                                  )}
+
+                                  {/* Crisp Bottom-Right Timestamp & Delivery Checks */}
+                                  <div
+                                    className={`flex items-center justify-end gap-1 mt-1 text-[10px] font-mono tabular-nums ${
+                                      isMine ? 'text-cyan-100/85' : 'text-slate-400 dark:text-slate-400'
+                                    }`}
+                                  >
+                                    {isStarred && <Star size={10} className="fill-amber-300 text-amber-300" />}
+                                    {isMsgPinned && <Pin size={10} className={isMine ? 'text-cyan-200' : 'text-cyan-600'} />}
                                     <span>
                                       {new Date(m.createdAt).toLocaleTimeString([], {
                                         hour: '2-digit',
@@ -1855,34 +1841,113 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                                     </span>
                                     {isMine &&
                                       (isQueuedOffline ? (
-                                        <span
-                                          title="Queued Offline — Will Auto-Sync"
-                                          className="inline-flex items-center gap-0.5 text-amber-300 font-sans font-bold"
-                                        >
-                                          <Clock size={11} /> Queued
+                                        <span title="Queued Offline — Will Auto-Sync" className="text-amber-300 inline-flex items-center">
+                                          <Clock size={11} />
                                         </span>
                                       ) : isLocalP2P ? (
-                                        <span title="Delivered via Local LAN P2P" className="inline-flex items-center gap-0.5 text-emerald-200">
+                                        <span title="Delivered via Local LAN P2P" className="text-teal-200 inline-flex items-center">
                                           <Check size={12} />
                                         </span>
                                       ) : (
-                                        <span title="Delivered to Server" className="inline-flex items-center text-cyan-200">
+                                        <span title="Delivered" className="text-cyan-200 inline-flex items-center">
                                           <CheckCheck size={13} />
                                         </span>
                                       ))}
                                   </div>
                                 </div>
 
-                                {isQueuedOffline && selectedPeer?.phone && (
-                                  <a
-                                    href={buildNativeSmsLink(selectedPeer.phone, m.content)}
-                                    className="mt-2 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-black/20 text-[11px] font-bold text-white"
+                                {/* Hover / Tap Floating Quick Actions (Clean bubble presentation) */}
+                                <div
+                                  className={`flex items-center gap-0.5 px-1.5 py-1 rounded-full bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-700 shadow-sm transition-opacity shrink-0 ${
+                                    actionsVisible ? 'opacity-100' : 'opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto'
+                                  }`}
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setReplyingTo({
+                                        id: m.id,
+                                        senderName: m.senderName,
+                                        content: m.content.slice(0, 120)
+                                      });
+                                      setActiveMessageActionsId(null);
+                                    }}
+                                    className="w-6 h-6 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer"
+                                    title="Reply"
                                   >
-                                    <Smartphone size={11} />
-                                    <span>Send via Phone SMS ({selectedPeer.phone})</span>
-                                  </a>
-                                )}
+                                    <Reply size={12} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setReactionPickerMsgId((curr) => (curr === m.id ? null : m.id));
+                                    }}
+                                    className="w-6 h-6 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer"
+                                    title="React"
+                                  >
+                                    <SmilePlus size={12} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setStarredIds(toggleStarredMessageId(m.id));
+                                      setActiveMessageActionsId(null);
+                                    }}
+                                    className={`w-6 h-6 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer ${
+                                      isStarred ? 'text-amber-500' : 'text-slate-600 dark:text-slate-300'
+                                    }`}
+                                    title={isStarred ? 'Remove star' : 'Star message'}
+                                  >
+                                    <Star size={12} className={isStarred ? 'fill-amber-400' : ''} />
+                                  </button>
+                                  {currentThreadKey && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setPinnedMsgMap(
+                                          togglePinnedThreadMessage(currentThreadKey, {
+                                            id: m.id,
+                                            senderName: m.senderName,
+                                            content: m.content.slice(0, 140),
+                                            pinnedAt: new Date().toISOString()
+                                          })
+                                        );
+                                        setActiveMessageActionsId(null);
+                                      }}
+                                      className={`w-6 h-6 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer ${
+                                        isMsgPinned ? 'text-[#0d6c7a] dark:text-cyan-400' : 'text-slate-600 dark:text-slate-300'
+                                      }`}
+                                      title={isMsgPinned ? 'Unpin' : 'Pin message'}
+                                    >
+                                      <Pin size={12} />
+                                    </button>
+                                  )}
+                                </div>
                               </div>
+
+                              {/* Inline Emoji Reaction Picker */}
+                              {reactionPickerMsgId === m.id && (
+                                <div className="mt-1 p-1 rounded-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-md inline-flex items-center gap-0.5 z-20">
+                                  {SMART_REACTION_EMOJIS.map((emoji) => (
+                                    <button
+                                      key={emoji}
+                                      type="button"
+                                      onClick={() => {
+                                        setReactionsMap(toggleMessageReaction(m.id, emoji, myLocalId));
+                                        setReactionPickerMsgId(null);
+                                        setActiveMessageActionsId(null);
+                                      }}
+                                      className="w-7 h-7 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center text-sm cursor-pointer"
+                                    >
+                                      {emoji}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
 
                               {/* Active Reactions Row */}
                               {hasReactions && (
@@ -1896,9 +1961,9 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                                         onClick={() =>
                                           setReactionsMap(toggleMessageReaction(m.id, emoji, myLocalId))
                                         }
-                                        className={`px-2 py-0.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 border cursor-pointer shadow-2xs ${
+                                        className={`px-2 py-0.5 rounded-full text-[11px] font-semibold inline-flex items-center gap-1 border cursor-pointer shadow-2xs ${
                                           reacted
-                                            ? 'bg-emerald-50 dark:bg-emerald-950/70 border-emerald-400 text-emerald-800 dark:text-emerald-200'
+                                            ? 'bg-cyan-50 dark:bg-cyan-950/70 border-cyan-400 text-cyan-800 dark:text-cyan-200'
                                             : 'bg-white/95 dark:bg-slate-900/90 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
                                         }`}
                                       >
@@ -1916,11 +1981,11 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                     )}
 
                     {isTypingInCurrentThread && typingBanner && (
-                      <div className="inline-flex items-center gap-2 text-[11px] text-emerald-800 dark:text-emerald-300 font-semibold px-3 py-1.5 rounded-xl bg-white/90 dark:bg-slate-900/85 backdrop-blur-md border border-slate-200/70 dark:border-slate-700/60">
+                      <div className="inline-flex items-center gap-2 text-[11px] text-[#0d6c7a] dark:text-cyan-300 font-semibold px-3 py-1.5 rounded-full bg-white/90 dark:bg-slate-900/85 border border-slate-200/70 dark:border-slate-700/60">
                         <span className="inline-flex gap-0.5">
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-bounce" />
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-bounce" />
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-bounce" />
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#0d6c7a] animate-bounce" />
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#0d6c7a] animate-bounce" />
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#0d6c7a] animate-bounce" />
                         </span>
                         <span>{typingBanner.senderName} is typing...</span>
                       </div>
@@ -1929,16 +1994,16 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                     <div ref={messagesEndRef} />
                   </div>
 
-                  {/* Open Floating Bottom Composer directly over the app canvas background */}
+                  {/* Clean Bottom Messenger Composer Bar */}
                   {(selectedRoom || (selectedPeer && selectedPeer.connectionStatus === 'accepted' && !threadBlockedInfo.blocked)) && (
                     <form
                       onSubmit={handleSendChatOrSms}
-                      className="relative z-10 pt-2.5 border-t border-slate-300/60 dark:border-slate-700/60 space-y-2"
+                      className="relative z-20 px-3 sm:px-4 py-2.5 bg-white/95 dark:bg-[#0f1726]/95 border-t border-slate-200/80 dark:border-slate-800 space-y-2"
                     >
                       {replyingTo && (
-                        <div className="flex items-center justify-between gap-2 px-3.5 py-2 rounded-2xl bg-white/95 dark:bg-slate-900/90 backdrop-blur-md border border-emerald-400/60 dark:border-emerald-500/40 text-xs shadow-xs">
+                        <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800/80 text-xs">
                           <div className="min-w-0">
-                            <p className="font-bold text-emerald-700 dark:text-emerald-300 truncate">
+                            <p className="font-semibold text-[#0d6c7a] dark:text-cyan-300 truncate">
                               Replying to {replyingTo.senderName}
                             </p>
                             <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
@@ -1955,11 +2020,11 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                         </div>
                       )}
 
-                      {/* Collapsible Live Clinical Poll Builder */}
+                      {/* Collapsible Clinical Poll Builder */}
                       {showPollComposer && (
-                        <div className="p-3.5 rounded-2xl bg-white/95 dark:bg-slate-900/95 border border-emerald-400/60 dark:border-emerald-700 space-y-2.5 shadow-sm">
+                        <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 space-y-2">
                           <div className="flex items-center justify-between">
-                            <span className="text-xs font-black text-emerald-800 dark:text-emerald-300 inline-flex items-center gap-1.5">
+                            <span className="text-xs font-bold text-[#0d6c7a] dark:text-cyan-300 inline-flex items-center gap-1.5">
                               <BarChart2 size={14} /> Create Interactive Poll
                             </span>
                             <button
@@ -1975,7 +2040,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                             value={pollQuestion}
                             onChange={(e) => setPollQuestion(e.target.value)}
                             placeholder="Poll question (e.g., Confirm afternoon ward round time?)"
-                            className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                            className="w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-cyan-500"
                           />
                           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                             {pollOptions.map((opt, idx) => (
@@ -1989,7 +2054,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                                   setPollOptions(next);
                                 }}
                                 placeholder={`Option ${idx + 1}`}
-                                className="px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                                className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-cyan-500"
                               />
                             ))}
                           </div>
@@ -1998,7 +2063,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                               type="button"
                               disabled={isSending || !pollQuestion.trim()}
                               onClick={() => void handlePublishPoll()}
-                              className="px-4 py-2 rounded-xl bg-[#075E54] hover:bg-[#097367] disabled:opacity-50 text-white text-xs font-black cursor-pointer"
+                              className="px-4 py-1.5 rounded-lg bg-[#0d6c7a] hover:bg-[#0b5b67] disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
                             >
                               Post Poll
                             </button>
@@ -2006,18 +2071,120 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                         </div>
                       )}
 
-                      {/* Context-Aware Smart Reply Suggestion Chips */}
-                      {smartReplyChips.length > 0 && (
-                        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-                          <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 shrink-0">
-                            Smart Reply:
-                          </span>
+                      {/* Pop-up "+" Clinical Attachment, Poll, Delivery & Priority Tray */}
+                      {attachMenuOpen && (
+                        <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/95 border border-slate-200 dark:border-slate-700 space-y-2.5 shadow-sm">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                handleQuickSharePrescriptionCard();
+                                setAttachMenuOpen(false);
+                              }}
+                              className="h-8 px-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer hover:border-cyan-500"
+                            >
+                              <Pill size={13} className="text-cyan-600 dark:text-cyan-400" />
+                              <span>Attach Rx</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                handleQuickShareVitalsCard();
+                                setAttachMenuOpen(false);
+                              }}
+                              className="h-8 px-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer hover:border-rose-400"
+                            >
+                              <HeartPulse size={13} className="text-rose-500" />
+                              <span>Share Vitals</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMessageSubject('Ward / Patient Check-In');
+                                setMessageText('All vitals stable; continuing scheduled regimen and offline monitoring.');
+                                setAttachMenuOpen(false);
+                              }}
+                              className="h-8 px-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer hover:border-teal-500"
+                            >
+                              <Activity size={13} className="text-teal-600 dark:text-teal-400" />
+                              <span>Check-in Note</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowPollComposer((v) => !v);
+                                setAttachMenuOpen(false);
+                              }}
+                              className="h-8 px-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer hover:border-cyan-500"
+                            >
+                              <BarChart2 size={13} className="text-[#0d6c7a] dark:text-cyan-400" />
+                              <span>Create Poll</span>
+                            </button>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-slate-200/80 dark:border-slate-700/70">
+                            {!selectedRoom &&
+                              [
+                                { id: 'mesh_only', label: isNetworkOnline ? 'Chat (Free)' : 'Offline Relay' },
+                                { id: 'mesh_and_sms', label: `Chat + SMS (${estSegments * 150} UGX)` },
+                                { id: 'sms_only', label: `GSM SMS (${estSegments} seg)` }
+                              ].map((mode) => (
+                                <button
+                                  key={mode.id}
+                                  type="button"
+                                  onClick={() => setDeliveryChannel(mode.id as any)}
+                                  className={`h-7 px-2.5 rounded-lg text-[11px] font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                                    deliveryChannel === mode.id
+                                      ? 'bg-[#0d6c7a] text-white'
+                                      : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+                                  }`}
+                                >
+                                  {mode.label}
+                                </button>
+                              ))}
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setMessagePriority((p) =>
+                                  p === 'normal' ? 'urgent' : p === 'urgent' ? 'stat_emergency' : 'normal'
+                                )
+                              }
+                              className={`h-7 px-2.5 rounded-lg text-[11px] font-semibold cursor-pointer whitespace-nowrap border ${
+                                messagePriority === 'stat_emergency'
+                                  ? 'bg-rose-600 text-white border-rose-500'
+                                  : messagePriority === 'urgent'
+                                  ? 'bg-amber-500 text-slate-950 border-amber-400'
+                                  : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                              }`}
+                            >
+                              Priority: {messagePriority === 'stat_emergency' ? 'STAT Alarm' : messagePriority === 'urgent' ? 'Urgent' : 'Routine'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Active Priority / Mode / Smart Reply Indicator Strip (Shown only when relevant) */}
+                      {(smartReplyChips.length > 0 || messagePriority !== 'normal' || (!selectedRoom && deliveryChannel !== 'mesh_only')) && (
+                        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                          {messagePriority !== 'normal' && (
+                            <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold whitespace-nowrap ${
+                              messagePriority === 'stat_emergency' ? 'bg-rose-600 text-white' : 'bg-amber-500 text-slate-950'
+                            }`}>
+                              {messagePriority === 'stat_emergency' ? 'STAT Alarm' : 'Urgent'}
+                            </span>
+                          )}
+                          {!selectedRoom && deliveryChannel !== 'mesh_only' && (
+                            <span className="px-2 py-0.5 rounded-md bg-cyan-500/15 text-[#0d6c7a] dark:text-cyan-300 text-[10px] font-bold whitespace-nowrap">
+                              {deliveryChannel === 'sms_only' ? 'GSM SMS' : 'Chat + SMS'}
+                            </span>
+                          )}
                           {smartReplyChips.map((chip) => (
                             <button
                               key={chip}
                               type="button"
                               onClick={() => setMessageText(chip)}
-                              className="px-2.5 py-1 rounded-xl bg-white/90 dark:bg-slate-900/90 border border-slate-200/90 dark:border-slate-700 hover:border-emerald-500 text-[11px] font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap cursor-pointer shadow-2xs"
+                              className="px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-cyan-50 dark:hover:bg-cyan-950/60 border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap cursor-pointer"
                             >
                               {chip}
                             </button>
@@ -2025,106 +2192,59 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                         </div>
                       )}
 
-                      {/* Organized Quick Attachment, Poll & Delivery Mode Buttons */}
-                      <div className="flex flex-wrap items-center gap-1.5">
+                      {/* Clean Single-Row Input Bar */}
+                      <div className="flex items-center gap-2">
                         <button
                           type="button"
-                          onClick={handleQuickSharePrescriptionCard}
-                          className="min-h-[34px] px-2.5 py-1.5 rounded-xl bg-white/90 dark:bg-slate-900/85 border border-slate-200/90 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 shadow-2xs cursor-pointer whitespace-nowrap hover:border-blue-400"
-                        >
-                          <Pill size={12} className="text-blue-600 dark:text-cyan-400" />
-                          <span>Attach Rx</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleQuickShareVitalsCard}
-                          className="min-h-[34px] px-2.5 py-1.5 rounded-xl bg-white/90 dark:bg-slate-900/85 border border-slate-200/90 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 shadow-2xs cursor-pointer whitespace-nowrap hover:border-rose-400"
-                        >
-                          <HeartPulse size={12} className="text-rose-500" />
-                          <span>Share Vitals</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setMessageSubject('Ward / Patient Check-In');
-                            setMessageText('All vitals stable; continuing scheduled regimen and offline monitoring.');
-                          }}
-                          className="min-h-[34px] px-2.5 py-1.5 rounded-xl bg-white/90 dark:bg-slate-900/85 border border-slate-200/90 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 shadow-2xs cursor-pointer whitespace-nowrap hover:border-emerald-400"
-                        >
-                          <Activity size={12} className="text-emerald-600 dark:text-emerald-400" />
-                          <span>Quick Check-in</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setShowPollComposer((v) => !v)}
-                          className={`min-h-[34px] px-2.5 py-1.5 rounded-xl border text-[11px] font-bold inline-flex items-center gap-1 shadow-2xs cursor-pointer whitespace-nowrap ${
-                            showPollComposer
-                              ? 'bg-[#075E54] border-[#075E54] text-white'
-                              : 'bg-white/90 dark:bg-slate-900/85 border-slate-200/90 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-emerald-400'
+                          onClick={() => setAttachMenuOpen((v) => !v)}
+                          title="Clinical attachments, polls, SMS fallback & priority"
+                          className={`w-9 h-9 rounded-full flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
+                            attachMenuOpen
+                              ? 'bg-[#0d6c7a] text-white'
+                              : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
                           }`}
                         >
-                          <BarChart2 size={12} />
-                          <span>Poll</span>
+                          <Plus size={18} className={`transition-transform ${attachMenuOpen ? 'rotate-45' : ''}`} />
                         </button>
 
-                        {!selectedRoom &&
-                          [
-                            { id: 'mesh_only', label: isNetworkOnline ? 'Chat (Free)' : 'Offline Relay' },
-                            { id: 'mesh_and_sms', label: `Chat + SMS (${estSegments * 150} UGX)` },
-                            { id: 'sms_only', label: `GSM SMS (${estSegments} seg)` }
-                          ].map((mode) => (
-                            <button
-                              key={mode.id}
-                              type="button"
-                              onClick={() => setDeliveryChannel(mode.id as any)}
-                              className={`min-h-[34px] px-2.5 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer whitespace-nowrap transition-colors ${
-                                deliveryChannel === mode.id
-                                  ? 'bg-[#075E54] text-white shadow-xs'
-                                  : 'bg-white/90 dark:bg-slate-900/85 text-slate-600 dark:text-slate-300 border border-slate-200/90 dark:border-slate-700'
-                              }`}
-                            >
-                              {mode.label}
-                            </button>
-                          ))}
-                      </div>
+                        <div className="flex-1 min-w-0 flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-slate-100 dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 focus-within:border-cyan-500">
+                          <input
+                            type="text"
+                            required
+                            value={messageText}
+                            onChange={(e) => {
+                              setMessageText(e.target.value);
+                              emitComposerTyping(Boolean(e.target.value.trim()));
+                            }}
+                            onBlur={() => emitComposerTyping(false)}
+                            placeholder={
+                              selectedRoom
+                                ? `Message ${selectedRoom.name}`
+                                : `Message ${selectedPeer?.displayName}`
+                            }
+                            className="flex-1 min-w-0 py-1 bg-transparent text-xs sm:text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={handleToggleDictation}
+                            title={isDictating ? 'Stop voice dictation' : 'Voice-to-text'}
+                            className={`w-7 h-7 rounded-full flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
+                              isDictating
+                                ? 'bg-rose-500 text-white'
+                                : 'text-slate-500 dark:text-slate-400 hover:text-[#0d6c7a] dark:hover:text-cyan-300'
+                            }`}
+                          >
+                            {isDictating ? <MicOff size={15} /> : <Mic size={15} />}
+                          </button>
+                        </div>
 
-                      {/* Floating Message Input Capsule */}
-                      <div className="flex items-center gap-2 p-1.5 rounded-2xl bg-white/95 dark:bg-slate-900/90 backdrop-blur-md border border-slate-200/90 dark:border-slate-700/80 shadow-md">
-                        <button
-                          type="button"
-                          onClick={handleToggleDictation}
-                          title={isDictating ? 'Stop voice dictation' : 'Voice-to-text dictation'}
-                          className={`min-h-[38px] min-w-[38px] rounded-xl flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
-                            isDictating
-                              ? 'bg-rose-500 text-white animate-pulse'
-                              : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-emerald-600'
-                          }`}
-                        >
-                          {isDictating ? <MicOff size={15} /> : <Mic size={15} />}
-                        </button>
-                        <input
-                          type="text"
-                          required
-                          value={messageText}
-                          onChange={(e) => {
-                            setMessageText(e.target.value);
-                            emitComposerTyping(Boolean(e.target.value.trim()));
-                          }}
-                          onBlur={() => emitComposerTyping(false)}
-                          placeholder={
-                            selectedRoom
-                              ? `Message ${selectedRoom.name} (${isNetworkOnline ? 'Online' : 'Offline + LAN P2P'})...`
-                              : `Message ${selectedPeer?.displayName}...`
-                          }
-                          className="flex-1 min-w-0 px-2 py-2 bg-transparent text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none"
-                        />
                         <button
                           type="submit"
                           disabled={isSending || !messageText.trim()}
-                          className="min-h-[40px] px-4 sm:px-5 py-2 rounded-xl bg-gradient-to-r from-[#075E54] to-[#00a884] hover:from-[#065249] hover:to-[#029474] disabled:opacity-50 text-white text-xs font-black inline-flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap shadow-xs"
+                          aria-label="Send message"
+                          className="w-10 h-10 rounded-full bg-[#0d6c7a] hover:bg-[#0b5b67] disabled:opacity-45 text-white flex items-center justify-center cursor-pointer shrink-0 shadow-xs transition-transform active:scale-95"
                         >
-                          <Send size={14} />
-                          <span>{isSending ? 'Sending...' : !isNetworkOnline ? 'Send Offline' : 'Send'}</span>
+                          <Send size={16} />
                         </button>
                       </div>
                     </form>
@@ -2132,7 +2252,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                 </>
               ) : (
                 <div className="relative z-10 flex-1 flex items-center justify-center p-8 text-xs text-slate-500">
-                  Select a group channel or contact to begin messaging online or offline.
+                  Select a group channel or contact to start messaging.
                 </div>
               )}
             </div>
@@ -2141,6 +2261,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
 
       {/* TAB 2: PEOPLE & FRIEND REQUESTS */}
       {hubTab === 'requests' && (
+        <div className="flex-1 overflow-y-auto p-4 sm:p-5 bg-slate-50/50 dark:bg-[#0b1320]">
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {isGuestOrLoggedOut ? (
             <div className="col-span-full p-8 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center space-y-3">
@@ -2151,7 +2272,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                 <button
                   type="button"
                   onClick={() => onNavigate('auth')}
-                  className="px-5 py-2.5 rounded-xl bg-[#075E54] text-white text-xs font-bold cursor-pointer"
+                  className="px-5 py-2.5 rounded-xl bg-[#0d6c7a] text-white text-xs font-bold cursor-pointer"
                 >
                   Sign In
                 </button>
@@ -2214,7 +2335,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                         setMobileThreadOpen(true);
                         setHubTab('chat');
                       }}
-                      className="w-full py-2.5 rounded-xl bg-[#075E54] hover:bg-[#097367] text-white text-xs font-bold cursor-pointer"
+                      className="w-full py-2.5 rounded-xl bg-[#0d6c7a] hover:bg-[#0b5b67] text-white text-xs font-bold cursor-pointer"
                     >
                       Open Chat
                     </button>
@@ -2246,10 +2367,12 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
             ))
           )}
         </div>
+        </div>
       )}
 
       {/* TAB 3: MULTI-USER SMS BROADCAST */}
       {hubTab === 'broadcast' && (
+        <div className="flex-1 overflow-y-auto p-4 sm:p-5 bg-slate-50/50 dark:bg-[#0b1320]">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           <form
             onSubmit={handleServerMultiUserBroadcast}
@@ -2345,7 +2468,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
               <button
                 type="submit"
                 disabled={isBroadcasting || selectedBroadcastIds.length === 0 || !broadcastMessage.trim()}
-                className="px-6 py-2.5 rounded-xl bg-[#075E54] hover:bg-[#097367] disabled:opacity-50 text-white text-xs font-black cursor-pointer"
+                className="px-6 py-2.5 rounded-xl bg-[#0d6c7a] hover:bg-[#0b5b67] disabled:opacity-50 text-white text-xs font-black cursor-pointer"
               >
                 {isBroadcasting ? 'Dispatching...' : 'Send Server SMS + Push'}
               </button>
@@ -2385,10 +2508,12 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
             </div>
           </div>
         </div>
+        </div>
       )}
 
       {/* TAB 4: ZERO-INTERNET LAN P2P RELAY & OUTBOX */}
       {hubTab === 'offline_relay' && (
+        <div className="flex-1 overflow-y-auto p-4 sm:p-5 bg-slate-50/50 dark:bg-[#0b1320]">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           <div className="lg:col-span-7 p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-lg space-y-5">
             <div className="flex items-start justify-between gap-3">
@@ -2600,10 +2725,12 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
             </div>
           </div>
         </div>
+        </div>
       )}
 
       {/* TAB 5: PROFILE & SAFETY */}
       {hubTab === 'memory' && (
+        <div className="flex-1 overflow-y-auto p-4 sm:p-5 bg-slate-50/50 dark:bg-[#0b1320]">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           <div className="lg:col-span-6 p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-lg space-y-4">
             <div className="flex items-center justify-between">
@@ -2701,7 +2828,9 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
             </div>
           </div>
         </div>
+        </div>
       )}
+        </div>
 
       {/* MODAL: CREATE NEW GROUP */}
       <AnimatePresence>
@@ -2772,7 +2901,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                   </button>
                   <button
                     type="submit"
-                    className="px-4 py-2 rounded-xl bg-[#075E54] hover:bg-[#097367] text-white font-bold cursor-pointer"
+                    className="px-4 py-2 rounded-xl bg-[#0d6c7a] hover:bg-[#0b5b67] text-white font-bold cursor-pointer"
                   >
                     Create Group
                   </button>

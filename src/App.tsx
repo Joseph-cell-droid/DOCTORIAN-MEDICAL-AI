@@ -158,8 +158,7 @@ function safeLazy<P extends object = any>(
         </button>
         <button
           onClick={() => {
-            window.location.hash = "";
-            window.location.href = "/";
+            window.dispatchEvent(new CustomEvent('navigate_view', { detail: { view: 'home' } }));
           }}
           className="px-4 py-2 bg-slate-150 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-xl text-xs font-black uppercase tracking-wider transition-all cursor-pointer"
         >
@@ -520,6 +519,7 @@ export default function App() {
   const [nextGenInitialTab, setNextGenInitialTab] = useState<NextGenTechTab>('optical_pulse');
   const [isEhrExportOpen, setIsEhrExportOpen] = useState(false);
   const [isTelehealthOpen, setIsTelehealthOpen] = useState(false);
+  const [telehealthRoomId, setTelehealthRoomId] = useState<string | undefined>(undefined);
   const [isAuditTrailOpen, setIsAuditTrailOpen] = useState(false);
   const [isDownloadAppOpen, setIsDownloadAppOpen] = useState(false);
   const [hasInstalledApp, setHasInstalledApp] = useState(false);
@@ -693,8 +693,16 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const onOpenVideo = () => setIsTelehealthOpen(true);
-    const onOpenVoice = () => setIsVoiceCallOpen(true);
+    const onOpenVideo = (e: Event) => {
+      const rid = (e as CustomEvent)?.detail?.roomId;
+      setTelehealthRoomId(typeof rid === 'string' && rid.trim() ? rid : undefined);
+      setIsTelehealthOpen(true);
+    };
+    const onOpenVoice = (e: Event) => {
+      const rid = (e as CustomEvent)?.detail?.roomId;
+      setTelehealthRoomId(typeof rid === 'string' && rid.trim() ? rid : undefined);
+      setIsVoiceCallOpen(true);
+    };
     const onOpenInstall = () => setIsDownloadAppOpen(true);
     const onSetTheme = (e: Event) => {
       const dark = (e as CustomEvent)?.detail?.dark;
@@ -1739,27 +1747,59 @@ export default function App() {
   useEffect(() => {
     const fetchWeather = async () => {
       const defaultCoords = { latitude: 37.7749, longitude: -122.4194 }; // San Francisco
+      const getCachedWeather = () => {
+        try {
+          const raw = localStorage.getItem('doctorian_cached_weather');
+          return raw ? JSON.parse(raw) : null;
+        } catch {
+          return null;
+        }
+      };
+
+      const isCurrentlyOffline =
+        localStorage.getItem('medical_forced_offline') === 'true' || !navigator.onLine;
+      const cached = getCachedWeather();
+      if (cached) {
+        setWeatherData(cached);
+      }
+      if (isCurrentlyOffline) {
+        if (!cached) {
+          setWeatherData({
+            temp: 22,
+            condition: 1,
+            latitude: defaultCoords.latitude,
+            longitude: defaultCoords.longitude
+          });
+        }
+        return;
+      }
 
       const proceedWithCoords = async (lat: number, lon: number) => {
         try {
           const res = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current_weather=true`);
           if (!res.ok) throw new Error("Status: " + res.status);
           const data = await res.json();
-          setWeatherData({
+          const nextWeather = {
             temp: data.current_weather.temperature,
             condition: data.current_weather.weathercode,
             latitude: lat,
             longitude: lon
-          });
+          };
+          setWeatherData(nextWeather);
+          try {
+            localStorage.setItem('doctorian_cached_weather', JSON.stringify(nextWeather));
+          } catch {}
           fetchSolarTimes(lat, lon).catch(e => console.warn('Solar sync error:', e));
         } catch (err) {
-          console.warn("App-level weather fetch fell back to default parameters:", err);
-          setWeatherData({
-            temp: 21,
-            condition: 1, // partly cloudy
-            latitude: lat,
-            longitude: lon
-          });
+          console.warn("App-level weather fetch fell back to cached/default parameters:", err);
+          setWeatherData(
+            getCachedWeather() || {
+              temp: 21,
+              condition: 1, // partly cloudy
+              latitude: lat,
+              longitude: lon
+            }
+          );
         }
       };
 
@@ -2043,33 +2083,18 @@ export default function App() {
       }).catch(console.error);
     }
 
-    // Preload high-frequency feature modules in staggered batches during idle browser time
+    // Preload all feature menus, cards, pages, and modals into browser memory & offline cache
     let preloadCancelled = false;
-    const preloadCoreViews = async () => {
-      const loaders: Array<() => Promise<unknown>> = [
-        () => import("./components/EPharmacyAndMedics"),
-        () => import("./components/AppMedics"),
-        () => import("./components/MedicationTracker"),
-        () => import("./components/DiagnosticLab"),
-        () => import("./components/HealthRecords"),
-        () => import("./components/AppointmentsView"),
-        () => import("./components/AppServerNetwork"),
-        () => import("./components/UgandaPatientTriage"),
-        () => import("./components/ModernizedChatView"),
-        () => import("./components/ProfileSettings"),
-        () => import("./components/SubscriptionModal"),
-        () => import("./components/DownloadAppModal"),
-        () => import("./components/DeveloperPortal")
-      ];
+    const preloadAllOfflineCapabilities = async () => {
+      if (preloadCancelled) return;
+      const isForcedOffline = localStorage.getItem('medical_forced_offline') === 'true';
+      if (!navigator.onLine || isForcedOffline) return;
 
-      for (const loadModule of loaders) {
-        if (preloadCancelled || !navigator.onLine) break;
-        try {
-          await loadModule();
-        } catch {
-          // Silently ignore background preload errors; safeLazy retries on actual navigation
-        }
-        await new Promise((r) => setTimeout(r, 150));
+      try {
+        const { prefetchAllAppModules } = await import('./utils/offlineModulePreloader');
+        await prefetchAllAppModules({ includeSecondary: true });
+      } catch {
+        // Silently ignore background preload errors; safeLazy retries on actual navigation
       }
 
       if (!preloadCancelled && navigator.onLine) {
@@ -2079,8 +2104,12 @@ export default function App() {
       }
     };
     const idleTimer = window.setTimeout(() => {
-      void preloadCoreViews();
-    }, 1200);
+      void preloadAllOfflineCapabilities();
+    }, 900);
+    const handleReconnectPreload = () => {
+      void preloadAllOfflineCapabilities();
+    };
+    window.addEventListener('online', handleReconnectPreload);
 
     // Connect live WebSocket + BroadcastChannel Neural Mesh for server-to-self & role-to-role comms
     startNeuralMeshClient();
@@ -2105,6 +2134,7 @@ export default function App() {
     return () => {
       preloadCancelled = true;
       window.clearTimeout(idleTimer);
+      window.removeEventListener('online', handleReconnectPreload);
       window.removeEventListener('offline_action_queued', handleActionQueued);
       window.removeEventListener('offline_actions_synced', handleActionsSynced);
       window.removeEventListener('navigate_view', handleNavigateView);
@@ -3083,6 +3113,7 @@ export default function App() {
                 onClick={() => {
                   localStorage.setItem("medical_forced_offline", "false");
                   window.dispatchEvent(new Event('storage'));
+                  window.dispatchEvent(new Event('offline_forced_changed'));
                   setIsOffline(false);
                   setToast({
                     message: "⚡ Online Core Synced. Verifying secure cloud communication links...",
@@ -3147,13 +3178,38 @@ export default function App() {
                   Access your encrypted biological markers and personalized longevity protocols with enterprise-grade synchronization.
                 </p>
 
-                <div className="flex flex-col sm:flex-row items-center justify-center gap-4 sm:gap-6 mb-10 sm:mb-16">
+                <div className="flex flex-col sm:flex-row items-center justify-center gap-4 sm:gap-5 mb-10 sm:mb-16">
                   <button 
                     onClick={() => setIsAuthModalOpen(true)}
                     className="w-full sm:w-auto flex items-center justify-center gap-3 px-8 sm:px-10 py-3.5 sm:py-4 bg-blue-600 text-white rounded-xl font-semibold text-sm sm:text-base hover:bg-blue-500 transition-all shadow-xl shadow-blue-500/25 group active:scale-[0.98] cursor-pointer"
                   >
                     <LogIn size={20} className="group-hover:translate-x-0.5 transition-transform" />
                     <span>Get Started</span>
+                  </button>
+                  <button
+                    onClick={() => {
+                      const offlinePatient = {
+                        id: 'offline-patient-local',
+                        email: 'offline.patient@doctorian.local',
+                        displayName: 'Offline Clinical User',
+                        role: 'patient',
+                        credits: 500,
+                        subscriptionTier: 'free' as const,
+                        createdAt: new Date().toISOString()
+                      };
+                      setUser(offlinePatient);
+                      localStorage.setItem('medical_user', JSON.stringify(offlinePatient));
+                      setIsAdminAuthenticated(false);
+                      setIsDoctorAuthenticated(false);
+                      trustDevice(true);
+                      setHasEnteredApp(true);
+                      setIsAuthModalOpen(false);
+                      addToast("Offline Clinical Session ready. All local menus, cards & AI tools unlocked.", "success");
+                    }}
+                    className="w-full sm:w-auto flex items-center justify-center gap-2.5 px-7 sm:px-9 py-3.5 sm:py-4 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-semibold text-sm sm:text-base transition-all shadow-lg shadow-emerald-600/20 active:scale-[0.98] cursor-pointer"
+                  >
+                    <Shield size={18} />
+                    <span>Enter Offline Mode</span>
                   </button>
                   <button 
                     onClick={() => setCurrentView('learn_more')}
@@ -3740,6 +3796,7 @@ export default function App() {
                       const nextVal = forced === "true" ? "false" : "true";
                       localStorage.setItem("medical_forced_offline", nextVal);
                       window.dispatchEvent(new Event('storage'));
+                      window.dispatchEvent(new Event('offline_forced_changed'));
                       addToast(nextVal === "true" ? "Offline Storage Cache Activated" : "Live Cloud Cache Sync Connected", "success");
                     }}
                     className="text-xs font-black text-blue-600 dark:text-blue-400 uppercase tracking-wider hover:underline px-2 py-1 cursor-pointer"
@@ -4519,7 +4576,11 @@ export default function App() {
                 <DoctorianVoiceCallModal
                   key="modal-doctorian-voice-call"
                   isOpen={isVoiceCallOpen}
-                  onClose={() => setIsVoiceCallOpen(false)}
+                  initialRoomId={telehealthRoomId}
+                  onClose={() => {
+                    setIsVoiceCallOpen(false);
+                    setTelehealthRoomId(undefined);
+                  }}
                   onSwitchToVideo={() => {
                     setIsVoiceCallOpen(false);
                     setIsTelehealthOpen(true);
@@ -4531,7 +4592,11 @@ export default function App() {
                 <DoctorianVideoConsultationModal
                   key="modal-doctorian-video-consultation"
                   isOpen={isTelehealthOpen}
-                  onClose={() => setIsTelehealthOpen(false)}
+                  initialRoomId={telehealthRoomId}
+                  onClose={() => {
+                    setIsTelehealthOpen(false);
+                    setTelehealthRoomId(undefined);
+                  }}
                   onSwitchToVoice={() => {
                     setIsTelehealthOpen(false);
                     setIsVoiceCallOpen(true);

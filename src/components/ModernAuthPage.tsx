@@ -286,7 +286,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
     setError("Microsoft Entra ID federation requires tenant SSO provisioning. Please sign in with verified email credentials or Google OAuth.");
   };
 
-  // Continue without Account (Guest Clinical Mode - Server-Verified Read-Only Sandbox)
+  // Continue without Account (Guest Clinical Mode - Online Server or Seamless Offline Sandbox)
   const handleContinueWithoutAccount = async () => {
     if (rememberMe) {
       trustDevice(true);
@@ -294,14 +294,24 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
     if (onContinueAsGuest) {
       onContinueAsGuest();
     } else {
+      const offlineGuest = {
+        id: 'offline-guest-local',
+        email: 'guest.clinical@doctorian.local',
+        displayName: 'Guest Clinical Explorer (Offline)',
+        role: 'guest',
+        isGuest: true,
+        isDoctor: false
+      };
       try {
-        const res = await fetch('/api/auth/guest', { method: 'POST', credentials: 'include' });
-        const data = await res.json();
-        if (data?.user) {
-          onSuccess(data.user);
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          onSuccess(offlineGuest as any);
+        } else {
+          const res = await fetch('/api/auth/guest', { method: 'POST', credentials: 'include' });
+          const data = await res.json();
+          onSuccess((data?.user || offlineGuest) as any);
         }
       } catch {
-        setError('Guest sandbox requires an active local server or offline cache.');
+        onSuccess(offlineGuest as any);
       }
     }
     setActiveCard('none');

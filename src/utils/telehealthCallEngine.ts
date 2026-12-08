@@ -1,4 +1,6 @@
 import { api } from '../api';
+import { computePredictiveTriage } from '../services/predictiveTriageService';
+import { normalizeLanguageCode, translate } from './translations';
 import { runAutonomousOfflineMedicalAI } from './offlineMedicalAI';
 import { sendCallSignal, sendNeuralSignal } from './neuralClient';
 import { ClinicianPersona } from './ugandanMedicalLexicon';
@@ -25,7 +27,165 @@ export interface PersistedCallRecord {
   transcript: CallTranscriptEntry[];
 }
 
+export interface PostCallSoapSummary {
+  id: string;
+  roomId: string;
+  mode: 'voice' | 'video';
+  generatedAt: string;
+  durationSec: number;
+  patientName: string;
+  clinicianName: string;
+  clinicianSpecialty: string;
+  language: string;
+  subjective: string;
+  objective: string;
+  assessment: string;
+  plan: string;
+  patientAdviceTranslated: string;
+  news2Score: number;
+  qsofaScore: number;
+  trajectory: string;
+  recommendedTier: string;
+  fullText: string;
+}
+
 const CALL_HISTORY_KEY = 'doctorian_call_history_v1';
+const SOAP_NOTES_STORAGE_KEY = 'doctorian_soap_notes_v1';
+
+export function parseSystolicDiastolic(bpString: string): { systolic: number; diastolic: number } {
+  const match = String(bpString || '').match(/(\d{2,3})\s*\/\s*(\d{2,3})/);
+  if (match) {
+    return { systolic: Number(match[1]), diastolic: Number(match[2]) };
+  }
+  return { systolic: 118, diastolic: 76 };
+}
+
+export function getSavedSoapSummaries(): PostCallSoapSummary[] {
+  if (typeof window === 'undefined' || typeof localStorage === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(SOAP_NOTES_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function savePostCallSoapSummary(summary: PostCallSoapSummary): PostCallSoapSummary[] {
+  if (typeof window === 'undefined' || typeof localStorage === 'undefined') return [summary];
+  try {
+    const prev = getSavedSoapSummaries().filter((s) => s.id !== summary.id && s.roomId !== summary.roomId);
+    const next = [summary, ...prev].slice(0, 30);
+    localStorage.setItem(SOAP_NOTES_STORAGE_KEY, JSON.stringify(next));
+    return next;
+  } catch {
+    return [summary];
+  }
+}
+
+export function generatePostCallSoapSummary(params: {
+  roomId: string;
+  mode: 'voice' | 'video';
+  durationSec: number;
+  patientName: string;
+  clinician: ClinicianPersona;
+  language: string;
+  vitals: { hr: number; spo2: number; bp: string; temp: number };
+  transcript: CallTranscriptEntry[];
+}): PostCallSoapSummary {
+  const { roomId, mode, durationSec, patientName, clinician, language, vitals, transcript } = params;
+  const { systolic, diastolic } = parseSystolicDiastolic(vitals.bp);
+  const patientStatements = transcript
+    .filter((t) => t.speaker === 'Patient' && t.text.trim().length > 0)
+    .map((t) => t.text.trim());
+  const clinicianStatements = transcript
+    .filter((t) => t.speaker === 'Doctor' && t.text.trim().length > 0)
+    .map((t) => t.text.trim());
+
+  const symptomSummary =
+    patientStatements.length > 0
+      ? patientStatements.slice(-4).join(' | ')
+      : 'Routine telehealth follow-up and vital sign verification reported by patient.';
+
+  const triage = computePredictiveTriage(
+    {
+      heartRate: vitals.hr,
+      systolicBP: systolic,
+      diastolicBP: diastolic,
+      spO2: vitals.spo2,
+      temperature: vitals.temp,
+      respiratoryRate: vitals.spo2 < 94 ? 22 : 16,
+      consciousness: 'alert'
+    },
+    symptomSummary
+  );
+
+  const subjective = `Patient (${patientName}) consulted via ${mode.toUpperCase()} Room ${roomId} (${language}): ${symptomSummary}`;
+  const objective = `HR ${vitals.hr} bpm, BP ${vitals.bp} mmHg, SpO2 ${vitals.spo2}%, Temp ${vitals.temp}°C · NEWS2 Score ${triage.news2.score}/20 (${triage.news2.riskLevel}) · qSOFA ${triage.qsofa.score}/3.`;
+  const assessment = `${triage.compositeTrajectory} (${triage.recommendedFacilityTier}). ${triage.keyRisks.join(' ')}`;
+
+  const latestDoctorPlan =
+    clinicianStatements.length > 1
+      ? clinicianStatements[clinicianStatements.length - 1]
+      : triage.suggestedActions.join(' ');
+  const plan = `${latestDoctorPlan} Recommended follow-up: ${triage.suggestedActions[0] || 'Continue hydration and monitor vitals.'}`;
+
+  const canonicalLang = normalizeLanguageCode(language);
+  const baseAdvice =
+    `Follow-up advice for ${patientName}: ${triage.suggestedActions.slice(0, 2).join(' ')} ` +
+    `Contact emergency care immediately if fever exceeds 39°C, breathing worsens, or oxygen drops below 92%.`;
+
+  let patientAdviceTranslated = baseAdvice;
+  if (!canonicalLang.startsWith('English')) {
+    const localizedCore = localizeSnippet(language, symptomSummary + ' ' + triage.keyRisks.join(' '));
+    const localizedDisclaimer = translate(
+      'Follow your doctor instructions and drink plenty of clean water.',
+      canonicalLang
+    );
+    patientAdviceTranslated = localizedCore
+      ? `${localizedCore} ${localizedDisclaimer}`.trim()
+      : translate(baseAdvice, canonicalLang);
+  }
+
+  const mins = Math.floor(durationSec / 60);
+  const secs = durationSec % 60;
+  const durationLabel = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+
+  const fullText = [
+    `DOCTORIAN TELEHEALTH SOAP NOTE — ROOM ${roomId}`,
+    `Mode: ${mode.toUpperCase()} (${language}) | Duration: ${durationLabel} | Clinician: ${clinician.name} (${clinician.specialty})`,
+    `Patient: ${patientName} | Generated: ${new Date().toLocaleString()}`,
+    ``,
+    `S (Subjective): ${subjective}`,
+    `O (Objective): ${objective}`,
+    `A (Assessment): ${assessment}`,
+    `P (Plan): ${plan}`,
+    ``,
+    `Patient Instructions (${canonicalLang}): ${patientAdviceTranslated}`
+  ].join('\n');
+
+  return {
+    id: `soap_${Date.now()}`,
+    roomId,
+    mode,
+    generatedAt: new Date().toISOString(),
+    durationSec,
+    patientName,
+    clinicianName: clinician.name,
+    clinicianSpecialty: clinician.specialty,
+    language: canonicalLang,
+    subjective,
+    objective,
+    assessment,
+    plan,
+    patientAdviceTranslated,
+    news2Score: triage.news2.score,
+    qsofaScore: triage.qsofa.score,
+    trajectory: triage.compositeTrajectory,
+    recommendedTier: triage.recommendedFacilityTier,
+    fullText
+  };
+}
 
 export function createCallRoomId(): string {
   const num = Math.floor(1000 + Math.random() * 9000);

@@ -86,6 +86,42 @@ export function getActiveCallAlarm(): ActiveCallAlarmState | null {
   }
 }
 
+let audioUnlockAttached = false;
+
+export function ensureAlarmAudioUnlocked() {
+  if (typeof window === 'undefined' || audioUnlockAttached) return;
+  audioUnlockAttached = true;
+  const unlock = () => {
+    const ctx = getOrCreateAudioContext();
+    if (ctx && ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
+  };
+  window.addEventListener('pointerdown', unlock, { passive: true, once: true });
+  window.addEventListener('keydown', unlock, { passive: true, once: true });
+}
+
+function dispatchNativeAlarmNotification(alarm: ActiveCallAlarmState) {
+  if (typeof window === 'undefined' || !('Notification' in window)) return;
+  if (Notification.permission !== 'granted') return;
+  try {
+    const n = new Notification(
+      alarm.status === 'escalated' ? `ESCALATED STAT ALARM · ${alarm.doctorName}` : `Clinical Call Alarm · ${alarm.senderName}`,
+      {
+        body: `${alarm.reason}${alarm.roomId ? ` (Room ${alarm.roomId})` : ''}`,
+        tag: `doctorian-alarm-${alarm.id}`,
+        requireInteraction: true
+      }
+    );
+    n.onclick = () => {
+      window.focus();
+      n.close();
+    };
+  } catch {
+    // ignore unsupported environments
+  }
+}
+
 function getOrCreateAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
   const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
@@ -182,6 +218,7 @@ export function startAlarmAudioLoop(alarm: ActiveCallAlarmState) {
     return;
   }
   const isEscalated = alarm.status === 'escalated';
+  dispatchNativeAlarmNotification(alarm);
   playDoctorMentorRingCycle(alarm.targetRole, isEscalated);
   if (typeof window !== 'undefined') {
     ringIntervalId = window.setInterval(() => {
@@ -443,6 +480,7 @@ export function startAutoBackgroundAlarmEngine(): () => void {
   if (typeof window === 'undefined') return () => {};
   if (autoEngineStarted) return () => {};
   autoEngineStarted = true;
+  ensureAlarmAudioUnlocked();
 
   // 1. Resume existing stored alarm on boot / reload
   const existing = getActiveCallAlarm();

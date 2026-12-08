@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   X,
   Navigation,
@@ -9,14 +9,25 @@ import {
   ExternalLink,
   RefreshCw,
   CheckCircle2,
-  ShieldCheck
+  ShieldCheck,
+  MessageSquare,
+  Copy,
+  Check,
+  Send
 } from 'lucide-react';
 import {
   UgandaHospital,
   NearbyHospitalItem,
-  UGANDA_REGIONAL_CENTERS
+  UGANDA_REGIONAL_CENTERS,
+  getSavedHospitalResult
 } from '../services/ugandaHospitalGpsService';
 import { useAppLanguage } from '../utils/translations';
+import {
+  buildEmergencyGpsSmsPayload,
+  buildSmsDeepLink,
+  readCurrentPatientVitals
+} from '../utils/doseVitalsGuardian';
+import { getLocalPatientContext } from '../utils/telehealthCallEngine';
 
 interface HospitalLocationGuideModalProps {
   isOpen: boolean;
@@ -35,6 +46,7 @@ interface HospitalLocationGuideModalProps {
   onScanGps: () => void;
   onSelectDistrict: (districtKey: string) => void;
   onSelectHospitalById: (hospitalId: string) => void;
+  userCoordinates?: { latitude: number; longitude: number };
   liveBeds?: {
     total: number;
     occupied: number;
@@ -61,12 +73,39 @@ export const HospitalLocationGuideModal: React.FC<HospitalLocationGuideModalProp
   onScanGps,
   onSelectDistrict,
   onSelectHospitalById,
+  userCoordinates,
   liveBeds
 }) => {
   const [, , t] = useAppLanguage();
+  const [emergencySmsPhone, setEmergencySmsPhone] = useState<string>(
+    () => hospital.ambulanceHotline || hospital.emergencyPhone || '999'
+  );
+  const [copiedSms, setCopiedSms] = useState(false);
+  const [smsStatusMsg, setSmsStatusMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    setEmergencySmsPhone(hospital.ambulanceHotline || hospital.emergencyPhone || '999');
+  }, [hospital.id, hospital.ambulanceHotline, hospital.emergencyPhone]);
+
   if (!isOpen) return null;
 
   const quickDistricts = ['Kampala', 'Lira', 'Gulu', 'Mbarara', 'Arua', 'Mbale', 'Jinja', 'Soroti', 'Entebbe', 'Fort Portal', 'Masaka', 'Hoima'];
+  const savedCoords = getSavedHospitalResult().coordinates;
+  const activeLat = userCoordinates?.latitude ?? savedCoords?.latitude ?? hospital.latitude;
+  const activeLng = userCoordinates?.longitude ?? savedCoords?.longitude ?? hospital.longitude;
+  const patientCtx = getLocalPatientContext();
+  const vitalsSnap = readCurrentPatientVitals();
+  const smsBody = buildEmergencyGpsSmsPayload({
+    patientName: patientCtx.name,
+    latitude: activeLat,
+    longitude: activeLng,
+    hospitalName: hospital.name,
+    distanceKm,
+    cardinal,
+    vitals: vitalsSnap
+  });
+  const targetPhone = emergencySmsPhone.trim() || hospital.ambulanceHotline || hospital.emergencyPhone;
+  const smsHref = buildSmsDeepLink(targetPhone, smsBody);
 
   return (
     <div className="fixed inset-0 z-[260] bg-black/80 backdrop-blur-md flex items-center justify-center p-3 sm:p-5 overflow-y-auto">
@@ -128,10 +167,10 @@ export const HospitalLocationGuideModal: React.FC<HospitalLocationGuideModalProp
                     <MapPin size={13} className="text-cyan-400" />
                     {hospital.district}
                   </span>
-                  <span className="px-3 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-xs font-black">
+                  <span className="px-3 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-xs font-black font-mono tabular-nums">
                     {distanceKm} km away (~{estimatedArrivalMins} min)
                   </span>
-                  <span className="px-3 py-1 rounded-full bg-amber-500/20 border border-amber-400/40 text-amber-200 text-xs font-black flex items-center gap-1.5">
+                  <span className="px-3 py-1 rounded-full bg-amber-500/20 border border-amber-400/40 text-amber-200 text-xs font-black flex items-center gap-1.5 font-mono tabular-nums">
                     <Navigation
                       size={13}
                       className="text-amber-300"
@@ -140,6 +179,16 @@ export const HospitalLocationGuideModal: React.FC<HospitalLocationGuideModalProp
                     {bearingDegrees}° {cardinal}
                   </span>
                 </div>
+
+                {/* Clean Facility Readiness Summary */}
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  <span className="font-semibold text-cyan-300">Readiness:</span>{' '}
+                  {hospital.icuAvailable ? 'ICU Active' : 'HDU Stabilization'} ·{' '}
+                  {hospital.bloodBankActive ? 'Blood Bank Active' : 'Blood Typing'} ·{' '}
+                  {hospital.maternalEmergencyReady ? '24/7 Maternity Theater' : 'Maternal Referral'} ·{' '}
+                  <span className="font-mono tabular-nums">Ambulance {hospital.ambulanceHotline}</span>
+                  {hospital.specialties?.length > 0 ? ` · ${hospital.specialties.slice(0, 3).join(', ')}` : ''}
+                </p>
 
                 <div className="p-3 rounded-2xl bg-[#040d22] border border-cyan-500/30 text-xs text-slate-200 leading-relaxed">
                   <span className="text-[10px] font-black uppercase tracking-wider text-cyan-400 block mb-1">
@@ -152,15 +201,15 @@ export const HospitalLocationGuideModal: React.FC<HospitalLocationGuideModalProp
                   <div className="grid grid-cols-3 gap-2 text-center text-xs">
                     <div className="p-2 rounded-xl bg-[#051029] border border-blue-800/50">
                       <span className="text-[10px] text-slate-400 block">{t('Total Beds')}</span>
-                      <span className="font-black text-white">{liveBeds.total}</span>
+                      <span className="font-black font-mono tabular-nums text-white">{liveBeds.total}</span>
                     </div>
                     <div className="p-2 rounded-xl bg-[#051029] border border-rose-500/40">
                       <span className="text-[10px] text-rose-300 block">{t('Occupied')}</span>
-                      <span className="font-black text-rose-300">{liveBeds.occupied}</span>
+                      <span className="font-black font-mono tabular-nums text-rose-300">{liveBeds.occupied}</span>
                     </div>
                     <div className="p-2 rounded-xl bg-[#051029] border border-emerald-500/40">
                       <span className="text-[10px] text-emerald-300 block">{t('Available Free')}</span>
-                      <span className="font-black text-emerald-300">{liveBeds.available}</span>
+                      <span className="font-black font-mono tabular-nums text-emerald-300">{liveBeds.available}</span>
                     </div>
                   </div>
                 )}
@@ -200,6 +249,55 @@ export const HospitalLocationGuideModal: React.FC<HospitalLocationGuideModalProp
               </div>
               {gpsError && <p className="text-[11px] text-amber-300 font-semibold">{gpsError}</p>}
             </div>
+          </div>
+
+          {/* Offline Emergency GPS Coordinate SMS Dispatch */}
+          <div className="rounded-2xl bg-[#040d22] border border-amber-500/35 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-black uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+                  <MessageSquare size={14} />
+                  <span>Offline Emergency GPS SMS Dispatch</span>
+                </h3>
+                <p className="text-xs font-mono tabular-nums text-slate-300 mt-0.5">
+                  GPS {activeLat.toFixed(5)}, {activeLng.toFixed(5)} · {hospital.shortName} · Vitals {vitalsSnap.bpText} / SpO2 {vitalsSnap.spO2}%
+                </p>
+              </div>
+              <span className="text-[11px] font-semibold text-emerald-300">Works without internet</span>
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+              <input
+                type="tel"
+                value={emergencySmsPhone}
+                onChange={(e) => setEmergencySmsPhone(e.target.value)}
+                placeholder="Ambulance or ICE family phone..."
+                aria-label="Emergency SMS recipient phone number"
+                className="sm:w-56 px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-500"
+              />
+              <a
+                href={smsHref}
+                onClick={() => setSmsStatusMsg(`Prepared offline SMS GPS beacon for ${targetPhone}.`)}
+                className="min-h-[42px] px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
+              >
+                <Send size={14} />
+                <span>Send Offline GPS SMS</span>
+              </a>
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(smsBody);
+                  setCopiedSms(true);
+                  setSmsStatusMsg('Copied emergency GPS coordinates & vitals SMS text.');
+                  setTimeout(() => setCopiedSms(false), 2000);
+                }}
+                className="min-h-[42px] px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                {copiedSms ? <Check size={14} className="text-emerald-400" /> : <Copy size={14} />}
+                <span>{copiedSms ? 'Copied Payload' : 'Copy GPS Text'}</span>
+              </button>
+            </div>
+            {smsStatusMsg && <p className="text-[11px] text-emerald-300 font-medium">{smsStatusMsg}</p>}
           </div>
 
           {/* Switch Phone Location / City Selector (e.g. Lira, Gulu, Kampala, Mbarara) */}

@@ -63,6 +63,12 @@ import {
   type MultiAccountPrescription
 } from '../utils/prescriptionOfflineEngine';
 import { TargetedMedicationAlarmSystem } from '../utils/targetedMedicationAlarmSystem';
+import {
+  evaluateDoseVitalsSafety,
+  readCurrentPatientVitals,
+  type PatientVitalsSnapshot
+} from '../utils/doseVitalsGuardian';
+import { triggerDoctorMentorCallAlarm } from '../utils/doctorMentorAlarmEngine';
 
 export interface MedicationTrackerProps {
   user?: any;
@@ -110,6 +116,7 @@ export const MedicationTracker: React.FC<MedicationTrackerProps> = ({
   const [isScheduleDayMenuOpen, setIsScheduleDayMenuOpen] = useState(false);
   const [crossAlertsBannerDismissed, setCrossAlertsBannerDismissed] = useState(false);
   const [doseRefreshTick, setDoseRefreshTick] = useState(0);
+  const [guardianVitals, setGuardianVitals] = useState<PatientVitalsSnapshot>(() => readCurrentPatientVitals());
 
   // New Prescription Form State
   const [newRxForm, setNewRxForm] = useState({
@@ -205,6 +212,11 @@ export const MedicationTracker: React.FC<MedicationTrackerProps> = ({
   const urgentAlerts = useMemo(
     () => crossAccountAlerts.filter((a) => a.severity !== 'Normal' && !a.acknowledged),
     [crossAccountAlerts]
+  );
+
+  const doseVitalsAlerts = useMemo(
+    () => evaluateDoseVitalsSafety(filteredPrescriptions, guardianVitals),
+    [filteredPrescriptions, guardianVitals]
   );
 
   // Automatic local offline alarm monitor while viewing tracker
@@ -788,6 +800,95 @@ export const MedicationTracker: React.FC<MedicationTrackerProps> = ({
               </button>
             </div>
           </div>
+        </div>
+      </section>
+
+      {/* DOSE-TO-VITALS SAFETY GUARDIAN STRIP */}
+      <section className="w-full rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <h2 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
+              <ShieldCheck size={16} className="text-teal-500 shrink-0" />
+              <span>Dose-to-Vitals Safety Guardian</span>
+            </h2>
+            <p className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+              {guardianVitals.sourceLabel} · BP {guardianVitals.bpText} mmHg · HR {guardianVitals.heartRate} bpm · SpO2 {guardianVitals.spO2}% · Temp {guardianVitals.temperature}°C
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setGuardianVitals(readCurrentPatientVitals());
+                addToast('Refreshed Dose-to-Vitals check against latest sensor readings.', 'info');
+              }}
+              className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+            >
+              Sync Vitals
+            </button>
+            {doseVitalsAlerts.some((a) => a.severity !== 'safe') && (
+              <button
+                type="button"
+                onClick={() => {
+                  const topAlert = doseVitalsAlerts.find((a) => a.severity !== 'safe');
+                  void triggerDoctorMentorCallAlarm({
+                    targetRole: 'both',
+                    senderName: activeAccount?.name || user?.name || 'Patient',
+                    priority: topAlert?.severity === 'critical' ? 'stat_emergency' : 'high',
+                    reason: `Dose-Vitals Guardian: ${topAlert?.medName} — ${topAlert?.ruleTitle}`,
+                    vitals: {
+                      heartRate: guardianVitals.heartRate,
+                      spo2: guardianVitals.spO2,
+                      systolicBP: guardianVitals.systolicBP,
+                      temperature: guardianVitals.temperature
+                    }
+                  });
+                  addToast('Escalated medication-vitals safety alert to Doctor & Mentor.', 'info');
+                }}
+                className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Phone size={13} />
+                <span>Alert Doctor / Mentor</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+          {doseVitalsAlerts.map((guard) => {
+            const isCrit = guard.severity === 'critical';
+            const isCaution = guard.severity === 'caution';
+            return (
+              <div
+                key={guard.id}
+                className={`p-3 rounded-xl border text-xs space-y-1 ${
+                  isCrit
+                    ? 'bg-rose-50/70 dark:bg-rose-950/30 border-rose-300 dark:border-rose-700/60'
+                    : isCaution
+                    ? 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-300 dark:border-amber-700/60'
+                    : 'bg-emerald-50/60 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800/50'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 font-bold">
+                  <span className="text-slate-900 dark:text-white truncate">{guard.medName}</span>
+                  <span
+                    className={`shrink-0 ${
+                      isCrit
+                        ? 'text-rose-700 dark:text-rose-300'
+                        : isCaution
+                        ? 'text-amber-700 dark:text-amber-300'
+                        : 'text-emerald-700 dark:text-emerald-300'
+                    }`}
+                  >
+                    {isCrit ? 'HOLD & VERIFY' : isCaution ? 'CLINICAL CAUTION' : 'CLEARED'}
+                  </span>
+                </div>
+                <p className="font-semibold text-slate-800 dark:text-slate-200">{guard.ruleTitle}</p>
+                <p className="text-slate-600 dark:text-slate-300 leading-relaxed">{guard.recommendation}</p>
+              </div>
+            );
+          })}
         </div>
       </section>
 

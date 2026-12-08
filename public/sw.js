@@ -1,7 +1,7 @@
-// Doctorian Service Worker v9 — Fast Online Loading + Full Offline App Shell, Call Alarms, Fonts & API Resilience
-const SHELL_CACHE = 'doctorian-shell-v9';
-const RUNTIME_CACHE = 'doctorian-runtime-v9';
-const API_CACHE = 'doctorian-api-v9';
+// Doctorian Service Worker v10 — Fast Online Loading + Full Offline App Shell, Call Alarms, Fonts & API Resilience
+const SHELL_CACHE = 'doctorian-shell-v10';
+const RUNTIME_CACHE = 'doctorian-runtime-v10';
+const API_CACHE = 'doctorian-api-v10';
 
 const PRECACHE_ASSETS = [
   '/',
@@ -193,7 +193,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 5. Vite dev modules (/src/, /@vite/, /node_modules/) -> Full Network fetch (no artificial short abort), with offline cache fallback
+  // 5. Vite dev modules (/src/, /@vite/, /node_modules/) -> Bypass SW completely so ?v= dependency hashes always match live server
   if (
     url.pathname.startsWith('/src/') ||
     url.pathname.startsWith('/node_modules/') ||
@@ -201,21 +201,6 @@ self.addEventListener('fetch', (event) => {
     url.pathname.endsWith('.tsx') ||
     url.pathname.endsWith('.ts')
   ) {
-    event.respondWith(
-      fetch(event.request)
-        .then((networkRes) => {
-          if (networkRes && networkRes.ok) {
-            const copy = networkRes.clone();
-            caches.open(RUNTIME_CACHE).then((cache) => cache.put(event.request, copy));
-          }
-          return networkRes;
-        })
-        .catch(async () => {
-          const cached = await caches.match(event.request);
-          if (cached) return cached;
-          return Response.error();
-        })
-    );
     return;
   }
 

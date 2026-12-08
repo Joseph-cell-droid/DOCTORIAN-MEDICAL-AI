@@ -322,9 +322,9 @@ export async function syncCompleteOfflineApp(
 
   if (typeof window !== 'undefined' && 'caches' in window) {
     try {
-      const shellCache = await caches.open('doctorian-shell-v9');
-      const runtimeCache = await caches.open('doctorian-runtime-v9');
-      const apiCache = await caches.open('doctorian-api-v9');
+      const shellCache = await caches.open('doctorian-shell-v10');
+      const runtimeCache = await caches.open('doctorian-runtime-v10');
+      const apiCache = await caches.open('doctorian-api-v10');
 
       const total = Math.max(1, urls.length);
       let completed = 0;
@@ -372,6 +372,14 @@ export async function syncCompleteOfflineApp(
     } catch {
       // ignore storage quota failure
     }
+  }
+
+  try {
+    const { prefetchAllAppModules } = await import('./offlineModulePreloader');
+    const preloadedCount = await prefetchAllAppModules({ includeSecondary: true });
+    totalCachedCount += preloadedCount;
+  } catch {
+    // ignore module preloader failures when offline
   }
 
   let quotaUsedLabel = '70.0 MB';

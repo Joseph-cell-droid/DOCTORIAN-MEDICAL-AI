@@ -16,6 +16,7 @@ import {
   X
 } from 'lucide-react';
 import { api, User } from '../api';
+import { ensureAlarmAudioUnlocked, playDoctorMentorRingCycle } from '../utils/doctorMentorAlarmEngine';
 import {
   ClientSignalType,
   NeuralSignalPacket,
@@ -543,6 +544,19 @@ export const LiveAlarmNotificationCenter: React.FC<LiveAlarmNotificationCenterPr
                   </div>
 
                   <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        ensureAlarmAudioUnlocked();
+                        playDoctorMentorRingCycle('both', true);
+                        addToast('Clinical alarm siren verified.', 'info');
+                      }}
+                      className="px-2 h-7 rounded-lg flex items-center gap-1 text-[10px] font-bold text-amber-600 dark:text-amber-300 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/25 transition-colors cursor-pointer"
+                      title="Verify emergency siren audio playback"
+                    >
+                      <BellRing size={11} />
+                      <span>Test Alarm</span>
+                    </button>
                     <button
                       type="button"
                       onClick={handleToggleSound}

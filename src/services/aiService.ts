@@ -71,6 +71,13 @@ export interface SendMessageOptions {
   userRole?: string;
 }
 
+export interface HybridEnsembleMeta {
+  electronTopic?: string;
+  electronConfidence: number;
+  distilledToElectron: boolean;
+  collaborationMode: 'gemini+electron-ensemble' | 'hf+electron-ensemble' | 'electron-standalone';
+}
+
 export interface ChatResponse {
   response: string;
   model?: string;
@@ -79,6 +86,7 @@ export interface ChatResponse {
   latencyMs?: number;
   citations?: ClinicalGuidelineEntry[];
   outdatedWarnings?: string[];
+  ensembleMeta?: HybridEnsembleMeta;
 }
 
 export interface AiConnectionDiagnostic {
@@ -189,11 +197,11 @@ export async function checkAiConnection(): Promise<AiConnectionDiagnostic> {
         status: data.status === 'connected' ? 'connected' : 'degraded',
         latencyMs: Math.max(10, latency),
         activeProvider: data.huggingfaceConfigured
-          ? 'Hugging Face Router / Server Clinical AI'
+          ? 'Hugging Face Router / Hybrid Electron + Gemini'
           : data.geminiConfigured
-          ? 'Server Clinical AI (Gemini)'
-          : 'Uganda Clinical Guidelines Offline Engine',
-        activeModel: data.huggingfaceConfigured ? data.huggingfaceModel : data.geminiModel || 'ucg-2023-rag',
+          ? 'Hybrid Gemini + Electron Local Ensemble'
+          : 'Uganda Clinical Guidelines + Electron Engine',
+        activeModel: data.huggingfaceConfigured ? data.huggingfaceModel : data.geminiModel || 'gemini+electron',
         serverProxyAvailable: true,
         localEdgeAvailable: true,
         supportedLanguages: ['English (US)', 'Swahili', 'Luganda', 'Runyankole-Rukiga', 'Acholi-Luo'],
@@ -207,27 +215,13 @@ export async function checkAiConnection(): Promise<AiConnectionDiagnostic> {
   return {
     status: 'offline',
     latencyMs: 0,
-    activeProvider: 'Offline Clinical Guidelines Fallback',
-    activeModel: 'ucg-2023-offline',
+    activeProvider: 'Electron On-Device Neural AI',
+    activeModel: 'electron-tfjs-ucg2023',
     serverProxyAvailable: false,
     localEdgeAvailable: true,
-    supportedLanguages: ['English (US)', 'Swahili', 'Luganda'],
+    supportedLanguages: ['English (US)', 'Swahili', 'Luganda', 'Acholi-Luo', 'Runyankole-Rukiga'],
     timestamp: new Date()
   };
-}
-
-function buildLocalOfflineClinicalResponse(
-  message: string,
-  _userRole: string,
-  _citations: ClinicalGuidelineEntry[],
-  targetLanguage?: string,
-  history: ChatMessage[] = []
-): string {
-  const mappedHistory = history.slice(-8).map((h) => ({
-    role: h.role === 'user' ? 'user' : 'assistant',
-    text: h.content
-  }));
-  return runLocalCpuInference(message, targetLanguage, mappedHistory).text;
 }
 
 export async function sendChatMessage(options: SendMessageOptions): Promise<ChatResponse> {
@@ -246,7 +240,18 @@ export async function sendChatMessage(options: SendMessageOptions): Promise<Chat
     .filter((g) => g.year < 2022)
     .map((g) => `${g.condition} (${g.year}) should be verified against current Ministry of Health guidance.`);
 
-  // 1. If user explicitly saved a Hugging Face token locally, try HF Router first
+  const mappedHistory = history.slice(-8).map((h) => ({
+    role: h.role === 'user' ? 'user' : 'assistant',
+    text: h.content
+  }));
+
+  // Step 0: Always consult Electron on-device TF.js + CPU clinical model first for local UCG-2023 priors & vitals/drug safety
+  const electronPrior = runLocalCpuInference(message, targetLanguage, mappedHistory);
+  const electronContextHint = electronPrior.confidence >= 0.45 && electronPrior.matchedTopic
+    ? `\n[Electron On-Device Cross-Reference (${electronPrior.matchedTopic})]: ${electronPrior.text.slice(0, 320)}`
+    : '';
+
+  // 1. If user explicitly saved a Hugging Face token locally, try HF Router with Electron prior grounding
   const hfToken = getHuggingFaceToken();
   if (hfToken) {
     try {
@@ -255,7 +260,10 @@ export async function sendChatMessage(options: SendMessageOptions): Promise<Chat
           role: h.role === 'user' ? 'user' : 'assistant',
           content: h.content
         })),
-        { role: 'user', content: `[Role: ${userRole} | Specialty: ${specialty} | Language: ${targetLanguage}]\n${message}` }
+        {
+          role: 'user',
+          content: `[Role: ${userRole} | Specialty: ${specialty} | Language: ${targetLanguage}]${electronContextHint}\n${message}`
+        }
       ];
       const hfRes = await callHuggingFaceChat(conversationMessages, {
         model: preferredModel || DEFAULT_HUGGINGFACE_MODEL,
@@ -267,21 +275,27 @@ export async function sendChatMessage(options: SendMessageOptions): Promise<Chat
       return {
         ...hfRes,
         citations: matchedGuidelines,
-        outdatedWarnings
+        outdatedWarnings,
+        ensembleMeta: {
+          electronTopic: electronPrior.matchedTopic,
+          electronConfidence: electronPrior.confidence,
+          distilledToElectron: Boolean(hfRes?.response),
+          collaborationMode: 'hf+electron-ensemble'
+        }
       };
     } catch (hfErr) {
       console.warn('[Doctorian AI] Browser HF route failed, falling back to server API:', hfErr);
     }
   }
 
-  // 2. Server-side RAG + Gemini / HF endpoint (/api/chat)
+  // 2. Server-side RAG + Gemini endpoint (/api/chat) collaborating with Electron local priors & bidirectional distillation
   try {
     const res = await fetch('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'include',
       body: JSON.stringify({
-        message,
+        message: electronContextHint ? `${message}${electronContextHint}` : message,
         history: history.slice(-8).map((h) => ({
           role: h.role === 'user' ? 'user' : 'assistant',
           content: h.content
@@ -295,29 +309,42 @@ export async function sendChatMessage(options: SendMessageOptions): Promise<Chat
     if (res.ok) {
       const data = await res.json();
       if (data?.response) {
+        // Teach Electron automatically from Gemini's verified response so offline capability keeps advancing
         distillOnlineAnswerToLocalCpu(message, data.response);
         return {
           response: data.response,
-          model: data.model || 'gemini-4-hydrogen',
-          provider: data.provider || 'Doctorian Clinical Cloud',
+          model: data.model || 'gemini+electron',
+          provider: data.provider || 'Doctorian Gemini + Electron Ensemble',
           latencyMs: Math.round(performance.now() - startTime),
           citations: data.citations || matchedGuidelines,
-          outdatedWarnings: data.outdatedWarnings || outdatedWarnings
+          outdatedWarnings: data.outdatedWarnings || outdatedWarnings,
+          ensembleMeta: {
+            electronTopic: electronPrior.matchedTopic,
+            electronConfidence: electronPrior.confidence,
+            distilledToElectron: true,
+            collaborationMode: 'gemini+electron-ensemble'
+          }
         };
       }
     }
   } catch (err) {
-    console.warn('[Doctorian AI] Server /api/chat unavailable, using offline guideline fallback:', err);
+    console.warn('[Doctorian AI] Server /api/chat unavailable, using Electron standalone model:', err);
   }
 
-  // 3. Electron On-Device TensorFlow.js & CPU Medical AI Fallback
+  // 3. Electron On-Device TensorFlow.js & CPU Medical AI Standalone Fallback
   return {
-    response: buildLocalOfflineClinicalResponse(message, userRole, matchedGuidelines, targetLanguage, history),
+    response: electronPrior.text,
     model: 'electron',
     provider: 'Electron Local Medical AI',
     latencyMs: Math.round(performance.now() - startTime),
     citations: matchedGuidelines,
-    outdatedWarnings
+    outdatedWarnings,
+    ensembleMeta: {
+      electronTopic: electronPrior.matchedTopic,
+      electronConfidence: electronPrior.confidence,
+      distilledToElectron: false,
+      collaborationMode: 'electron-standalone'
+    }
   };
 }
 

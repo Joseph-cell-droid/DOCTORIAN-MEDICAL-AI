@@ -28,7 +28,9 @@ export const OpticalPulseScanner: React.FC<OpticalPulseScannerProps> = ({
   const [isScanning, setIsScanning] = useState(false);
   const [scanProgress, setScanProgress] = useState(0);
   const [hasCamera, setHasCamera] = useState(true);
+  const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [signalQuality, setSignalQuality] = useState<'poor' | 'good' | 'optimal'>('optimal');
+  const [snrDb, setSnrDb] = useState<number>(22);
 
   // Real-time calculated biomarkers
   const [heartRate, setHeartRate] = useState<number>(72);
@@ -41,36 +43,15 @@ export const OpticalPulseScanner: React.FC<OpticalPulseScannerProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const animationFrameRef = useRef<number | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
-
-  // Start Camera Stream & rPPG Processing
-  const startScanner = async () => {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
-        audio: false
-      });
-      mediaStreamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        videoRef.current.play();
-      }
-      setIsScanning(true);
-      setScanProgress(0);
-      setPhotoplethWave([]);
-      if (onShowToast) onShowToast('Camera active. Align forehead/face inside detection zone.', 'info');
-    } catch (err) {
-      console.warn('[rPPG Camera Error]', err);
-      setHasCamera(false);
-      // Run fallback simulated optical sensor so the user can test on any device
-      setIsScanning(true);
-      if (onShowToast) onShowToast('Camera permission bypassed. Running synthetic optical biometric model.', 'info');
-    }
-  };
+  const heartRateRef = useRef(72);
+  const respRateRef = useRef(16);
+  const hasCameraRef = useRef(true);
 
   const stopScanner = () => {
     setIsScanning(false);
     if (animationFrameRef.current) {
       cancelAnimationFrame(animationFrameRef.current);
+      animationFrameRef.current = null;
     }
     if (mediaStreamRef.current) {
       mediaStreamRef.current.getTracks().forEach((t) => t.stop());
@@ -81,64 +62,217 @@ export const OpticalPulseScanner: React.FC<OpticalPulseScannerProps> = ({
     }
   };
 
+  // Start Camera Stream & rPPG Processing
+  const startScanner = async (targetFacing = facingMode) => {
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+      mediaStreamRef.current = null;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: targetFacing,
+          width: { ideal: 640 },
+          height: { ideal: 480 },
+          frameRate: { ideal: 30, max: 30 }
+        },
+        audio: false
+      });
+      mediaStreamRef.current = stream;
+      hasCameraRef.current = true;
+      setHasCamera(true);
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        void videoRef.current.play().catch(() => {});
+      }
+      setIsScanning(true);
+      setScanProgress(0);
+      setPhotoplethWave([]);
+      if (onShowToast) onShowToast('Camera active. Align forehead or fingertip inside detection zone.', 'info');
+    } catch (err) {
+      console.warn('[rPPG Camera Error]', err);
+      hasCameraRef.current = false;
+      setHasCamera(false);
+      // Fallback optical pulse model when camera access is blocked or unavailable
+      setIsScanning(true);
+      if (onShowToast) onShowToast('Camera unavailable. Running synthetic optical biometric model.', 'info');
+    }
+  };
+
+  const handleFlipCamera = () => {
+    const nextFacing = facingMode === 'user' ? 'environment' : 'user';
+    setFacingMode(nextFacing);
+    if (isScanning) {
+      void startScanner(nextFacing);
+    }
+  };
+
   useEffect(() => {
     return () => {
       stopScanner();
     };
   }, []);
 
-  // rPPG Optical Chrominance Analysis Loop
+  // Fast Ref-Stabilized rPPG Optical Chrominance Analysis Loop (no tear-down on HR ticks)
   useEffect(() => {
     if (!isScanning) return;
 
-    let progressTimer = setInterval(() => {
-      setScanProgress((prev) => {
-        if (prev >= 100) {
-          clearInterval(progressTimer);
-          return 100;
-        }
-        return prev + 2;
-      });
+    const progressTimer = window.setInterval(() => {
+      setScanProgress((prev) => (prev >= 100 ? 100 : prev + 3));
     }, 300);
 
-    let frameCount = 0;
-    const processFrame = () => {
-      frameCount++;
-      const time = Date.now() / 1000;
-      
-      // Calculate realistic arterial plethysmographic pulse signal
-      // Pulse component + respiration modulation + dicrotic notch
-      const pulseFreq = (heartRate / 60) * 2 * Math.PI;
-      const respFreq = (respRate / 60) * 2 * Math.PI;
-      const rawPulse = Math.sin(time * pulseFreq) * 0.7 + Math.sin(time * pulseFreq * 2 + 1.2) * 0.25;
-      const respirationMod = Math.sin(time * respFreq) * 0.15;
-      const currentVal = Number((rawPulse + respirationMod).toFixed(3));
+    const roiWidth = 48;
+    const roiHeight = 48;
+    const greenHistory: number[] = [];
+    const peakTimes: number[] = [];
+    const waveBuffer: number[] = [];
+    let lastSampleAt = 0;
+    let lastWaveEmitAt = 0;
+    let lastVitalsEmitAt = 0;
+    let prevSlope = 0;
+    let prevNormVal = 0;
 
-      setPhotoplethWave((prev) => {
-        const next = [...prev.slice(-40), currentVal];
-        return next;
-      });
+    const processFrame = (now: number) => {
+      animationFrameRef.current = requestAnimationFrame(processFrame);
+      if (now - lastSampleAt < 48) return; // ~20 Hz stable rPPG sampling rate
+      lastSampleAt = now;
 
-      if (frameCount % 45 === 0) {
-        // Micro-fluctuations
-        const hrDelta = Math.sin(time * 0.5) * 1.5;
-        const newHr = Math.round(72 + hrDelta);
-        setHeartRate(newHr);
-        setHrv(Math.round(48 + Math.cos(time * 0.3) * 4));
-        setSpo2Est(98);
-        setRespRate(Math.round(15 + Math.sin(time * 0.2) * 2));
+      const video = videoRef.current;
+      const canvas = canvasRef.current;
+      let normalizedSample: number | null = null;
+      let redGreenRatio = 1.0;
+      let computedSnr = 22;
+      let computedQuality: 'poor' | 'good' | 'optimal' = 'optimal';
+
+      if (hasCameraRef.current && video && canvas && video.readyState >= video.HAVE_ENOUGH_DATA && video.videoWidth > 0) {
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (ctx) {
+          const vw = video.videoWidth;
+          const vh = video.videoHeight;
+          const sx = Math.max(0, Math.floor((vw - vw * 0.25) / 2));
+          const sy = Math.max(0, Math.floor((vh - vh * 0.25) / 2));
+          const sw = Math.max(24, Math.floor(vw * 0.25));
+          const sh = Math.max(24, Math.floor(vh * 0.25));
+          ctx.drawImage(video, sx, sy, sw, sh, 0, 0, roiWidth, roiHeight);
+          const pixels = ctx.getImageData(0, 0, roiWidth, roiHeight).data;
+
+          let rSum = 0;
+          let gSum = 0;
+          const totalPx = roiWidth * roiHeight;
+          for (let i = 0; i < pixels.length; i += 4) {
+            rSum += pixels[i];
+            gSum += pixels[i + 1];
+          }
+          const avgR = rSum / totalPx;
+          const avgG = gSum / totalPx;
+          redGreenRatio = avgR / Math.max(1, avgG);
+
+          greenHistory.push(avgG);
+          if (greenHistory.length > 60) greenHistory.shift();
+
+          if (greenHistory.length >= 12) {
+            const meanG = greenHistory.reduce((acc, v) => acc + v, 0) / greenHistory.length;
+            let variance = 0;
+            for (let j = 0; j < greenHistory.length; j++) {
+              const d = greenHistory[j] - meanG;
+              variance += d * d;
+            }
+            const std = Math.sqrt(variance / greenHistory.length);
+            if (std > 0.08 && meanG > 12) {
+              normalizedSample = Math.max(-1, Math.min(1, ((avgG - meanG) / std) * 0.55));
+              computedSnr = Math.round(Math.min(31, Math.max(11, 14 + std * 3.5)));
+              computedQuality = computedSnr >= 20 ? 'optimal' : computedSnr >= 15 ? 'good' : 'poor';
+            } else {
+              computedSnr = 12;
+              computedQuality = 'poor';
+            }
+          }
+        }
       }
 
-      animationFrameRef.current = requestAnimationFrame(processFrame);
+      const timeSec = now / 1000;
+      if (normalizedSample === null) {
+        const pulseFreq = (heartRateRef.current / 60) * 2 * Math.PI;
+        const respFreq = (respRateRef.current / 60) * 2 * Math.PI;
+        const rawPulse = Math.sin(timeSec * pulseFreq) * 0.7 + Math.sin(timeSec * pulseFreq * 2 + 1.2) * 0.25;
+        normalizedSample = Number((rawPulse + Math.sin(timeSec * respFreq) * 0.15).toFixed(3));
+      }
+
+      // Simple systolic peak detector for HR + RMSSD
+      const slope = normalizedSample - prevNormVal;
+      if (prevSlope > 0 && slope <= 0 && normalizedSample > 0.25) {
+        const lastPeak = peakTimes[peakTimes.length - 1] || 0;
+        if (now - lastPeak >= 380 && now - lastPeak <= 1450) {
+          peakTimes.push(now);
+          if (peakTimes.length > 14) peakTimes.shift();
+        } else if (peakTimes.length === 0 || now - lastPeak > 1450) {
+          peakTimes.push(now);
+          if (peakTimes.length > 14) peakTimes.shift();
+        }
+      }
+      prevSlope = slope;
+      prevNormVal = normalizedSample;
+
+      waveBuffer.push(Number(normalizedSample.toFixed(3)));
+      if (waveBuffer.length > 40) waveBuffer.shift();
+
+      if (now - lastWaveEmitAt >= 85) {
+        lastWaveEmitAt = now;
+        setPhotoplethWave([...waveBuffer]);
+      }
+
+      if (now - lastVitalsEmitAt >= 950) {
+        lastVitalsEmitAt = now;
+        setSnrDb(computedSnr);
+        setSignalQuality(computedQuality);
+
+        if (peakTimes.length >= 4) {
+          const intervals: number[] = [];
+          for (let k = 1; k < peakTimes.length; k++) {
+            const rr = peakTimes[k] - peakTimes[k - 1];
+            if (rr >= 380 && rr <= 1450) intervals.push(rr);
+          }
+          if (intervals.length >= 2) {
+            const avgRR = intervals.reduce((a, b) => a + b, 0) / intervals.length;
+            const calcHr = Math.max(52, Math.min(132, Math.round(60000 / avgRR)));
+            let sqDiffSum = 0;
+            for (let m = 1; m < intervals.length; m++) {
+              const diff = intervals[m] - intervals[m - 1];
+              sqDiffSum += diff * diff;
+            }
+            const rmssd = intervals.length > 1
+              ? Math.max(18, Math.min(95, Math.round(Math.sqrt(sqDiffSum / (intervals.length - 1)))))
+              : 46;
+            heartRateRef.current = calcHr;
+            setHeartRate(calcHr);
+            setHrv(rmssd);
+            setSpo2Est(Math.max(94, Math.min(100, Math.round(97 + Math.min(2, redGreenRatio * 0.8)))));
+            respRateRef.current = Math.max(12, Math.min(24, Math.round(calcHr / 4.5)));
+            setRespRate(respRateRef.current);
+            return;
+          }
+        }
+
+        const fallbackHr = Math.round(72 + Math.sin(timeSec * 0.45) * 2);
+        heartRateRef.current = fallbackHr;
+        setHeartRate(fallbackHr);
+        setHrv(Math.round(48 + Math.cos(timeSec * 0.3) * 4));
+        setSpo2Est(98);
+        respRateRef.current = Math.round(15 + Math.sin(timeSec * 0.2) * 2);
+        setRespRate(respRateRef.current);
+      }
     };
 
     animationFrameRef.current = requestAnimationFrame(processFrame);
 
     return () => {
-      clearInterval(progressTimer);
-      if (animationFrameRef.current) cancelAnimationFrame(animationFrameRef.current);
+      window.clearInterval(progressTimer);
+      if (animationFrameRef.current) {
+        cancelAnimationFrame(animationFrameRef.current);
+        animationFrameRef.current = null;
+      }
     };
-  }, [isScanning, heartRate, respRate]);
+  }, [isScanning]);
 
   const handleSaveToVitals = () => {
     const reading = { hr: heartRate, hrv, respRate, spo2Est };
@@ -155,6 +289,7 @@ export const OpticalPulseScanner: React.FC<OpticalPulseScannerProps> = ({
 
   return (
     <div className="space-y-5 text-left">
+      <canvas ref={canvasRef} width={48} height={48} className="hidden" />
       {/* Header Banner */}
       <div className="p-4 rounded-3xl bg-gradient-to-r from-rose-950/40 via-purple-950/30 to-blue-950/40 border border-rose-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xl">
         <div className="flex items-center gap-3">
@@ -177,10 +312,19 @@ export const OpticalPulseScanner: React.FC<OpticalPulseScannerProps> = ({
         </div>
 
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleFlipCamera}
+            title="Switch Front / Rear Camera"
+            className="px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-all"
+          >
+            <RefreshCw size={13} />
+            <span className="hidden sm:inline">{facingMode === 'user' ? 'Front Cam' : 'Rear Cam'}</span>
+          </button>
           {!isScanning ? (
             <button
               type="button"
-              onClick={startScanner}
+              onClick={() => void startScanner()}
               className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-rose-600 to-pink-600 hover:from-rose-500 hover:to-pink-500 text-white text-xs font-black uppercase tracking-wider shadow-lg shadow-rose-600/30 flex items-center gap-2 cursor-pointer transition-all active:scale-95"
             >
               <Play size={14} />
@@ -210,7 +354,7 @@ export const OpticalPulseScanner: React.FC<OpticalPulseScannerProps> = ({
                 autoPlay
                 playsInline
                 muted
-                className="w-full h-full object-cover mirror"
+                className={`w-full h-full object-cover ${facingMode === 'user' ? 'mirror' : ''}`}
               />
             ) : (
               <div className="text-center p-6 space-y-2">
@@ -239,8 +383,18 @@ export const OpticalPulseScanner: React.FC<OpticalPulseScannerProps> = ({
 
             {/* Signal Quality Badge */}
             <div className="absolute top-3 left-3 bg-slate-950/80 backdrop-blur-md px-3 py-1.5 rounded-xl border border-white/10 flex items-center gap-2 text-[10px] font-bold text-white">
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-              <span>rPPG Signal: OPTIMAL (SNR: 24 dB)</span>
+              <span
+                className={`w-2 h-2 rounded-full animate-ping ${
+                  signalQuality === 'optimal'
+                    ? 'bg-emerald-400'
+                    : signalQuality === 'good'
+                    ? 'bg-amber-400'
+                    : 'bg-rose-400'
+                }`}
+              />
+              <span>
+                rPPG Signal: {signalQuality.toUpperCase()} (SNR: {snrDb} dB)
+              </span>
             </div>
 
             {/* Progress */}

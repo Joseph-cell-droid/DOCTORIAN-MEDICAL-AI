@@ -709,9 +709,16 @@ export function initNeuralBus(httpServer: http.Server) {
             'call:offer',
             'call:answer',
             'call:ice',
-            'call:hangup'
+            'call:hangup',
+            'call:media_state',
+            'call:frame'
           ]);
           if (!allowedCallEvents.has(msg.type)) return;
+
+          // Guard frame relay payload size (<= 64KB) to keep WS responsive
+          if (msg.type === 'call:frame' && typeof msg.payload?.frame === 'string' && msg.payload.frame.length > 65536) {
+            return;
+          }
 
           const callFrame = JSON.stringify({
             type: msg.type,

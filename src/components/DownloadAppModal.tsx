@@ -52,13 +52,17 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({
     triggerInstall,
     markInstalled,
     isInstalled,
-    installedPackage
+    installedPackage,
+    isInIframe,
+    isIOS,
+    realCapacity
   } = usePWAInstall();
 
   const [filter, setFilter] = useState<CategoryFilter>('all');
   const [activeDownloadId, setActiveDownloadId] = useState<AppInstallPackageId | null>(null);
   const [progressPercent, setProgressPercent] = useState<number>(0);
   const [progressStage, setProgressStage] = useState<string>('');
+  const [installFeedback, setInstallFeedback] = useState<string>('');
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
@@ -91,17 +95,24 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({
     filter === 'all' ? true : pkg.category === filter
   );
 
-  const handleInstallPackage = async (pkg: AppInstallPackageSpec, alsoTryNativePrompt = false) => {
+  const handleInstallPackage = async (
+    pkg: AppInstallPackageSpec,
+    options?: { alsoTryNativePrompt?: boolean; preferArchiveDownload?: boolean }
+  ) => {
     if (activeDownloadId || isSyncingOffline) return;
     setActiveDownloadId(pkg.id);
     setProgressPercent(4);
+    setInstallFeedback('');
     setProgressStage(`Preparing ${pkg.name} (${pkg.sizeLabel})...`);
 
     try {
-      if (alsoTryNativePrompt && canPromptNatively) {
-        await triggerInstall();
+      let nativeOutcome: 'accepted' | 'dismissed' | 'manual_guide' | undefined;
+      if (options?.alsoTryNativePrompt && !options?.preferArchiveDownload && canPromptNatively) {
+        nativeOutcome = await triggerInstall();
       }
       const result = await downloadDevicePackage(pkg.id, {
+        nativeInstallOutcome: nativeOutcome,
+        preferArchiveDownload: options?.preferArchiveDownload,
         onProgress: (pct, stage) => {
           setProgressPercent(pct);
           setProgressStage(stage);
@@ -109,14 +120,13 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({
       });
       markInstalled(result.pkg);
       setOfflineSummary(getInstalledPackageSummary());
-      setProgressStage(
-        result.source === 'offline_builder'
-          ? `Offline package installed · ${result.pkg.sizeLabel} saved`
-          : `Installed cleanly · ${result.pkg.sizeLabel}`
-      );
+      setProgressStage(result.message);
+      setInstallFeedback(result.message);
       onInstalled?.();
     } catch {
-      setProgressStage('Offline fallback cache ready. Try downloading again.');
+      const errMsg = 'Offline cache ready. Try installing natively from browser menu or download the ZIP kit.';
+      setProgressStage(errMsg);
+      setInstallFeedback(errMsg);
     } finally {
       window.setTimeout(() => {
         setActiveDownloadId(null);
@@ -128,16 +138,16 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({
     if (isSyncingOffline || activeDownloadId) return;
     setIsSyncingOffline(true);
     setProgressPercent(5);
-    setProgressStage('Caching app UI, clinical database & offline routes...');
+    setProgressStage('Measuring real app MB footprint & caching offline engine...');
     try {
       const res = await syncCompleteOfflineApp((pct, stage) => {
         setProgressPercent(pct);
         setProgressStage(stage);
       });
       setOfflineSummary(getInstalledPackageSummary());
-      setProgressStage(
-        `Offline mode ready · ${res.cachedCount} modules verified`
-      );
+      const msg = `Offline mode verified · ${res.cachedCount} modules (${res.quotaUsedLabel} device storage)`;
+      setProgressStage(msg);
+      setInstallFeedback(msg);
     } finally {
       setIsSyncingOffline(false);
     }
@@ -147,6 +157,7 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({
   const displayedInstalledSize = isInstalled
     ? installedPackage.sizeLabel
     : recommendedPkg.sizeLabel;
+  const cap = offlineSummary.capacity || realCapacity;
 
   return (
     <AnimatePresence>
@@ -177,7 +188,7 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({
                   Install Doctorian App
                 </h2>
                 <p className="text-xs text-slate-600 dark:text-slate-400 truncate">
-                  Works completely offline once installed · {isOnline ? 'Fast online sync' : 'Offline installer active'}
+                  Real Play Store footprint: {cap.androidPlayStoreMB} · Windows Standalone: {cap.windowsDesktopMB} · {isOnline ? 'Verified Online' : 'Offline Builder'}
                 </p>
               </div>
             </div>
@@ -206,13 +217,26 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({
                     <span>Recommended for this device</span>
                     <span>·</span>
                     <span className="font-mono tabular-nums">{recommendedPkg.sizeLabel}</span>
+                    {recommendedPkg.installMethod === 'webapk_play' && (
+                      <>
+                        <span>·</span>
+                        <span>Play Store WebAPK Ready</span>
+                      </>
+                    )}
                   </div>
                   <h3 className="text-base sm:text-lg font-bold tracking-tight">
-                    {recommendedPkg.name} ({recommendedPkg.extension})
+                    {recommendedPkg.name}
                   </h3>
                   <p className="text-xs text-slate-600 dark:text-slate-400 max-w-xl leading-relaxed">
                     {recommendedPkg.description}
                   </p>
+                  {isInIframe && (
+                    <p className="text-[11px] font-medium text-amber-600 dark:text-amber-300 pt-0.5">
+                      {isIOS
+                        ? 'Tip: Open in Safari and tap Share -> Add to Home Screen for fullscreen iOS install.'
+                        : 'Tip: For one-tap Play WebAPK or Windows Desktop install, use Chrome/Edge address-bar Install icon or download the verified ZIP Launcher Kit below (zero .exe errors).'}
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -220,7 +244,7 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({
                 <button
                   type="button"
                   disabled={Boolean(activeDownloadId || isSyncingOffline)}
-                  onClick={() => void handleInstallPackage(recommendedPkg, true)}
+                  onClick={() => void handleInstallPackage(recommendedPkg, { alsoTryNativePrompt: true })}
                   className="w-full sm:w-auto min-h-[44px] px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap shrink-0 shadow-lg shadow-blue-600/20 transition-colors"
                 >
                   <Download className="w-4 h-4" />
@@ -233,12 +257,12 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({
                 <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 font-mono tabular-nums">
                   {isInstalled
                     ? `Installed footprint: ${displayedInstalledSize}`
-                    : `Exact package footprint: ${recommendedPkg.sizeLabel}`}
+                    : `Measured capacity: ${recommendedPkg.sizeLabel}`}
                 </span>
               </div>
             </section>
 
-            {/* Offline Sync + Progress Status Bar */}
+            {/* Offline Sync + Real MB Telemetry Status Bar */}
             <section className="rounded-2xl bg-white dark:bg-[#0b1630] border border-slate-200 dark:border-slate-800 p-4 flex flex-col gap-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
@@ -246,14 +270,18 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({
                     {isOnline ? <Wifi className="w-5 h-5" /> : <WifiOff className="w-5 h-5" />}
                   </div>
                   <div>
-                    <h4 className="text-sm font-bold">Offline App Engine &amp; Fast Cache</h4>
+                    <h4 className="text-sm font-bold">Real App Capacity &amp; Offline Engine</h4>
                     <p className="text-xs text-slate-600 dark:text-slate-400">
                       <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-white">
                         {offlineSummary.cachedCount}
                       </span>{' '}
-                      cached modules · Android{' '}
-                      <span className="font-mono tabular-nums font-semibold">70.0 MB</span> · Windows{' '}
-                      <span className="font-mono tabular-nums font-semibold">86.4 MB</span>
+                      cached modules · Play Store{' '}
+                      <span className="font-mono tabular-nums font-semibold">{cap.androidPlayStoreMB}</span> ({cap.androidInstalledMB} installed) · Windows{' '}
+                      <span className="font-mono tabular-nums font-semibold">{cap.windowsDesktopMB}</span>
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Core build {cap.compiledCodeMB} · Clinical media &amp; assets {cap.mediaAssetsMB}
+                      {cap.browserCachedBytes > 0 ? ` · Device cache ${cap.browserCachedMB}` : ''}
                     </p>
                   </div>
                 </div>
@@ -269,10 +297,10 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({
                 </button>
               </div>
 
-              {(progressStage || isSyncingOffline || activeDownloadId) && (
+              {(progressStage || isSyncingOffline || activeDownloadId || installFeedback) && (
                 <div className="space-y-1.5 pt-1">
-                  <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-300">
-                    <span className="font-medium truncate">{progressStage}</span>
+                  <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300">
+                    <span className="font-medium">{installFeedback || progressStage}</span>
                     <span className="font-mono tabular-nums font-bold shrink-0">{progressPercent}%</span>
                   </div>
                   <div className="w-full h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
@@ -320,6 +348,7 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({
                 const Icon = getPackageIcon(pkg);
                 const isBusy = activeDownloadId === pkg.id;
                 const isCurrentlyInstalled = isInstalled && offlineSummary.pkg.id === pkg.id;
+                const isWindowsFamily = pkg.id === 'windows' || pkg.id === 'windows_tablet';
 
                 return (
                   <div
@@ -351,35 +380,58 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({
                       </div>
 
                       <div className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">
-                        {pkg.architecture} · Offline ready · {pkg.extension}
+                        {pkg.architecture} · {pkg.highlights[0]} · {pkg.extension}
                       </div>
                     </div>
 
-                    <button
-                      type="button"
-                      disabled={Boolean(activeDownloadId || isSyncingOffline)}
-                      onClick={() => void handleInstallPackage(pkg, pkg.id === recommendedId)}
-                      className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap transition-colors ${
-                        isCurrentlyInstalled
-                          ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                          : pkg.id === 'windows' || pkg.id === 'windows_tablet'
-                          ? 'bg-blue-600 hover:bg-blue-700 text-white'
-                          : 'bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-blue-600 text-white'
-                      } disabled:opacity-60`}
-                    >
-                      {isCurrentlyInstalled ? (
-                        <CheckCircle2 className="w-4 h-4 shrink-0" />
-                      ) : (
-                        <Download className="w-4 h-4 shrink-0" />
+                    <div className="space-y-1.5">
+                      <button
+                        type="button"
+                        disabled={Boolean(activeDownloadId || isSyncingOffline)}
+                        onClick={() =>
+                          void handleInstallPackage(pkg, {
+                            alsoTryNativePrompt: pkg.id === recommendedId || pkg.installMethod === 'desktop_pwa'
+                          })
+                        }
+                        className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap transition-colors ${
+                          isCurrentlyInstalled
+                            ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                            : isWindowsFamily
+                            ? 'bg-blue-600 hover:bg-blue-700 text-white'
+                            : 'bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-blue-600 text-white'
+                        } disabled:opacity-60`}
+                      >
+                        {isCurrentlyInstalled ? (
+                          <CheckCircle2 className="w-4 h-4 shrink-0" />
+                        ) : (
+                          <Download className="w-4 h-4 shrink-0" />
+                        )}
+                        <span>
+                          {isBusy
+                            ? `${progressPercent}% Installing...`
+                            : isCurrentlyInstalled
+                            ? `Reinstall · ${pkg.sizeLabel}`
+                            : isWindowsFamily
+                            ? `Download Windows Kit (.zip) · ${pkg.sizeLabel}`
+                            : `Install ${pkg.shortLabel} · ${pkg.sizeLabel}`}
+                        </span>
+                      </button>
+
+                      {pkg.installMethod === 'webapk_play' && (
+                        <button
+                          type="button"
+                          disabled={Boolean(activeDownloadId || isSyncingOffline)}
+                          onClick={() =>
+                            void handleInstallPackage(pkg, {
+                              preferArchiveDownload: true
+                            })
+                          }
+                          className="w-full min-h-[34px] px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900/70 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-300 cursor-pointer transition-colors"
+                        >
+                          Save Offline Launcher Archive (.zip)
+                        </button>
                       )}
-                      <span>
-                        {isBusy
-                          ? `${progressPercent}% Installing...`
-                          : isCurrentlyInstalled
-                          ? `Reinstall · ${pkg.sizeLabel}`
-                          : `Install ${pkg.shortLabel} · ${pkg.sizeLabel}`}
-                      </span>
-                    </button>
+                    </div>
                   </div>
                 );
               })}
@@ -392,7 +444,7 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({
               <span className="flex items-center gap-1.5">
                 <HardDrive className="w-3.5 h-3.5 text-blue-600 dark:text-cyan-400" />
                 <span>
-                  Installed size:{' '}
+                  Measured Play Store / Device size:{' '}
                   <strong className="font-mono tabular-nums text-slate-900 dark:text-white">
                     {displayedInstalledSize}
                   </strong>
@@ -400,12 +452,12 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({
               </span>
               <span className="flex items-center gap-1.5">
                 <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                <span>Offline execution enabled across all devices</span>
+                <span>Zero-error Windows Launcher &amp; Android Play WebAPK</span>
               </span>
             </div>
 
             <span className="text-[11px] font-medium">
-              {isOnline ? 'Online + Offline Sync Active' : 'Building Locally Offline'}
+              {isOnline ? 'Online + Offline Sync Active' : 'Building Verified ZIP Offline'}
             </span>
           </div>
         </motion.div>

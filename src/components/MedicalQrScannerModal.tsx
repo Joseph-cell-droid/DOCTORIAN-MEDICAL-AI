@@ -158,6 +158,7 @@ export const MedicalQrScannerModal: React.FC<MedicalQrScannerModalProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const isDecodingRef = useRef(false);
 
   // Stop camera tracks cleanly
   const stopCamera = () => {
@@ -179,19 +180,19 @@ export const MedicalQrScannerModal: React.FC<MedicalQrScannerModalProps> = ({
         throw new Error("Camera API is not supported on this browser or platform.");
       }
 
-      let constraints: MediaStreamConstraints = {
+      const constraints: MediaStreamConstraints = {
         video: {
           facingMode: mode,
           width: { ideal: 1280 },
-          height: { ideal: 720 }
+          height: { ideal: 720 },
+          frameRate: { ideal: 30, max: 30 }
         }
       };
 
       let stream: MediaStream;
       try {
         stream = await navigator.mediaDevices.getUserMedia(constraints);
-      } catch (err) {
-        // Fallback to simple video constraint
+      } catch {
         stream = await navigator.mediaDevices.getUserMedia({ video: true });
       }
 
@@ -388,34 +389,31 @@ export const MedicalQrScannerModal: React.FC<MedicalQrScannerModalProps> = ({
     };
   };
 
-  // Process decoded QR text
+  // Process decoded QR text instantaneously without artificial delay
   const handleDecodedText = (codeText: string) => {
-    if (isDecoding) return;
+    if (isDecodingRef.current) return;
+    isDecodingRef.current = true;
     setIsDecoding(true);
     stopCamera();
 
-    // Haptic feedback if available
     try {
       if (navigator.vibrate) {
         navigator.vibrate([40, 60, 40]);
       }
-    } catch (e) {}
+    } catch {}
 
-    setScanFeedback("QR Code Decoded! Fetching Clinical Profile...");
-
-    setTimeout(() => {
-      const profile = parseScannedData(codeText);
-      saveQrScanToHistory(profile);
-      setScannedProfile(profile);
-      setIsDecoding(false);
-
-      if (onProfileRetrieved) {
-        onProfileRetrieved(profile);
-      }
-    }, 450);
+    setScanFeedback("QR Code Decoded! Loading Clinical Profile...");
+    const profile = parseScannedData(codeText);
+    saveQrScanToHistory(profile);
+    setScannedProfile(profile);
+    isDecodingRef.current = false;
+    setIsDecoding(false);
+    if (onProfileRetrieved) {
+      onProfileRetrieved(profile);
+    }
   };
 
-  // Handle uploaded image file
+  // Handle uploaded image file with fast downscaling for high-MP smartphone photos
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -424,15 +422,17 @@ export const MedicalQrScannerModal: React.FC<MedicalQrScannerModalProps> = ({
     reader.onload = (event) => {
       const img = new Image();
       img.onload = () => {
+        const maxDim = 900;
+        const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
         const canvas = document.createElement('canvas');
-        canvas.width = img.width;
-        canvas.height = img.height;
-        const ctx = canvas.getContext('2d');
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
         if (ctx) {
-          ctx.drawImage(img, 0, 0);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
           const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
           const code = jsQR(imgData.data, imgData.width, imgData.height, {
-            inversionAttempts: "dontInvert"
+            inversionAttempts: "attemptBoth"
           });
           if (code && code.data) {
             handleDecodedText(code.data);
@@ -447,55 +447,88 @@ export const MedicalQrScannerModal: React.FC<MedicalQrScannerModalProps> = ({
     e.target.value = '';
   };
 
-  // Live video frame processing loop with jsQR
+  // Live video frame processing loop: hardware BarcodeDetector fast-path + downscaled ROI jsQR fallback
   useEffect(() => {
     if (!cameraActive) return;
 
-    let animId: number;
+    let animId = 0;
     let lastScanTime = 0;
+    let cancelled = false;
+    let detectorBusy = false;
+
+    const DetectorCtor = (window as any).BarcodeDetector;
+    let barcodeDetector: { detect: (source: ImageBitmapSource) => Promise<Array<{ rawValue?: string }>> } | null = null;
+    if (typeof DetectorCtor === 'function') {
+      try {
+        barcodeDetector = new DetectorCtor({ formats: ['qr_code'] });
+      } catch {
+        barcodeDetector = null;
+      }
+    }
 
     const scanFrame = (timestamp: number) => {
-      if (cameraActive && videoRef.current && canvasRef.current && !isDecoding) {
-        const video = videoRef.current;
-        const canvas = canvasRef.current;
-        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (cancelled || isDecodingRef.current) return;
+      animId = requestAnimationFrame(scanFrame);
 
-        // Throttle scanner to ~15-20 fps to save CPU & battery
-        if (timestamp - lastScanTime > 60 && ctx && video.readyState >= video.HAVE_ENOUGH_DATA) {
-          lastScanTime = timestamp;
-          canvas.width = video.videoWidth;
-          canvas.height = video.videoHeight;
-          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      if (!videoRef.current || !canvasRef.current) return;
+      const video = videoRef.current;
+      if (video.readyState < video.HAVE_ENOUGH_DATA || video.videoWidth <= 0) return;
+      if (timestamp - lastScanTime < 65) return; // ~15 fps throttle
+      lastScanTime = timestamp;
 
-          const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-          const code = jsQR(imgData.data, imgData.width, imgData.height, {
-            inversionAttempts: "dontInvert"
+      if (barcodeDetector && !detectorBusy) {
+        detectorBusy = true;
+        void barcodeDetector
+          .detect(video)
+          .then((codes) => {
+            if (!cancelled && !isDecodingRef.current && Array.isArray(codes) && codes[0]?.rawValue) {
+              handleDecodedText(codes[0].rawValue);
+            }
+          })
+          .catch(() => {
+            barcodeDetector = null;
+          })
+          .finally(() => {
+            detectorBusy = false;
           });
-
-          if (code && code.data) {
-            handleDecodedText(code.data);
-            return; // stop polling
-          }
-        }
+        return;
       }
 
-      if (cameraActive && !isDecoding) {
-        animId = requestAnimationFrame(scanFrame);
+      const canvas = canvasRef.current;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) return;
+
+      const targetWidth = Math.min(480, video.videoWidth);
+      const targetHeight = Math.max(1, Math.round((targetWidth / video.videoWidth) * video.videoHeight));
+      if (canvas.width !== targetWidth || canvas.height !== targetHeight) {
+        canvas.width = targetWidth;
+        canvas.height = targetHeight;
+      }
+      ctx.drawImage(video, 0, 0, targetWidth, targetHeight);
+      const imgData = ctx.getImageData(0, 0, targetWidth, targetHeight);
+      const code = jsQR(imgData.data, imgData.width, imgData.height, {
+        inversionAttempts: "dontInvert"
+      });
+
+      if (code && code.data) {
+        handleDecodedText(code.data);
       }
     };
 
     animId = requestAnimationFrame(scanFrame);
 
     return () => {
+      cancelled = true;
       cancelAnimationFrame(animId);
     };
-  }, [cameraActive, isDecoding]);
+  }, [cameraActive]);
 
   // Start camera on modal open
   useEffect(() => {
     if (isOpen) {
       setScannedProfile(null);
       setScanFeedback(null);
+      isDecodingRef.current = false;
       setIsDecoding(false);
       startCamera();
     } else {

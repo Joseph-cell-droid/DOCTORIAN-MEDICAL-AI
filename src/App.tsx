@@ -169,7 +169,7 @@ function safeLazy<P extends object = any>(
   );
 
   return lazy(async () => {
-    const delays = [250, 750, 1500];
+    const delays = [80, 200, 400];
     for (let attempt = 0; attempt <= delays.length; attempt++) {
       try {
         const module = await importFn();
@@ -177,10 +177,8 @@ function safeLazy<P extends object = any>(
         return { default: Component };
       } catch (error) {
         if (attempt < delays.length) {
-          console.warn(`Retrying dynamic module import (${attempt + 1}/${delays.length})...`, error);
           await new Promise(r => setTimeout(r, delays[attempt]));
         } else {
-          console.warn("Lazy module import unavailable after retries, rendering recovery fallback:", error);
           return { default: Fallback };
         }
       }

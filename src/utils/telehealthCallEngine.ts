@@ -484,7 +484,11 @@ export class TelehealthWebRTCSession {
   private roomId: string;
   private mode: 'video' | 'voice';
   private localStream: MediaStream | null = null;
+  private pendingCandidates: RTCIceCandidateInit[] = [];
+  private isNegotiating = false;
   private onRemoteStream: (stream: MediaStream) => void;
+  private onRemoteFrame?: (dataUrl: string, fromName?: string) => void;
+  private onRemoteMediaState?: (state: { micOn?: boolean; camOn?: boolean; peerName?: string }) => void;
   private onStateChange: (state: 'idle' | 'ringing' | 'connected' | 'ended') => void;
   private signalListener: ((e: Event) => void) | null = null;
 
@@ -492,26 +496,58 @@ export class TelehealthWebRTCSession {
     roomId: string;
     mode: 'video' | 'voice';
     onRemoteStream: (stream: MediaStream) => void;
+    onRemoteFrame?: (dataUrl: string, fromName?: string) => void;
+    onRemoteMediaState?: (state: { micOn?: boolean; camOn?: boolean; peerName?: string }) => void;
     onStateChange: (state: 'idle' | 'ringing' | 'connected' | 'ended') => void;
   }) {
     this.roomId = opts.roomId;
     this.mode = opts.mode;
     this.onRemoteStream = opts.onRemoteStream;
+    this.onRemoteFrame = opts.onRemoteFrame;
+    this.onRemoteMediaState = opts.onRemoteMediaState;
     this.onStateChange = opts.onStateChange;
+  }
+
+  public isWebRTCConnected(): boolean {
+    return Boolean(this.pc && (this.pc.connectionState === 'connected' || this.pc.iceConnectionState === 'connected' || this.pc.iceConnectionState === 'completed'));
   }
 
   public setLocalStream(stream: MediaStream | null) {
     this.localStream = stream;
     if (this.pc && stream) {
       const senders = this.pc.getSenders();
+      let addedNewTrack = false;
       stream.getTracks().forEach((track) => {
         const existing = senders.find((s) => s.track?.kind === track.kind);
         if (existing) {
           void existing.replaceTrack(track);
         } else {
           this.pc?.addTrack(track, stream);
+          addedNewTrack = true;
         }
       });
+      if (addedNewTrack && this.pc.signalingState === 'stable' && this.pc.remoteDescription) {
+        void this.renegotiateOffer();
+      }
+    }
+  }
+
+  private async renegotiateOffer() {
+    if (!this.pc || this.isNegotiating) return;
+    try {
+      this.isNegotiating = true;
+      const offer = await this.pc.createOffer();
+      await this.pc.setLocalDescription(offer);
+      sendCallSignal({
+        type: 'call:offer',
+        roomId: this.roomId,
+        mode: this.mode,
+        payload: offer
+      });
+    } catch {
+      // ignore transient negotiation state
+    } finally {
+      this.isNegotiating = false;
     }
   }
 
@@ -520,7 +556,8 @@ export class TelehealthWebRTCSession {
     const pc = new RTCPeerConnection({
       iceServers: [
         { urls: 'stun:stun.l.google.com:19302' },
-        { urls: 'stun:stun1.l.google.com:19302' }
+        { urls: 'stun:stun1.l.google.com:19302' },
+        { urls: 'stun:stun2.l.google.com:19302' }
       ]
     });
 
@@ -531,6 +568,10 @@ export class TelehealthWebRTCSession {
     pc.ontrack = (event) => {
       if (event.streams && event.streams[0]) {
         this.onRemoteStream(event.streams[0]);
+        this.onStateChange('connected');
+      } else if (event.track) {
+        const fallbackStream = new MediaStream([event.track]);
+        this.onRemoteStream(fallbackStream);
         this.onStateChange('connected');
       }
     };
@@ -557,6 +598,27 @@ export class TelehealthWebRTCSession {
     return pc;
   }
 
+  public sendMediaState(state: { micOn: boolean; camOn: boolean; peerName?: string }) {
+    sendCallSignal({
+      type: 'call:media_state',
+      roomId: this.roomId,
+      mode: this.mode,
+      fromName: state.peerName,
+      payload: state
+    });
+  }
+
+  public sendFallbackFrame(frameDataUrl: string, fromName?: string) {
+    if (!frameDataUrl) return;
+    sendCallSignal({
+      type: 'call:frame',
+      roomId: this.roomId,
+      mode: this.mode,
+      fromName,
+      payload: { frame: frameDataUrl }
+    });
+  }
+
   public startListening() {
     if (this.signalListener) return;
     this.signalListener = async (ev: Event) => {
@@ -565,18 +627,20 @@ export class TelehealthWebRTCSession {
 
       try {
         if (detail.type === 'call:accept') {
+          this.onRemoteMediaState?.({ peerName: detail.fromName });
           const pc = this.ensurePeerConnection();
-          const offer = await pc.createOffer();
-          await pc.setLocalDescription(offer);
-          sendCallSignal({
-            type: 'call:offer',
-            roomId: this.roomId,
-            mode: this.mode,
-            payload: offer
-          });
+          await this.renegotiateOffer();
+          void pc;
         } else if (detail.type === 'call:offer' && detail.payload) {
+          this.onRemoteMediaState?.({ peerName: detail.fromName });
           const pc = this.ensurePeerConnection();
           await pc.setRemoteDescription(new RTCSessionDescription(detail.payload));
+          for (const cand of this.pendingCandidates) {
+            try {
+              await pc.addIceCandidate(new RTCIceCandidate(cand));
+            } catch {}
+          }
+          this.pendingCandidates = [];
           const answer = await pc.createAnswer();
           await pc.setLocalDescription(answer);
           sendCallSignal({
@@ -587,10 +651,30 @@ export class TelehealthWebRTCSession {
           });
           this.onStateChange('connected');
         } else if (detail.type === 'call:answer' && detail.payload && this.pc) {
+          this.onRemoteMediaState?.({ peerName: detail.fromName });
           await this.pc.setRemoteDescription(new RTCSessionDescription(detail.payload));
+          for (const cand of this.pendingCandidates) {
+            try {
+              await this.pc.addIceCandidate(new RTCIceCandidate(cand));
+            } catch {}
+          }
+          this.pendingCandidates = [];
           this.onStateChange('connected');
-        } else if (detail.type === 'call:ice' && detail.payload && this.pc) {
-          await this.pc.addIceCandidate(new RTCIceCandidate(detail.payload));
+        } else if (detail.type === 'call:ice' && detail.payload) {
+          if (this.pc && this.pc.remoteDescription) {
+            await this.pc.addIceCandidate(new RTCIceCandidate(detail.payload));
+          } else {
+            this.pendingCandidates.push(detail.payload);
+          }
+        } else if (detail.type === 'call:media_state' && detail.payload) {
+          this.onRemoteMediaState?.({
+            micOn: detail.payload.micOn,
+            camOn: detail.payload.camOn,
+            peerName: detail.fromName || detail.payload.peerName
+          });
+        } else if (detail.type === 'call:frame' && detail.payload?.frame) {
+          this.onRemoteFrame?.(detail.payload.frame, detail.fromName);
+          this.onStateChange('connected');
         } else if (detail.type === 'call:hangup') {
           this.onStateChange('ended');
         }
@@ -602,7 +686,7 @@ export class TelehealthWebRTCSession {
     window.addEventListener('doctorian-call-signal', this.signalListener);
   }
 
-  public sendRoomInvite(targetRole: 'doctor' | 'admin' | 'patient' | 'all' = 'doctor', fromName?: string) {
+  public sendRoomInvite(targetRole: 'doctor' | 'admin' | 'patient' | 'all' = 'all', fromName?: string) {
     this.startListening();
     this.ensurePeerConnection();
     this.onStateChange('ringing');
@@ -642,6 +726,7 @@ export class TelehealthWebRTCSession {
       window.removeEventListener('doctorian-call-signal', this.signalListener);
       this.signalListener = null;
     }
+    this.pendingCandidates = [];
     try {
       sendCallSignal({
         type: 'call:hangup',

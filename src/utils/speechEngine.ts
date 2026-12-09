@@ -32,25 +32,47 @@ export const DEFAULT_VOICE_CALIBRATION_RULES: VoiceCalibrationRule[] = [
   { id: 'cal-olubuto', spoken: 'olubuto', clinical: 'stomach pain', regionHint: 'Luganda', isDefault: true }
 ];
 
+let cachedCalibrationRules: VoiceCalibrationRule[] | null = null;
+let cachedCompiledRules: Array<{
+  rule: VoiceCalibrationRule;
+  regex: RegExp;
+  clinicalLower: string;
+}> | null = null;
+
+function invalidateCalibrationCache() {
+  cachedCalibrationRules = null;
+  cachedCompiledRules = null;
+}
+
 export function getVoiceCalibrationRules(): VoiceCalibrationRule[] {
+  if (cachedCalibrationRules) return cachedCalibrationRules;
   if (typeof window === 'undefined' || typeof localStorage === 'undefined') {
-    return [...DEFAULT_VOICE_CALIBRATION_RULES];
+    cachedCalibrationRules = [...DEFAULT_VOICE_CALIBRATION_RULES];
+    return cachedCalibrationRules;
   }
   try {
     const raw = localStorage.getItem(VOICE_CALIBRATION_STORAGE_KEY);
-    if (!raw) return [...DEFAULT_VOICE_CALIBRATION_RULES];
+    if (!raw) {
+      cachedCalibrationRules = [...DEFAULT_VOICE_CALIBRATION_RULES];
+      return cachedCalibrationRules;
+    }
     const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [...DEFAULT_VOICE_CALIBRATION_RULES];
+    if (!Array.isArray(parsed)) {
+      cachedCalibrationRules = [...DEFAULT_VOICE_CALIBRATION_RULES];
+      return cachedCalibrationRules;
+    }
     const customOnly = parsed.filter(
       (r: any) => r && typeof r.spoken === 'string' && typeof r.clinical === 'string'
     );
     const seenIds = new Set(customOnly.map((r: any) => r.id));
-    return [
+    cachedCalibrationRules = [
       ...customOnly,
       ...DEFAULT_VOICE_CALIBRATION_RULES.filter((d) => !seenIds.has(d.id))
     ];
+    return cachedCalibrationRules;
   } catch {
-    return [...DEFAULT_VOICE_CALIBRATION_RULES];
+    cachedCalibrationRules = [...DEFAULT_VOICE_CALIBRATION_RULES];
+    return cachedCalibrationRules;
   }
 }
 
@@ -82,6 +104,8 @@ export function addVoiceCalibrationRule(
       // ignore storage quota errors
     }
   }
+  invalidateCalibrationCache();
+  cachedCalibrationRules = next;
   return next;
 }
 
@@ -98,11 +122,26 @@ export function removeVoiceCalibrationRule(id: string): VoiceCalibrationRule[] {
       // ignore storage quota errors
     }
   }
+  invalidateCalibrationCache();
+  cachedCalibrationRules = next;
   return next;
 }
 
 function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function getCompiledCalibrationRules() {
+  if (cachedCompiledRules) return cachedCompiledRules;
+  const rules = [...getVoiceCalibrationRules()].sort((a, b) => b.spoken.length - a.spoken.length);
+  cachedCompiledRules = rules
+    .filter((r) => r.spoken && r.spoken.trim().length > 0)
+    .map((rule) => ({
+      rule,
+      regex: new RegExp(`\\b${escapeRegExp(rule.spoken.trim())}\\b`, 'gi'),
+      clinicalLower: rule.clinical.toLowerCase()
+    }));
+  return cachedCompiledRules;
 }
 
 export function applyVoiceCalibration(transcript: string): {
@@ -111,15 +150,14 @@ export function applyVoiceCalibration(transcript: string): {
 } {
   let output = transcript;
   const matchedRules: string[] = [];
-  const rules = getVoiceCalibrationRules().sort((a, b) => b.spoken.length - a.spoken.length);
+  const compiled = getCompiledCalibrationRules();
 
-  for (const rule of rules) {
-    if (!rule.spoken.trim()) continue;
-    const regex = new RegExp(`\\b${escapeRegExp(rule.spoken.trim())}\\b`, 'gi');
+  for (let i = 0; i < compiled.length; i++) {
+    const { rule, regex, clinicalLower } = compiled[i];
+    regex.lastIndex = 0;
     if (regex.test(output)) {
-      // Avoid duplicating if the clinical replacement already exists adjacent
-      const clinicalLower = rule.clinical.toLowerCase();
       if (!output.toLowerCase().includes(clinicalLower)) {
+        regex.lastIndex = 0;
         output = output.replace(regex, rule.clinical);
         matchedRules.push(`${rule.spoken} → ${rule.clinical}`);
       }
@@ -128,15 +166,64 @@ export function applyVoiceCalibration(transcript: string): {
   return { calibrated: output, matchedRules };
 }
 
+function splitTextForSpeechChunks(text: string, maxChunkLen = 190): string[] {
+  if (text.length <= maxChunkLen) return [text];
+  const sentences = text
+    .split(/(?<=[.!?;\n])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const chunks: string[] = [];
+  let buffer = '';
+  for (const sentence of sentences) {
+    if (sentence.length > maxChunkLen) {
+      if (buffer) {
+        chunks.push(buffer);
+        buffer = '';
+      }
+      const words = sentence.split(/\s+/);
+      let part = '';
+      for (const word of words) {
+        const next = part ? `${part} ${word}` : word;
+        if (next.length > maxChunkLen && part) {
+          chunks.push(part);
+          part = word;
+        } else {
+          part = next;
+        }
+      }
+      if (part) chunks.push(part);
+      continue;
+    }
+
+    const candidate = buffer ? `${buffer} ${sentence}` : sentence;
+    if (candidate.length > maxChunkLen && buffer) {
+      chunks.push(buffer);
+      buffer = sentence;
+    } else {
+      buffer = candidate;
+    }
+  }
+  if (buffer) chunks.push(buffer);
+  return chunks.length > 0 ? chunks : [text];
+}
+
 class SpeechEngine {
   private recognition: any = null;
   private synthesis: SpeechSynthesis | null = null;
   private selectedVoice: SpeechSynthesisVoice | null = null;
+  private cachedVoices: SpeechSynthesisVoice[] = [];
+  private voiceByLangPrefix = new Map<string, SpeechSynthesisVoice>();
   private audioCtx: AudioContext | null = null;
   private analyser: AnalyserNode | null = null;
+  private micSourceNode: MediaStreamAudioSourceNode | null = null;
   private micStream: MediaStream | null = null;
   private isListeningState: boolean = false;
   private isSpeakingState: boolean = false;
+  private speechGeneration = 0;
+  private keepAliveTimer: number | null = null;
+  private desiredListening = false;
+  private restartTimer: number | null = null;
 
   constructor() {
     if (typeof window !== 'undefined') {
@@ -153,16 +240,27 @@ class SpeechEngine {
     if (!this.synthesis) return;
     const voices = this.synthesis.getVoices();
     if (voices.length === 0) return;
+    this.cachedVoices = voices;
+    this.voiceByLangPrefix.clear();
+    for (const v of voices) {
+      const fullKey = v.lang.toLowerCase();
+      const prefix = fullKey.split('-')[0];
+      if (!this.voiceByLangPrefix.has(fullKey)) {
+        this.voiceByLangPrefix.set(fullKey, v);
+      }
+      if (prefix && !this.voiceByLangPrefix.has(prefix)) {
+        this.voiceByLangPrefix.set(prefix, v);
+      }
+    }
 
-    // Prefer high-quality English clinical voices (Google US English, Natural, Samantha, Karen, Daniel, Alex)
     const preferredNames = [
-      'Google US English', 'Google UK English Female', 'Samantha', 'Karen', 'Daniel', 
+      'Google US English', 'Google UK English Female', 'Samantha', 'Karen', 'Daniel',
       'Moira', 'Fiona', 'Victoria', 'Alex', 'Natural'
     ];
 
     let chosen: SpeechSynthesisVoice | null = null;
     for (const name of preferredNames) {
-      const match = voices.find(v => v.name.includes(name));
+      const match = voices.find((v) => v.name.includes(name));
       if (match) {
         chosen = match;
         break;
@@ -170,7 +268,7 @@ class SpeechEngine {
     }
 
     if (!chosen) {
-      chosen = voices.find(v => v.lang.startsWith('en')) || voices[0];
+      chosen = this.voiceByLangPrefix.get('en') || voices[0];
     }
 
     this.selectedVoice = chosen;
@@ -178,12 +276,15 @@ class SpeechEngine {
 
   public getAvailableVoices(): SpeechSynthesisVoice[] {
     if (!this.synthesis) return [];
-    return this.synthesis.getVoices();
+    if (this.cachedVoices.length === 0) {
+      this.initVoices();
+    }
+    return this.cachedVoices.length > 0 ? this.cachedVoices : this.synthesis.getVoices();
   }
 
   public setVoiceByName(name: string) {
     const voices = this.getAvailableVoices();
-    const match = voices.find(v => v.name === name);
+    const match = voices.find((v) => v.name === name);
     if (match) {
       this.selectedVoice = match;
     }
@@ -193,7 +294,26 @@ class SpeechEngine {
     return this.selectedVoice?.name || 'Default Medical Voice';
   }
 
-  // --- TEXT TO SPEECH (TTS) ---
+  private resolveVoiceForLang(targetLang?: string): SpeechSynthesisVoice | null {
+    if (this.cachedVoices.length === 0) this.initVoices();
+    if (!targetLang) return this.selectedVoice;
+    const lower = targetLang.toLowerCase();
+    const prefix = lower.split('-')[0];
+    return (
+      this.voiceByLangPrefix.get(lower) ||
+      this.voiceByLangPrefix.get(prefix) ||
+      this.selectedVoice
+    );
+  }
+
+  private clearSpeakKeepAlive() {
+    if (this.keepAliveTimer !== null && typeof window !== 'undefined') {
+      window.clearInterval(this.keepAliveTimer);
+      this.keepAliveTimer = null;
+    }
+  }
+
+  // --- TEXT TO SPEECH (TTS) WITH CHUNKED QUEUE (FIXES CHROME 15S CUTOFF) ---
   public speak(
     text: string,
     options?: {
@@ -211,72 +331,97 @@ class SpeechEngine {
       return;
     }
 
-    // Stop any ongoing speech
-    this.synthesis.cancel();
+    this.stopSpeaking();
 
-    // Clean markdown symbols from text before reading
     const cleanText = text
       .replace(/[*_#~`]/g, '')
-      .replace(/\[.*?\]\(.*?\)/g, '')
+      .replace(/\[(.*?)\]\(.*?\)/g, '$1')
       .replace(/https?:\/\/\S+/g, '')
       .replace(/🤖|👋|🩺|🫀|🫁|💊|🧪|📈|🚨|⚠️|💧|🤰|🦟|🧠/g, '')
+      .replace(/\s+/g, ' ')
       .trim();
 
     if (!cleanText) return;
 
-    const utterance = new SpeechSynthesisUtterance(cleanText);
-    const targetLang = options?.lang;
-    if (targetLang) {
-      utterance.lang = targetLang;
-      const voices = this.synthesis.getVoices();
-      const langPrefix = targetLang.split('-')[0].toLowerCase();
-      const langVoice =
-        voices.find((v) => v.lang.toLowerCase() === targetLang.toLowerCase()) ||
-        voices.find((v) => v.lang.toLowerCase().startsWith(langPrefix));
-      if (langVoice) {
-        utterance.voice = langVoice;
-      } else if (this.selectedVoice) {
-        utterance.voice = this.selectedVoice;
-      }
-    } else if (this.selectedVoice) {
-      utterance.voice = this.selectedVoice;
+    const myGen = ++this.speechGeneration;
+    const chunks = splitTextForSpeechChunks(cleanText, 190);
+    const voice = this.resolveVoiceForLang(options?.lang);
+    let idx = 0;
+    let startedNotified = false;
+
+    this.isSpeakingState = true;
+    // Chrome/Desktop TTS 15-second pause-bug keepalive
+    if (typeof window !== 'undefined') {
+      this.keepAliveTimer = window.setInterval(() => {
+        if (!this.synthesis || this.speechGeneration !== myGen) {
+          this.clearSpeakKeepAlive();
+          return;
+        }
+        if (this.synthesis.speaking && !this.synthesis.paused) {
+          this.synthesis.pause();
+          this.synthesis.resume();
+        }
+      }, 10500);
     }
 
-    utterance.rate = options?.rate ?? 1.0;
-    utterance.pitch = options?.pitch ?? 1.0;
-    utterance.volume = options?.volume ?? 1.0;
+    const speakNext = () => {
+      if (!this.synthesis || this.speechGeneration !== myGen) return;
+      if (idx >= chunks.length) {
+        this.clearSpeakKeepAlive();
+        this.isSpeakingState = false;
+        options?.onEnd?.();
+        return;
+      }
 
-    utterance.onstart = () => {
-      this.isSpeakingState = true;
-      options?.onStart?.();
+      const utterance = new SpeechSynthesisUtterance(chunks[idx++]);
+      if (options?.lang) utterance.lang = options.lang;
+      if (voice) utterance.voice = voice;
+      utterance.rate = options?.rate ?? 1.0;
+      utterance.pitch = options?.pitch ?? 1.0;
+      utterance.volume = options?.volume ?? 1.0;
+
+      utterance.onstart = () => {
+        if (this.speechGeneration !== myGen) return;
+        this.isSpeakingState = true;
+        if (!startedNotified) {
+          startedNotified = true;
+          options?.onStart?.();
+        }
+      };
+
+      utterance.onend = () => {
+        if (this.speechGeneration !== myGen) return;
+        speakNext();
+      };
+
+      utterance.onerror = (e) => {
+        if (this.speechGeneration !== myGen) return;
+        this.clearSpeakKeepAlive();
+        this.isSpeakingState = false;
+        console.warn('[SpeechEngine TTS Error]', e);
+        options?.onError?.(e);
+      };
+
+      this.synthesis.speak(utterance);
     };
 
-    utterance.onend = () => {
-      this.isSpeakingState = false;
-      options?.onEnd?.();
-    };
-
-    utterance.onerror = (e) => {
-      this.isSpeakingState = false;
-      console.warn('[SpeechEngine TTS Error]', e);
-      options?.onError?.(e);
-    };
-
-    this.synthesis.speak(utterance);
+    speakNext();
   }
 
   public stopSpeaking() {
+    this.speechGeneration++;
+    this.clearSpeakKeepAlive();
     if (this.synthesis) {
       this.synthesis.cancel();
-      this.isSpeakingState = false;
     }
+    this.isSpeakingState = false;
   }
 
   public isSpeaking(): boolean {
     return this.isSpeakingState || (this.synthesis?.speaking ?? false);
   }
 
-  // --- SPEECH TO TEXT (STT) ---
+  // --- SPEECH TO TEXT (STT) WITH THROTTLED INTERIM & ANDROID RECOVERY ---
   public isSTTSupported(): boolean {
     if (typeof window === 'undefined') return false;
     return !!((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition);
@@ -294,61 +439,97 @@ class SpeechEngine {
     }
 
     this.stopListening();
+    this.desiredListening = true;
+    const isContinuous = options?.continuous ?? true;
+    const targetLang = options?.lang ?? 'en-US';
+    let lastInterimAt = 0;
 
-    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    const recognition = new SpeechRecognition();
-    recognition.continuous = options?.continuous ?? true;
-    recognition.interimResults = true;
-    recognition.lang = options?.lang ?? 'en-US';
+    const launchRecognition = () => {
+      if (!this.desiredListening) return;
+      const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+      const recognition = new SpeechRecognition();
+      recognition.continuous = isContinuous;
+      recognition.interimResults = true;
+      recognition.maxAlternatives = 1;
+      recognition.lang = targetLang;
 
-    recognition.onstart = () => {
-      this.isListeningState = true;
-      callbacks.onStart?.();
-    };
+      recognition.onstart = () => {
+        this.isListeningState = true;
+        callbacks.onStart?.();
+      };
 
-    recognition.onerror = (event: any) => {
-      console.warn('[SpeechEngine STT Error]', event.error);
-      callbacks.onError?.(event.error);
-    };
-
-    recognition.onend = () => {
-      this.isListeningState = false;
-      callbacks.onEnd?.();
-    };
-
-    recognition.onresult = (event: any) => {
-      let interimTranscript = '';
-      let finalTranscript = '';
-
-      for (let i = event.resultIndex; i < event.results.length; ++i) {
-        const result = event.results[i];
-        if (result.isFinal) {
-          finalTranscript += result[0].transcript;
-        } else {
-          interimTranscript += result[0].transcript;
+      recognition.onerror = (event: any) => {
+        if (event?.error === 'aborted' && !this.desiredListening) return;
+        if (event?.error === 'not-allowed' || event?.error === 'service-not-allowed') {
+          this.desiredListening = false;
         }
-      }
+        console.warn('[SpeechEngine STT Error]', event.error);
+        callbacks.onError?.(event.error);
+      };
 
-      const activeText = finalTranscript || interimTranscript;
-      if (activeText.trim()) {
-        const { calibrated } = applyVoiceCalibration(activeText);
-        callbacks.onResult(calibrated, !!finalTranscript);
+      recognition.onend = () => {
+        this.isListeningState = false;
+        if (this.desiredListening && isContinuous && this.recognition === recognition) {
+          this.restartTimer = window.setTimeout(() => {
+            if (this.desiredListening) launchRecognition();
+          }, 160);
+          return;
+        }
+        callbacks.onEnd?.();
+      };
+
+      recognition.onresult = (event: any) => {
+        let interimTranscript = '';
+        let finalTranscript = '';
+
+        for (let i = event.resultIndex; i < event.results.length; ++i) {
+          const result = event.results[i];
+          if (result.isFinal) {
+            finalTranscript += result[0].transcript;
+          } else {
+            interimTranscript += result[0].transcript;
+          }
+        }
+
+        if (finalTranscript.trim()) {
+          const { calibrated } = applyVoiceCalibration(finalTranscript);
+          callbacks.onResult(calibrated, true);
+          return;
+        }
+
+        const now = performance.now();
+        if (interimTranscript.trim() && now - lastInterimAt >= 110) {
+          lastInterimAt = now;
+          const { calibrated } = applyVoiceCalibration(interimTranscript);
+          callbacks.onResult(calibrated, false);
+        }
+      };
+
+      this.recognition = recognition;
+      try {
+        recognition.start();
+      } catch {
+        this.desiredListening = false;
+        callbacks.onError?.('Could not start microphone listener.');
       }
     };
 
-    this.recognition = recognition;
-    try {
-      this.recognition.start();
-    } catch (err) {
-      callbacks.onError?.('Could not start microphone listener.');
-    }
+    launchRecognition();
   }
 
   public stopListening() {
+    this.desiredListening = false;
+    if (this.restartTimer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(this.restartTimer);
+      this.restartTimer = null;
+    }
     if (this.recognition) {
       try {
+        this.recognition.onend = null;
+        this.recognition.onerror = null;
+        this.recognition.onresult = null;
         this.recognition.stop();
-      } catch (e) {
+      } catch {
         // ignore
       }
       this.recognition = null;
@@ -364,7 +545,8 @@ class SpeechEngine {
   public async setupMicrophoneAnalyser(): Promise<AnalyserNode | null> {
     if (typeof window === 'undefined') return null;
     try {
-      if (!this.audioCtx) {
+      this.stopMicrophoneAnalyser();
+      if (!this.audioCtx || this.audioCtx.state === 'closed') {
         const AudioCtxClass = window.AudioContext || (window as any).webkitAudioContext;
         this.audioCtx = new AudioCtxClass();
       }
@@ -379,7 +561,9 @@ class SpeechEngine {
       const source = this.audioCtx.createMediaStreamSource(stream);
       const analyser = this.audioCtx.createAnalyser();
       analyser.fftSize = 64;
+      analyser.smoothingTimeConstant = 0.72;
       source.connect(analyser);
+      this.micSourceNode = source;
       this.analyser = analyser;
       return analyser;
     } catch (err) {
@@ -389,8 +573,16 @@ class SpeechEngine {
   }
 
   public stopMicrophoneAnalyser() {
+    if (this.micSourceNode) {
+      try {
+        this.micSourceNode.disconnect();
+      } catch {
+        // ignore
+      }
+      this.micSourceNode = null;
+    }
     if (this.micStream) {
-      this.micStream.getTracks().forEach(track => track.stop());
+      this.micStream.getTracks().forEach((track) => track.stop());
       this.micStream = null;
     }
     this.analyser = null;

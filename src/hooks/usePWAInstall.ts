@@ -4,8 +4,11 @@ import {
   PACKAGE_BY_ID,
   detectRecommendedPackageId,
   getInstalledPackageSummary,
+  getRealAppCapacity,
   persistInstalledPackageState,
-  type AppInstallPackageSpec
+  syncLiveAppCapacityFromServer,
+  type AppInstallPackageSpec,
+  type RealAppCapacityTelemetry
 } from '../utils/offlinePackageBuilder';
 
 export type DevicePlatformFamily = 'windows' | 'android' | 'tablet' | 'ios' | 'desktop';
@@ -37,6 +40,7 @@ export interface AppDownloadState {
   platformLabel: string;
   recommendedPackage: AppInstallPackageSpec;
   installedPackage: AppInstallPackageSpec;
+  realCapacity: RealAppCapacityTelemetry;
   markInstalled: (pkg?: AppInstallPackageSpec) => void;
   markSeenOnce: (hideImmediately?: boolean) => void;
   triggerInstall: () => Promise<'accepted' | 'dismissed' | 'manual_guide'>;
@@ -203,6 +207,9 @@ export function usePWAInstall(user?: SmartInstallUserContext | null): AppDownloa
   const [installedPackage, setInstalledPackage] = useState<AppInstallPackageSpec>(
     () => getInstalledPackageSummary().pkg
   );
+  const [realCapacity, setRealCapacity] = useState<RealAppCapacityTelemetry>(
+    () => getRealAppCapacity()
+  );
   const [accountMeta, setAccountMeta] = useState(() => inspectRegisteredAccounts(user));
 
   const recommendedPackage = PACKAGE_BY_ID[detectRecommendedPackageId()] || APP_INSTALL_PACKAGES[0];
@@ -263,6 +270,12 @@ export function usePWAInstall(user?: SmartInstallUserContext | null): AppDownloa
     };
 
     void evaluateInstallStatus();
+    void syncLiveAppCapacityFromServer().then((cap) => {
+      if (mounted) {
+        setRealCapacity(cap);
+        setInstalledPackage(getInstalledPackageSummary().pkg);
+      }
+    });
 
     const onBeforeInstall = (e: Event) => {
       e.preventDefault();
@@ -289,6 +302,7 @@ export function usePWAInstall(user?: SmartInstallUserContext | null): AppDownloa
         const summary = getInstalledPackageSummary();
         setIsInstalled(summary.isInstalled);
         setInstalledPackage(summary.pkg);
+        setRealCapacity(summary.capacity);
         setAccountMeta(inspectRegisteredAccounts(user));
       }
     };
@@ -379,6 +393,7 @@ export function usePWAInstall(user?: SmartInstallUserContext | null): AppDownloa
     platformLabel,
     recommendedPackage,
     installedPackage,
+    realCapacity,
     markInstalled,
     markSeenOnce,
     triggerInstall

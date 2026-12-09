@@ -321,8 +321,8 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
 
     let cancelled = false;
     const constraints = videoQuality === '1080p HD'
-      ? { video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' }, audio: false }
-      : { video: { width: { ideal: 480 }, height: { ideal: 360 }, facingMode: 'user' }, audio: false };
+      ? { video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 24, max: 30 }, facingMode: 'user' }, audio: false }
+      : { video: { width: { ideal: 480 }, height: { ideal: 360 }, frameRate: { ideal: 24, max: 30 }, facingMode: 'user' }, audio: false };
 
     navigator.mediaDevices
       ?.getUserMedia(constraints)
@@ -432,18 +432,21 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
 
     let cancelled = false;
     const dataArray = new Uint8Array(16);
+    let lastSpectrumDraw = 0;
 
     void speechEngine.setupMicrophoneAnalyser().then((analyser) => {
       if (cancelled || !analyser) return;
-      const tick = () => {
+      const tick = (now: number) => {
         if (cancelled) return;
+        micRafRef.current = requestAnimationFrame(tick);
+        if (now - lastSpectrumDraw < 65) return; // ~15 fps throttle avoids 60fps React tree churn
+        lastSpectrumDraw = now;
         speechEngine.getAnalyserData(dataArray);
         const bars = Array.from({ length: 8 }, (_, idx) => {
           const val = dataArray[idx] || 0;
           return Math.max(14, Math.min(100, Math.round((val / 255) * 100) + 12));
         });
         setMicSpectrum(bars);
-        micRafRef.current = requestAnimationFrame(tick);
       };
       micRafRef.current = requestAnimationFrame(tick);
     });
@@ -502,7 +505,46 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
     return () => window.clearInterval(id);
   }, [isOpen, isVideoPlaying, videoChannel]);
 
-  // Live Interactive Clinical Video Engine (streams 960x540 animated video onto <video> via captureStream)
+  const videoRenderStateRef = useRef({
+    isVideoPlaying,
+    videoChannel,
+    careGuideStep,
+    clinicianName: selectedClinician.name,
+    clinicianSpecialty: selectedClinician.specialty,
+    isClinicianSpeaking,
+    isMicOn,
+    hr: patientCtx.vitals.hr || 76,
+    videoQuality,
+    language
+  });
+
+  useEffect(() => {
+    videoRenderStateRef.current = {
+      isVideoPlaying,
+      videoChannel,
+      careGuideStep,
+      clinicianName: selectedClinician.name,
+      clinicianSpecialty: selectedClinician.specialty,
+      isClinicianSpeaking,
+      isMicOn,
+      hr: patientCtx.vitals.hr || 76,
+      videoQuality,
+      language
+    };
+  }, [
+    isVideoPlaying,
+    videoChannel,
+    careGuideStep,
+    selectedClinician.name,
+    selectedClinician.specialty,
+    isClinicianSpeaking,
+    isMicOn,
+    patientCtx.vitals.hr,
+    videoQuality,
+    language
+  ]);
+
+  // Live Interactive Clinical Video Engine (streams 960x540 animated video onto <video> via captureStream without flicker)
   useEffect(() => {
     if (!isOpen) {
       if (syntheticStreamRef.current) {
@@ -520,7 +562,7 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
     const captureFn = (canvas as HTMLCanvasElement & { captureStream?: (fps?: number) => MediaStream }).captureStream;
     if (typeof captureFn === 'function') {
       try {
-        const stream = captureFn.call(canvas, 24);
+        const stream = captureFn.call(canvas, 20);
         syntheticStreamRef.current = stream;
         setSupportsVideoStream(true);
         if (syntheticVideoRef.current) {
@@ -569,18 +611,20 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
 
     const renderFrame = (now: number) => {
       rafId = requestAnimationFrame(renderFrame);
-      if (now - lastDraw < 38) return; // ~26 fps smooth CPU-light stream
+      if (now - lastDraw < 48) return; // ~20 fps matches captureStream(20) without extra GPU churn
       lastDraw = now;
-      if (isVideoPlaying) phase += 0.055;
+
+      const s = videoRenderStateRef.current;
+      if (s.isVideoPlaying) phase += 0.065;
 
       const W = canvas.width;
       const H = canvas.height;
-      const hr = Math.max(48, Math.min(165, patientCtx.vitals.hr || 76));
+      const hr = Math.max(48, Math.min(165, s.hr || 76));
       const beatFreq = hr / 60;
 
       // Ambient dark clinical studio gradient backdrop
       const bgGrad = ctx.createRadialGradient(W * 0.5, H * 0.38, 40, W * 0.5, H * 0.5, W * 0.72);
-      bgGrad.addColorStop(0, videoChannel === 'cardiac_echo' ? '#082032' : videoChannel === 'care_guide' ? '#0c1f3d' : '#0b1830');
+      bgGrad.addColorStop(0, s.videoChannel === 'cardiac_echo' ? '#082032' : s.videoChannel === 'care_guide' ? '#0c1f3d' : '#0b1830');
       bgGrad.addColorStop(1, '#040812');
       ctx.fillStyle = bgGrad;
       ctx.fillRect(0, 0, W, H);
@@ -601,26 +645,23 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
         ctx.stroke();
       }
 
-      if (videoChannel === 'consultation') {
-        // Channel 1: Live Animated Clinician Consultation Stream
+      if (s.videoChannel === 'consultation') {
         const cx = W * 0.5;
         const cy = H * 0.43;
         const img = clinicianImgRef.current;
 
-        // Animated voice/pulse aura rings around clinician
-        const speakBoost = isClinicianSpeaking ? 1 : isMicOn ? 0.55 : 0.2;
+        const speakBoost = s.isClinicianSpeaking ? 1 : s.isMicOn ? 0.55 : 0.2;
         for (let r = 0; r < 3; r++) {
           const radius = 128 + r * 24 + Math.sin(phase * 2.2 - r) * (8 + speakBoost * 16);
           ctx.beginPath();
           ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-          ctx.strokeStyle = isClinicianSpeaking
+          ctx.strokeStyle = s.isClinicianSpeaking
             ? `rgba(16, 185, 129, ${0.35 - r * 0.1})`
             : `rgba(56, 189, 248, ${0.22 - r * 0.06})`;
           ctx.lineWidth = 2.5;
           ctx.stroke();
         }
 
-        // Circular clinician video feed portrait with gentle breathing camera motion
         const avatarR = 112;
         ctx.save();
         ctx.beginPath();
@@ -641,7 +682,7 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           ctx.fillText(
-            selectedClinician.name
+            s.clinicianName
               .replace(/^Dr\.\s*/i, '')
               .split(' ')
               .map((w) => w[0])
@@ -653,31 +694,27 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
         }
         ctx.restore();
 
-        // Subtle crisp portrait ring
         ctx.beginPath();
         ctx.arc(cx, cy, avatarR + 2, 0, Math.PI * 2);
-        ctx.strokeStyle = isClinicianSpeaking ? '#34d399' : '#38bdf8';
+        ctx.strokeStyle = s.isClinicianSpeaking ? '#34d399' : '#38bdf8';
         ctx.lineWidth = 3;
         ctx.stroke();
 
-        // Real-time clinician voice equalizer bars below portrait
         const barCount = 16;
         const startX = cx - (barCount * 10) / 2;
         for (let b = 0; b < barCount; b++) {
-          const amp = isClinicianSpeaking
+          const amp = s.isClinicianSpeaking
             ? 10 + Math.abs(Math.sin(phase * 3.5 + b * 0.7)) * 28
             : 4 + Math.abs(Math.sin(phase * 1.4 + b * 0.5)) * 7;
-          ctx.fillStyle = isClinicianSpeaking ? '#34d399' : '#38bdf8';
+          ctx.fillStyle = s.isClinicianSpeaking ? '#34d399' : '#38bdf8';
           ctx.fillRect(startX + b * 10, cy + avatarR + 22 - amp / 2, 5, amp);
         }
 
-        // Top clinician credential watermark
         ctx.fillStyle = '#e2e8f0';
         ctx.font = '700 18px Inter, system-ui, sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText(`${selectedClinician.name} · ${selectedClinician.specialty}`, cx, H * 0.8);
-      } else if (videoChannel === 'cardiac_echo') {
-        // Channel 2: Live Animated Echocardiogram Sector + Doppler Flow
+        ctx.fillText(`${s.clinicianName} · ${s.clinicianSpecialty}`, cx, H * 0.8);
+      } else if (s.videoChannel === 'cardiac_echo') {
         const apexX = W * 0.5;
         const apexY = 92;
         const coneR = 325;
@@ -695,16 +732,14 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
         ctx.stroke();
         ctx.clip();
 
-        // Ultrasound scanlines
-        for (let s = 1; s < 10; s++) {
+        for (let st = 1; st < 10; st++) {
           ctx.beginPath();
-          ctx.arc(apexX, apexY, (coneR / 10) * s, Math.PI * 0.28, Math.PI * 0.72);
+          ctx.arc(apexX, apexY, (coneR / 10) * st, Math.PI * 0.28, Math.PI * 0.72);
           ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
           ctx.lineWidth = 1;
           ctx.stroke();
         }
 
-        // Animated 4-chamber myocardium contracting with patient HR
         const wallContract = systolic * 18;
         ctx.strokeStyle = '#e2e8f0';
         ctx.lineWidth = 6;
@@ -715,7 +750,6 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
         ctx.ellipse(apexX + 34, apexY + 185, 34 - wallContract * 0.5, 64 - wallContract * 0.4, 0.18, 0, Math.PI * 2);
         ctx.stroke();
 
-        // Color Doppler mitral inflow jet
         const dopplerGrad = ctx.createRadialGradient(apexX, apexY + 205, 6, apexX, apexY + 205, 58);
         dopplerGrad.addColorStop(0, systolic > 0.3 ? 'rgba(244, 63, 94, 0.75)' : 'rgba(56, 189, 248, 0.65)');
         dopplerGrad.addColorStop(1, 'rgba(56, 189, 248, 0)');
@@ -730,12 +764,10 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
         ctx.textAlign = 'center';
         ctx.fillText(`TRANSTHORACIC 4-CH ECHO · EF ~62% · ${hr} BPM`, W * 0.5, H - 102);
       } else {
-        // Channel 3: Interactive Animated Care & Triage Video Walkthrough
-        const activeStep = careSteps[careGuideStep % careSteps.length];
+        const activeStep = careSteps[s.careGuideStep % careSteps.length];
         const cx = W * 0.5;
         const cy = H * 0.42;
 
-        // Animated visual demonstration graphic per step
         const pulseScale = 1 + Math.sin(phase * 1.4) * 0.18;
         ctx.beginPath();
         ctx.arc(cx, cy, 88 * pulseScale, 0, Math.PI * 2);
@@ -750,7 +782,6 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
         ctx.fillStyle = `${activeStep.accent}44`;
         ctx.fill();
 
-        // Step badge + title + clinical instruction
         ctx.fillStyle = activeStep.accent;
         ctx.font = '800 13px monospace';
         ctx.textAlign = 'center';
@@ -767,7 +798,7 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
         ctx.fillStyle = '#e2e8f0';
         ctx.font = '700 18px monospace';
         ctx.fillText(
-          careGuideStep === 1 ? (Math.sin(phase * 1.4) > 0 ? 'INHALE' : 'EXHALE') : `STEP ${careGuideStep + 1} / 4`,
+          s.careGuideStep === 1 ? (Math.sin(phase * 1.4) > 0 ? 'INHALE' : 'EXHALE') : `STEP ${s.careGuideStep + 1} / 4`,
           cx,
           cy + 6
         );
@@ -794,8 +825,7 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
       ctx.lineWidth = 2.2;
       ctx.stroke();
 
-      // Live HUD Status Timestamp inside the video stream
-      ctx.fillStyle = isVideoPlaying ? '#ef4444' : '#94a3b8';
+      ctx.fillStyle = s.isVideoPlaying ? '#ef4444' : '#94a3b8';
       ctx.beginPath();
       ctx.arc(36, 34, 6, 0, Math.PI * 2);
       ctx.fill();
@@ -803,7 +833,7 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
       ctx.font = '700 13px monospace';
       ctx.textAlign = 'left';
       ctx.fillText(
-        `${isVideoPlaying ? 'PLAYING' : 'PAUSED'} · ${videoQuality} · ${language.toUpperCase()}`,
+        `${s.isVideoPlaying ? 'PLAYING' : 'PAUSED'} · ${s.videoQuality} · ${s.language.toUpperCase()}`,
         50,
         39
       );
@@ -813,18 +843,7 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
     return () => {
       cancelAnimationFrame(rafId);
     };
-  }, [
-    isOpen,
-    isVideoPlaying,
-    videoChannel,
-    careGuideStep,
-    selectedClinician.name,
-    isClinicianSpeaking,
-    isMicOn,
-    patientCtx.vitals.hr,
-    videoQuality,
-    language
-  ]);
+  }, [isOpen]);
 
   const handleSelectClinician = (doc: ClinicianPersona) => {
     setSelectedClinician(doc);

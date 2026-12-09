@@ -332,11 +332,16 @@ export const DoctorianVoiceCallModal: React.FC<DoctorianVoiceCallModalProps> = (
 
     let cancelled = false;
     const freqBins = new Uint8Array(32);
+    let lastDraw = 0;
 
     void speechEngine.setupMicrophoneAnalyser().then((analyser) => {
       if (cancelled) return;
-      const tick = () => {
+      const tick = (now: number) => {
         if (cancelled) return;
+        rafRef.current = requestAnimationFrame(tick);
+        if (now - lastDraw < 60) return; // ~16 fps smooth metering
+        lastDraw = now;
+
         if (analyser) {
           speechEngine.getAnalyserData(freqBins);
           let sum = 0;
@@ -348,10 +353,8 @@ export const DoctorianVoiceCallModal: React.FC<DoctorianVoiceCallModalProps> = (
           setAudioBars(nextBars);
           setMicAmplitude(Math.min(1, sum / (24 * 160)));
         } else {
-          // Graceful ambient floor if browser denies mic hardware access
           setAudioBars(Array(24).fill(22));
         }
-        rafRef.current = requestAnimationFrame(tick);
       };
       rafRef.current = requestAnimationFrame(tick);
     });

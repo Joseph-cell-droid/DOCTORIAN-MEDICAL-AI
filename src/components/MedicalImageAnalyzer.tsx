@@ -10,7 +10,8 @@ import {
   Volume2,
   VolumeX,
   Languages,
-  X
+  X,
+  RefreshCw
 } from 'lucide-react';
 import { api } from '../api';
 import { DoctorianLoader } from './DoctorianLoader';
@@ -41,6 +42,7 @@ export const MedicalImageAnalyzer: React.FC<MedicalImageAnalyzerProps> = ({ addT
   const [mimeType, setMimeType] = useState('image/png');
   const [analyzing, setAnalyzing] = useState(false);
   const [isCameraActive, setIsCameraActive] = useState(false);
+  const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [translateResult, setTranslateResult] = useState(true);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [analysisResult, setAnalysisResult] = useState<{
@@ -53,6 +55,31 @@ export const MedicalImageAnalyzer: React.FC<MedicalImageAnalyzerProps> = ({ addT
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+
+  const downscaleDataUrl = (sourceUrl: string, maxEdge = 1280, quality = 0.84): Promise<{ url: string; mime: string }> => {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        const w = img.naturalWidth || img.width;
+        const h = img.naturalHeight || img.height;
+        const scale = Math.min(1, maxEdge / Math.max(w || 1, h || 1));
+        const targetW = Math.max(1, Math.round(w * scale));
+        const targetH = Math.max(1, Math.round(h * scale));
+        const off = document.createElement('canvas');
+        off.width = targetW;
+        off.height = targetH;
+        const ctx = off.getContext('2d');
+        if (!ctx) {
+          resolve({ url: sourceUrl, mime: 'image/jpeg' });
+          return;
+        }
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+        resolve({ url: off.toDataURL('image/jpeg', quality), mime: 'image/jpeg' });
+      };
+      img.onerror = () => resolve({ url: sourceUrl, mime: 'image/jpeg' });
+      img.src = sourceUrl;
+    });
+  };
 
   const stopCamera = () => {
     if (streamRef.current) {
@@ -74,7 +101,7 @@ export const MedicalImageAnalyzer: React.FC<MedicalImageAnalyzerProps> = ({ addT
     };
   }, []);
 
-  const handleStartCamera = async () => {
+  const handleStartCamera = async (targetFacing = facingMode) => {
     if (!navigator.mediaDevices?.getUserMedia) {
       addToast?.('Camera capture is not supported in this browser; please upload a photo instead.', 'info');
       return;
@@ -84,7 +111,12 @@ export const MedicalImageAnalyzer: React.FC<MedicalImageAnalyzerProps> = ({ addT
       let stream: MediaStream;
       try {
         stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } },
+          video: {
+            facingMode: targetFacing,
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+            frameRate: { ideal: 30, max: 30 }
+          },
           audio: false
         });
       } catch {
@@ -104,35 +136,48 @@ export const MedicalImageAnalyzer: React.FC<MedicalImageAnalyzerProps> = ({ addT
     }
   };
 
+  const handleFlipCamera = () => {
+    const nextMode = facingMode === 'environment' ? 'user' : 'environment';
+    setFacingMode(nextMode);
+    if (isCameraActive) {
+      void handleStartCamera(nextMode);
+    }
+  };
+
   const handleCaptureSnapshot = () => {
     const video = videoRef.current;
     const canvas = canvasRef.current;
     if (!video || !canvas) return;
-    const w = video.videoWidth || 640;
-    const h = video.videoHeight || 480;
+    const rawW = video.videoWidth || 640;
+    const rawH = video.videoHeight || 480;
+    const scale = Math.min(1, 1280 / Math.max(rawW, rawH));
+    const w = Math.max(1, Math.round(rawW * scale));
+    const h = Math.max(1, Math.round(rawH * scale));
     canvas.width = w;
     canvas.height = h;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     ctx.drawImage(video, 0, 0, w, h);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.84);
     setPreviewUrl(dataUrl);
     setMimeType('image/jpeg');
     setAnalysisResult(null);
     stopCamera();
-    addToast?.('Snapshot captured. Tap Run Preliminary Image Review to inspect.', 'success');
+    addToast?.('Optimized snapshot captured. Tap Run Preliminary Image Review to inspect.', 'success');
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     stopCamera();
-    setMimeType(file.type || 'image/png');
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') {
-        setPreviewUrl(reader.result);
-        setAnalysisResult(null);
+        void downscaleDataUrl(reader.result, 1280, 0.84).then(({ url, mime }) => {
+          setPreviewUrl(url);
+          setMimeType(mime);
+          setAnalysisResult(null);
+        });
       }
     };
     reader.readAsDataURL(file);
@@ -319,9 +364,14 @@ export const MedicalImageAnalyzer: React.FC<MedicalImageAnalyzerProps> = ({ addT
                   className="w-full max-h-60 object-cover"
                 />
                 <div className="p-2.5 bg-slate-950/90 flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-mono text-cyan-300">
-                    Align label, meter screen, or strip clearly
-                  </span>
+                  <button
+                    type="button"
+                    onClick={handleFlipCamera}
+                    className="px-2.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                  >
+                    <RefreshCw size={13} />
+                    <span>{facingMode === 'environment' ? 'Rear' : 'Front'}</span>
+                  </button>
                   <button
                     type="button"
                     onClick={handleCaptureSnapshot}

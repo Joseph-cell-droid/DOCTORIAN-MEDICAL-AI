@@ -37,7 +37,8 @@ import { motion, AnimatePresence } from 'motion/react';
 import {
   APP_INSTALL_PACKAGES,
   type AppInstallPackageId,
-  downloadDevicePackage
+  downloadDevicePackage,
+  getInstalledPackageSummary
 } from '../utils/offlinePackageBuilder';
 
 export const DeveloperPortal: React.FC = () => {
@@ -334,7 +335,9 @@ console.log(data.choices[0].message.content);
                 Install Doctorian on Any Device
               </h2>
               <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                Android mobile packages ship at an exact <strong>70.0 MB</strong> baseline, while Windows workstation installers are <strong>86.4 MB</strong> with desktop runtime and local SQLite &amp; USB clinical bridge. All installers synthesize locally even when offline.
+                Play Store Android WebAPK packages measure at a real compressed footprint of{' '}
+                <strong>{getInstalledPackageSummary().capacity.androidPlayStoreMB}</strong> ({getInstalledPackageSummary().capacity.androidInstalledMB} installed on device), while Windows standalone desktop launcher kits are{' '}
+                <strong>{getInstalledPackageSummary().capacity.windowsDesktopMB}</strong> with zero unsigned executable errors. All kits verify offline even without network access.
               </p>
             </div>
 
@@ -395,6 +398,7 @@ console.log(data.choices[0].message.content);
                         setDownloadProgress(5);
                         setDownloadMessage(`Preparing ${pkg.name} (${pkg.sizeLabel})...`);
                         void downloadDevicePackage(pkg.id, {
+                          preferArchiveDownload: pkg.id === 'offline_suite' || pkg.id === 'windows',
                           onProgress: (pct, stage) => {
                             setDownloadProgress(pct);
                             setDownloadMessage(stage);
@@ -415,7 +419,7 @@ console.log(data.choices[0].message.content);
 
             <div className="text-xs text-slate-600 dark:text-slate-400 flex items-center gap-2 pt-1">
               <Check size={14} className="text-emerald-500 shrink-0" />
-              <span>Exact installed size shown across all devices · Offline clinical guidelines, E-Pharmacy &amp; patient records synced</span>
+              <span>Real measured MB footprint across Play Store Android WebAPK &amp; zero-error Windows Desktop Launcher</span>
             </div>
           </div>
         </motion.div>

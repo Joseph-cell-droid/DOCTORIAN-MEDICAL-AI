@@ -75,23 +75,26 @@ export const OfflinePackageManagerModal: React.FC<OfflinePackageManagerModalProp
     setActiveId(id);
     setProgress(5);
     try {
+      let nativeOutcome: 'accepted' | 'dismissed' | 'manual_guide' | undefined;
       const promptEvent = deferredPrompt || (window as any).deferredPWAInstallPrompt;
-      if (id === recommendedId && promptEvent) {
+      if ((id === recommendedId || id === 'windows' || id === 'android') && promptEvent) {
         try {
           await promptEvent.prompt();
-          await promptEvent.userChoice;
+          const choice = await promptEvent.userChoice;
+          nativeOutcome = choice?.outcome === 'accepted' ? 'accepted' : 'dismissed';
         } catch {
           onDirectInstall?.();
         }
       }
       const res = await downloadDevicePackage(id, {
+        nativeInstallOutcome: nativeOutcome,
         onProgress: (pct, stage) => {
           setProgress(pct);
           setStatusLine(stage);
         }
       });
       setSummary(getInstalledPackageSummary());
-      setStatusLine(`${res.pkg.name} (${res.pkg.sizeLabel}) saved cleanly.`);
+      setStatusLine(res.message || `${res.pkg.name} (${res.pkg.sizeLabel}) saved cleanly.`);
     } finally {
       window.setTimeout(() => setActiveId(null), 700);
     }
@@ -144,7 +147,7 @@ export const OfflinePackageManagerModal: React.FC<OfflinePackageManagerModalProp
                 <span className="font-mono tabular-nums">{recommendedPkg.sizeLabel}</span>
               </h4>
               <p className="text-xs text-slate-600 dark:text-slate-400">
-                Android standard package is 70.0 MB; Windows workstation installer is 86.4 MB with desktop runtime.
+                Play Store Android WebAPK is <span className="font-mono font-semibold">{summary.capacity.androidPlayStoreMB}</span> ({summary.capacity.androidInstalledMB} installed); Windows Desktop launcher kit is <span className="font-mono font-semibold">{summary.capacity.windowsDesktopMB}</span> with zero .exe errors.
               </p>
             </div>
 

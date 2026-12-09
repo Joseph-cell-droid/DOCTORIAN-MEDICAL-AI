@@ -4534,47 +4534,135 @@ export function findEnglishSourceForTranslatedText(text: string, activeLanguage?
   return null;
 }
 
-function lookupExactDictionaryTranslation(phrase: string, langKey: LanguageCode): string | null {
-  const lower = phrase.toLowerCase();
+// High-speed lazy caches for O(1) translation lookups & zero per-render JSON.parse / RegExp overhead
+const lowercaseDictCache = new Map<LanguageCode, Map<string, string>>();
+const deepPhraseLowerCache = new Map<LanguageCode, Map<string, string>>();
+const compiledComposerRulesCache = new Map<
+  LanguageCode,
+  Array<{ lowerKey: string; regex: RegExp; replacement: string }>
+>();
+const mergedLexiconCache = new Map<LanguageCode, Record<string, string>>();
+const translateResultCache = new Map<string, string>();
+const MAX_TRANSLATE_RESULT_CACHE = 2500;
 
-  const screenDict = UI_SCREEN_DICTIONARY[langKey];
-  if (screenDict) {
-    if (phrase in screenDict) return screenDict[phrase];
-    for (const key of Object.keys(screenDict)) {
-      if (key.toLowerCase() === lower) return screenDict[key];
-    }
-  }
+let memoryLocalTranslationsCache: Record<string, Record<string, string>> | null = null;
 
-  const simpDict = simplifiedOfflineTranslations[langKey];
-  if (simpDict) {
-    if (phrase in simpDict) return simpDict[phrase];
-    for (const key of Object.keys(simpDict)) {
-      if (key.toLowerCase() === lower) return simpDict[key];
-    }
-  }
-
-  const sysDict = translations[langKey];
-  if (sysDict) {
-    if (phrase in sysDict) return sysDict[phrase];
-    for (const key of Object.keys(sysDict)) {
-      if (key.toLowerCase() === lower) return sysDict[key];
-    }
-  }
-
-  const univDict = UNIVERSAL_PHRASE_GLOSSARY[langKey];
-  if (univDict && univDict[lower]) {
-    return univDict[lower];
-  }
-
-  return null;
+function isPoisonedTranslationValue(val: unknown): boolean {
+  return (
+    typeof val === 'string' &&
+    (val.includes('Clinical Synapse') ||
+      val.includes('🧠') ||
+      val.includes('🩺') ||
+      val.startsWith('Yotkom: ') ||
+      /^\[[A-Za-z\-]+\]:\s/.test(val) ||
+      val.length > 260)
+  );
 }
 
-function composeSynchronousUiTranslation(trimmed: string, langKey: LanguageCode): string | null {
+function getLocalTranslationsCacheMemory(): Record<string, Record<string, string>> {
+  if (memoryLocalTranslationsCache) return memoryLocalTranslationsCache;
+  const cleaned: Record<string, Record<string, string>> = {};
+  if (typeof window === 'undefined' || !window.localStorage) {
+    memoryLocalTranslationsCache = cleaned;
+    return memoryLocalTranslationsCache;
+  }
+  try {
+    const raw = localStorage.getItem('local_translations_cache');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      let modified = false;
+      if (parsed && typeof parsed === 'object') {
+        for (const lang of Object.keys(parsed)) {
+          const langMap = parsed[lang];
+          if (langMap && typeof langMap === 'object') {
+            const nextLangMap: Record<string, string> = {};
+            for (const key of Object.keys(langMap)) {
+              const val = langMap[key];
+              if (typeof val === 'string' && !isPoisonedTranslationValue(val)) {
+                nextLangMap[key] = val;
+              } else {
+                modified = true;
+              }
+            }
+            cleaned[lang] = nextLangMap;
+          } else {
+            modified = true;
+          }
+        }
+      }
+      if (modified) {
+        try {
+          localStorage.setItem('local_translations_cache', JSON.stringify(cleaned));
+        } catch {}
+      }
+    }
+  } catch {
+    // ignore corrupt storage cleanly
+  }
+  memoryLocalTranslationsCache = cleaned;
+  return memoryLocalTranslationsCache;
+}
+
+function setTranslateResultCacheEntry(key: string, value: string): void {
+  if (translateResultCache.size >= MAX_TRANSLATE_RESULT_CACHE) {
+    const oldest = translateResultCache.keys().next().value;
+    if (oldest !== undefined) translateResultCache.delete(oldest);
+  }
+  translateResultCache.set(key, value);
+}
+
+function getLowercaseDictMap(langKey: LanguageCode): Map<string, string> {
+  const cached = lowercaseDictCache.get(langKey);
+  if (cached) return cached;
+
+  const map = new Map<string, string>();
+  const addDict = (dict?: Record<string, string>, skipFallbackIfPresent = true) => {
+    if (!dict) return;
+    for (const [k, v] of Object.entries(dict)) {
+      if (!v) continue;
+      const low = k.toLowerCase();
+      if (!skipFallbackIfPresent || !map.has(low)) {
+        map.set(low, v);
+      }
+    }
+  };
+
+  // Precedence order matches original lookupExactDictionaryTranslation:
+  // UI_SCREEN_DICTIONARY -> simplifiedOfflineTranslations -> translations -> UNIVERSAL_PHRASE_GLOSSARY
+  addDict(UI_SCREEN_DICTIONARY[langKey]);
+  addDict(simplifiedOfflineTranslations[langKey]);
+  addDict(translations[langKey]);
+  addDict(UNIVERSAL_PHRASE_GLOSSARY[langKey]);
+
+  lowercaseDictCache.set(langKey, map);
+  return map;
+}
+
+function getDeepPhraseLowerMap(langKey: LanguageCode): Map<string, string> {
+  const cached = deepPhraseLowerCache.get(langKey);
+  if (cached) return cached;
+  const map = new Map<string, string>();
+  for (const [key, translationsByLang] of Object.entries(DEEP_CLINICAL_UI_PHRASES)) {
+    const val = translationsByLang[langKey];
+    if (val) {
+      map.set(key.toLowerCase(), val);
+    }
+  }
+  deepPhraseLowerCache.set(langKey, map);
+  return map;
+}
+
+function getCompiledComposerRules(langKey: LanguageCode) {
+  const cached = compiledComposerRulesCache.get(langKey);
+  if (cached) return cached;
+
   const univDict = UNIVERSAL_PHRASE_GLOSSARY[langKey];
   const screenDict = UI_SCREEN_DICTIONARY[langKey];
-  if (!univDict && !screenDict) return null;
+  if (!univDict && !screenDict) {
+    compiledComposerRulesCache.set(langKey, []);
+    return [];
+  }
 
-  // Build sorted candidate lookup keys (longest first) from exact phrase + glossary
   const combinedMap: Record<string, string> = {};
   if (screenDict) {
     for (const [k, v] of Object.entries(screenDict)) {
@@ -4587,16 +4675,62 @@ function composeSynchronousUiTranslation(trimmed: string, langKey: LanguageCode)
     }
   }
 
-  const keys = Object.keys(combinedMap).filter((k) => k.length >= 3).sort((a, b) => b.length - a.length);
+  const rules = Object.keys(combinedMap)
+    .filter((k) => k.length >= 3)
+    .sort((a, b) => b.length - a.length)
+    .map((key) => {
+      const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return {
+        lowerKey: key,
+        regex: new RegExp(`(?<![A-Za-z])${escaped}(?![A-Za-z])`, 'gi'),
+        replacement: combinedMap[key]
+      };
+    });
+
+  compiledComposerRulesCache.set(langKey, rules);
+  return rules;
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (e) => {
+    if (e.key === 'local_translations_cache') {
+      memoryLocalTranslationsCache = null;
+      translateResultCache.clear();
+    }
+  });
+}
+
+function lookupExactDictionaryTranslation(phrase: string, langKey: LanguageCode): string | null {
+  const screenDict = UI_SCREEN_DICTIONARY[langKey];
+  if (screenDict && phrase in screenDict) return screenDict[phrase];
+  const simpDict = simplifiedOfflineTranslations[langKey];
+  if (simpDict && phrase in simpDict) return simpDict[phrase];
+  const sysDict = translations[langKey];
+  if (sysDict && phrase in sysDict) return sysDict[phrase];
+
+  const lower = phrase.toLowerCase();
+  const univDict = UNIVERSAL_PHRASE_GLOSSARY[langKey];
+  if (univDict && univDict[lower]) return univDict[lower];
+
+  return getLowercaseDictMap(langKey).get(lower) || null;
+}
+
+function composeSynchronousUiTranslation(trimmed: string, langKey: LanguageCode): string | null {
+  const rules = getCompiledComposerRules(langKey);
+  if (rules.length === 0) return null;
+
   let working = trimmed;
+  let workingLower = working.toLowerCase();
   let replacedAny = false;
 
-  for (const key of keys) {
-    if (!working.toLowerCase().includes(key)) continue;
-    const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const regex = new RegExp(`(?<![A-Za-z])${escaped}(?![A-Za-z])`, 'gi');
-    if (regex.test(working)) {
-      working = working.replace(regex, combinedMap[key]);
+  for (let i = 0; i < rules.length; i++) {
+    const rule = rules[i];
+    if (!workingLower.includes(rule.lowerKey)) continue;
+    rule.regex.lastIndex = 0;
+    if (rule.regex.test(working)) {
+      rule.regex.lastIndex = 0;
+      working = working.replace(rule.regex, rule.replacement);
+      workingLower = working.toLowerCase();
       replacedAny = true;
     }
   }
@@ -4604,51 +4738,62 @@ function composeSynchronousUiTranslation(trimmed: string, langKey: LanguageCode)
   return replacedAny ? working : null;
 }
 
+const OLD_KEY_FALLBACK_MAP: Record<string, string> = {
+  'Home Dashboard': 'Home Screen',
+  'AI Consultation': 'Medbot',
+  'Care AI': 'Medbot',
+  'Longevity & DNA Lab': 'Long Life Lab',
+  'Anatomy Illustrator': 'Body Pictures',
+  'Neural Core Trainer': 'Train Doctor',
+  'Clinical Hub': 'Clinical Hub (Research & References)',
+  'Diagnostic Lab Analyser': 'Check Illness',
+  'Real-time Bio-Monitor': 'Heart & Pulse',
+  'Clinical History Trace': 'Health History',
+  'Vitality Bio-Energy': 'Body Energy',
+  'Doctors\' Portal': 'Doctor Area',
+  'Clinical Pharmacy': 'Medicine Store',
+  'Specialist Referral Network': 'Talk to Experts',
+  'System & App Info': 'About App',
+  'Admin Command Center': 'Admin Panel'
+};
+
 export const translate = (text: string, selectedLanguage: string, depth: number = 0): string => {
   if (!text) return text;
   const trimmed = text.trim();
   if (!trimmed) return text;
 
-  // Simple quick guard to avoid auto-translating pure numeric/unit tokens
   if (/^[\d.,+\-/%°]+(\s?(MB|GB|KB|ms|bpm|mmHg|°C|kg))?$/i.test(trimmed)) return text;
 
-  const oldKeyFallbackMap: Record<string, string> = {
-    'Home Dashboard': 'Home Screen',
-    'AI Consultation': 'Medbot',
-    'Care AI': 'Medbot',
-    'Longevity & DNA Lab': 'Long Life Lab',
-    'Anatomy Illustrator': 'Body Pictures',
-    'Neural Core Trainer': 'Train Doctor',
-    'Clinical Hub': 'Clinical Hub (Research & References)',
-    'Diagnostic Lab Analyser': 'Check Illness',
-    'Real-time Bio-Monitor': 'Heart & Pulse',
-    'Clinical History Trace': 'Health History',
-    'Vitality Bio-Energy': 'Body Energy',
-    'Doctors\' Portal': 'Doctor Area',
-    'Clinical Pharmacy': 'Medicine Store',
-    'Specialist Referral Network': 'Talk to Experts',
-    'System & App Info': 'About App',
-    'Admin Command Center': 'Admin Panel'
-  };
-
-  const lookupKey = oldKeyFallbackMap[trimmed] || trimmed;
+  const lookupKey = OLD_KEY_FALLBACK_MAP[trimmed] || trimmed;
   const langKey = normalizeLanguageCode(selectedLanguage);
 
-  // English keeps original text cleanly (only normalizing Care AI -> Medbot if needed)
   if (langKey.startsWith('English')) {
     return trimmed === 'Care AI' ? 'Medbot' : text;
   }
 
-  // 1. Exact / Case-insensitive match across UI Dictionaries & Formal Clinical UI Phrases
+  const memoKey = depth === 0 ? `${langKey}:::${trimmed}` : '';
+  if (memoKey) {
+    const memoHit = translateResultCache.get(memoKey);
+    if (memoHit !== undefined) return memoHit;
+  }
+
+  // 1. O(1) Exact / Case-insensitive match across UI Dictionaries & Formal Clinical UI Phrases
   const exactHit = lookupExactDictionaryTranslation(lookupKey, langKey) || lookupDeepClinicalUiPhrase(lookupKey, langKey);
-  if (exactHit) return exactHit;
+  if (exactHit) {
+    if (memoKey) setTranslateResultCacheEntry(memoKey, exactHit);
+    return exactHit;
+  }
 
   // 2. Strip trailing punctuation (: / ... / ! / ?) and retry exact dictionary match
   const punctMatch = lookupKey.match(/^(.+?)([:!?…]+)$/);
   if (punctMatch && depth < 2) {
     const baseKey = punctMatch[1].trim();
     const baseHit = lookupExactDictionaryTranslation(baseKey, langKey) || lookupDeepClinicalUiPhrase(baseKey, langKey);
-    if (baseHit) return `${baseHit}${punctMatch[2]}`;
+    if (baseHit) {
+      const combined = `${baseHit}${punctMatch[2]}`;
+      if (memoKey) setTranslateResultCacheEntry(memoKey, combined);
+      return combined;
+    }
   }
 
   // 3. Compound separator splitting (e.g. "HR 72 bpm · SpO2 98%" or "Doctor Consultation / Offline")
@@ -4659,78 +4804,54 @@ export const translate = (text: string, selectedLanguage: string, depth: number 
         if (parts.length > 1 && parts.length <= 5) {
           const translatedParts = parts.map((p) => translate(p.trim(), langKey, depth + 1));
           if (translatedParts.some((tp, i) => tp !== parts[i].trim())) {
-            return translatedParts.join(sep);
+            const joined = translatedParts.join(sep);
+            if (memoKey) setTranslateResultCacheEntry(memoKey, joined);
+            return joined;
           }
         }
       }
     }
   }
 
-  // 4. LocalStorage dynamic cache
-  let localCache: any = {};
-  let cacheModified = false;
-  try {
-    localCache = JSON.parse(localStorage.getItem("local_translations_cache") || '{}');
-  } catch (_) {}
-
-  for (const lang of Object.keys(localCache)) {
-    if (localCache[lang] && typeof localCache[lang] === 'object') {
-      for (const key of Object.keys(localCache[lang])) {
-        const val = localCache[lang][key];
-        if (typeof val === 'string' && (
-          val.includes('Clinical Synapse') ||
-          val.includes('🧠') ||
-          val.includes('🩺') ||
-          val.length > 260
-        )) {
-          delete localCache[lang][key];
-          cacheModified = true;
-        }
-      }
-    } else {
-      delete localCache[lang];
-      cacheModified = true;
-    }
+  // 4. In-memory mirror of localStorage dynamic cache (zero JSON.parse per render)
+  const localCache = getLocalTranslationsCacheMemory();
+  const cachedLangHit = localCache[langKey]?.[trimmed] || localCache[selectedLanguage]?.[trimmed];
+  if (cachedLangHit) {
+    if (memoKey) setTranslateResultCacheEntry(memoKey, cachedLangHit);
+    return cachedLangHit;
   }
 
-  if (cacheModified) {
-    try {
-      localStorage.setItem("local_translations_cache", JSON.stringify(localCache));
-    } catch (_) {}
-  }
-
-  if (localCache[langKey] && localCache[langKey][trimmed]) {
-    return localCache[langKey][trimmed];
-  }
-  if (localCache[selectedLanguage] && localCache[selectedLanguage][trimmed]) {
-    return localCache[selectedLanguage][trimmed];
-  }
-
-  // 5. Dynamic Prefix Translation ("Welcome Dr. ..." / "Good Morning, ...")
+  // 5. Dynamic Prefix Translation ("Welcome Dr. ...")
   if (trimmed.toLowerCase().startsWith('welcome dr.')) {
     const welcomeTrans = lookupExactDictionaryTranslation('Welcome Dr.', langKey) || 'Welcome Dr.';
-    return `${welcomeTrans} ${trimmed.substring(11).trim()}`;
+    const out = `${welcomeTrans} ${trimmed.substring(11).trim()}`;
+    if (memoKey) setTranslateResultCacheEntry(memoKey, out);
+    return out;
   }
 
   // 6. Queue live online Google / Gemini batch translation in background (updates React immediately on arrival)
   queueOnlineBatchTranslation(trimmed, langKey);
 
-  // 8. Synchronous Multi-Word Phrase & Gloss Composer chained with Morpho-Lexical Translator
+  // 7. Synchronous Multi-Word Phrase & Gloss Composer chained with Morpho-Lexical Translator
   if (depth < 2) {
     const composed = composeSynchronousUiTranslation(lookupKey, langKey);
     if (composed && composed !== lookupKey) {
       const refined = translatePhraseLexicallyOffline(composed, langKey);
       if (!hasUntranslatedEnglishRemainder(refined, lookupKey)) {
+        if (memoKey) setTranslateResultCacheEntry(memoKey, refined);
         return refined;
       }
       if (!hasUntranslatedEnglishRemainder(composed, lookupKey)) {
+        if (memoKey) setTranslateResultCacheEntry(memoKey, composed);
         return composed;
       }
     }
   }
 
-  // 9. Offline Zero-Leakage Morpho-Lexical Translator (no "Yotkom:" / "[Lang]:" artificial prefixes)
-  return translatePhraseLexicallyOffline(trimmed, langKey);
+  // 8. Offline Zero-Leakage Morpho-Lexical Translator
+  const finalResult = translatePhraseLexicallyOffline(trimmed, langKey);
+  if (memoKey) setTranslateResultCacheEntry(memoKey, finalResult);
+  return finalResult;
 };
 
 const DEEP_CLINICAL_UI_PHRASES: Record<string, Partial<Record<LanguageCode, string>>> = {
@@ -4931,13 +5052,7 @@ const DEEP_CLINICAL_UI_PHRASES: Record<string, Partial<Record<LanguageCode, stri
 function lookupDeepClinicalUiPhrase(phrase: string, langKey: LanguageCode): string | null {
   const direct = DEEP_CLINICAL_UI_PHRASES[phrase]?.[langKey];
   if (direct) return direct;
-  const lower = phrase.toLowerCase();
-  for (const [key, map] of Object.entries(DEEP_CLINICAL_UI_PHRASES)) {
-    if (key.toLowerCase() === lower && map[langKey]) {
-      return map[langKey] || null;
-    }
-  }
-  return null;
+  return getDeepPhraseLowerMap(langKey).get(phrase.toLowerCase()) || null;
 }
 
 const TOKEN_WORD_LEXICON: Partial<Record<LanguageCode, Record<string, string>>> = {
@@ -5092,48 +5207,50 @@ function queueOnlineBatchTranslation(trimmed: string, langKey: LanguageCode): vo
     const entries = Array.from(inflightLangQueues.entries());
     inflightLangQueues.clear();
 
-    for (const [targetLang, stringsSet] of entries) {
-      const batch = Array.from(stringsSet).slice(0, 22);
-      if (batch.length === 0) continue;
-      try {
+    const results = await Promise.allSettled(
+      entries.map(async ([targetLang, stringsSet]) => {
+        const batch = Array.from(stringsSet).slice(0, 40);
+        if (batch.length === 0) return null;
         const res = await fetch('/api/public/translate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ targetLang, texts: batch })
         });
-        if (!res.ok) continue;
+        if (!res.ok) return null;
         const data = await res.json();
-        const translatedMap = data?.translations;
-        if (!translatedMap || typeof translatedMap !== 'object') continue;
+        return { targetLang, translatedMap: data?.translations as Record<string, string> | undefined };
+      })
+    );
 
-        let cacheObj: Record<string, Record<string, string>> = {};
-        try {
-          cacheObj = JSON.parse(localStorage.getItem('local_translations_cache') || '{}');
-        } catch {
-          cacheObj = {};
+    const memCache = getLocalTranslationsCacheMemory();
+    let anyChanged = false;
+    for (const outcome of results) {
+      if (outcome.status !== 'fulfilled' || !outcome.value?.translatedMap) continue;
+      const { targetLang, translatedMap } = outcome.value;
+      if (!memCache[targetLang]) memCache[targetLang] = {};
+      for (const [src, dst] of Object.entries(translatedMap)) {
+        if (typeof dst === 'string' && dst.trim() && dst.trim().length <= 240 && !isPoisonedTranslationValue(dst)) {
+          const cleanDst = dst.trim();
+          memCache[targetLang][src] = cleanDst;
+          setTranslateResultCacheEntry(`${targetLang}:::${src}`, cleanDst);
+          anyChanged = true;
         }
-        if (!cacheObj[targetLang] || typeof cacheObj[targetLang] !== 'object') {
-          cacheObj[targetLang] = {};
-        }
-        let changed = false;
-        for (const [src, dst] of Object.entries(translatedMap)) {
-          if (typeof dst === 'string' && dst.trim() && dst.trim().length <= 240 && !dst.includes('🧠')) {
-            cacheObj[targetLang][src] = dst.trim();
-            changed = true;
-          }
-        }
-        if (changed) {
-          localStorage.setItem('local_translations_cache', JSON.stringify(cacheObj));
-          window.dispatchEvent(new Event('local_translations_updated'));
-        }
-      } catch {
-        // Offline / network transient failure handled cleanly by offline lexicon
       }
     }
-  }, 450);
+
+    if (anyChanged) {
+      try {
+        localStorage.setItem('local_translations_cache', JSON.stringify(memCache));
+      } catch {}
+      window.dispatchEvent(new Event('local_translations_updated'));
+    }
+  }, 180);
 }
 
 function getMergedLexiconForLang(langKey: LanguageCode): Record<string, string> {
+  const cached = mergedLexiconCache.get(langKey);
+  if (cached) return cached;
+
   const merged: Record<string, string> = {};
   const addFrom = (src?: Record<string, string>) => {
     if (!src) return;
@@ -5148,7 +5265,6 @@ function getMergedLexiconForLang(langKey: LanguageCode): Record<string, string> 
   addFrom(UI_SCREEN_DICTIONARY[langKey]);
   addFrom(simplifiedOfflineTranslations[langKey]);
 
-  // Inherit Luo sister dialects cleanly if Langi lacks a specific word
   if (langKey === 'Langi') {
     addFrom(TOKEN_WORD_LEXICON['Acholi-Luo']);
   }
@@ -5158,6 +5274,8 @@ function getMergedLexiconForLang(langKey: LanguageCode): Record<string, string> 
   if (langKey === 'Runyoro-Rutooro' || langKey === 'Rukonjo') {
     addFrom(TOKEN_WORD_LEXICON['Runyankole-Rukiga']);
   }
+
+  mergedLexiconCache.set(langKey, merged);
   return merged;
 }
 
@@ -5168,13 +5286,11 @@ function translatePhraseLexicallyOffline(trimmed: string, langKey: LanguageCode)
 
   const outTokens = tokens.map((tok) => {
     if (!tok || /^(\s+|[.,!?;:/()\-–—])$/.test(tok)) return tok;
-    // Keep pure numbers, percentages, clinical units, and Doctorian proper nouns intact
     if (/^[\d.%°]+$/.test(tok) || /^(Doctorian|Medbot|Gemini|Electron|SMS|SpO2|ECG|HR|BP|EAT|API|AI)$/i.test(tok)) {
       return tok;
     }
 
     const lower = tok.toLowerCase();
-    // Exact stem lookup or simple plural/tense stripping
     const direct =
       lexicon[lower] ??
       (lower.endsWith('s') ? lexicon[lower.slice(0, -1)] : undefined) ??
@@ -5184,7 +5300,6 @@ function translatePhraseLexicallyOffline(trimmed: string, langKey: LanguageCode)
     if (direct !== undefined) {
       replacedCount++;
       if (direct === '') return '';
-      // Match initial capitalization cleanly
       if (tok[0] === tok[0].toUpperCase() && tok[0] !== tok[0].toLowerCase()) {
         return direct.charAt(0).toUpperCase() + direct.slice(1);
       }
@@ -5204,47 +5319,7 @@ function translatePhraseLexicallyOffline(trimmed: string, langKey: LanguageCode)
     }
   }
 
-  // Formal fallback returns the exact clean string (never injects fake "Yotkom:" or "[Lang]:" prefixes)
   return trimmed;
 }
-
-// Immediately clean up poisoned cache entries from earlier builds on startup
-(() => {
-  if (typeof window !== 'undefined' && window.localStorage) {
-    try {
-      const cachedStr = localStorage.getItem("local_translations_cache");
-      if (cachedStr) {
-        const cacheObj = JSON.parse(cachedStr);
-        let hasPoison = false;
-
-        for (const lang of Object.keys(cacheObj)) {
-          if (cacheObj[lang] && typeof cacheObj[lang] === 'object') {
-            for (const key of Object.keys(cacheObj[lang])) {
-              const val = cacheObj[lang][key];
-              if (
-                typeof val === 'string' &&
-                (val.includes('Clinical Synapse') ||
-                  val.includes('🧠') ||
-                  val.includes('🩺') ||
-                  val.startsWith('Yotkom: ') ||
-                  /^\[[A-Za-z\-]+\]:\s/.test(val) ||
-                  val.length > 260)
-              ) {
-                delete cacheObj[lang][key];
-                hasPoison = true;
-              }
-            }
-          }
-        }
-
-        if (hasPoison) {
-          localStorage.setItem("local_translations_cache", JSON.stringify(cacheObj));
-        }
-      }
-    } catch {
-      // ignore corrupted cache safely
-    }
-  }
-})();
 
 

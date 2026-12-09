@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
+import { speechEngine } from '../utils/speechEngine';
 
 export interface GeminiLiveOptions {
   systemInstruction?: string;
@@ -12,13 +13,14 @@ export interface GeminiLiveOptions {
 export function useGeminiLive(options: GeminiLiveOptions = {}) {
   const [status, setStatus] = useState<'idle' | 'connecting' | 'connected' | 'error'>('idle');
   const [error, setError] = useState<string | null>(null);
-  
+
   const sessionRef = useRef<WebSocket | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const animationFrameRef = useRef<number | null>(null);
-  
+  const statusRef = useRef<'idle' | 'connecting' | 'connected' | 'error'>('idle');
+
   // Real Speech Recognition & Synthesis references
   const recognitionRef = useRef<any>(null);
   const isSpeechSpeakingRef = useRef<boolean>(false);
@@ -64,6 +66,7 @@ export function useGeminiLive(options: GeminiLiveOptions = {}) {
   }, [isSpeakerMuted]);
 
   useEffect(() => {
+    statusRef.current = status;
     onStatusChange?.(status);
   }, [status, onStatusChange]);
 
@@ -130,72 +133,58 @@ export function useGeminiLive(options: GeminiLiveOptions = {}) {
     setOutputVolume(0);
   }, [stopSpeechUtility]);
 
-  // Trigger speech synthesis readback with real spectral visualizer simulation
+  // Trigger speech synthesis readback with chunked speechEngine + smoothed output meter
   const speakAloud = useCallback((text: string) => {
     if (typeof window === 'undefined' || !window.speechSynthesis) return;
-    
+
     if (isSpeakerMutedRef.current) {
-      console.log("[DOCTORIAN-VOICE] Speaker is muted, skipping readback.");
       return;
     }
-    
-    // Temporarily pause Speech Recognition to prevent the mic from transcribing its own speakers
+
     if (recognitionRef.current) {
       try {
         recognitionRef.current.stop();
-      } catch (e) {}
+      } catch {}
     }
-    
-    window.speechSynthesis.cancel();
+
     isSpeechSpeakingRef.current = true;
-    
-    const utterance = new SpeechSynthesisUtterance(text);
-    
-    // Choose voice based on preferences
-    const voices = window.speechSynthesis.getVoices();
-    let bestVoice = voices.find(v => v.name.includes("Google") && v.lang.startsWith("en"));
-    if (!bestVoice) bestVoice = voices.find(v => v.lang.startsWith("en"));
-    if (bestVoice) utterance.voice = bestVoice;
-    
-    utterance.rate = 1.05; // Slightly faster for natural clinician rhythm
-    utterance.pitch = 1.0;
-    
-    // Animate output volume while speaking
-    let volumeInterval: any = null;
-    utterance.onstart = () => {
-      volumeInterval = setInterval(() => {
-        if (!isSpeechSpeakingRef.current) {
-          clearInterval(volumeInterval);
-          setOutputVolume(0);
-          return;
-        }
-        // Naturally fluctuating voice waves
-        const baseVol = 35 + Math.sin(Date.now() / 80) * 15;
-        const randomSpike = Math.random() * 20;
-        setOutputVolume(baseVol + randomSpike);
-      }, 50);
-    };
-    
+    let volumeInterval: number | null = null;
+
     const handleSpeechEnd = () => {
       isSpeechSpeakingRef.current = false;
       setOutputVolume(0);
-      if (volumeInterval) {
-        clearInterval(volumeInterval);
+      if (volumeInterval !== null) {
+        window.clearInterval(volumeInterval);
+        volumeInterval = null;
       }
-      
-      // Resume Speech Recognition walkie-talkie mode
-      if (status === 'connected' && !isMutedRef.current && recognitionRef.current) {
+
+      if (statusRef.current === 'connected' && !isMutedRef.current && recognitionRef.current) {
         try {
           recognitionRef.current.start();
-        } catch (e) {}
+        } catch {}
       }
     };
-    
-    utterance.onend = handleSpeechEnd;
-    utterance.onerror = handleSpeechEnd;
-    
-    window.speechSynthesis.speak(utterance);
-  }, [status]);
+
+    speechEngine.speak(text, {
+      rate: 1.04,
+      onStart: () => {
+        if (volumeInterval === null) {
+          volumeInterval = window.setInterval(() => {
+            if (!isSpeechSpeakingRef.current) {
+              if (volumeInterval !== null) window.clearInterval(volumeInterval);
+              setOutputVolume(0);
+              return;
+            }
+            const baseVol = 36 + Math.sin(Date.now() / 85) * 16;
+            const spike = Math.random() * 18;
+            setOutputVolume(baseVol + spike);
+          }, 60);
+        }
+      },
+      onEnd: handleSpeechEnd,
+      onError: handleSpeechEnd
+    });
+  }, []);
 
   // Continuous speech-to-text listener loop setup
   const initSpeechRecognition = useCallback(() => {
@@ -234,44 +223,40 @@ export function useGeminiLive(options: GeminiLiveOptions = {}) {
     };
     
     recognition.onend = () => {
-      // Loop listening state if still connected, not muted, and AI isn't speaking
-      if (status === 'connected' && !isMutedRef.current && !isSpeechSpeakingRef.current) {
+      if (statusRef.current === 'connected' && !isMutedRef.current && !isSpeechSpeakingRef.current) {
         try {
-          // Restart microphone listening state
           recognition.start();
-        } catch (e) {}
+        } catch {}
       }
     };
-    
+
     recognitionRef.current = recognition;
     if (!isMutedRef.current && !isSpeechSpeakingRef.current) {
       try {
         recognition.start();
-      } catch (e) {}
+      } catch {}
     }
-  }, [status, onTranscript]);
+  }, [onTranscript]);
 
   const connect = useCallback(async () => {
     try {
-      console.log("[DOCTORIAN-VOICE] Connecting high-fidelity biometric channels...");
       setStatus('connecting');
+      statusRef.current = 'connecting';
       setError(null);
-      
-      // Web Audio setup to process real microphone sound levels
+
       const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)({ sampleRate: 16000 });
       audioContextRef.current = audioCtx;
-      
+
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const wsUrl = `${protocol}//${window.location.host}/api/ai/live`;
-      
+
       const ws = new WebSocket(wsUrl);
       sessionRef.current = ws;
 
       ws.onopen = () => {
-        console.log("[DOCTORIAN-VOICE] Handshake connected over Secure JWT Pathway.");
+        statusRef.current = 'connected';
         setStatus('connected');
-        
-        // Configure standard greeting instruction
+
         const setupMsg = {
           type: 'setup',
           config: {
@@ -281,43 +266,39 @@ export function useGeminiLive(options: GeminiLiveOptions = {}) {
         };
         ws.send(JSON.stringify(setupMsg));
 
-        // Start dynamic audio analyser node for 100% responsive user mic volume values
-        navigator.mediaDevices.getUserMedia({ audio: true }).then(stream => {
+        navigator.mediaDevices.getUserMedia({ audio: true }).then((stream) => {
           streamRef.current = stream;
           if (!audioContextRef.current) return;
 
           const sourceNode = audioContextRef.current.createMediaStreamSource(stream);
           const analyserNode = audioContextRef.current.createAnalyser();
-          analyserNode.fftSize = 256;
+          analyserNode.fftSize = 128;
           analyserRef.current = analyserNode;
-          
+
           sourceNode.connect(analyserNode);
-          
+
           const bufferLength = analyserNode.frequencyBinCount;
           const dataArray = new Uint8Array(bufferLength);
-          
-          const analyzeVolume = () => {
-            if (status !== 'connected' || !analyserRef.current) return;
+          let lastVolumeEmit = 0;
+
+          const analyzeVolume = (now: number) => {
+            if (statusRef.current !== 'connected' || !analyserRef.current) return;
+            animationFrameRef.current = requestAnimationFrame(analyzeVolume);
+            if (now - lastVolumeEmit < 60) return; // ~16 fps UI volume update
+            lastVolumeEmit = now;
+
             analyserRef.current.getByteFrequencyData(dataArray);
-            
             let sum = 0;
             for (let i = 0; i < bufferLength; i++) {
               sum += dataArray[i];
             }
             const avg = sum / bufferLength;
-            
-            // Set scale appropriately for animation
             setInputVolume(isMutedRef.current || isSpeechSpeakingRef.current ? 0 : Math.min(100, avg * 2.2));
-            animationFrameRef.current = requestAnimationFrame(analyzeVolume);
           };
-          
-          analyzeVolume();
-          
-          // Instantly start our walkie-talkie transcription engine
+
+          animationFrameRef.current = requestAnimationFrame(analyzeVolume);
           initSpeechRecognition();
-          
-        }).catch(err => {
-          console.warn("[DOCTORIAN-VOICE] Mic volume node failed, using speech-to-text only:", err);
+        }).catch(() => {
           initSpeechRecognition();
         });
       };

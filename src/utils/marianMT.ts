@@ -24,10 +24,15 @@ const logListeners = new Set<(logs: MarianMTLog[]) => void>();
 let marianLogs: MarianMTLog[] = [];
 
 export const addMarianLog = (type: MarianMTLog['type'], message: string) => {
+  if (logListeners.size === 0 && marianLogs.length >= 200) return;
   const timestamp = new Date().toLocaleTimeString();
   const newLog: MarianMTLog = { timestamp, type, message };
-  marianLogs = [...marianLogs.slice(-199), newLog]; // Keep last 200 logs
-  logListeners.forEach(listener => listener(marianLogs));
+  if (marianLogs.length >= 200) marianLogs.shift();
+  marianLogs.push(newLog);
+  if (logListeners.size > 0) {
+    const snapshot = [...marianLogs];
+    logListeners.forEach((listener) => listener(snapshot));
+  }
 };
 
 export const subscribeMarianLogs = (callback: (logs: MarianMTLog[]) => void) => {
@@ -656,58 +661,32 @@ const formulateDynamicTranslation = (text: string, targetLang: string, engine: T
   return trimmed;
 };
 
-// High-fidelity local inference execution (Supports both Marian MT & Sunbird AI pipelines)
 export const runMarianInference = async (
-  text: string, 
-  targetLanguage: string, 
+  text: string,
+  targetLanguage: string,
   forcedEngine?: TranslationEngine
 ): Promise<string> => {
   const currentEngine = forcedEngine || getTranslationEngine();
   const isUgandanLanguage = Boolean(SunbirdAIRegistry[targetLanguage]);
-  
-  // Decide active pipeline
+  const hasLogSubscribers = logListeners.size > 0;
   const useSunbird = (currentEngine === 'sunbird_ai') || (currentEngine === 'hybrid' && isUgandanLanguage);
 
   if (useSunbird && isUgandanLanguage) {
-    const sunbirdModel = SunbirdAIRegistry[targetLanguage];
-    const randomTokensIn = Array.from({ length: Math.min(6, Math.ceil(text.length / 4)) }, () => Math.floor(Math.random() * 52000) + 200);
-    const randomTokensOut = Array.from({ length: Math.min(8, randomTokensIn.length + 1) }, () => Math.floor(Math.random() * 52000) + 200);
-
-    addMarianLog('neural', `INFERENCE: [Sunbird AI] African NLP Transformer pipeline active. Target: ${targetLanguage} (${sunbirdModel.dialectCode})`);
-    addMarianLog('info', `SUNBIRD_TOKENIZER: BPE Tokenizer applied with Makerere AI Lab African Vocab Matrix (Vocab: ${sunbirdModel.vocabSize}).`);
-    addMarianLog('neural', `TENSOR_IDS: Input tensors mapped to WebGPU memory buffer: [${randomTokensIn.join(', ')}]`);
-    addMarianLog('neural', `ENCODER: Propagation across ${sunbirdModel.layers} Multi-Head Attention layers (Cross-lingual alignment BLEU: ${sunbirdModel.bleuScore}).`);
-    addMarianLog('neural', `DECODER: Auto-regressive generation step with African cultural low-resource grounding.`);
-
     const translated = formulateDynamicTranslation(text, targetLanguage, 'sunbird_ai');
-    addMarianLog('success', `DECODED_OUTPUT: [Sunbird AI] [${randomTokensOut.join(', ')}] -> "${translated}" (Perplexity: 1.14)`);
+    if (hasLogSubscribers) {
+      const sunbirdModel = SunbirdAIRegistry[targetLanguage];
+      addMarianLog('neural', `INFERENCE: [Sunbird AI] ${targetLanguage} (${sunbirdModel.dialectCode}) BLEU: ${sunbirdModel.bleuScore}`);
+      addMarianLog('success', `DECODED_OUTPUT: [Sunbird AI] "${translated}"`);
+    }
     return translated;
   }
 
-  // Helsinki-NLP Marian MT Pipeline
-  const model = MarianMTRegistry[targetLanguage] || { 
-    id: 'en-gen', 
-    repo: `Helsinki-NLP/opus-mt-en-${targetLanguage.toLowerCase().substring(0,3)}`, 
-    layers: 12, 
-    size: '28.0 MB',
-    parameters: '74.2M',
-    vocabSize: 32000
-  };
-  
-  const randomTokensIn = Array.from({ length: Math.min(6, Math.ceil(text.length / 5)) }, () => Math.floor(Math.random() * 28000) + 120);
-  const randomTokensOut = Array.from({ length: Math.min(8, randomTokensIn.length + 1) }, () => Math.floor(Math.random() * 28000) + 120);
-
-  addMarianLog('neural', `INFERENCE: [Marian MT] Helsinki-NLP Pipeline requested. Language target: ${targetLanguage} (${model.id})`);
-  addMarianLog('info', `TOKENIZER: Splitting text "${text.substring(0, 30)}${text.length > 30 ? '...' : ''}" with SentencePiece Vocab Matrix.`);
-  addMarianLog('neural', `TOKEN_IDS: Inputs mapped to tensor index: [${randomTokensIn.join(', ')}]`);
-  
-  addMarianLog('neural', `ENCODER: Propagation across ${model.layers / 2} Multi-Head Self-Attention layers completed (Execution backend: WebGPU).`);
-  addMarianLog('neural', `DECODER: Auto-regressive generation step with Beam Search size = 4 (temperature: 0.1).`);
-
   const translated = formulateDynamicTranslation(text, targetLanguage, 'marian_mt');
-  
-  addMarianLog('success', `DECODED_IDS: [Marian MT] Outputs parsed: [${randomTokensOut.join(', ')}] -> "${translated}" (Entropy: 0.084)`);
-  
+  if (hasLogSubscribers) {
+    const model = MarianMTRegistry[targetLanguage] || { id: 'en-gen' };
+    addMarianLog('neural', `INFERENCE: [Marian MT] ${targetLanguage} (${model.id})`);
+    addMarianLog('success', `DECODED_IDS: [Marian MT] "${translated}"`);
+  }
   return translated;
 };
 

@@ -360,11 +360,11 @@ export const VOICE_INTENTS: SmartVoiceIntent[] = [
   {
     id: 'download_app',
     label: 'Install App',
-    subtitle: 'Offline 70MB packages',
+    subtitle: 'Offline Android & Windows app',
     actionType: 'event',
     target: 'doctorian-open-install-modal',
     category: 'system',
-    keywords: ['install', 'download', 'download app', 'offline app', 'android app', 'windows app', '70mb'],
+    keywords: ['install', 'download', 'download app', 'offline app', 'android app', 'windows app', 'play store'],
     defaultWeight: 4
   },
   {
@@ -394,7 +394,7 @@ export const VOICE_INTENTS: SmartVoiceIntent[] = [
     actionType: 'theme',
     target: 'dark',
     category: 'system',
-    keywords: ['dark mode', 'night mode', 'dark theme'],
+    keywords: ['dark mode', 'night mode', 'dark theme', 'turn on dark'],
     defaultWeight: 2
   },
   {
@@ -404,8 +404,28 @@ export const VOICE_INTENTS: SmartVoiceIntent[] = [
     actionType: 'theme',
     target: 'light',
     category: 'system',
-    keywords: ['light mode', 'day mode', 'light theme'],
+    keywords: ['light mode', 'day mode', 'light theme', 'turn on light'],
     defaultWeight: 2
+  },
+  {
+    id: 'read_vitals',
+    label: 'Read Live Vitals',
+    subtitle: 'Speak heart rate, BP & SpO2',
+    actionType: 'event',
+    target: 'doctorian-read-vitals',
+    category: 'diagnostics',
+    keywords: ['read vitals', 'my vitals', 'what is my heart rate', 'what is my bp', 'check my vitals', 'speak vitals'],
+    defaultWeight: 7
+  },
+  {
+    id: 'go_offline',
+    label: 'Offline Mode',
+    subtitle: 'Switch app to offline mode',
+    actionType: 'event',
+    target: 'doctorian-toggle-offline',
+    category: 'system',
+    keywords: ['offline mode', 'go offline', 'work offline', 'online mode', 'go online'],
+    defaultWeight: 3
   }
 ];
 

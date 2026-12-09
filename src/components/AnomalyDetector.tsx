@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { AlertCircle, ShieldAlert, CheckCircle2, ChevronRight, Loader2, Sparkles, Zap, Brain, MessageSquare, PhoneCall } from 'lucide-react';
+import { AlertCircle, ShieldAlert, CheckCircle2, ChevronRight, Sparkles, Zap, Brain, MessageSquare, PhoneCall } from 'lucide-react';
+import { DoctorianLoader } from './DoctorianLoader';
 import { api } from '../api';
 import { Vitals, HealthStatus } from '../hooks/useArduino';
 
@@ -86,7 +87,7 @@ export const AnomalyDetector: React.FC<AnomalyDetectorProps> = ({ vitals, health
           disabled={loading || !vitals}
           className="p-3 bg-slate-50 dark:bg-slate-800 rounded-2xl text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 transition-all disabled:opacity-50"
         >
-          {loading ? <Loader2 className="animate-spin" size={20} /> : <Zap size={20} />}
+          {loading ? <DoctorianLoader size={20} /> : <Zap size={20} />}
         </button>
       </div>
 
@@ -100,8 +101,7 @@ export const AnomalyDetector: React.FC<AnomalyDetectorProps> = ({ vitals, health
             className="flex flex-col items-center justify-center py-12"
           >
             <div className="relative mb-6">
-              <div className="w-16 h-16 border-4 border-blue-600/20 border-t-blue-600 rounded-full animate-spin" />
-              <Brain size={20} className="absolute inset-0 m-auto text-blue-600 animate-pulse" />
+              <DoctorianLoader className="w-16 h-16" label="Scanning physiological waves" />
             </div>
             <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Scanning physiological waves...</p>
           </motion.div>
@@ -188,7 +188,7 @@ export const AnomalyDetector: React.FC<AnomalyDetectorProps> = ({ vitals, health
           </motion.div>
         ) : !vitals ? (
           <div className="flex flex-col items-center justify-center py-12 text-center opacity-50">
-            <Loader2 className="animate-spin text-slate-300 mb-4" size={32} />
+            <DoctorianLoader className="mb-4" size={32} label="Waiting for physiological link" />
             <p className="text-xs font-bold text-slate-400 uppercase tracking-widest">Waiting for physiological link...</p>
           </div>
         ) : (

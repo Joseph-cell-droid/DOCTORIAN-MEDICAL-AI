@@ -21,7 +21,6 @@ import {
   Shield,
   CheckCircle2,
   AlertCircle,
-  Loader2,
   X,
   KeyRound,
   ArrowLeft,
@@ -39,6 +38,7 @@ import { api, User as UserType } from '../api';
 import { signInWithSocial, googleProvider } from '../firebase';
 import { notifyLoginInGmail } from '../services/gmailNotification';
 import { AppOperationsSettingsModal } from './AppOperationsSettingsModal';
+import { DoctorianLoader } from './DoctorianLoader';
 import { getOperationsConfig, AppOperationsConfig, OPERATIONS_CONFIG_EVENT } from '../utils/appOperationsConfig';
 import { trustDevice } from '../utils/deviceRecognition';
 import { SUPPORTED_LANGUAGES, useAppLanguage } from '../utils/translations';
@@ -269,8 +269,12 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
       setActiveCard('none');
       onSuccess(verifiedUser);
     } catch (err: any) {
-      console.warn("Google OAuth error:", err);
-      setError(err?.message || "Google authentication was cancelled or could not be verified by the server.");
+      if (err?.isCancelled || err?.code === 'auth/popup-closed-by-user' || err?.code === 'auth/cancelled-popup-request') {
+        setError(err?.message || "Google sign-in popup was closed before completing authentication. Try again or sign in with email.");
+      } else {
+        console.warn("Google OAuth notice:", err?.code || err?.message);
+        setError(err?.message || "Google authentication could not be verified. Please try again or use email sign-in.");
+      }
     } finally {
       setIsLoading(false);
     }
@@ -1405,7 +1409,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                     className="w-full py-3.5 px-5 rounded-full doctorian-cta-btn text-white font-bold text-base tracking-wide flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 mt-2"
                   >
                     {isLoading ? (
-                      <Loader2 size={20} className="animate-spin" />
+                      <DoctorianLoader size={20} className="text-white" />
                     ) : (
                       <>
                         <span>{t('Log In')}</span>
@@ -1934,7 +1938,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                     className="w-full py-3.5 px-4 rounded-xl bg-gradient-to-r from-cyan-500 via-blue-600 to-indigo-600 hover:from-cyan-400 hover:to-blue-500 text-white font-bold text-sm tracking-wide shadow-[0_0_22px_rgba(6,182,212,0.45)] hover:shadow-[0_0_28px_rgba(6,182,212,0.65)] flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-50 mt-2"
                   >
                     {isLoading ? (
-                      <Loader2 size={18} className="animate-spin" />
+                      <DoctorianLoader size={18} className="text-white" />
                     ) : (
                       <>
                         <UserPlus size={18} />
@@ -2059,7 +2063,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                     className="w-full py-3.5 px-4 rounded-xl bg-gradient-to-r from-cyan-500 via-blue-600 to-indigo-600 hover:from-cyan-400 hover:to-blue-500 text-white font-bold text-sm tracking-wide shadow-[0_0_25px_rgba(6,182,212,0.45)] hover:shadow-[0_0_32px_rgba(6,182,212,0.65)] flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-50 mt-2"
                   >
                     {isVerifying2FA ? (
-                      <Loader2 size={18} className="animate-spin" />
+                      <DoctorianLoader size={18} className="text-white" />
                     ) : (
                       <>
                         <ShieldCheck size={18} />
@@ -2345,7 +2349,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                     disabled={isLoading}
                     className="w-full py-3 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 font-bold text-sm text-white hover:from-cyan-400 hover:to-blue-500 transition-all flex items-center justify-center gap-2 cursor-pointer"
                   >
-                    {isLoading ? <Loader2 size={16} className="animate-spin" /> : 'Issue Recovery Challenge'}
+                    {isLoading ? <DoctorianLoader size={16} className="text-white" /> : 'Issue Recovery Challenge'}
                   </button>
                   <button
                     type="button"
@@ -2434,7 +2438,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                     disabled={isLoading || (recoveryVerifyMode === 'otp' && recoveryLockedOut)}
                     className="w-full py-3 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 font-bold text-sm text-white hover:from-cyan-400 hover:to-blue-500 transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                   >
-                    {isLoading ? <Loader2 size={16} className="animate-spin" /> : 'Verify Identity'}
+                    {isLoading ? <DoctorianLoader size={16} className="text-white" /> : 'Verify Identity'}
                   </button>
 
                   <div className="flex items-center justify-between text-[11px] pt-1">
@@ -2502,7 +2506,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                     disabled={isLoading}
                     className="w-full py-3 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 font-bold text-sm text-white hover:from-cyan-400 hover:to-blue-500 transition-all flex items-center justify-center gap-2 cursor-pointer"
                   >
-                    {isLoading ? <Loader2 size={16} className="animate-spin" /> : 'Update Password & Revoke Old Sessions'}
+                    {isLoading ? <DoctorianLoader size={16} className="text-white" /> : 'Update Password & Revoke Old Sessions'}
                   </button>
                 </form>
               )}

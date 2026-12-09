@@ -1,8 +1,9 @@
 import React, { useState, Suspense, lazy } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
-  Bot, Brain, Crown, Loader2, Dna
+  Bot, Brain, Crown, Dna
 } from 'lucide-react';
+import { DoctorianLoader } from './DoctorianLoader';
 import { ModernizedChatView } from './ModernizedChatView';
 import { api, User } from '../api';
 import { parseResponseCredits } from '../utils/creditUtils';
@@ -59,7 +60,7 @@ export function MedicalAI({ user, onUpdate, onRefreshUser, onNavigate, arduino, 
               className="bg-blue-600 p-3 sm:px-8 flex items-center justify-center gap-4 border-b border-blue-500/30 shrink-0"
             >
               <div className="flex items-center gap-2">
-                <Loader2 className="animate-spin text-white" size={16} />
+                <DoctorianLoader className="text-white" size={16} />
                 <span className="text-[10px] font-black text-white uppercase tracking-widest">Neural Calibration Pending - Payment Evidence Delivered to Akora Joseph</span>
               </div>
             </motion.div>
@@ -89,7 +90,7 @@ export function MedicalAI({ user, onUpdate, onRefreshUser, onNavigate, arduino, 
               >
                 <span>Return to Modern View</span>
               </button>
-              <Suspense fallback={<div className="flex items-center justify-center h-full"><Loader2 className="animate-spin text-blue-500" size={28} /></div>}>
+              <Suspense fallback={<div className="flex items-center justify-center h-full"><DoctorianLoader size={28} /></div>}>
                 <ChatInterface 
                   user={user} 
                   onUpdate={onUpdate} 

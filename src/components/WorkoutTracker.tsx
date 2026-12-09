@@ -33,6 +33,7 @@ import {
   RotateCcw
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
+import { DoctorianLoader } from './DoctorianLoader';
 import { api } from '../api';
 
 interface Workout {
@@ -939,7 +940,7 @@ export const WorkoutTracker: React.FC<{ user: any }> = ({ user }) => {
                   disabled={isSubmitting}
                   className="px-8 py-3 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-xl font-black uppercase tracking-widest transition-all active:scale-95 flex items-center gap-2 cursor-pointer"
                 >
-                  {isSubmitting ? <Loader2 size={18} className="animate-spin" /> : <Zap size={18} />}
+                  {isSubmitting ? <DoctorianLoader size={18} className="text-white" /> : <Zap size={18} />}
                   Synchronize Activity
                 </button>
               </div>
@@ -963,7 +964,7 @@ export const WorkoutTracker: React.FC<{ user: any }> = ({ user }) => {
         <div className="divide-y divide-white/5">
           {isLoading ? (
             <div className="p-20 flex flex-col items-center justify-center gap-4">
-              <Loader2 className="animate-spin text-emerald-500" size={32} />
+              <DoctorianLoader size={32} />
               <p className="text-slate-500 font-bold uppercase tracking-widest text-xs">Accessing activity logs...</p>
             </div>
           ) : workouts.length === 0 ? (
@@ -1046,19 +1047,4 @@ export const WorkoutTracker: React.FC<{ user: any }> = ({ user }) => {
   );
 };
 
-const Loader2 = ({ size, className }: { size?: number, className?: string }) => (
-  <svg 
-    xmlns="http://www.w3.org/2000/svg" 
-    width={size || 24} 
-    height={size || 24} 
-    viewBox="0 0 24 24" 
-    fill="none" 
-    stroke="currentColor" 
-    strokeWidth="2" 
-    strokeLinecap="round" 
-    strokeLinejoin="round" 
-    className={className}
-  >
-    <path d="M21 12a9 9 0 1 1-6.219-8.56" />
-  </svg>
-);
+

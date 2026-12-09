@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Sparkles, Loader2, Download, Share2, Scan, RefreshCw, X, Image as ImageIcon } from 'lucide-react';
+import { Sparkles, Download, Share2, Scan, RefreshCw, X, Image as ImageIcon } from 'lucide-react';
 import { api } from '../api';
+import { DoctorianLoader } from './DoctorianLoader';
 // Deleted direct SDK usage
 
 interface NeuralVisualizerProps {
@@ -86,7 +87,7 @@ export function NeuralVisualizer({ onClose }: NeuralVisualizerProps) {
                 onClick={handleGenerate}
                 className="w-full py-4 bg-blue-600 text-white rounded-2xl text-[10px] font-black uppercase tracking-widest flex items-center justify-center gap-3 hover:bg-blue-700 transition-all active:scale-95 disabled:opacity-50 shadow-xl shadow-blue-500/20"
               >
-                {isGenerating ? <Loader2 size={16} className="animate-spin" /> : <Sparkles size={16} />}
+                {isGenerating ? <DoctorianLoader size={16} className="text-white" /> : <Sparkles size={16} />}
                 {isGenerating ? 'Synthesizing...' : 'Generate Simulation'}
               </button>
 
@@ -148,7 +149,7 @@ export function NeuralVisualizer({ onClose }: NeuralVisualizerProps) {
                  className="text-center"
                >
                  <div className="w-24 h-24 bg-white/5 rounded-full flex items-center justify-center mx-auto mb-8 text-slate-600">
-                    {isGenerating ? <Loader2 size={40} className="animate-spin text-blue-500" /> : <ImageIcon size={40} />}
+                    {isGenerating ? <DoctorianLoader size={40} /> : <ImageIcon size={40} />}
                  </div>
                  <h4 className="text-xl font-black text-slate-500 uppercase tracking-tighter mb-2">
                    {isGenerating ? 'Neural Mapping in Progress' : 'No Visual Data Selected'}

@@ -3,10 +3,11 @@ import { motion, AnimatePresence } from 'motion/react';
 import { 
   HelpCircle, BookOpen, MessageSquare, Key, ShieldAlert, FileText, CheckCircle2,
   Search, ExternalLink, UserCheck, PhoneCall, Send, Shield, Activity, 
-  Settings, LogIn, Lock, Loader2, Download, Upload, AlertTriangle, Play, Check, 
+  Settings, LogIn, Lock, Download, Upload, AlertTriangle, Play, Check, 
   Clock, Database, Users, Users2, Mail, MapPin, Sparkles, RefreshCw, X, MessageCircle, Smile,
   Volume2, VolumeX, Music
 } from 'lucide-react';
+import { DoctorianLoader } from './DoctorianLoader';
 
 import { Soundscape, SOUNDSCAPE_PRESETS, SoundscapeType } from '../utils/soundscape';
 
@@ -324,7 +325,7 @@ export const HelpCenter: React.FC<SubViewProps> = ({ user, onNavigate, onStartTu
                     <span className="text-xs font-bold text-slate-700 dark:text-slate-300">{item.label}</span>
                     <div>
                       {item.status === 'pending' && <span className="text-[9px] font-black uppercase tracking-widest text-slate-400">READY TO RUN</span>}
-                      {item.status === 'loading' && <Loader2 className="animate-spin text-blue-500" size={16} />}
+                      {item.status === 'loading' && <DoctorianLoader size={16} />}
                       {item.status === 'success' && <Check className="text-emerald-500" size={18} />}
                       {item.status === 'warning' && <AlertTriangle className="text-amber-500" size={18} />}
                     </div>
@@ -337,7 +338,7 @@ export const HelpCenter: React.FC<SubViewProps> = ({ user, onNavigate, onStartTu
                 disabled={isRunningCheck}
                 className="w-full py-4 bg-slate-950 hover:bg-slate-850 dark:bg-blue-600 dark:hover:bg-blue-700 text-white rounded-2xl text-xs font-black uppercase tracking-widest flex items-center justify-center gap-2 transition-transform active:scale-[0.98]"
               >
-                {isRunningCheck ? <Loader2 className="animate-spin" size={16} /> : <RefreshCw size={14} />}
+                {isRunningCheck ? <DoctorianLoader size={16} className="text-white" /> : <RefreshCw size={14} />}
                 RUN DIAGNOSTIC HARNESS CHECKS
               </button>
             </div>
@@ -592,7 +593,7 @@ export const HelpCenter: React.FC<SubViewProps> = ({ user, onNavigate, onStartTu
                       disabled={isSubmitting}
                       className="w-full py-4 bg-blue-600 hover:bg-blue-700 text-white rounded-2xl text-xs font-black uppercase tracking-widest flex items-center justify-center gap-2 transition-transform active:scale-[0.98]"
                     >
-                      {isSubmitting ? <Loader2 className="animate-spin" size={16} /> : <Send size={14} />}
+                      {isSubmitting ? <DoctorianLoader size={16} className="text-white" /> : <Send size={14} />}
                       TRANSMIT DISPATCH PACKET
                     </button>
                   </motion.form>
@@ -1211,7 +1212,7 @@ export const TermsAndData: React.FC<SubViewProps> = ({ vitals, onNavigate }) => 
                 disabled={!agreedTerms || importStatus === 'reading'}
                 className="w-full py-4 bg-slate-50 hover:bg-slate-100 dark:bg-slate-950 dark:hover:bg-slate-850 text-slate-700 dark:text-slate-205 rounded-2xl text-[10.5px] font-black uppercase tracking-widest flex items-center justify-center gap-2 border border-slate-250 dark:border-slate-800 transition-transform active:scale-[0.98] disabled:opacity-50"
               >
-                {importStatus === 'reading' ? <Loader2 className="animate-spin" size={14} /> : <Upload size={14} />}
+                {importStatus === 'reading' ? <DoctorianLoader size={14} /> : <Upload size={14} />}
                 RELOAD SAFETY PRESETS (.JSON)
               </button>
             </div>

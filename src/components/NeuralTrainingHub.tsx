@@ -20,7 +20,6 @@ import {
   Globe,
   Play,
   Check,
-  Loader2,
   Activity,
   FileText,
   RefreshCw,
@@ -28,6 +27,7 @@ import {
   Download
 } from 'lucide-react';
 import { api } from '../api';
+import { DoctorianLoader } from './DoctorianLoader';
 import {
   syncAndTrainLocalKnowledge,
   getLocalCpuStats,
@@ -716,7 +716,7 @@ export const NeuralTrainingHub: React.FC<{ user?: any }> = ({ user }) => {
             >
               {isSeeding ? (
                 <>
-                  <Loader2 size={18} className="animate-spin" />
+                  <DoctorianLoader size={18} />
                   Seeding Dataset...
                 </>
               ) : (
@@ -965,7 +965,7 @@ export const NeuralTrainingHub: React.FC<{ user?: any }> = ({ user }) => {
 
             {isLoading ? (
               <div className="flex flex-col items-center justify-center py-20 gap-4">
-                <Loader2 size={32} className="text-blue-500 animate-spin" />
+                <DoctorianLoader size={32} />
                 <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Syncing Nodes...</span>
               </div>
             ) : filteredItems.length === 0 ? (
@@ -1115,7 +1115,7 @@ export const NeuralTrainingHub: React.FC<{ user?: any }> = ({ user }) => {
                   >
                     {ftIsStarting ? (
                       <>
-                        <Loader2 className="animate-spin" size={16} />
+                        <DoctorianLoader size={16} />
                         Allocating weights...
                       </>
                     ) : (
@@ -1288,7 +1288,7 @@ export const NeuralTrainingHub: React.FC<{ user?: any }> = ({ user }) => {
 
             {ftIsLoading ? (
               <div className="flex flex-col items-center justify-center py-24 gap-4">
-                <Loader2 size={32} className="text-blue-500 animate-spin" />
+                <DoctorianLoader size={32} />
                 <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Querying GPU parameters...</p>
               </div>
             ) : ftJobs.length === 0 ? (
@@ -1499,7 +1499,7 @@ export const NeuralTrainingHub: React.FC<{ user?: any }> = ({ user }) => {
                 >
                   {isAnalyzing ? (
                     <>
-                      <Loader2 size={14} className="animate-spin" />
+                      <DoctorianLoader size={14} />
                       Analyzing Registry...
                     </>
                   ) : (
@@ -1648,7 +1648,7 @@ export const NeuralTrainingHub: React.FC<{ user?: any }> = ({ user }) => {
                   >
                     {isEvaluatingReport ? (
                       <>
-                        <Loader2 size={14} className="animate-spin" />
+                        <DoctorianLoader size={14} />
                         Analyzing Weight Vectors...
                       </>
                     ) : (
@@ -1774,7 +1774,7 @@ export const NeuralTrainingHub: React.FC<{ user?: any }> = ({ user }) => {
                 >
                   {isAugmenting ? (
                     <>
-                      <Loader2 size={14} className="animate-spin" />
+                      <DoctorianLoader size={14} />
                       Generating Synthetic Nodes...
                     </>
                   ) : (
@@ -1813,7 +1813,7 @@ export const NeuralTrainingHub: React.FC<{ user?: any }> = ({ user }) => {
                   >
                     {isInjectingAugmented ? (
                       <>
-                        <Loader2 size={14} className="animate-spin" />
+                        <DoctorianLoader size={14} />
                         Injecting Tensors...
                       </>
                     ) : (
@@ -1972,7 +1972,7 @@ export const NeuralTrainingHub: React.FC<{ user?: any }> = ({ user }) => {
                   >
                     {isSaving ? (
                       <>
-                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <DoctorianLoader className="w-4 h-4" />
                         Syncing...
                       </>
                     ) : (

@@ -5,10 +5,11 @@ import {
   CheckCircle2, XCircle, Info, User, Hash,
   ClipboardList, Beaker, Stethoscope, ChevronUp,
   Sparkles, Shield, Heart, Activity, Eye, EyeOff, Share2,
-  Scale, Loader2, Wind, Zap, Brain, Droplets, Thermometer, RefreshCw, X, MessageSquare,
+  Scale, Wind, Zap, Brain, Droplets, Thermometer, RefreshCw, X, MessageSquare,
   Mic, FileJson, Code, QrCode, Camera
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
+import { DoctorianLoader } from './DoctorianLoader';
 import { api } from '../api';
 import { NeuralHealthSummary } from './NeuralHealthSummary';
 import { exportMedicalReportPDF } from '../utils/pdfGenerator';
@@ -1239,7 +1240,7 @@ export const HealthRecords: React.FC<{
                   >
                     {isSaving ? (
                       <>
-                        <Loader2 className="animate-spin" size={24} />
+                        <DoctorianLoader size={24} className="text-white" />
                         <span>SAVING...</span>
                       </>
                     ) : (

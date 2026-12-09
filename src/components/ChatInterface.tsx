@@ -2,7 +2,7 @@ import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { 
-  Send, User, Stethoscope, Loader2, RefreshCw, History, Trash2, X, 
+  Send, User, Stethoscope, RefreshCw, History, Trash2, X, 
   Mic, MicOff, Volume2, VolumeX, BrainCircuit, Sparkles, Share2, 
   Bot, Layers, Zap, Image as ImageIcon, ArrowLeft, Fingerprint, 
   Database, Bold, Italic, Code, Search, PlusCircle, AlertCircle,
@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { api } from '../api';
+import { DoctorianLoader } from './DoctorianLoader';
 import { generateProfessionalTitle } from '../utils/titleGenerator';
 import { MovingCloudCondensation } from './MovingCloudCondensation';
 import {
@@ -4875,7 +4876,7 @@ INSTRUCTIONS FOR FORMULATING LIVE RESPONSE:
                     disabled={!input.trim() && attachedFiles.length === 0 || isLoading}
                     className="w-8 h-8 sm:w-9 sm:h-9 bg-blue-600 hover:bg-blue-500 text-white rounded-full flex items-center justify-center transition-all hover:scale-105 active:scale-95 disabled:opacity-30 shadow-md shadow-blue-500/20 shrink-0 cursor-pointer"
                   >
-                    {isLoading ? <RefreshCw className="animate-spin" size={18} /> : <ArrowRight size={20} />}
+                    {isLoading ? <DoctorianLoader size={18} className="text-white" /> : <ArrowRight size={20} />}
                   </button>
                 </div>
               </div>

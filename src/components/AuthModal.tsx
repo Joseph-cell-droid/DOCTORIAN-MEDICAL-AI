@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
-  Mail, Lock, User, LogIn, UserPlus, X, Loader2, Stethoscope, 
+  Mail, Lock, User, LogIn, UserPlus, X, Stethoscope, 
   Fingerprint, ShieldCheck, ArrowLeft, CheckCircle2, 
   AlertCircle, Eye, EyeOff, KeyRound, Shield,
   Check, ChevronRight, Sparkles, RefreshCw, Phone,
@@ -11,6 +11,7 @@ import { api, User as UserType, setInMemoryAuthToken } from '../api';
 import { startAuthentication } from '@simplewebauthn/browser';
 import { signInWithSocial, googleProvider, githubProvider, facebookProvider } from '../firebase';
 import { PasswordStrengthIndicator } from './PasswordStrengthIndicator';
+import { DoctorianLoader } from './DoctorianLoader';
 import {
   validatePasswordStrength,
   solveRegistrationPow,
@@ -496,7 +497,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         throw new Error("No email returned from social provider");
       }
     } catch (err: any) {
-      let errorMessage = err.message || `Failed to sign in with ${providerName}`;
+      setSuccessMessage(null);
+      const errorMessage = err?.message || `Failed to sign in with ${providerName}`;
       setError(errorMessage);
     } finally {
       setIsLoading(false);
@@ -779,7 +781,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     disabled={isBiometricLoading || biometricSuccess}
                     className="w-full py-3 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs transition-all shadow-md shadow-blue-600/20 flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                   >
-                    {isBiometricLoading ? <Loader2 size={16} className="animate-spin" /> : <ShieldCheck size={16} />}
+                    {isBiometricLoading ? <DoctorianLoader size={16} className="text-white" /> : <ShieldCheck size={16} />}
                     <span>{biometricSuccess ? 'Verified' : 'Verify Hardware Signature'}</span>
                   </button>
 
@@ -877,7 +879,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     className="w-full py-3 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs transition-all shadow-md shadow-blue-600/20 flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 active:scale-[0.99]"
                   >
                     {isBiometricLoading ? (
-                      <Loader2 size={16} className="animate-spin" />
+                      <DoctorianLoader size={16} className="text-white" />
                     ) : (
                       <Fingerprint size={16} />
                     )}
@@ -1470,7 +1472,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     className="w-full py-3 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs tracking-wide transition-all shadow-md shadow-blue-600/20 flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed active:scale-[0.99] mt-2"
                   >
                     {isLoading ? (
-                      <Loader2 size={16} className="animate-spin" />
+                      <DoctorianLoader size={16} className="text-white" />
                     ) : view === 'login' ? (
                       <>
                         <LogIn size={15} />

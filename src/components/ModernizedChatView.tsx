@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   Send, Plus, Menu, Search, Calendar, UserCheck, 
-  Lightbulb, Activity, Check, CheckCheck, Loader2,
+  Lightbulb, Activity, Check, CheckCheck,
   Pill, Thermometer, AlertTriangle, Heart, RefreshCw, X,
   ArrowLeft, History, PlusCircle, ChevronDown, ChevronUp, ChevronRight, ChevronLeft, Phone, Video,
   BrainCircuit, BookOpen, Volume2, VolumeX, Trash2, Mic, MicOff,

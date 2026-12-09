@@ -461,6 +461,29 @@
   animation-play-state: paused;
 }
 
+/* Doctorian Smart Orbital Loading Ring Motion */
+@keyframes doctorian-orbital-spin {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+
+@keyframes doctorian-orbital-spin-reverse {
+  0% { transform: rotate(360deg); }
+  100% { transform: rotate(0deg); }
+}
+
+.doctorian-orbital-spin {
+  transform-origin: 50% 50%;
+  animation: doctorian-orbital-spin 0.95s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+  will-change: transform;
+}
+
+.doctorian-orbital-spin-reverse {
+  transform-origin: 50% 50%;
+  animation: doctorian-orbital-spin-reverse 2.2s linear infinite;
+  will-change: transform;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .doctorian-greeting-wave,
   .doctorian-greeting-prism,
@@ -469,7 +492,9 @@
   .doctorian-alarm-ring,
   .doctorian-logo-spin,
   .doctorian-topbar-border-beam,
-  .doctorian-marquee-track {
+  .doctorian-marquee-track,
+  .doctorian-orbital-spin,
+  .doctorian-orbital-spin-reverse {
     animation: none !important;
   }
 }

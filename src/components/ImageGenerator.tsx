@@ -2,7 +2,6 @@ import { useState, useEffect } from 'react';
 import { api } from '../api';
 import { 
   Image as ImageIcon, 
-  Loader2, 
   Download, 
   Sparkles, 
   Cpu, 
@@ -18,6 +17,7 @@ import {
   Bookmark
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
+import { DoctorianLoader } from './DoctorianLoader';
 
 // Highly optimized realistic interactive medical SVG synthesis library for offline/failover execution
 const getOfflineSvg = (promptStr: string, renderStyle: string, colorTemp: string): string => {
@@ -557,7 +557,7 @@ export const ImageGenerator = () => {
             disabled={!prompt.trim() || isLoading}
             className="w-full py-4 bg-gradient-to-r from-indigo-600 via-indigo-700 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 disabled:from-slate-200 disabled:to-slate-200 dark:disabled:from-slate-800 dark:disabled:to-slate-800 text-white disabled:text-slate-400 dark:disabled:text-slate-600 rounded-2xl text-xs font-black uppercase tracking-widest transition-all shadow-lg active:scale-95 flex items-center justify-center gap-2 cursor-pointer border border-white/10"
           >
-            {isLoading ? <Loader2 size={15} className="animate-spin" /> : <Sparkles size={15} />}
+            {isLoading ? <DoctorianLoader size={15} className="text-white" /> : <Sparkles size={15} />}
             {isLoading ? 'Synthesizing Visuals...' : 'Synthesize Anatomical Model'}
           </button>
         </div>
@@ -580,11 +580,8 @@ export const ImageGenerator = () => {
                   exit={{ opacity: 0 }}
                   className="flex flex-col items-center gap-4 text-center p-6"
                 >
-                  {/* Glowing Pulse Ring animation */}
                   <div className="relative flex items-center justify-center w-20 h-20 mb-2">
-                    <div className="absolute inset-0 rounded-full border-4 border-indigo-500/20 animate-ping [animation-duration:2s]" />
-                    <div className="absolute inset-2 rounded-full border-4 border-indigo-500/30 animate-pulse [animation-duration:1.2s]" />
-                    <div className="relative w-12 h-12 rounded-full border-4 border-indigo-100 dark:border-indigo-950 border-t-indigo-600 dark:border-t-indigo-400 animate-spin" />
+                    <DoctorianLoader size={48} label="Rendering Synapse Volumetric Layers" />
                   </div>
                   <div className="space-y-1">
                     <p className="text-sm font-black text-slate-800 dark:text-slate-200">Rendering Synapse Volumetric Layers</p>

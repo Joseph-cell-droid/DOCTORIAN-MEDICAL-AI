@@ -33,7 +33,6 @@ import { Compass,
   LogOut,
   ShieldAlert,
   ShieldCheck,
-  Loader2,
   UserPlus,
   Fingerprint,
   Moon,
@@ -99,6 +98,7 @@ import { SEARCHABLE_ITEMS, HEALTH_TIPS } from './constants';
 import { VoiceCommandToggle } from './components/VoiceCommandToggle';
 import { EdgeScrollNavigation } from './components/EdgeScrollNavigation';
 import { MedicalAISplash } from './components/MedicalAISplash';
+import { DoctorianLoader } from './components/DoctorianLoader';
 import { BioTelemetryRangeTooltip } from './components/BioTelemetryRangeTooltip';
 import { useNearestHospital } from './hooks/useNearestHospital';
 import { getThemeSchedulerConfig, evaluateThemeSchedule, fetchSolarTimes } from './utils/themeScheduler';
@@ -1622,16 +1622,23 @@ export default function App() {
         throw new Error("No neural identifier (email) returned from provider");
       }
     } catch (err: any) {
-      console.error("Social login error:", err);
-      let errMsg = err.message || `Failed to verify identity via ${providerName}`;
-      
-      if (errMsg.toLowerCase().includes("database") && errMsg.toLowerCase().includes("expired")) {
-        errMsg = "CRITICAL: Firebase Project Database API has expired or is disabled. Please verify the Firestore API status in Google Cloud Console.";
-      } else if (errMsg.includes("identitytoolkit") && errMsg.includes("blocked")) {
-        errMsg = "AUTHENTICATION_BLOCKED: Cloud Identity Toolkit API is disabled for this project.";
+      if (err?.isCancelled || err?.code === 'auth/popup-closed-by-user' || err?.code === 'auth/cancelled-popup-request') {
+        setToast({
+          message: err?.message || `${providerName} sign-in popup was closed before finishing. Try again when ready.`,
+          type: 'info'
+        });
+      } else {
+        console.warn("Social login notice:", err?.code || err?.message);
+        let errMsg = err?.message || `Failed to verify identity via ${providerName}`;
+
+        if (errMsg.toLowerCase().includes("database") && errMsg.toLowerCase().includes("expired")) {
+          errMsg = "CRITICAL: Firebase Project Database API has expired or is disabled. Please verify the Firestore API status in Google Cloud Console.";
+        } else if (errMsg.includes("identitytoolkit") && errMsg.includes("blocked")) {
+          errMsg = "AUTHENTICATION_BLOCKED: Cloud Identity Toolkit API is disabled for this project.";
+        }
+
+        setToast({ message: errMsg, type: 'error' });
       }
-      
-      setToast({ message: errMsg, type: 'error' });
     } finally {
       setIsInsightLoading(false);
     }
@@ -3042,7 +3049,7 @@ export default function App() {
       {isScanLoading && (
         <div className="fixed inset-0 z-[99999] bg-slate-50 dark:bg-slate-950 flex flex-col items-center justify-center p-6 text-center">
           <div className="flex flex-col items-center gap-4">
-            <Loader2 className="w-12 h-12 text-blue-600 animate-spin" />
+            <DoctorianLoader className="w-12 h-12" label="Decrypting Medical ID" />
             <h3 className="text-lg font-black uppercase tracking-wider text-slate-800 dark:text-white">Decrypting Medical ID...</h3>
             <p className="text-xs font-medium text-slate-400 uppercase tracking-widest">Accessing secure clinic server via neural gateway</p>
           </div>
@@ -3146,7 +3153,7 @@ export default function App() {
               <div className="flex-1 flex flex-col items-center justify-center p-12 text-center">
                 <div className="relative">
                   <div className="absolute inset-0 bg-blue-600/20 blur-2xl rounded-full animate-pulse" />
-                  <Loader2 className="w-12 h-12 text-blue-600 animate-spin relative z-10" />
+                  <DoctorianLoader className="w-12 h-12 relative z-10" label="Syncing Cognitive Layer" />
                 </div>
                 <p className="mt-4 text-[10px] font-black text-slate-400 uppercase tracking-[0.3em] font-mono animate-pulse">Syncing Cognitive Layer...</p>
               </div>
@@ -3443,7 +3450,7 @@ export default function App() {
           >
             <Suspense fallback={
               <div className="flex h-64 items-center justify-center">
-                <Loader2 size={32} className="text-blue-500 animate-spin" />
+                <DoctorianLoader size={32} />
               </div>
             }>
               <MedicationTracker user={user} onNavigate={setCurrentView} addToast={addToast} />
@@ -3562,7 +3569,7 @@ export default function App() {
           >
             <Suspense fallback={
               <div className="flex h-64 items-center justify-center">
-                <Loader2 size={32} className="text-blue-500 animate-spin" />
+                <DoctorianLoader size={32} />
               </div>
             }>
               <AmbientClinicalScribe
@@ -3607,7 +3614,7 @@ export default function App() {
           >
             <Suspense fallback={
               <div className="flex h-64 items-center justify-center">
-                <Loader2 size={32} className="text-blue-500 animate-spin" />
+                <DoctorianLoader size={32} />
               </div>
             }>
               <BiomaticSandbox />
@@ -3623,7 +3630,7 @@ export default function App() {
           >
             <Suspense fallback={
               <div className="flex h-64 items-center justify-center">
-                <Loader2 size={32} className="text-blue-500 animate-spin" />
+                <DoctorianLoader size={32} />
               </div>
             }>
               <EPharmacyAndMedics onNavigate={setCurrentView} addToast={addToast} user={user} />
@@ -3639,7 +3646,7 @@ export default function App() {
           >
             <Suspense fallback={
               <div className="flex h-64 items-center justify-center">
-                <Loader2 size={32} className="text-blue-500 animate-spin" />
+                <DoctorianLoader size={32} />
               </div>
             }>
               <EmergencyRegistry user={user} onNavigate={setCurrentView} />

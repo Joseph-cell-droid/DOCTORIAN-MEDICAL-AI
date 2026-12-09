@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
 import { 
   Zap, Crown, Check, Shield, Activity, Sparkles, 
-  Brain, Rocket, Globe, CreditCard, X, Loader2, ArrowLeft,
+  Brain, Rocket, Globe, CreditCard, X, ArrowLeft,
   MessageSquare, RefreshCw
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
+import { DoctorianLoader } from './DoctorianLoader';
 import { api, User } from '../api';
 
 import { openFlutterwavePayment } from '../utils/flutterwave';
@@ -405,7 +406,7 @@ export const UpgradeModal: React.FC<UpgradeModalProps> = ({ user, onClose, onUpd
                       >
                         {loading === selectedTier?.id ? (
                           <>
-                            <Loader2 size={16} className="animate-spin" />
+                            <DoctorianLoader size={16} className="text-white" />
                             Establishing Secure Link...
                           </>
                         ) : (

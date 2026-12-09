@@ -7,6 +7,7 @@ import {
   Bot, Pill, X
 } from 'lucide-react';
 import { api } from '../api';
+import { DoctorianLoader } from './DoctorianLoader';
 
 export interface MedicalResearchArticle {
   id: string;
@@ -669,7 +670,7 @@ Structure your response into clear markdown with:
 
             {googleSearchLoading && (
               <div className="py-10 text-center space-y-3">
-                <RefreshCw size={32} className="animate-spin text-blue-400 mx-auto" />
+                <DoctorianLoader size={32} className="mx-auto" label="Fetching Google Search Backend Data" />
                 <div className="space-y-1">
                   <h4 className="text-sm font-black text-white uppercase tracking-wider">Fetching Google Search Backend Data...</h4>
                   <p className="text-xs text-slate-400">Querying real-time literature, PubMed, Cochrane, WHO, and clinical databases...</p>

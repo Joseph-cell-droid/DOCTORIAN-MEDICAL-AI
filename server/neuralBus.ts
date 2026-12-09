@@ -520,7 +520,7 @@ export function initNeuralBus(httpServer: http.Server) {
         watchWssInstance!.handleUpgrade(request, socket, head, (ws) => {
           watchWssInstance!.emit('connection', ws, request);
         });
-      } else if (reqUrl.pathname === '/api/biometrics') {
+      } else if (reqUrl.pathname === '/api/biometrics' || reqUrl.pathname === '/ws/biometrics') {
         biometricsWssInstance!.handleUpgrade(request, socket, head, (ws) => {
           biometricsWssInstance!.emit('connection', ws, request);
         });
@@ -775,6 +775,50 @@ export function initNeuralBus(httpServer: http.Server) {
       broadcastPresenceSnapshot();
     });
   });
+
+  // Server-side 25s WebSocket heartbeat keepalive so reverse proxies do not drop idle streams
+  const wsAliveMap = new WeakMap<WebSocket, boolean>();
+  const trackAlive = (ws: WebSocket) => {
+    wsAliveMap.set(ws, true);
+    ws.on('pong', () => wsAliveMap.set(ws, true));
+  };
+  wssInstance.on('connection', (ws) => trackAlive(ws));
+  watchWssInstance.on('connection', (ws) => trackAlive(ws));
+  biometricsWssInstance.on('connection', (ws) => trackAlive(ws));
+
+  const keepaliveTimer = setInterval(() => {
+    const sweepSocket = (ws: WebSocket) => {
+      if (ws.readyState !== WebSocket.OPEN) return false;
+      if (wsAliveMap.get(ws) === false) {
+        try {
+          ws.terminate();
+        } catch {}
+        return false;
+      }
+      wsAliveMap.set(ws, false);
+      try {
+        ws.ping();
+      } catch {}
+      return true;
+    };
+
+    for (const meta of Array.from(activeClients)) {
+      if (!sweepSocket(meta.ws)) {
+        activeClients.delete(meta);
+      }
+    }
+    for (const ws of Array.from(watchVitalsClients)) {
+      if (!sweepSocket(ws)) {
+        watchVitalsClients.delete(ws);
+      }
+    }
+    for (const ws of Array.from(biometricsClients)) {
+      if (!sweepSocket(ws)) {
+        biometricsClients.delete(ws);
+      }
+    }
+  }, 25000);
+  keepaliveTimer.unref?.();
 
   // Seed one initial welcome neural pulse if table is empty
   const cnt = (db.prepare('SELECT COUNT(*) as cnt FROM neural_messages').get() as { cnt: number }).cnt;

@@ -11,7 +11,6 @@ import {
   Plus, 
   QrCode, 
   DollarSign,
-  Loader2,
   CreditCard,
   HardDrive,
   Database,
@@ -31,6 +30,7 @@ import {
 } from 'lucide-react';
 import { api, User, type BillingTransaction } from '../api';
 import { openFlutterwavePayment } from '../utils/flutterwave';
+import { DoctorianLoader } from './DoctorianLoader';
 import { 
   STORAGE_EXPANSION_PLANS, 
   formatBytes, 
@@ -750,7 +750,7 @@ export const Billing: React.FC<BillingProps> = ({ user, onUpdateUser, onShowToas
                 onClick={handleSmsBundlePurchase}
                 className="w-full py-3.5 rounded-xl bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
               >
-                {smsLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <MessageSquare className="w-4 h-4" />}
+                {smsLoading ? <DoctorianLoader className="w-4 h-4 text-white" /> : <MessageSquare className="w-4 h-4" />}
                 <span>Pay {currentSmsBundle.amount.toLocaleString()} UGX &amp; Credit +{currentSmsBundle.credits} SMS</span>
               </button>
             </div>
@@ -849,7 +849,7 @@ export const Billing: React.FC<BillingProps> = ({ user, onUpdateUser, onShowToas
           {/* Transaction Ledger Rows */}
           {ledgerLoading && transactions.length === 0 ? (
             <div className="py-14 text-center rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-              <Loader2 className="w-7 h-7 animate-spin text-blue-600 mx-auto mb-2" />
+              <DoctorianLoader className="w-7 h-7 mx-auto mb-2" />
               <p className="text-xs font-bold text-slate-500">Loading HMAC-signed financial ledger...</p>
             </div>
           ) : transactions.length === 0 ? (
@@ -939,7 +939,7 @@ export const Billing: React.FC<BillingProps> = ({ user, onUpdateUser, onShowToas
                         }}
                         className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1 cursor-pointer"
                       >
-                        {verifyingTxId === tx.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5 text-indigo-500" />}
+                        {verifyingTxId === tx.id ? <DoctorianLoader className="w-3.5 h-3.5" /> : <ShieldCheck className="w-3.5 h-3.5 text-indigo-500" />}
                         <span>Verify HMAC</span>
                       </button>
 
@@ -1220,7 +1220,7 @@ export const Billing: React.FC<BillingProps> = ({ user, onUpdateUser, onShowToas
                   className="w-full py-5 bg-gradient-to-r from-rose-600 to-indigo-600 hover:from-rose-500 hover:to-indigo-500 text-white rounded-2xl font-black text-xs uppercase tracking-[0.2em] shadow-xl shadow-rose-600/20 transition-all flex items-center justify-center gap-2 disabled:opacity-50"
                 >
                   {storageLoading ? (
-                    <Loader2 className="w-5 h-5 animate-spin" />
+                    <DoctorianLoader className="w-5 h-5" />
                   ) : (
                     <>
                       <CreditCard className="w-4 h-4" />
@@ -1380,7 +1380,7 @@ export const Billing: React.FC<BillingProps> = ({ user, onUpdateUser, onShowToas
                           disabled={loading}
                           className="flex-1 py-5 bg-emerald-500 hover:bg-emerald-600 text-white rounded-2xl font-black text-xs uppercase tracking-widest transition-all shadow-xl shadow-emerald-500/20"
                         >
-                          {loading ? <Loader2 size={18} className="animate-spin mx-auto" /> : 'Confirm Payment'}
+                          {loading ? <DoctorianLoader size={18} className="mx-auto text-white" /> : 'Confirm Payment'}
                         </button>
                         <button 
                           onClick={() => setShowMomo(false)}
@@ -1397,7 +1397,7 @@ export const Billing: React.FC<BillingProps> = ({ user, onUpdateUser, onShowToas
                       className="w-full py-6 bg-blue-600 hover:bg-blue-500 text-white rounded-[2rem] font-black text-xs uppercase tracking-[0.3em] shadow-2xl shadow-blue-600/30 active:scale-95 transition-all flex items-center justify-center gap-3 disabled:opacity-50 disabled:grayscale transition-all"
                     >
                       {loading ? (
-                        <Loader2 size={18} className="animate-spin" />
+                        <DoctorianLoader size={18} className="text-white" />
                       ) : isCurrentTier(selectedPlan) ? (
                         <> <CheckCircle2 size={18} /> Protocol Active</>
                       ) : (
@@ -1593,7 +1593,7 @@ export const Billing: React.FC<BillingProps> = ({ user, onUpdateUser, onShowToas
                     disabled={loading}
                     className="w-full py-3 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-black text-xs uppercase tracking-wider rounded-xl transition-all shadow-lg shadow-blue-600/25 flex items-center justify-center gap-2 cursor-pointer mt-4"
                   >
-                    {loading ? <Loader2 size={15} className="animate-spin" /> : <ShieldCheck size={15} />}
+                    {loading ? <DoctorianLoader size={15} className="text-white" /> : <ShieldCheck size={15} />}
                     <span>Pay {currentPlan?.price} Securely</span>
                   </button>
                 </form>
@@ -1646,7 +1646,7 @@ export const Billing: React.FC<BillingProps> = ({ user, onUpdateUser, onShowToas
                     disabled={loading}
                     className="w-full py-3 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-black text-xs uppercase tracking-wider rounded-xl transition-all shadow-lg shadow-emerald-600/25 flex items-center justify-center gap-2 cursor-pointer mt-4"
                   >
-                    {loading ? <Loader2 size={15} className="animate-spin" /> : <Smartphone size={15} />}
+                    {loading ? <DoctorianLoader size={15} className="text-white" /> : <Smartphone size={15} />}
                     <span>{momoStep === 'input' ? 'Dispatch USSD Prompt' : 'Confirm PIN & Authorize'}</span>
                   </button>
                 </form>

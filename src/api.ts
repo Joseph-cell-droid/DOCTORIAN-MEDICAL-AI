@@ -203,29 +203,76 @@ const originalBrowserFetch = typeof window !== "undefined" ? window.fetch.bind(w
 
 let isServerUnreachable = false;
 
-if (typeof window !== "undefined") {
-  // Try a quick pre-probe with a short timeout to see if /api is reachable.
-  // This is crucial for standalone custom static hosting deployments where the Express server does not exist.
+export async function probeServerConnection(timeoutMs = 6500): Promise<{ reachable: boolean; latencyMs: number | null }> {
+  if (typeof window === "undefined" || !originalBrowserFetch) {
+    return { reachable: true, latencyMs: null };
+  }
+  try {
+    if (localStorage.getItem("medical_forced_offline") === "true") {
+      return { reachable: false, latencyMs: null };
+    }
+  } catch {}
+
+  const wasUnreachable = isServerUnreachable;
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => {
+  const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs);
+  const startedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+
+  try {
+    const res = await originalBrowserFetch("/api/health", {
+      method: "GET",
+      cache: "no-store",
+      credentials: "include",
+      signal: controller.signal
+    });
+    window.clearTimeout(timeoutId);
+    const latencyMs = Math.max(1, Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - startedAt));
+    if (res.status < 500) {
+      isServerUnreachable = false;
+      (window as any).isServerUnreachable = false;
+      if (wasUnreachable) {
+        window.dispatchEvent(new CustomEvent("doctorian-server-recovered", { detail: { latencyMs } }));
+      }
+      return { reachable: true, latencyMs };
+    }
     isServerUnreachable = true;
     (window as any).isServerUnreachable = true;
-    controller.abort();
-  }, 3500);
+    return { reachable: false, latencyMs };
+  } catch {
+    window.clearTimeout(timeoutId);
+    isServerUnreachable = true;
+    (window as any).isServerUnreachable = true;
+    return { reachable: false, latencyMs: null };
+  }
+}
 
-  originalBrowserFetch("/api/health", { method: "GET", signal: controller.signal })
-    .then((res) => {
-      clearTimeout(timeoutId);
-      if (!res.ok) {
-        isServerUnreachable = true;
-        (window as any).isServerUnreachable = true;
+if (typeof window !== "undefined") {
+  void probeServerConnection(6500);
+
+  window.addEventListener("online", () => {
+    void probeServerConnection(5000);
+  });
+
+  window.addEventListener("offline_forced_changed", () => {
+    try {
+      if (localStorage.getItem("medical_forced_offline") !== "true") {
+        void probeServerConnection(5000);
       }
-    })
-    .catch(() => {
-      clearTimeout(timeoutId);
-      isServerUnreachable = true;
-      (window as any).isServerUnreachable = true;
-    });
+    } catch {}
+  });
+
+  // Self-heal if initial boot hit a transient cold-start or proxy blip
+  window.setInterval(() => {
+    try {
+      if (
+        isServerUnreachable &&
+        navigator.onLine !== false &&
+        localStorage.getItem("medical_forced_offline") !== "true"
+      ) {
+        void probeServerConnection(5000);
+      }
+    } catch {}
+  }, 10000);
 }
 
 const customFetch = async function (input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
@@ -261,8 +308,15 @@ const customFetch = async function (input: RequestInfo | URL, init?: RequestInit
 
   try {
     const response = await originalBrowserFetch(input, init);
-    if (url.includes("/api/")) {
-      isServerUnreachable = false; // Server responded, so it's reachable!
+    if ((url.startsWith("/api/") || url.includes("/api/")) && response.status < 500) {
+      const wasUnreachable = isServerUnreachable;
+      isServerUnreachable = false; // Server responded cleanly
+      if (typeof window !== "undefined") {
+        (window as any).isServerUnreachable = false;
+        if (wasUnreachable) {
+          window.dispatchEvent(new CustomEvent("doctorian-server-recovered"));
+        }
+      }
     }
 
     // Capture auth token in JS memory only (never localStorage)
@@ -285,9 +339,12 @@ const customFetch = async function (input: RequestInfo | URL, init?: RequestInit
 
     return response;
   } catch (err) {
-    if (url.includes("/api/") || url.startsWith("/api/")) {
+    if ((url.startsWith("/api/") || url.includes("/api/")) && !(err instanceof DOMException && err.name === "AbortError")) {
       console.warn("[Doctorian Network Interface] Connection failed to:", url, err);
-      isServerUnreachable = true; // Flag server as unreachable (e.g., standalone/Xender offline mode)
+      isServerUnreachable = true; // Flag server as unreachable until background probe succeeds
+      if (typeof window !== "undefined") {
+        (window as any).isServerUnreachable = true;
+      }
     }
     throw err;
   }
@@ -2021,6 +2078,90 @@ export const api = {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to revoke user session");
       return data.success as boolean;
+    },
+    async auditLogs() {
+      const res = await fetch(`${API_BASE}/admin/audit-logs`, {
+        credentials: "include",
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to load audit logs");
+      return (data.logs || []) as any[];
+    },
+    async connectionsSummary() {
+      const res = await fetch(`${API_BASE}/admin/connections-summary`, {
+        credentials: "include",
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to fetch live connections summary");
+      return data;
+    },
+    async runSystemControl(action: 'backup' | 'optimize' | 'integrity_check' | 'prune_sessions' | 'refresh_telemetry') {
+      const res = await fetch(`${API_BASE}/admin/system-control`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action }),
+        credentials: "include",
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `Failed to run ${action}`);
+      return data;
+    },
+    async broadcast(payload: {
+      subject: string;
+      content: string;
+      priority?: 'normal' | 'urgent' | 'stat_emergency';
+      targetRole?: 'all' | 'patient' | 'doctor' | 'nurse' | 'admin';
+      channel?: 'clinical_alerts' | 'neural_mesh' | 'security_alerts';
+    }) {
+      const res = await fetch(`${API_BASE}/admin/broadcast`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        credentials: "include",
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to dispatch broadcast");
+      return data;
+    },
+    async testSseStream(): Promise<{ ok: boolean; events: number; firstFrameMs: number | null; totalMs: number; frames: any[] }> {
+      const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
+      const res = await fetch(`${API_BASE}/admin/stream-check`, {
+        method: "GET",
+        headers: { Accept: "text/event-stream" },
+        cache: "no-store",
+        credentials: "include"
+      });
+      if (!res.ok || !res.body) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || `SSE diagnostic returned HTTP ${res.status}`);
+      }
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      let firstFrameMs: number | null = null;
+      const frames: any[] = [];
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        let nl: number;
+        while ((nl = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          if (line.startsWith("data: ")) {
+            if (firstFrameMs === null) {
+              firstFrameMs = Math.max(1, Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0));
+            }
+            const raw = line.slice(6);
+            if (raw === "[DONE]") break;
+            try {
+              frames.push(JSON.parse(raw));
+            } catch {}
+          }
+        }
+      }
+      const totalMs = Math.max(1, Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0));
+      return { ok: frames.length > 0, events: frames.length, firstFrameMs, totalMs, frames };
     },
     async listBilling(page: number = 1, limit: number = 10) {
       const res = await fetch(`${API_BASE}/admin/billing/all?page=${page}&limit=${limit}`, {

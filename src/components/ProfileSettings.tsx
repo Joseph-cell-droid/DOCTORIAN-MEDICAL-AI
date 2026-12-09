@@ -7,7 +7,6 @@ import {
   Mail,
   Shield,
   Save,
-  Loader2,
   CheckCircle2,
   AlertCircle,
   LogOut,
@@ -51,6 +50,7 @@ import {
   KeyRound
 } from 'lucide-react';
 import { api, User as UserType } from '../api';
+import { DoctorianLoader } from './DoctorianLoader';
 import { UpgradeModal } from './UpgradeModal';
 import { TwoFactorModal } from './TwoFactorModal';
 import { OfflinePackageManagerModal } from './OfflinePackageManagerModal';
@@ -484,7 +484,7 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
             disabled={isSaving}
             className="px-4 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white text-xs font-bold shadow-lg shadow-cyan-500/20 flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-50"
           >
-            {isSaving ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}
+            {isSaving ? <DoctorianLoader size={15} className="text-white" /> : <Save size={15} />}
             <span>Save Preferences</span>
           </button>
 
@@ -921,7 +921,7 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
                   >
                     {isBenchmarking ? (
                       <>
-                        <Loader2 size={15} className="animate-spin" />
+                        <DoctorianLoader size={15} />
                         <span>Pinging Neural Engine...</span>
                       </>
                     ) : (
@@ -996,7 +996,7 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
                     disabled={isTestingCrypto}
                     className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-2 transition-all cursor-pointer shadow-md shadow-emerald-600/20 shrink-0"
                   >
-                    {isTestingCrypto ? <Loader2 size={14} className="animate-spin" /> : <Shield size={14} />}
+                    {isTestingCrypto ? <DoctorianLoader size={14} /> : <Shield size={14} />}
                     <span>Test Enclave Cipher</span>
                   </button>
                 </div>
@@ -1110,7 +1110,7 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
                         }}
                         className="px-4 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-50 shrink-0"
                       >
-                        {isRotatingKeys ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
+                        {isRotatingKeys ? <DoctorianLoader size={14} /> : <RefreshCw size={14} />}
                         <span>Generate Fresh 8 Keys</span>
                       </button>
                     </div>
@@ -1226,7 +1226,7 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
                     disabled={isPingingHardware}
                     className="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold flex items-center gap-2 transition-all cursor-pointer shadow-md shadow-cyan-600/20 shrink-0"
                   >
-                    {isPingingHardware ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} />}
+                    {isPingingHardware ? <DoctorianLoader size={14} /> : <Play size={14} />}
                     <span>Simulate Sensor Ping</span>
                   </button>
                 </div>
@@ -1412,7 +1412,7 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
                         disabled={isSosSimulating}
                         className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold flex items-center gap-2 transition-all cursor-pointer shadow-md shadow-rose-600/30"
                       >
-                        {isSosSimulating ? <Loader2 size={14} className="animate-spin" /> : <AlertTriangle size={14} />}
+                        {isSosSimulating ? <DoctorianLoader size={14} /> : <AlertTriangle size={14} />}
                         <span>Simulate Emergency SOS Dispatch</span>
                       </button>
                     </div>
@@ -1531,7 +1531,7 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
                     disabled={isPruningCache}
                     className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold flex items-center gap-2 transition-all cursor-pointer shrink-0"
                   >
-                    {isPruningCache ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
+                    {isPruningCache ? <DoctorianLoader size={14} /> : <Trash2 size={14} />}
                     <span>Prune Cache Buffer</span>
                   </button>
                 </div>

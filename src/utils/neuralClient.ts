@@ -227,12 +227,20 @@ export function startNeuralMeshClient() {
   connectSocket();
 
   window.addEventListener('online', () => {
+    reconnectAttempt = 0;
     connectSocket();
+    void flushNeuralOutbox();
+    void flushCommOutbox(tokenResolver ? tokenResolver() : null);
+  });
+  window.addEventListener('doctorian-server-recovered', () => {
+    reconnectAttempt = 0;
+    reconnectNeuralMeshClient();
     void flushNeuralOutbox();
     void flushCommOutbox(tokenResolver ? tokenResolver() : null);
   });
   window.addEventListener('offline_forced_changed', () => {
     if (localStorage.getItem('medical_forced_offline') !== 'true' && navigator.onLine) {
+      reconnectAttempt = 0;
       connectSocket();
       void flushNeuralOutbox();
       void flushCommOutbox(tokenResolver ? tokenResolver() : null);
@@ -243,8 +251,16 @@ export function startNeuralMeshClient() {
 }
 
 export function reconnectNeuralMeshClient() {
+  if (reconnectTimer) {
+    window.clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  reconnectAttempt = 0;
   if (socket) {
-    try { socket.close(); } catch {}
+    try {
+      socket.onclose = null;
+      socket.close();
+    } catch {}
     socket = null;
   }
   connectSocket();

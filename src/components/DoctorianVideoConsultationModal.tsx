@@ -28,7 +28,6 @@ import {
   FileText,
   PhoneCall,
   CheckCircle2,
-  Loader2,
   Play,
   Pause,
   HeartPulse,
@@ -38,6 +37,7 @@ import {
   Radio
 } from 'lucide-react';
 import { api, type TelephonyContact, type SmsDispatchRecord } from '../api';
+import { DoctorianLoader } from './DoctorianLoader';
 import { triggerDoctorMentorCallAlarm } from '../utils/doctorMentorAlarmEngine';
 import { UGANDAN_CLINICIAN_PERSONAS, ClinicianPersona } from '../utils/ugandanMedicalLexicon';
 import { speechEngine } from '../utils/speechEngine';
@@ -1598,7 +1598,7 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
                     onClick={() => void handleVideoCallAndSms()}
                     className="w-full min-h-[42px] px-3 rounded-xl bg-gradient-to-r from-emerald-600 to-cyan-600 hover:from-emerald-500 hover:to-cyan-500 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
                   >
-                    {isDispatchingSms ? <Loader2 className="w-4 h-4 animate-spin" /> : <PhoneCall className="w-4 h-4" />}
+                    {isDispatchingSms ? <DoctorianLoader className="w-4 h-4 text-white" /> : <PhoneCall className="w-4 h-4" />}
                     <span>
                       {selectedSmsContact ? `Video Call & Auto-SMS ${selectedSmsContact.name.split(' ')[0]}` : 'Call & Auto-SMS'}
                     </span>

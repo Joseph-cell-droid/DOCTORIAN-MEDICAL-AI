@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { Bell, PlusCircle, Heart, GraduationCap, Wallet, Info, Loader2, RefreshCw } from 'lucide-react';
+import { Bell, PlusCircle, Heart, GraduationCap, Wallet, Info, RefreshCw } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
+import { DoctorianLoader } from './DoctorianLoader';
 import { api } from '../api';
 
 interface AdminInfoModalProps {
@@ -104,7 +105,7 @@ export const AdminInfoModal: React.FC<AdminInfoModalProps> = ({ isOpen, onClose 
                 
                 {loading ? (
                   <div className="flex justify-center py-8" role="status">
-                    <Loader2 className="animate-spin text-blue-600" size={24} />
+                    <DoctorianLoader size={24} />
                     <span className="sr-only">Loading broadcasts...</span>
                   </div>
                 ) : notifications.length > 0 ? (

@@ -116,7 +116,12 @@ self.addEventListener('fetch', (event) => {
 
   if (url.origin !== self.location.origin) return;
 
-  if (url.pathname.includes('/ws') || url.pathname.includes('/live')) {
+  if (
+    url.pathname.includes('/ws') ||
+    url.pathname.includes('/live') ||
+    url.pathname.includes('/stream') ||
+    event.request.headers.get('accept')?.includes('text/event-stream')
+  ) {
     return;
   }
 

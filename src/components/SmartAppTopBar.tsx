@@ -24,12 +24,12 @@ import {
   Volume2,
   VolumeX,
   CheckCircle2,
-  Loader2,
   Square,
   Bluetooth,
   Radio
 } from 'lucide-react';
 import type { NextGenTechTab } from './NextGenTechSuiteModal';
+import { DoctorianLoader } from './DoctorianLoader';
 import { api, type User } from '../api';
 import { useArduinoContext } from '../ArduinoContext';
 import { getInstalledPackageSummary } from '../utils/offlinePackageBuilder';
@@ -1367,7 +1367,7 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = ({
               {/* Live Stage Readout: Heard -> Interpreted -> Output */}
               {isInterpretingVoice ? (
                 <div className="p-2.5 rounded-xl bg-white/90 dark:bg-slate-900/90 border border-blue-200 dark:border-cyan-500/30 flex items-center gap-2 text-xs text-blue-700 dark:text-cyan-300 font-semibold">
-                  <Loader2 size={14} className="animate-spin shrink-0" />
+                  <DoctorianLoader size={14} className="shrink-0" />
                   <span>Interpreting speech &amp; generating clinical output...</span>
                 </div>
               ) : interpretationResult ? (

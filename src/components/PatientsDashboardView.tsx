@@ -6,6 +6,7 @@ import {
   Search, SlidersHorizontal, Sparkles, CheckCircle2, RefreshCw, X, Radio,
   Stethoscope, Eye, Filter, Check, Zap, Gauge
 } from 'lucide-react';
+import { DoctorianLoader } from './DoctorianLoader';
 
 export interface PatientTelemetryCard {
   id: string;
@@ -457,7 +458,7 @@ export const PatientsDashboardView: React.FC<PatientsDashboardViewProps> = ({
               {/* Vitals Telemetry Grid inside Card */}
               {isSyncing ? (
                 <div className="py-6 flex flex-col items-center justify-center text-slate-400 space-y-2 bg-slate-950/40 rounded-xl border border-slate-800/60">
-                  <RefreshCw size={20} className="animate-spin text-blue-400" />
+                  <DoctorianLoader size={20} label="Calibrating Transponder" />
                   <span className="text-xs font-bold tracking-wide uppercase">Calibrating Transponder...</span>
                 </div>
               ) : (

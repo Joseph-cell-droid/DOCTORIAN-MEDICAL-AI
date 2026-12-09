@@ -8,7 +8,6 @@ import {
   Book, 
   Shield, 
   Zap, 
-  Loader2, 
   AlertCircle,
   FileText,
   Brain,
@@ -18,6 +17,7 @@ import {
   ArrowRight
 } from 'lucide-react';
 import { api } from '../api';
+import { DoctorianLoader } from './DoctorianLoader';
 
 interface KnowledgeNode {
   id: string;
@@ -169,7 +169,7 @@ export const KnowledgeVault: React.FC = () => {
         <div className="lg:col-span-3">
           {loading ? (
             <div className="flex flex-col items-center justify-center py-20 opacity-50">
-              <Loader2 className="animate-spin text-blue-600 mb-4" size={32} />
+              <DoctorianLoader className="mb-4" size={32} />
               <p className="text-[10px] font-black uppercase tracking-widest text-slate-400">Synchronizing Matrix...</p>
             </div>
           ) : filteredNodes.length === 0 ? (

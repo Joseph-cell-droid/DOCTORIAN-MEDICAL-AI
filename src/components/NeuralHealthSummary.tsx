@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Sparkles, Brain, Loader2, ClipboardCheck, Activity, ShieldCheck, Zap, X, ChevronRight, Share2, Printer, Download, RefreshCw } from 'lucide-react';
+import { Sparkles, Brain, ClipboardCheck, Activity, ShieldCheck, Zap, X, ChevronRight, Share2, Printer, Download, RefreshCw } from 'lucide-react';
+import { DoctorianLoader } from './DoctorianLoader';
 import { api } from '../api';
 import { Vitals } from '../hooks/useArduino';
 import { exportMedicalReportPDF } from '../utils/pdfGenerator';
@@ -129,12 +130,11 @@ export const NeuralHealthSummary: React.FC<NeuralHealthSummaryProps> = ({ vitals
         ) : isGenerating ? (
           <div className="h-full flex flex-col items-center justify-center space-y-10 py-20">
             <div className="relative">
-              <div className="w-24 h-24 border-8 border-blue-600/20 border-t-blue-600 rounded-full animate-spin" />
-              <Brain size={32} className="absolute inset-0 m-auto text-blue-600 animate-pulse" />
+              <DoctorianLoader size={64} label="Synthesizing Neural Summary" />
             </div>
             <div className="text-center space-y-3">
               <div className="flex items-center justify-center gap-3">
-                <Loader2 size={16} className="animate-spin text-blue-600" />
+                <DoctorianLoader size={16} />
                 <h4 className="text-xl font-black text-slate-900 dark:text-white uppercase tracking-widest">Synthesizing Neural Summary</h4>
               </div>
               <p className="text-[10px] font-black text-slate-400 uppercase tracking-[0.2em] animate-pulse">Correlating Biometric Data Streams • Optimal Inference Active</p>

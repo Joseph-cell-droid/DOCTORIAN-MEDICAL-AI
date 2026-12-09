@@ -6,6 +6,7 @@ import {
   Stethoscope, Activity, FileText, Search, UserPlus,
   Compass, ShieldCheck, Cpu
 } from 'lucide-react';
+import { DoctorianLoader } from './DoctorianLoader';
 
 const ChatInterface = lazy(() => import('./ChatInterface').then(m => ({ default: m.ChatInterface })));
 
@@ -168,7 +169,7 @@ export function FloatingAI({ user, currentView, onNavigate }: FloatingAIProps) {
                     exit={{ opacity: 0, x: 20 }}
                     className="h-full"
                   >
-                    <Suspense fallback={<div className="flex items-center justify-center h-full text-xs font-bold text-slate-400">Loading AI Assistant...</div>}>
+                    <Suspense fallback={<div className="flex flex-col items-center justify-center gap-2.5 h-full text-xs font-bold text-slate-400"><DoctorianLoader size={28} /><span>Loading AI Assistant...</span></div>}>
                       <ChatInterface user={user} isExploreView={isMaximized} onMessageSent={() => {}} forcedPersona="support" />
                     </Suspense>
                   </motion.div>

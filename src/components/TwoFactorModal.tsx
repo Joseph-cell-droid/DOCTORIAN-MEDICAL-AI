@@ -10,7 +10,6 @@ import {
   Copy, 
   Check, 
   AlertCircle, 
-  Loader2, 
   ShieldAlert,
   ArrowRight,
   Fingerprint,
@@ -18,6 +17,7 @@ import {
   ExternalLink
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
+import { DoctorianLoader } from './DoctorianLoader';
 import { 
   generate2FASecret, 
   generateEmergencyRecoveryCodes, 
@@ -370,7 +370,7 @@ export const TwoFactorModal: React.FC<TwoFactorModalProps> = ({
                 >
                   {isLoading ? (
                     <>
-                      <Loader2 size={15} className="animate-spin" />
+                      <DoctorianLoader size={15} className="text-white" />
                       <span>Verifying...</span>
                     </>
                   ) : (

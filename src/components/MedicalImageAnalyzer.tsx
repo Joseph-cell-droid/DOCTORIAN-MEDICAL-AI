@@ -5,7 +5,6 @@ import {
   FileImage,
   AlertTriangle,
   CheckCircle2,
-  Loader2,
   Stethoscope,
   Camera,
   Volume2,
@@ -14,6 +13,7 @@ import {
   X
 } from 'lucide-react';
 import { api } from '../api';
+import { DoctorianLoader } from './DoctorianLoader';
 import { MedicalDisclaimer } from './common/MedicalDisclaimer';
 import { speechEngine } from '../utils/speechEngine';
 import { useAppLanguage, translate, getLanguageFontProfile } from '../utils/translations';
@@ -360,7 +360,7 @@ export const MedicalImageAnalyzer: React.FC<MedicalImageAnalyzerProps> = ({ addT
               disabled={analyzing || !previewUrl}
               className="w-full min-h-[44px] py-2.5 px-4 text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 disabled:opacity-50 rounded-xl transition-colors flex items-center justify-center gap-2 cursor-pointer"
             >
-              {analyzing ? <Loader2 size={16} className="animate-spin" /> : <Stethoscope size={16} />}
+              {analyzing ? <DoctorianLoader size={16} className="text-white" /> : <Stethoscope size={16} />}
               <span>{analyzing ? 'Generating Preliminary Observations...' : 'Run Preliminary Image Review'}</span>
             </button>
           </div>

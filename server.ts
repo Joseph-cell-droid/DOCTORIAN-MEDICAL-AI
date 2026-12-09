@@ -2531,10 +2531,24 @@ app.post('/api/ai/chat', async (req: AuthedRequest, res) => {
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
 
+    let clientClosed = false;
+    res.on('close', () => {
+      if (!res.writableFinished) {
+        clientClosed = true;
+      }
+    });
+
+    if (!res.writableEnded) {
+      res.write(': connected\n\n');
+    }
+
     const sendSse = (obj: Record<string, any>) => {
-      res.write(`data: ${JSON.stringify(obj)}\n\n`);
+      if (!clientClosed && !res.writableEnded) {
+        res.write(`data: ${JSON.stringify(obj)}\n\n`);
+      }
     };
 
     try {
@@ -2552,6 +2566,7 @@ app.post('/api/ai/chat', async (req: AuthedRequest, res) => {
           });
           let sentAny = false;
           for await (const chunk of stream) {
+            if (clientClosed) break;
             const textChunk = chunk.text || '';
             if (textChunk) {
               sentAny = true;
@@ -2560,8 +2575,11 @@ app.post('/api/ai/chat', async (req: AuthedRequest, res) => {
           }
           if (sentAny) {
             sendSse({ credits: 'Gemini 4 Hydrogen Cloud Active', model: 'gemini-4-hydrogen', citations: rag.entries });
-            res.write('data: [DONE]\n\n');
-            return res.end();
+            if (!clientClosed && !res.writableEnded) {
+              res.write('data: [DONE]\n\n');
+              res.end();
+            }
+            return;
           }
         } catch (gemStreamErr) {
           handleGeminiFailure(gemStreamErr, '/api/ai/chat [SSE]');
@@ -2569,47 +2587,103 @@ app.post('/api/ai/chat', async (req: AuthedRequest, res) => {
       }
 
       const hfToken = (process.env.HF_TOKEN || process.env.VITE_HF_TOKEN || process.env.HUGGINGFACE_API_KEY || '').trim();
-      if (hfToken && !hfToken.includes('your_')) {
+      if (hfToken && !hfToken.includes('your_') && !clientClosed) {
+        const hfAbort = new AbortController();
+        const onClientClose = () => {
+          if (!res.writableFinished) hfAbort.abort();
+        };
+        res.on('close', onClientClose);
+        const hfConnectTimeout = setTimeout(() => hfAbort.abort(), 5500);
         try {
           const hfRes = await fetch(HF_ROUTER_URL, {
             method: 'POST',
             headers: { Authorization: `Bearer ${hfToken}`, 'Content-Type': 'application/json' },
+            signal: hfAbort.signal,
             body: JSON.stringify({
               model: DEFAULT_HF_MODEL,
               messages: [
                 { role: 'system', content: systemInstruction },
-                ...rawMessages.slice(-8).map((m: any) => ({
-                  role: m.role === 'bot' || m.role === 'assistant' ? 'assistant' : 'user',
-                  content: String(m.text || m.content || '')
-                }))
+                ...(rawMessages.length > 0
+                  ? rawMessages.slice(-8).map((m: any) => ({
+                      role: m.role === 'bot' || m.role === 'assistant' ? 'assistant' : 'user',
+                      content: String(m.text || m.content || '')
+                    }))
+                  : [{ role: 'user', content: lastUserMsg || 'Clinical assistance' }])
               ],
               temperature,
-              max_tokens: 1600
+              max_tokens: 1600,
+              stream: true
             })
           });
-          if (hfRes.ok) {
-            const hfJson = (await hfRes.json()) as any;
-            const reply = hfJson?.choices?.[0]?.message?.content;
-            if (reply) {
-              sendSse({ text: reply, credits: `Hugging Face Router (${DEFAULT_HF_MODEL})` });
-              res.write('data: [DONE]\n\n');
-              return res.end();
+          clearTimeout(hfConnectTimeout);
+          if (hfRes.ok && hfRes.body) {
+            const reader = hfRes.body.getReader();
+            const decoder = new TextDecoder();
+            let hfBuffer = '';
+            let hfSent = false;
+            const streamCapTimeout = setTimeout(() => hfAbort.abort(), 18000);
+            try {
+              while (!clientClosed) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                hfBuffer += decoder.decode(value, { stream: true });
+                let nlIdx: number;
+                while ((nlIdx = hfBuffer.indexOf('\n')) >= 0) {
+                  const line = hfBuffer.slice(0, nlIdx).trim();
+                  hfBuffer = hfBuffer.slice(nlIdx + 1);
+                  if (!line.startsWith('data: ')) continue;
+                  const dataPart = line.slice(6).trim();
+                  if (dataPart === '[DONE]') continue;
+                  try {
+                    const parsed = JSON.parse(dataPart);
+                    const delta = parsed?.choices?.[0]?.delta?.content;
+                    if (delta) {
+                      hfSent = true;
+                      sendSse({ text: delta });
+                    }
+                  } catch {}
+                }
+              }
+            } finally {
+              clearTimeout(streamCapTimeout);
+            }
+            if (hfSent) {
+              sendSse({ credits: `Hugging Face Router (${DEFAULT_HF_MODEL})`, model: DEFAULT_HF_MODEL, citations: rag.entries });
+              if (!clientClosed && !res.writableEnded) {
+                res.write('data: [DONE]\n\n');
+                res.end();
+              }
+              return;
             }
           }
         } catch {
           // fall through to offline RAG
+        } finally {
+          clearTimeout(hfConnectTimeout);
+          res.off('close', onClientClose);
         }
       }
 
       const fallbackText = buildOfflineStructuredResponse(lastUserMsg || 'Clinical assistance', req.user?.role || 'patient', rag);
-      sendSse({ text: fallbackText, credits: 'Uganda Clinical Guidelines Core', model: 'ucg-2023-rag-fallback' });
-      res.write('data: [DONE]\n\n');
-      return res.end();
-    } catch (streamErr) {
+      const chunks = fallbackText.match(/.{1,120}(\s|$)/g) || [fallbackText];
+      for (const piece of chunks) {
+        if (clientClosed) break;
+        sendSse({ text: piece });
+      }
+      sendSse({ credits: 'Uganda Clinical Guidelines Core', model: 'ucg-2023-rag-fallback', citations: rag.entries });
+      if (!clientClosed && !res.writableEnded) {
+        res.write('data: [DONE]\n\n');
+        res.end();
+      }
+      return;
+    } catch {
       const safeFallback = buildOfflineStructuredResponse(lastUserMsg || 'Clinical assistance', 'patient', rag);
       sendSse({ text: safeFallback, credits: 'Medbot Safe Fallback' });
-      res.write('data: [DONE]\n\n');
-      return res.end();
+      if (!clientClosed && !res.writableEnded) {
+        res.write('data: [DONE]\n\n');
+        res.end();
+      }
+      return;
     }
   }
 
@@ -2644,18 +2718,23 @@ app.post('/api/ai/chat', async (req: AuthedRequest, res) => {
 
     const hfToken = (process.env.HF_TOKEN || process.env.VITE_HF_TOKEN || process.env.HUGGINGFACE_API_KEY || '').trim();
     if (hfToken && !hfToken.includes('your_')) {
+      const hfJsonAbort = new AbortController();
+      const hfJsonTimeout = setTimeout(() => hfJsonAbort.abort(), 6500);
       try {
         const hfResp = await fetch(HF_ROUTER_URL, {
           method: 'POST',
           headers: { Authorization: `Bearer ${hfToken}`, 'Content-Type': 'application/json' },
+          signal: hfJsonAbort.signal,
           body: JSON.stringify({
             model: DEFAULT_HF_MODEL,
             messages: [
               { role: 'system', content: systemInstruction },
-              ...rawMessages.slice(-8).map((m: any) => ({
-                role: m.role === 'bot' || m.role === 'assistant' ? 'assistant' : 'user',
-                content: String(m.text || m.content || '')
-              }))
+              ...(rawMessages.length > 0
+                ? rawMessages.slice(-8).map((m: any) => ({
+                    role: m.role === 'bot' || m.role === 'assistant' ? 'assistant' : 'user',
+                    content: String(m.text || m.content || '')
+                  }))
+                : [{ role: 'user', content: lastUserMsg || 'Clinical assistance' }])
             ],
             temperature,
             max_tokens: 1600
@@ -2676,6 +2755,8 @@ app.post('/api/ai/chat', async (req: AuthedRequest, res) => {
         }
       } catch {
         // fallback cleanly
+      } finally {
+        clearTimeout(hfJsonTimeout);
       }
     }
 
@@ -3897,8 +3978,400 @@ app.patch('/api/admin/users/:id/update', requireRoles(['admin']), (req: AuthedRe
 });
 
 app.get('/api/admin/audit-logs', requireRoles(['admin']), (_req, res) => {
-  const logs = db.prepare('SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 50').all();
+  const logs = db.prepare('SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 80').all();
   res.json({ logs });
+});
+
+app.post('/api/admin/users', requireRoles(['admin']), (req: AuthedRequest, res) => {
+  const {
+    email,
+    displayName,
+    password,
+    role = 'patient',
+    facility = 'Doctorian Network',
+    specialty = '',
+    phone = '',
+    licenseNumber = ''
+  } = req.body || {};
+
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const cleanName = String(displayName || '').trim().slice(0, 80);
+  const cleanPassword = String(password || '');
+  const allowedRoles = ['patient', 'doctor', 'nurse', 'laboratory', 'pharmacist', 'hospital_admin', 'admin'];
+  const safeRole = allowedRoles.includes(String(role)) ? String(role) : 'patient';
+
+  if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    return res.status(400).json({ error: 'Valid email address is required.' });
+  }
+  if (cleanName.length < 2) {
+    return res.status(400).json({ error: 'Display name must be at least 2 characters.' });
+  }
+  if (cleanPassword.length < 8) {
+    return res.status(400).json({ error: 'Password must be at least 8 characters.' });
+  }
+
+  const existing = db.prepare('SELECT id FROM users WHERE LOWER(email) = LOWER(?)').get(cleanEmail);
+  if (existing) {
+    return res.status(409).json({ error: 'An account with this email already exists.' });
+  }
+
+  const id = `usr-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+  const passwordHash = bcrypt.hashSync(cleanPassword, 12);
+
+  db.prepare(`
+    INSERT INTO users (id, email, password_hash, display_name, role, specialty, facility, phone, license_number, status, license_verified)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 1)
+  `).run(
+    id,
+    cleanEmail,
+    passwordHash,
+    cleanName,
+    safeRole,
+    String(specialty || '').trim().slice(0, 80) || null,
+    String(facility || '').trim().slice(0, 100) || null,
+    String(phone || '').trim().slice(0, 32) || null,
+    String(licenseNumber || '').trim().slice(0, 64) || null
+  );
+
+  logAudit(req.user!.id, req.user!.email, req.user!.role, 'ADMIN_USER_CREATED', id, `Created ${safeRole} account for ${cleanEmail}`);
+  recordSecurityEvent('ADMIN_ACCOUNT_CREATED', 'info', getClientIp(req), cleanEmail, `Provisioned by admin ${req.user!.email}`);
+
+  const created = db
+    .prepare('SELECT id, email, display_name, role, specialty, facility, phone, license_number, status, license_verified, created_at FROM users WHERE id = ?')
+    .get(id);
+  res.status(201).json({ success: true, id, user: created });
+});
+
+app.patch('/api/admin/users/:id/role', requireRoles(['admin']), (req: AuthedRequest, res) => {
+  const { id } = req.params;
+  const role = String(req.body?.role || '');
+  const allowedRoles = ['patient', 'doctor', 'nurse', 'laboratory', 'pharmacist', 'hospital_admin', 'admin'];
+  if (!allowedRoles.includes(role)) {
+    return res.status(400).json({ error: 'Invalid role selected.' });
+  }
+  const target = db.prepare('SELECT id, email FROM users WHERE id = ?').get(id) as any;
+  if (!target) return res.status(404).json({ error: 'User account not found.' });
+  db.prepare('UPDATE users SET role = ? WHERE id = ?').run(role, id);
+  logAudit(req.user!.id, req.user!.email, req.user!.role, 'ADMIN_ROLE_UPDATED', id, `Set role=${role} for ${target.email}`);
+  res.json({ success: true });
+});
+
+app.patch('/api/admin/users/:id/status', requireRoles(['admin']), (req: AuthedRequest, res) => {
+  const { id } = req.params;
+  const status = String(req.body?.status || '');
+  if (!['active', 'suspended', 'pending_verification'].includes(status)) {
+    return res.status(400).json({ error: 'Invalid status selected.' });
+  }
+  const target = db.prepare('SELECT id, email FROM users WHERE id = ?').get(id) as any;
+  if (!target) return res.status(404).json({ error: 'User account not found.' });
+  db.prepare('UPDATE users SET status = ? WHERE id = ?').run(status, id);
+  if (status === 'suspended') {
+    revokeAllUserSessions(id);
+  }
+  logAudit(req.user!.id, req.user!.email, req.user!.role, 'ADMIN_STATUS_UPDATED', id, `Set status=${status} for ${target.email}`);
+  res.json({ success: true });
+});
+
+app.post('/api/admin/users/:id/revoke', requireRoles(['admin']), (req: AuthedRequest, res) => {
+  const { id } = req.params;
+  const target = db.prepare('SELECT id, email FROM users WHERE id = ?').get(id) as any;
+  if (!target) return res.status(404).json({ error: 'User account not found.' });
+  revokeAllUserSessions(id);
+  logAudit(req.user!.id, req.user!.email, req.user!.role, 'ADMIN_SESSIONS_REVOKED', id, `Force-revoked active sessions for ${target.email}`);
+  recordSecurityEvent('ADMIN_SESSION_REVOKE', 'warning', getClientIp(req), target.email, `All sessions revoked by ${req.user!.email}`);
+  res.json({ success: true });
+});
+
+app.delete('/api/admin/users/:id', requireRoles(['admin']), (req: AuthedRequest, res) => {
+  const { id } = req.params;
+  if (id === req.user!.id) {
+    return res.status(400).json({ error: 'Administrators cannot delete their own currently signed-in account.' });
+  }
+  const target = db.prepare('SELECT id, email FROM users WHERE id = ?').get(id) as any;
+  if (!target) return res.status(404).json({ error: 'User account not found.' });
+  revokeAllUserSessions(id);
+  db.prepare('DELETE FROM users WHERE id = ?').run(id);
+  logAudit(req.user!.id, req.user!.email, req.user!.role, 'ADMIN_USER_DELETED', id, `Deleted account ${target.email}`);
+  recordSecurityEvent('ADMIN_ACCOUNT_DELETED', 'warning', getClientIp(req), target.email, `Deleted by admin ${req.user!.email}`);
+  res.json({ success: true });
+});
+
+app.get('/api/admin/connections-summary', requireRoles(['admin']), (_req: AuthedRequest, res) => {
+  const t0 = performance.now();
+  db.prepare('SELECT 1').get();
+  const dbPingMs = Math.max(0.1, Number((performance.now() - t0).toFixed(2)));
+
+  let dbSizeBytes = 0;
+  try {
+    const dbFile = path.resolve(process.cwd(), '.data', 'doctorian.db');
+    if (fs.existsSync(dbFile)) {
+      dbSizeBytes = fs.statSync(dbFile).size;
+    }
+  } catch {}
+
+  const activeSessions = (db.prepare('SELECT COUNT(*) as c FROM sessions WHERE revoked = 0 AND expires_at > ?').get(Date.now()) as { c: number }).c;
+  const totalUsers = (db.prepare('SELECT COUNT(*) as c FROM users').get() as { c: number }).c;
+  const totalPatients = (db.prepare('SELECT COUNT(*) as c FROM patients').get() as { c: number }).c;
+  const watchReadings = (db.prepare('SELECT COUNT(*) as c FROM watch_device_vitals').get() as { c: number }).c;
+  const smsThreads = (db.prepare('SELECT COUNT(*) as c FROM gsm_sms_threads').get() as { c: number }).c;
+  const smsDispatches = (db.prepare('SELECT COUNT(*) as c FROM sms_dispatches').get() as { c: number }).c;
+  const auditCount = (db.prepare('SELECT COUNT(*) as c FROM audit_logs').get() as { c: number }).c;
+
+  const rawKey = (process.env.GEMINI_API_KEY || '').trim();
+  const keyHash = rawKey ? getKeyHash(rawKey) : '';
+  const hasUsableGemini =
+    !isLikelyPlaceholderKey(rawKey) &&
+    !(geminiKeyHealth.keyHash === keyHash && geminiKeyHealth.issue !== null);
+  const hfToken = (process.env.HF_TOKEN || process.env.VITE_HF_TOKEN || process.env.HUGGINGFACE_API_KEY || '').trim();
+  const hasHf = Boolean(hfToken && !isLikelyPlaceholderKey(hfToken));
+
+  const neuralStats = getNeuralNetworkStats();
+
+  res.json({
+    serverTime: new Date().toISOString(),
+    database: {
+      engine: 'SQLite WAL + Enterprise EHR Schema',
+      status: 'connected',
+      pingMs: dbPingMs,
+      sizeBytes: dbSizeBytes,
+      cloudSqlConfigured: Boolean(process.env.SQL_HOST),
+      totalUsers,
+      totalPatients,
+      auditCount
+    },
+    aiEngine: {
+      status: hasUsableGemini || hasHf ? 'connected' : 'offline-fallback',
+      geminiConfigured: hasUsableGemini,
+      geminiIssue: geminiKeyHealth.keyHash === keyHash ? geminiKeyHealth.issue : null,
+      geminiModel: 'gemini-4-hydrogen',
+      huggingfaceConfigured: hasHf,
+      huggingfaceModel: DEFAULT_HF_MODEL
+    },
+    neuralMesh: {
+      status: neuralStats.networkStatus,
+      connectedSockets: neuralStats.connectedSockets,
+      totalMessages: neuralStats.totalMessages,
+      unreadCount: neuralStats.unreadCount,
+      activeSessions
+    },
+    wearableBridge: {
+      wsEndpoints: ['/api/device/vitals', '/ws/biometrics', '/ws/neural'],
+      storedReadings: watchReadings
+    },
+    gsmGateway: {
+      connected: gsmModemState.connected,
+      portPath: gsmModemState.portPath,
+      baudRate: gsmModemState.baudRate,
+      operatorName: gsmModemState.operatorName,
+      signalCsq: gsmModemState.signalCsq,
+      smsThreads,
+      smsDispatches
+    },
+    enterpriseEhr: {
+      bridgePrefix: '/api/v1',
+      ehrPort: EHR_PORT,
+      status: 'active'
+    }
+  });
+});
+
+app.post('/api/admin/system-control', requireRoles(['admin']), (req: AuthedRequest, res) => {
+  const action = String(req.body?.action || '').trim();
+  const allowedActions = ['backup', 'optimize', 'integrity_check', 'prune_sessions', 'refresh_telemetry'];
+  if (!allowedActions.includes(action)) {
+    return res.status(400).json({ error: 'Unsupported system control action.' });
+  }
+
+  if (action === 'backup') {
+    const usersSanitized = db
+      .prepare('SELECT id, email, display_name, role, specialty, facility, status, license_verified, mfa_enabled, created_at FROM users ORDER BY created_at DESC LIMIT 200')
+      .all();
+    const recentAudits = db.prepare('SELECT id, actor_email, actor_role, action, resource, details, created_at FROM audit_logs ORDER BY created_at DESC LIMIT 100').all();
+    const counts = {
+      users: (db.prepare('SELECT COUNT(*) as c FROM users').get() as { c: number }).c,
+      patients: (db.prepare('SELECT COUNT(*) as c FROM patients').get() as { c: number }).c,
+      prescriptions: (db.prepare('SELECT COUNT(*) as c FROM prescriptions').get() as { c: number }).c,
+      labResults: (db.prepare('SELECT COUNT(*) as c FROM lab_results').get() as { c: number }).c,
+      appointments: (db.prepare('SELECT COUNT(*) as c FROM appointments').get() as { c: number }).c,
+      referrals: (db.prepare('SELECT COUNT(*) as c FROM referrals').get() as { c: number }).c,
+      auditLogs: (db.prepare('SELECT COUNT(*) as c FROM audit_logs').get() as { c: number }).c
+    };
+    logAudit(req.user!.id, req.user!.email, req.user!.role, 'ADMIN_SNAPSHOT_BACKUP', 'system', 'Generated sanitized platform diagnostic snapshot');
+    recordSecurityEvent('ADMIN_SNAPSHOT_BACKUP', 'info', getClientIp(req), req.user!.email, 'Diagnostic JSON backup downloaded by admin');
+    return res.json({
+      success: true,
+      action,
+      message: 'Diagnostic snapshot generated cleanly.',
+      snapshot: {
+        exportedAt: new Date().toISOString(),
+        exportedBy: req.user!.email,
+        platform: 'Doctorian AI Clinical Platform',
+        counts,
+        accounts: usersSanitized,
+        recentAuditLogs: recentAudits
+      }
+    });
+  }
+
+  if (action === 'optimize') {
+    const t0 = performance.now();
+    db.pragma('optimize');
+    db.pragma('wal_checkpoint(TRUNCATE)');
+    const elapsedMs = Math.max(0.2, Number((performance.now() - t0).toFixed(2)));
+    logAudit(req.user!.id, req.user!.email, req.user!.role, 'ADMIN_DB_OPTIMIZED', 'database', `SQLite WAL checkpoint & PRAGMA optimize (${elapsedMs} ms)`);
+    return res.json({
+      success: true,
+      action,
+      elapsedMs,
+      message: `Database optimized & WAL checkpointed in ${elapsedMs} ms.`
+    });
+  }
+
+  if (action === 'integrity_check') {
+    const quick = db.pragma('quick_check', { simple: true });
+    const chain = verifySecurityChain();
+    const activeSessions = (db.prepare('SELECT COUNT(*) as c FROM sessions WHERE revoked = 0 AND expires_at > ?').get(Date.now()) as { c: number }).c;
+    logAudit(req.user!.id, req.user!.email, req.user!.role, 'ADMIN_INTEGRITY_AUDIT', 'security', `SQLite=${String(quick)} HashChain=${chain.valid ? 'VALID' : 'ALERT'}`);
+    recordSecurityEvent('ADMIN_INTEGRITY_CHECK', chain.valid ? 'info' : 'critical', getClientIp(req), req.user!.email, `QuickCheck=${String(quick)}, Chain=${chain.valid}`);
+    return res.json({
+      success: true,
+      action,
+      sqliteCheck: String(quick),
+      chainIntegrity: chain,
+      activeSessions,
+      message: `Integrity check passed (${String(quick)}). Security chain: ${chain.valid ? 'INTACT' : 'ALERT'}.`
+    });
+  }
+
+  if (action === 'prune_sessions') {
+    const result = db.prepare('DELETE FROM sessions WHERE revoked = 1 OR expires_at < ?').run(Date.now());
+    const removedCount = Number(result.changes || 0);
+    logAudit(req.user!.id, req.user!.email, req.user!.role, 'ADMIN_SESSIONS_PRUNED', 'sessions', `Removed ${removedCount} expired or revoked session records`);
+    return res.json({
+      success: true,
+      action,
+      removedCount,
+      message: `Pruned ${removedCount} expired/revoked session record${removedCount === 1 ? '' : 's'}.`
+    });
+  }
+
+  const neuralStats = getNeuralNetworkStats();
+  logAudit(req.user!.id, req.user!.email, req.user!.role, 'ADMIN_TELEMETRY_SYNC', 'neural_mesh', `Synced ${neuralStats.connectedSockets} WebSocket nodes`);
+  return res.json({
+    success: true,
+    action,
+    stats: neuralStats,
+    message: `Telemetry workers synchronized (${neuralStats.connectedSockets} active socket nodes).`
+  });
+});
+
+app.post('/api/admin/broadcast', requireRoles(['admin']), (req: AuthedRequest, res) => {
+  const subject = String(req.body?.subject || '').trim().slice(0, 120);
+  const content = String(req.body?.content || '').trim().slice(0, 1000);
+  const priorityRaw = String(req.body?.priority || 'urgent');
+  const targetRoleRaw = String(req.body?.targetRole || 'all');
+  const channelRaw = String(req.body?.channel || 'clinical_alerts');
+
+  if (subject.length < 2) {
+    return res.status(400).json({ error: 'Broadcast subject must be at least 2 characters.' });
+  }
+  if (content.length < 4) {
+    return res.status(400).json({ error: 'Broadcast message must be at least 4 characters.' });
+  }
+
+  const priority = (['normal', 'urgent', 'stat_emergency'].includes(priorityRaw) ? priorityRaw : 'urgent') as
+    | 'normal'
+    | 'urgent'
+    | 'stat_emergency';
+  const targetRole = (['all', 'patient', 'doctor', 'nurse', 'admin'].includes(targetRoleRaw) ? targetRoleRaw : 'all') as
+    | 'all'
+    | 'patient'
+    | 'doctor'
+    | 'nurse'
+    | 'admin';
+  const channel = ['clinical_alerts', 'neural_mesh', 'security_alerts'].includes(channelRaw)
+    ? channelRaw
+    : 'clinical_alerts';
+
+  const signal = dispatchNeuralSignal({
+    channel,
+    eventType: priority === 'stat_emergency' ? 'alarm' : 'alert',
+    senderId: req.user!.id,
+    senderName: req.user!.displayName || 'System Administrator',
+    senderRole: 'admin',
+    targetRole,
+    subject,
+    content,
+    priority
+  });
+
+  logAudit(req.user!.id, req.user!.email, req.user!.role, 'ADMIN_BROADCAST_SENT', signal.id, `[${priority}] to ${targetRole}: ${subject}`);
+  res.status(201).json({ success: true, signal });
+});
+
+// Real-time Server-Sent Events (SSE) Streaming Diagnostic Check for Admin Verification
+app.get('/api/admin/stream-check', requireRoles(['admin']), async (req: AuthedRequest, res) => {
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+
+  let closed = false;
+  res.on('close', () => {
+    if (!res.writableFinished) {
+      closed = true;
+    }
+  });
+
+  if (!res.writableEnded) {
+    res.write(': stream-diagnostic-ready\n\n');
+  }
+
+  const sendFrame = (payload: Record<string, any>) => {
+    if (!closed && !res.writableEnded) {
+      res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    }
+  };
+
+  const t0 = performance.now();
+  db.prepare('SELECT 1 as ok').get();
+  const dbPingMs = Math.max(0.1, Number((performance.now() - t0).toFixed(2)));
+  const neuralStats = getNeuralNetworkStats();
+
+  sendFrame({
+    seq: 1,
+    stage: 'handshake',
+    status: 'ok',
+    message: 'SSE pipeline open with unbuffered chunk flushing',
+    ts: new Date().toISOString()
+  });
+
+  await new Promise((r) => setTimeout(r, 80));
+  if (!closed) {
+    sendFrame({
+      seq: 2,
+      stage: 'telemetry_probe',
+      dbPingMs,
+      connectedSockets: neuralStats.connectedSockets,
+      totalMessages: neuralStats.totalMessages,
+      gsmConnected: gsmModemState.connected,
+      ts: new Date().toISOString()
+    });
+  }
+
+  await new Promise((r) => setTimeout(r, 80));
+  if (!closed) {
+    sendFrame({
+      seq: 3,
+      stage: 'complete',
+      verifiedBy: req.user!.email,
+      status: 'streaming_healthy',
+      ts: new Date().toISOString()
+    });
+    res.write('data: [DONE]\n\n');
+    res.end();
+  }
 });
 
 // ---------------------------------------------------------------------------

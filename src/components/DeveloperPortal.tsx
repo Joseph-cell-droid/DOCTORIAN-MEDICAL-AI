@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { 
-  Terminal, 
+  Terminal,
   Key, 
   Plus, 
   Trash2, 
@@ -31,6 +31,7 @@ import {
   Monitor,
   Tablet
 } from 'lucide-react';
+import { DoctorianLoader } from './DoctorianLoader';
 import { api } from '../api';
 import { motion, AnimatePresence } from 'motion/react';
 import {
@@ -560,7 +561,7 @@ console.log(data.choices[0].message.content);
               <div className="divide-y divide-slate-50 dark:divide-slate-800">
                 {isLoading ? (
                   <div className="p-12 text-center">
-                    <div className="w-8 h-8 border-4 border-blue-600/20 border-t-blue-600 rounded-full animate-spin mx-auto mb-4" />
+                    <DoctorianLoader size={32} className="mx-auto mb-4" label="Scanning Registry" />
                     <p className="text-xs font-black text-slate-400 uppercase tracking-widest">Scanning Registry...</p>
                   </div>
                 ) : keys.length === 0 ? (
@@ -742,7 +743,7 @@ console.log(data.choices[0].message.content);
                   className="w-full py-4 bg-blue-600 dark:bg-blue-500 text-white rounded-xl font-black uppercase tracking-widest hover:bg-blue-700 dark:hover:bg-blue-600 transition-all shadow-lg shadow-blue-500/20 flex items-center justify-center gap-2 disabled:opacity-50"
                 >
                   {isCreating ? (
-                     <div className="w-5 h-5 border-2 border-white/20 border-t-white rounded-full animate-spin" />
+                     <DoctorianLoader size={20} className="text-white" />
                   ) : (
                     <>
                       <Plus className="w-5 h-5" />

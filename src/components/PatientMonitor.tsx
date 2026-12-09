@@ -3,11 +3,12 @@ import {
   Wifi, Bluetooth, Play, Square, Thermometer,
   Heart, Droplets, Wind, Activity, AlertTriangle,
   CheckCircle, Info, Radio, Signal, XCircle, Monitor, Stethoscope, WifiOff,
-  Smartphone, MessageSquare, Phone, Cpu, Loader2, Zap, Settings, Brain, Sparkles, X, PhoneCall, User as UserIcon, Users, TrendingUp, TrendingDown, Clock3, Sliders,
+  Smartphone, MessageSquare, Phone, Cpu, Zap, Settings, Brain, Sparkles, X, PhoneCall, User as UserIcon, Users, TrendingUp, TrendingDown, Clock3, Sliders,
   Database, Waves, Dna, Microscope, Layers, Fingerprint, ChevronRight, ShieldAlert, ShieldCheck, RefreshCw, Clock, Download, Share2, AlertCircle, Save, Undo, Folder, Plus, Trash2, LayoutGrid,
   Cloud, Volume2, VolumeX, Siren
 } from 'lucide-react';
 import { HumanBodyVitalsModel } from './HumanBodyVitalsModel';
+import { DoctorianLoader } from './DoctorianLoader';
 import { ModernizedPatientMonitorView } from './ModernizedPatientMonitorView';
 import { PatientsDashboardView } from './PatientsDashboardView';
 import { useArduino, HealthStatus, Vitals } from '../hooks/useArduino';
@@ -500,9 +501,7 @@ const DiagnosticAnalysisView: React.FC<{ vitals: Vitals | null; history: Vitals[
             
             <div className="flex items-center justify-between relative z-10">
                <div className="flex items-center gap-4">
-                  <div className="w-12 h-12 rounded-full border-4 border-blue-600/20 border-t-blue-600 animate-spin-slow flex items-center justify-center">
-                     <Dna size={18} className="text-blue-500" />
-                  </div>
+                  <DoctorianLoader size={48} label="Signal Integrity" />
                   <div>
                      <p className="text-[10px] font-black text-slate-500 uppercase mb-1">Signal Integrity</p>
                      <p className="text-lg font-black text-blue-500">99.4%</p>
@@ -2576,7 +2575,7 @@ export const PatientMonitor: React.FC<{ arduino: any; user?: User | null; onUpda
               >
                 {isBiomarkerScanning ? (
                   <>
-                    <Loader2 size={15} className="animate-spin text-blue-200" />
+                    <DoctorianLoader size={15} className="text-white" />
                     <span>Analyzing...</span>
                   </>
                 ) : (
@@ -3662,7 +3661,7 @@ export const PatientMonitor: React.FC<{ arduino: any; user?: User | null; onUpda
                         </motion.div>
                       ) : isAiLoading ? (
                         <div className="flex items-center gap-3 p-4 bg-white/5 rounded-2xl animate-pulse">
-                           <Loader2 size={16} className="animate-spin text-blue-400" />
+                           <DoctorianLoader size={16} />
                            <span className="text-[10px] font-black uppercase tracking-widest text-slate-400 text-high-visibility">Synthesizing Bio-Markers...</span>
                         </div>
                       ) : (

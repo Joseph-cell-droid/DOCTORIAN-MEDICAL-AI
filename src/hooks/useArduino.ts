@@ -752,6 +752,14 @@ export const useArduino = () => {
       if (!isBroadcaster) {
         setConnection({ connected: false, type: null, deviceName: null });
       }
+      let forcedOffline = false;
+      try {
+        forcedOffline = localStorage.getItem('medical_forced_offline') === 'true';
+      } catch {}
+      if (forcedOffline || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+        addConnectionLog("Biometrics WebSocket paused while offline.", "info");
+        return;
+      }
       const delay = Math.min(20000, 2000 * Math.pow(1.5, wsReconnectAttemptRef.current)) + Math.round(Math.random() * 500);
       wsReconnectAttemptRef.current += 1;
       addConnectionLog(`WebSocket channel closed. Reconnect scheduled in ${(delay / 1000).toFixed(1)}s...`, "warn");

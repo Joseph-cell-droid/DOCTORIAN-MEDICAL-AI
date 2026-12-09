@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { Cloud, Sun, CloudRain, CloudLightning, Wind, Thermometer, MapPin, Loader2, AlertCircle } from 'lucide-react';
+import { Cloud, Sun, CloudRain, CloudLightning, Wind, Thermometer, MapPin, AlertCircle } from 'lucide-react';
+import { DoctorianLoader } from './DoctorianLoader';
 import { motion, AnimatePresence } from 'motion/react';
 
 interface WeatherData {
@@ -132,7 +133,7 @@ export const WeatherWidget: React.FC = () => {
             exit={{ opacity: 0 }}
             className="flex flex-col items-center justify-center py-8"
           >
-            <Loader2 className="animate-spin text-blue-600 mb-2" size={24} />
+            <DoctorianLoader className="mb-2" size={24} />
             <span className="text-[10px] font-black text-slate-400 uppercase">Synchronizing Satellites...</span>
           </motion.div>
         ) : error ? (

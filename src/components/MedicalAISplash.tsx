@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { motion } from 'motion/react';
 import { ChevronRight, ShieldCheck } from 'lucide-react';
 import { useAppLanguage } from '../utils/translations';
+import { DoctorianLoader } from './DoctorianLoader';
 
 interface MedicalAISplashProps {
   onDismiss?: () => void;
@@ -174,10 +175,9 @@ export const MedicalAISplash: React.FC<MedicalAISplashProps> = ({
           </svg>
         </div>
 
-        {/* Circular Cyan Progress Ring */}
-        <div className="relative w-12 h-12 flex items-center justify-center">
-          <div className="w-12 h-12 rounded-full border-[3.5px] border-cyan-500/20" />
-          <div className="absolute inset-0 rounded-full border-[3.5px] border-transparent border-t-cyan-400 border-r-blue-500 animate-spin drop-shadow-[0_0_10px_rgba(34,211,238,0.8)]" />
+        {/* Doctorian Smart Orbital Loading Ring */}
+        <div className="flex flex-col items-center gap-1.5">
+          <DoctorianLoader size={48} label="Initializing Doctorian" />
           <span className="text-[10px] font-mono font-bold text-cyan-300 tabular-nums">
             {progress}%
           </span>

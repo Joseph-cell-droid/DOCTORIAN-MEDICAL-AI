@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Play, Square, Settings, Activity, Sparkles, Sliders, Volume2, VolumeX, Eye, EyeOff, Shield, Database, Trash2, X, Bluetooth, Loader2 } from 'lucide-react';
+import { Play, Square, Settings, Activity, Sparkles, Sliders, Volume2, VolumeX, Eye, EyeOff, Shield, Database, Trash2, X, Bluetooth } from 'lucide-react';
+import { DoctorianLoader } from './DoctorianLoader';
 import { useArduinoContext } from '../ArduinoContext';
 
 interface LiveECGMonitorProps {
@@ -602,7 +603,7 @@ export const LiveECGMonitor: React.FC<LiveECGMonitorProps> = ({ vitals, addAlarm
             title="Quick re-pair with Bluetooth heart rate monitors"
           >
             {isConnectingWatch ? (
-              <Loader2 size={13} className="animate-spin" />
+              <DoctorianLoader size={13} />
             ) : (
               <Bluetooth size={13} className={arduino?.connection?.connected && arduino?.connection?.type === 'bluetooth' ? 'text-emerald-400' : 'animate-pulse'} />
             )}

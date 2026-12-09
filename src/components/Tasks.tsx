@@ -12,10 +12,10 @@ import {
   Filter,
   CalendarDays,
   Bell,
-  X,
-  Loader2
+  X
 } from 'lucide-react';
 import { api } from '../api';
+import { DoctorianLoader } from './DoctorianLoader';
 
 interface Task {
   id: string;
@@ -234,7 +234,7 @@ export const ClinicalProtocols: React.FC = () => {
 
       {isLoading ? (
         <div className="py-40 flex flex-col items-center justify-center text-slate-400">
-          <Loader2 className="animate-spin mb-4" size={40} />
+          <DoctorianLoader className="mb-4" size={40} />
           <p className="text-[10px] font-black uppercase tracking-[0.3em]">Synchronizing Neural Protocols...</p>
         </div>
       ) : viewMode === 'list' ? (

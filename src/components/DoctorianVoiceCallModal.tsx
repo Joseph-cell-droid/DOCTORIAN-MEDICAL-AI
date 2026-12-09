@@ -15,7 +15,6 @@ import {
   Check,
   MessageSquare,
   PhoneCall,
-  Loader2,
   BellRing,
   Sparkles,
   Languages,
@@ -27,6 +26,7 @@ import {
   Download
 } from 'lucide-react';
 import { api, type TelephonyContact } from '../api';
+import { DoctorianLoader } from './DoctorianLoader';
 import { triggerDoctorMentorCallAlarm } from '../utils/doctorMentorAlarmEngine';
 import { UGANDAN_CLINICIAN_PERSONAS, ClinicianPersona } from '../utils/ugandanMedicalLexicon';
 import {
@@ -586,7 +586,7 @@ export const DoctorianVoiceCallModal: React.FC<DoctorianVoiceCallModalProps> = (
         <div className="w-full max-w-2xl space-y-2">
           <p className="text-xs font-medium text-cyan-300/90 flex items-center justify-center gap-2">
             <span>{statusNotice}</span>
-            {isThinking && <Loader2 size={13} className="animate-spin text-cyan-300" />}
+            {isThinking && <DoctorianLoader size={13} />}
           </p>
           <p className="text-base sm:text-xl font-medium text-white leading-relaxed line-clamp-3">
             {liveSubtitle.primary}
@@ -855,7 +855,7 @@ export const DoctorianVoiceCallModal: React.FC<DoctorianVoiceCallModalProps> = (
                       onClick={() => void triggerCallAndAutoSms()}
                       className="min-h-[38px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
                     >
-                      {isPlacingCallSms ? <Loader2 size={14} className="animate-spin" /> : <Phone size={14} />}
+                      {isPlacingCallSms ? <DoctorianLoader size={14} className="text-white" /> : <Phone size={14} />}
                       <span>Call &amp; SMS {selectedContact?.name.split(' ')[0] || ''}</span>
                     </button>
                   </div>

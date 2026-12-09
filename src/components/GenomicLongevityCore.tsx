@@ -1,7 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
-  Dna, Activity, Shield, Sparkles, Brain, Loader2, 
+  Dna, Activity, Shield, Sparkles, Brain, 
   Settings2, Info, ArrowRight, Zap, RefreshCw, BarChart2,
   Trash2, Plus, Sliders, Pill, Heart, FileText, CheckCircle2,
   ChevronRight, Search, AlertTriangle, HelpCircle, Check, 

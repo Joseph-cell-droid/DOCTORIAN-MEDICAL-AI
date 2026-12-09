@@ -2,10 +2,11 @@ import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   Search, MapPin, Star, Calendar, MessageSquare, Phone, ShieldCheck, 
-  Stethoscope, ShieldAlert, Zap, User as UserIcon, Loader2, Clock,
+  Stethoscope, ShieldAlert, Zap, User as UserIcon, Clock,
   QrCode, Scan, Plus, Check, AlertCircle, Camera, RefreshCw, X, Play,
   Navigation, ExternalLink, Compass, Crosshair, Building2
 } from 'lucide-react';
+import { DoctorianLoader } from './DoctorianLoader';
 import { AppointmentScheduler } from './AppointmentScheduler';
 import { api, Doctor } from '../api';
 import jsQR from 'jsqr';
@@ -977,7 +978,7 @@ export const SpecialistFinder: React.FC = () => {
                     disabled={isSearchingFacilities}
                     className="px-6 py-3.5 bg-blue-600 hover:bg-blue-500 text-white rounded-2xl font-black text-xs uppercase tracking-wider flex items-center gap-2 transition-all cursor-pointer shadow-lg shadow-blue-600/30 disabled:opacity-50"
                   >
-                    {isSearchingFacilities ? <Loader2 size={14} className="animate-spin" /> : <Search size={14} />}
+                    {isSearchingFacilities ? <DoctorianLoader size={14} /> : <Search size={14} />}
                     <span>Locate</span>
                   </button>
 
@@ -1193,7 +1194,7 @@ export const SpecialistFinder: React.FC = () => {
 
           {isSearchingFacilities && (
             <div className="flex flex-col items-center justify-center py-16 gap-3">
-              <Loader2 size={36} className="animate-spin text-blue-600" />
+              <DoctorianLoader size={36} />
               <p className="text-xs font-black text-slate-400 uppercase tracking-widest">
                 Interrogating Google Maps Grounding Matrix...
               </p>
@@ -1288,7 +1289,7 @@ export const SpecialistFinder: React.FC = () => {
         {/* Specialists Roster Display */}
         {loading ? (
           <div className="flex flex-col items-center justify-center py-24 gap-4">
-            <Loader2 size={40} className="animate-spin text-blue-600" />
+            <DoctorianLoader size={40} />
             <p className="text-xs font-black text-slate-405 uppercase tracking-widest">Synchronizing directory roster...</p>
           </div>
         ) : (

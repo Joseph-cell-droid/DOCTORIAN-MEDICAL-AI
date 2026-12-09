@@ -30,8 +30,6 @@ export const db = firestoreInstance;
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
-// Add Google Workspace Gmail scope for login and security alerts
-googleProvider.addScope('https://www.googleapis.com/auth/gmail.send');
 
 // In-memory cache for Google OAuth access token (per workspace integration guidelines)
 let cachedAccessToken: string | null = null;
@@ -134,64 +132,103 @@ const syncUserProfile = async (user: User) => {
   }
 };
 
-export const signInWithGoogle = async () => {
-  console.log("Starting Google Sign-In with Gmail permissions...");
-  try {
-    const result = await signInWithPopup(auth, googleProvider);
-    const user = result.user;
-    console.log("Successfully signed in with Google:", user.email);
+export interface SocialAuthError extends Error {
+  code?: string;
+  isCancelled?: boolean;
+}
 
-    try {
-      const credential = GoogleAuthProvider.credentialFromResult(result);
-      if (credential?.accessToken) {
-        cachedAccessToken = credential.accessToken;
-        console.log("[FIREBASE] Cached Google Workspace access token in memory");
-      }
-    } catch (tokenErr) {
-      console.warn("[FIREBASE] Could not extract Google OAuth credential:", tokenErr);
-    }
-    
-    await syncUserProfile(user);
-    
-    return user;
-  } catch (error) {
-    console.error("Error signing in with Google", error);
-    // Provide a more user-friendly error message if it's a popup blocker issue
-    if (error instanceof Error && error.message.includes('popup-blocked')) {
-      throw new Error("The sign-in popup was blocked by your browser. Please allow popups for this site and try again.");
-    }
-    throw error;
+let activePopupSignInPromise: Promise<User> | null = null;
+
+function buildFriendlyAuthError(error: unknown, providerLabel: string): SocialAuthError {
+  const rawCode = (error as { code?: string } | null)?.code || '';
+  const rawMessage = error instanceof Error ? error.message : String(error || '');
+  const normalizedCode =
+    rawCode ||
+    (rawMessage.includes('popup-closed-by-user')
+      ? 'auth/popup-closed-by-user'
+      : rawMessage.includes('cancelled-popup-request')
+      ? 'auth/cancelled-popup-request'
+      : rawMessage.includes('popup-blocked')
+      ? 'auth/popup-blocked'
+      : rawMessage.includes('unauthorized-domain')
+      ? 'auth/unauthorized-domain'
+      : rawMessage.includes('network-request-failed')
+      ? 'auth/network-request-failed'
+      : '');
+
+  let friendlyMessage = rawMessage || `Unable to complete sign-in with ${providerLabel}.`;
+  let isCancelled = false;
+
+  if (normalizedCode === 'auth/popup-closed-by-user' || normalizedCode === 'auth/cancelled-popup-request') {
+    isCancelled = true;
+    friendlyMessage = `${providerLabel} sign-in window was closed before completing authentication. Please keep the popup open until sign-in finishes, or continue with your email and password.`;
+    console.info(`[FIREBASE] ${providerLabel} sign-in cancelled by user (${normalizedCode}).`);
+  } else if (normalizedCode === 'auth/popup-blocked') {
+    friendlyMessage = `Your browser blocked the ${providerLabel} sign-in popup. Please allow popups for this site (or open the app in a new tab) and try again.`;
+    console.warn(`[FIREBASE] ${providerLabel} popup blocked by browser.`);
+  } else if (normalizedCode === 'auth/unauthorized-domain') {
+    friendlyMessage = `This app domain is not yet authorized in Firebase Authentication for ${providerLabel} popup login. You can sign in directly with email and password or guest access.`;
+    console.warn(`[FIREBASE] Unauthorized domain for ${providerLabel} OAuth popup.`);
+  } else if (normalizedCode === 'auth/network-request-failed') {
+    friendlyMessage = `Network connection interrupted during ${providerLabel} sign-in. Check your connection or use offline sign-in.`;
+    console.warn(`[FIREBASE] Network error during ${providerLabel} sign-in.`);
+  } else {
+    console.warn(`[FIREBASE] Sign-in notice (${providerLabel}):`, normalizedCode || rawMessage);
   }
+
+  const err: SocialAuthError = new Error(friendlyMessage);
+  err.code = normalizedCode || undefined;
+  err.isCancelled = isCancelled;
+  return err;
+}
+
+export const signInWithGoogle = async () => {
+  return signInWithSocial(googleProvider);
 };
 
-export const signInWithSocial = async (provider: GoogleAuthProvider | GithubAuthProvider | FacebookAuthProvider | OAuthProvider) => {
-  console.log(`Starting social sign-in with provider: ${provider.providerId}...`);
-  try {
-    const result = await signInWithPopup(auth, provider);
-    const user = result.user;
-    
-    try {
-      if (provider instanceof GoogleAuthProvider || provider.providerId === 'google.com') {
-        const credential = GoogleAuthProvider.credentialFromResult(result);
-        if (credential?.accessToken) {
-          cachedAccessToken = credential.accessToken;
-          console.log("[FIREBASE] Cached Google Workspace access token in memory");
-        }
-      }
-    } catch (tokenErr) {
-      console.warn("[FIREBASE] Could not extract OAuth credential:", tokenErr);
-    }
-
-    await syncUserProfile(user);
-    
-    return user;
-  } catch (error) {
-    console.error(`Error signing in with ${provider.providerId}`, error);
-    if (error instanceof Error && error.message.includes('popup-blocked')) {
-      throw new Error("The sign-in popup was blocked by your browser. Please allow popups for this site and try again.");
-    }
-    throw error;
+export const signInWithSocial = async (
+  provider: GoogleAuthProvider | GithubAuthProvider | FacebookAuthProvider | OAuthProvider
+): Promise<User> => {
+  if (activePopupSignInPromise) {
+    return activePopupSignInPromise;
   }
+
+  const providerLabel =
+    provider.providerId === 'google.com'
+      ? 'Google'
+      : provider.providerId === 'github.com'
+      ? 'GitHub'
+      : provider.providerId === 'facebook.com'
+      ? 'Facebook'
+      : provider.providerId;
+
+  const run = async (): Promise<User> => {
+    try {
+      const result = await signInWithPopup(auth, provider);
+      const user = result.user;
+
+      try {
+        if (provider instanceof GoogleAuthProvider || provider.providerId === 'google.com') {
+          const credential = GoogleAuthProvider.credentialFromResult(result);
+          if (credential?.accessToken) {
+            cachedAccessToken = credential.accessToken;
+          }
+        }
+      } catch (tokenErr) {
+        console.warn("[FIREBASE] Could not extract OAuth credential:", tokenErr);
+      }
+
+      await syncUserProfile(user);
+      return user;
+    } catch (error) {
+      throw buildFriendlyAuthError(error, providerLabel);
+    } finally {
+      activePopupSignInPromise = null;
+    }
+  };
+
+  activePopupSignInPromise = run();
+  return activePopupSignInPromise;
 };
 
 export const logout = async () => {

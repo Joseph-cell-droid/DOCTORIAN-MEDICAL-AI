@@ -23,7 +23,11 @@ import {
   Plus,
   Check,
   Trash2,
-  Upload
+  Upload,
+  Sparkles,
+  Zap,
+  CheckCircle2,
+  ShieldAlert
 } from 'lucide-react';
 import { api, User as UserType } from '../api';
 import { SUPPORTED_LANGUAGES } from '../utils/translations';
@@ -40,8 +44,6 @@ export interface ProfileSettingsProps {
   onLanguageChange?: (lang: string) => void;
   addToast?: (msg: string, type: 'success' | 'error' | 'info') => void;
 }
-
-type AccountTab = 'profile' | 'security' | 'subscription';
 
 const SUGGESTED_INTERESTS = [
   'General Medicine',
@@ -87,8 +89,6 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
   onLanguageChange,
   addToast
 }) => {
-  const [activeTab, setActiveTab] = useState<AccountTab>('profile');
-
   // Profile fields
   const [displayName, setDisplayName] = useState(user?.displayName || '');
   const [photoURL, setPhotoURL] = useState(user?.photoURL || '');
@@ -160,7 +160,7 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
 
   useEffect(() => {
     let active = true;
-    if (activeTab === 'security' && user && !String(user.id).startsWith('guest-')) {
+    if (user && !String(user.id).startsWith('guest-')) {
       api.auth
         .getRecoveryCodesStatus()
         .then((res) => {
@@ -173,7 +173,7 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
     return () => {
       active = false;
     };
-  }, [activeTab, user]);
+  }, [user]);
 
   const stopCamera = () => {
     if (streamRef.current) {
@@ -224,7 +224,7 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
     const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
     setPhotoURL(dataUrl);
     stopCamera();
-    notify('Profile photo captured. Save changes to update your account.', 'info');
+    notify('Profile snapshot captured. Save changes to apply.', 'info');
   };
 
   const handlePhotoFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -245,7 +245,7 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
         if (!ctx) return;
         ctx.drawImage(img, 0, 0, width, height);
         setPhotoURL(canvas.toDataURL('image/jpeg', 0.82));
-        notify('Photo ready. Click Save Changes to update your account.', 'info');
+        notify('Photo loaded. Click Save Changes to update your account.', 'info');
       };
       img.src = String(reader.result || '');
     };
@@ -304,9 +304,9 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
         preferredLanguage: updated.preferredLanguage || selectedLanguage
       });
 
-      notify('Account details updated.', 'success');
+      notify('Account profile and group routing preferences synchronized successfully!', 'success');
     } catch (err: any) {
-      notify(err?.message || 'Unable to save account details.', 'error');
+      notify(err?.message || 'Unable to save account profile.', 'error');
     } finally {
       setIsSavingProfile(false);
     }
@@ -315,7 +315,7 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentPassword || !newPassword) {
-      notify('Enter both your current and new password.', 'error');
+      notify('Enter your current and new password.', 'error');
       return;
     }
     if (newPassword.length < 8) {
@@ -333,7 +333,7 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
-      notify('Password updated successfully.', 'success');
+      notify('Password updated securely.', 'success');
     } catch (err: any) {
       notify(err?.message || 'Password update failed.', 'error');
     } finally {
@@ -353,7 +353,7 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
       setGeneratedCodes(res.recoveryCodes || []);
       setRemainingCodesCount(res.remainingCount ?? res.recoveryCodes?.length ?? 0);
       setRegenPassword('');
-      notify('New recovery keys generated. Store them somewhere safe.', 'success');
+      notify('New backup recovery keys generated.', 'success');
     } catch (err: any) {
       notify(err?.message || 'Failed to generate recovery keys.', 'error');
     } finally {
@@ -367,7 +367,7 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
       await navigator.clipboard.writeText(generatedCodes.join('\n'));
       setCopiedCodes(true);
       setTimeout(() => setCopiedCodes(false), 2000);
-      notify('Recovery keys copied.', 'success');
+      notify('Recovery keys copied to clipboard.', 'success');
     } catch {
       notify('Could not copy keys.', 'error');
     }
@@ -376,7 +376,7 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
   const handleDownloadCodes = () => {
     if (generatedCodes.length === 0) return;
     const text = [
-      'Account Recovery Keys',
+      'Doctorian Account Recovery Keys',
       `Account: ${user?.email || ''}`,
       `Generated: ${new Date().toISOString()}`,
       '',
@@ -386,7 +386,7 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = 'account-recovery-keys.txt';
+    link.download = 'doctorian-recovery-keys.txt';
     link.click();
     URL.revokeObjectURL(url);
   };
@@ -397,25 +397,28 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
   );
 
   return (
-    <div className="min-h-screen w-full bg-slate-50 dark:bg-[#0b1320] text-slate-900 dark:text-slate-100">
-      {/* Top Bar */}
-      <header className="sticky top-0 z-20 bg-white/95 dark:bg-[#111b2b]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800">
+    <div className="min-h-screen w-full bg-slate-50 dark:bg-[#070d16] text-slate-900 dark:text-slate-100 flex flex-col">
+      {/* Top Navigation Bar */}
+      <header className="sticky top-0 z-30 bg-white/90 dark:bg-[#0f172a]/90 backdrop-blur-xl border-b border-slate-200 dark:border-slate-800">
         <div className="max-w-4xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={onBack}
-              className="p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
               aria-label="Back"
             >
               <ArrowLeft size={18} />
             </button>
             <div className="min-w-0">
-              <h1 className="text-base sm:text-lg font-semibold text-slate-900 dark:text-white truncate">
-                Account
+              <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white truncate flex items-center gap-2">
+                <span>Account Management</span>
+                <span className="px-2 py-0.5 rounded-full bg-emerald-500/10 dark:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 text-[10px] font-mono font-semibold uppercase tracking-wider">
+                  Secure Workspace
+                </span>
               </h1>
               <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                Profile, address & interests, security, and subscription
+                Unified profile, geographic routing, security enclaves & plan
               </p>
             </div>
           </div>
@@ -423,7 +426,7 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
           <button
             type="button"
             onClick={onLogout}
-            className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors cursor-pointer"
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-rose-200 dark:border-rose-900/40 bg-rose-50/50 dark:bg-rose-950/20 text-xs sm:text-sm font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-900/40 transition-colors cursor-pointer"
           >
             <LogOut size={15} />
             <span>Sign Out</span>
@@ -431,271 +434,233 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
         </div>
       </header>
 
-      <main className="max-w-4xl mx-auto px-4 sm:px-6 py-6 space-y-6">
-        {/* Account Summary Header */}
-        <section className="bg-white dark:bg-[#111b2b] border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-4 min-w-0">
-            <div className="w-16 h-16 rounded-full overflow-hidden bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shrink-0 flex items-center justify-center">
-              {photoURL ? (
-                <img
-                  src={photoURL}
-                  alt={displayName || 'Account avatar'}
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                <User size={26} className="text-slate-400" />
-              )}
-            </div>
-            <div className="min-w-0">
-              <h2 className="text-base font-semibold text-slate-900 dark:text-white truncate">
-                {displayName || user?.displayName || 'Account User'}
-              </h2>
-              <p className="text-sm text-slate-500 dark:text-slate-400 truncate">
-                {user?.email || 'No email linked'}
-              </p>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 capitalize">
-                Role: {user?.role || 'member'}
-                {address ? ` · ${address}` : ''}
-              </p>
-            </div>
-          </div>
-
-          {/* Account Tab Switcher */}
-          <nav
-            aria-label="Account sections"
-            className="inline-flex rounded-lg bg-slate-100 dark:bg-slate-800/80 p-1 w-full sm:w-auto"
-          >
-            {(
-              [
-                { id: 'profile', label: 'Profile' },
-                { id: 'security', label: 'Security' },
-                { id: 'subscription', label: 'Plan & Usage' }
-              ] as Array<{ id: AccountTab; label: string }>
-            ).map((tab) => {
-              const active = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setActiveTab(tab.id)}
-                  className={`flex-1 sm:flex-none px-3.5 py-1.5 rounded-md text-xs sm:text-sm font-medium transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-white dark:bg-[#1c2940] text-slate-900 dark:text-white shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
-          </nav>
-        </section>
-
-        {/* PROFILE TAB */}
-        {activeTab === 'profile' && (
-          <form onSubmit={handleSaveProfile} className="space-y-6">
-            {/* Avatar Controls */}
-            <section className="bg-white dark:bg-[#111b2b] border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
-              <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-                Profile Photo
-              </h3>
-              <div className="flex flex-wrap items-center gap-3">
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/*"
-                  onChange={handlePhotoFileChange}
-                  className="hidden"
-                />
+      {/* Main Container */}
+      <main className="max-w-4xl mx-auto w-full px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+        {/* Profile Identity & Status Banner */}
+        <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-white to-slate-50 dark:from-[#111c2e] dark:to-[#0d1522] border border-slate-200 dark:border-slate-800/80 p-5 sm:p-6 shadow-sm">
+          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6">
+            <div className="flex items-center gap-4 sm:gap-5 min-w-0">
+              <div className="relative group shrink-0">
+                <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl overflow-hidden bg-slate-100 dark:bg-slate-800 border-2 border-white dark:border-slate-700 shadow-md flex items-center justify-center">
+                  {photoURL ? (
+                    <img
+                      src={photoURL}
+                      alt={displayName || 'Avatar'}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <User size={36} className="text-slate-400" />
+                  )}
+                </div>
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs sm:text-sm font-medium cursor-pointer"
+                  className="absolute -bottom-1 -right-1 p-2 rounded-xl bg-emerald-600 text-white shadow-lg hover:bg-emerald-700 transition-colors cursor-pointer"
+                  title="Change photo"
                 >
-                  <Upload size={15} />
-                  <span>Upload Photo</span>
+                  <Camera size={14} />
                 </button>
-                <button
-                  type="button"
-                  onClick={isCameraOpen ? stopCamera : startCamera}
-                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs sm:text-sm font-medium cursor-pointer"
-                >
-                  <Camera size={15} />
-                  <span>{isCameraOpen ? 'Cancel Camera' : 'Take Photo'}</span>
-                </button>
-                {photoURL && (
-                  <button
-                    type="button"
-                    onClick={() => setPhotoURL('')}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer"
-                  >
-                    <Trash2 size={14} />
-                    <span>Remove</span>
-                  </button>
-                )}
               </div>
 
-              {isCameraOpen && (
-                <div className="pt-2 space-y-3 max-w-xs">
-                  <video
-                    ref={videoRef}
-                    autoPlay
-                    playsInline
-                    muted
-                    className="w-full aspect-square object-cover rounded-lg bg-slate-900 border border-slate-700"
+              <div className="min-w-0 space-y-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white truncate">
+                    {displayName || user?.displayName || 'Account User'}
+                  </h2>
+                  <span className="px-2.5 py-0.5 rounded-full bg-blue-500/10 text-blue-600 dark:text-blue-400 text-xs font-semibold uppercase tracking-wider">
+                    {user?.role || 'member'}
+                  </span>
+                </div>
+                <p className="text-sm text-slate-500 dark:text-slate-400 truncate">
+                  {user?.email || 'No email linked'}
+                </p>
+                <div className="flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400 pt-1 flex-wrap">
+                  {address && (
+                    <span className="inline-flex items-center gap-1">
+                      <MapPin size={13} className="text-emerald-500" />
+                      {address}
+                    </span>
+                  )}
+                  {facility && (
+                    <span className="inline-flex items-center gap-1">
+                      <Building2 size={13} className="text-blue-500" />
+                      {facility}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Quick Plan & Status Card */}
+            <div className="w-full sm:w-auto p-4 rounded-xl bg-slate-100/80 dark:bg-[#182438] border border-slate-200/80 dark:border-slate-700/60 flex items-center justify-between sm:justify-start gap-4">
+              <div>
+                <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                  Subscription Tier
+                </p>
+                <div className="flex items-center gap-1.5 mt-0.5">
+                  <Crown size={15} className="text-amber-500" />
+                  <span className="text-sm font-bold text-slate-900 dark:text-white">
+                    {formatPlanLabel(user?.subscriptionTier)}
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowUpgradeModal(true)}
+                className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium transition-colors cursor-pointer shadow-xs"
+              >
+                Manage
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* UNIFIED SINGLE-INTERFACE FORM */}
+        <form onSubmit={handleSaveProfile} className="space-y-6">
+          {/* SECTION 1: Personal & Geographic Group Routing */}
+          <section className="bg-white dark:bg-[#111c2e] border border-slate-200 dark:border-slate-800/80 rounded-2xl p-5 sm:p-6 space-y-5 shadow-sm">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
+              <div>
+                <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <User size={18} className="text-emerald-500" />
+                  <span>Profile & Group Chat Routing</span>
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Your address and interests automatically route targeted group and broadcast messages to your inbox.
+                </p>
+              </div>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handlePhotoFileChange}
+                className="hidden"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                  Display Name
+                </label>
+                <div className="relative">
+                  <User size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    required
+                    value={displayName}
+                    onChange={(e) => setDisplayName(e.target.value)}
+                    placeholder="Your full name"
+                    className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0b1320] text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
                   />
-                  <button
-                    type="button"
-                    onClick={captureCameraPhoto}
-                    className="w-full py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium cursor-pointer"
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                  Email Address
+                </label>
+                <div className="relative">
+                  <Mail size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="email"
+                    readOnly
+                    value={user?.email || ''}
+                    className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800/40 text-sm text-slate-500 dark:text-slate-400 cursor-not-allowed"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                  Phone Number
+                </label>
+                <div className="relative">
+                  <Phone size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="tel"
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="+256 700 000000"
+                    className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0b1320] text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                  Address / District (Group Delivery)
+                </label>
+                <div className="relative">
+                  <MapPin size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={address}
+                    onChange={(e) => setAddress(e.target.value)}
+                    placeholder="e.g. Kampala, Mbale, Mbarara"
+                    className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0b1320] text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                  Facility / Affiliation
+                </label>
+                <div className="relative">
+                  <Building2 size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={facility}
+                    onChange={(e) => setFacility(e.target.value)}
+                    placeholder="Clinic or hospital"
+                    className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0b1320] text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                  Specialty / Clinical Focus
+                </label>
+                <div className="relative">
+                  <Stethoscope size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={specialty}
+                    onChange={(e) => setSpecialty(e.target.value)}
+                    placeholder="e.g. Internal Medicine, Pediatrics"
+                    className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0b1320] text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                  />
+                </div>
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                  Preferred Language
+                </label>
+                <div className="relative">
+                  <Globe size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <select
+                    value={selectedLanguage}
+                    onChange={(e) => setSelectedLanguage(e.target.value)}
+                    className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0b1320] text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
                   >
-                    Capture Snapshot
-                  </button>
-                </div>
-              )}
-            </section>
-
-            {/* Personal & Contact Details */}
-            <section className="bg-white dark:bg-[#111b2b] border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-5">
-              <div>
-                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-                  Personal & Contact Details
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Your address and interests determine which local and topic-based group messages reach your account.
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
-                    Full Name
-                  </label>
-                  <div className="relative">
-                    <User size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                    <input
-                      type="text"
-                      required
-                      value={displayName}
-                      onChange={(e) => setDisplayName(e.target.value)}
-                      placeholder="Your full name"
-                      className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
-                    Email Address
-                  </label>
-                  <div className="relative">
-                    <Mail size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                    <input
-                      type="email"
-                      readOnly
-                      value={user?.email || ''}
-                      className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800/60 text-sm text-slate-500 dark:text-slate-400 cursor-not-allowed"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
-                    Phone Number
-                  </label>
-                  <div className="relative">
-                    <Phone size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                    <input
-                      type="tel"
-                      value={phone}
-                      onChange={(e) => setPhone(e.target.value)}
-                      placeholder="+256 700 000000"
-                      className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
-                    Address / District
-                  </label>
-                  <div className="relative">
-                    <MapPin size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                    <input
-                      type="text"
-                      value={address}
-                      onChange={(e) => setAddress(e.target.value)}
-                      placeholder="e.g. Kampala, Wakiso, Mbale"
-                      className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
-                    Facility / Affiliation
-                  </label>
-                  <div className="relative">
-                    <Building2 size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                    <input
-                      type="text"
-                      value={facility}
-                      onChange={(e) => setFacility(e.target.value)}
-                      placeholder="Clinic, hospital, or community"
-                      className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
-                    Specialty / Role Focus
-                  </label>
-                  <div className="relative">
-                    <Stethoscope size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                    <input
-                      type="text"
-                      value={specialty}
-                      onChange={(e) => setSpecialty(e.target.value)}
-                      placeholder="e.g. General Practice, Community Care"
-                      className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
-                    />
-                  </div>
-                </div>
-
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
-                    Preferred Language
-                  </label>
-                  <div className="relative">
-                    <Globe size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                    <select
-                      value={selectedLanguage}
-                      onChange={(e) => setSelectedLanguage(e.target.value)}
-                      className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
-                    >
-                      {SUPPORTED_LANGUAGES.map((lang) => (
-                        <option key={lang.code} value={lang.code}>
-                          {lang.nativeLabel}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                    {SUPPORTED_LANGUAGES.map((lang) => (
+                      <option key={lang.code} value={lang.code}>
+                        {lang.nativeLabel}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
-            </section>
+            </div>
 
-            {/* Interests */}
-            <section className="bg-white dark:bg-[#111b2b] border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
-              <div>
-                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-                  Interests & Group Topics
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Select topics you follow so targeted group messages reach you.
-                </p>
-              </div>
-
+            {/* Interests Tag Selector */}
+            <div className="space-y-3 pt-2">
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                Interests & Topics (Powers Group Chat Interest Delivery)
+              </label>
               <div className="flex flex-wrap gap-2">
                 {allInterestOptions.map((tag) => {
                   const selected = interests.includes(tag);
@@ -704,10 +669,10 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
                       key={tag}
                       type="button"
                       onClick={() => toggleInterest(tag)}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer ${
                         selected
-                          ? 'bg-emerald-600 border-emerald-600 text-white'
-                          : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-slate-400'
+                          ? 'bg-emerald-600 border-emerald-600 text-white shadow-xs'
+                          : 'bg-slate-50 dark:bg-[#0b1320] border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-slate-400'
                       }`}
                     >
                       {selected && <Check size={12} />}
@@ -717,7 +682,7 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
                 })}
               </div>
 
-              <div className="flex gap-2 max-w-md">
+              <div className="flex gap-2 max-w-md pt-1">
                 <input
                   type="text"
                   value={customInterest}
@@ -728,272 +693,280 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
                       handleAddCustomInterest();
                     }
                   }}
-                  placeholder="Add custom interest..."
-                  className="flex-1 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                  placeholder="Add custom interest tag..."
+                  className="flex-1 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0b1320] text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none"
                 />
                 <button
                   type="button"
                   onClick={handleAddCustomInterest}
-                  className="inline-flex items-center gap-1 px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 dark:hover:bg-slate-600 text-white text-xs sm:text-sm font-medium cursor-pointer"
+                  className="inline-flex items-center gap-1 px-4 py-2 rounded-xl bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 text-white text-xs sm:text-sm font-medium cursor-pointer"
                 >
                   <Plus size={14} />
                   <span>Add</span>
                 </button>
               </div>
-            </section>
+            </div>
 
-            <div className="flex justify-end">
+            <div className="flex justify-end pt-2">
               <button
                 type="submit"
                 disabled={isSavingProfile}
-                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium transition-colors cursor-pointer disabled:opacity-60"
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium transition-colors cursor-pointer disabled:opacity-60 shadow-md"
               >
                 <Save size={16} />
-                <span>{isSavingProfile ? 'Saving...' : 'Save Changes'}</span>
+                <span>{isSavingProfile ? 'Saving Changes...' : 'Save Profile Changes'}</span>
               </button>
             </div>
-          </form>
-        )}
+          </section>
+        </form>
 
-        {/* SECURITY TAB */}
-        {activeTab === 'security' && (
-          <div className="space-y-6">
-            {/* Password Change */}
-            <section className="bg-white dark:bg-[#111b2b] border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
-              <div>
-                <h3 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
-                  <Lock size={16} className="text-slate-500" />
-                  <span>Change Password</span>
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Update the password used to sign in to your account.
-                </p>
-              </div>
+        {/* SECTION 2: Security & Enclave Vault */}
+        <section className="bg-white dark:bg-[#111c2e] border border-slate-200 dark:border-slate-800/80 rounded-2xl p-5 sm:p-6 space-y-6 shadow-sm">
+          <div className="pb-3 border-b border-slate-100 dark:border-slate-800">
+            <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <ShieldCheck size={18} className="text-blue-500" />
+              <span>Security & Enclave Vault</span>
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Protect your clinical sign-in with password controls, multi-factor authentication, and emergency recovery keys.
+            </p>
+          </div>
 
-              {isGuest ? (
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Sign in with a registered account to manage passwords and recovery keys.
-                </p>
-              ) : (
-                <form onSubmit={handleChangePassword} className="space-y-3 max-w-md">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                      Current Password
-                    </label>
-                    <div className="relative">
-                      <input
-                        type={showCurrentPw ? 'text' : 'password'}
-                        required
-                        value={currentPassword}
-                        onChange={(e) => setCurrentPassword(e.target.value)}
-                        className="w-full px-3 py-2 pr-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm text-slate-900 dark:text-white focus:outline-none"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowCurrentPw((v) => !v)}
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                        aria-label="Toggle current password visibility"
-                      >
-                        {showCurrentPw ? <EyeOff size={15} /> : <Eye size={15} />}
-                      </button>
-                    </div>
+          {/* Change Password Form */}
+          <div className="space-y-4 max-w-lg">
+            <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+              Change Password
+            </h4>
+            {isGuest ? (
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Guest exploration accounts do not require password management.
+              </p>
+            ) : (
+              <form onSubmit={handleChangePassword} className="space-y-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                    Current Password
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showCurrentPw ? 'text' : 'password'}
+                      required
+                      value={currentPassword}
+                      onChange={(e) => setCurrentPassword(e.target.value)}
+                      className="w-full px-3.5 py-2.5 pr-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0b1320] text-sm text-slate-900 dark:text-white focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowCurrentPw((v) => !v)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                    >
+                      {showCurrentPw ? <EyeOff size={15} /> : <Eye size={15} />}
+                    </button>
                   </div>
+                </div>
 
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                      New Password
-                    </label>
-                    <div className="relative">
-                      <input
-                        type={showNewPw ? 'text' : 'password'}
-                        required
-                        minLength={8}
-                        value={newPassword}
-                        onChange={(e) => setNewPassword(e.target.value)}
-                        placeholder="Minimum 8 characters"
-                        className="w-full px-3 py-2 pr-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm text-slate-900 dark:text-white focus:outline-none"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowNewPw((v) => !v)}
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                        aria-label="Toggle new password visibility"
-                      >
-                        {showNewPw ? <EyeOff size={15} /> : <Eye size={15} />}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                      Confirm New Password
-                    </label>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                    New Password
+                  </label>
+                  <div className="relative">
                     <input
                       type={showNewPw ? 'text' : 'password'}
                       required
                       minLength={8}
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
-                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm text-slate-900 dark:text-white focus:outline-none"
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      placeholder="At least 8 characters"
+                      className="w-full px-3.5 py-2.5 pr-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0b1320] text-sm text-slate-900 dark:text-white focus:outline-none"
                     />
+                    <button
+                      type="button"
+                      onClick={() => setShowNewPw((v) => !v)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                    >
+                      {showNewPw ? <EyeOff size={15} /> : <Eye size={15} />}
+                    </button>
                   </div>
+                </div>
 
-                  <button
-                    type="submit"
-                    disabled={isChangingPassword}
-                    className="px-4 py-2 rounded-lg bg-slate-900 dark:bg-emerald-600 hover:bg-slate-800 dark:hover:bg-emerald-700 text-white text-xs sm:text-sm font-medium cursor-pointer disabled:opacity-60"
-                  >
-                    {isChangingPassword ? 'Updating...' : 'Update Password'}
-                  </button>
-                </form>
-              )}
-            </section>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                    Confirm New Password
+                  </label>
+                  <input
+                    type={showNewPw ? 'text' : 'password'}
+                    required
+                    minLength={8}
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0b1320] text-sm text-slate-900 dark:text-white focus:outline-none"
+                  />
+                </div>
 
-            {/* Two-Factor Authentication */}
-            <section className="bg-white dark:bg-[#111b2b] border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <button
+                  type="submit"
+                  disabled={isChangingPassword}
+                  className="px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 text-white text-xs sm:text-sm font-medium cursor-pointer disabled:opacity-60"
+                >
+                  {isChangingPassword ? 'Updating Password...' : 'Update Password'}
+                </button>
+              </form>
+            )}
+          </div>
+
+          {/* 2FA & Backup Keys Row */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-[#0b1320] border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
               <div>
-                <h3 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
-                  <ShieldCheck size={16} className="text-emerald-600" />
-                  <span>Two-Factor Authentication</span>
-                </h3>
+                <p className="text-xs font-semibold text-slate-900 dark:text-white">
+                  Two-Factor Authentication
+                </p>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Status: <strong className="text-slate-700 dark:text-slate-200">{mfaEnabled ? 'Enabled' : 'Not configured'}</strong>
+                  Status: <strong className={mfaEnabled ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-500'}>{mfaEnabled ? 'Active' : 'Disabled'}</strong>
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setShowTwoFactorModal(true)}
-                className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs sm:text-sm font-medium cursor-pointer self-start sm:self-auto"
+                className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium cursor-pointer"
               >
-                {mfaEnabled ? 'Manage 2FA' : 'Set Up 2FA'}
+                {mfaEnabled ? 'Configure 2FA' : 'Enable 2FA'}
               </button>
-            </section>
+            </div>
 
-            {/* Emergency Backup Recovery Keys */}
-            {!isGuest && (
-              <section className="bg-white dark:bg-[#111b2b] border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
-                      <KeyRound size={16} className="text-slate-500" />
-                      <span>Backup Recovery Keys</span>
-                    </h3>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                      {remainingCodesCount !== null
-                        ? `${remainingCodesCount} unused recovery key${remainingCodesCount === 1 ? '' : 's'} remaining on your account.`
-                        : 'One-time recovery keys in case you lose access to your authenticator.'}
-                    </p>
-                  </div>
-                </div>
-
-                <form onSubmit={handleRegenerateCodes} className="flex flex-wrap items-center gap-2 max-w-md">
-                  <input
-                    type="password"
-                    value={regenPassword}
-                    onChange={(e) => setRegenPassword(e.target.value)}
-                    placeholder="Enter current password to rotate keys"
-                    className="flex-1 min-w-[200px] px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none"
-                  />
-                  <button
-                    type="submit"
-                    disabled={isRegeneratingCodes}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs sm:text-sm font-medium cursor-pointer disabled:opacity-60"
-                  >
-                    <RefreshCw size={14} className={isRegeneratingCodes ? 'animate-spin' : ''} />
-                    <span>{isRegeneratingCodes ? 'Generating...' : 'Rotate Keys'}</span>
-                  </button>
-                </form>
-
-                {generatedCodes.length > 0 && (
-                  <div className="p-4 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 font-mono text-xs text-slate-800 dark:text-slate-200">
-                      {generatedCodes.map((code) => (
-                        <div
-                          key={code}
-                          className="px-2.5 py-1.5 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-center"
-                        >
-                          {code}
-                        </div>
-                      ))}
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        onClick={handleCopyCodes}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-medium cursor-pointer"
-                      >
-                        {copiedCodes ? <Check size={13} /> : <Copy size={13} />}
-                        <span>{copiedCodes ? 'Copied' : 'Copy All'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleDownloadCodes}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-medium cursor-pointer"
-                      >
-                        <Download size={13} />
-                        <span>Download (.txt)</span>
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </section>
-            )}
-          </div>
-        )}
-
-        {/* SUBSCRIPTION & ACCOUNT USAGE TAB */}
-        {activeTab === 'subscription' && (
-          <section className="bg-white dark:bg-[#111b2b] border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-[#0b1320] border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
               <div>
-                <div className="flex items-center gap-2">
-                  <Crown size={18} className="text-amber-500" />
-                  <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-                    {formatPlanLabel(user?.subscriptionTier)} Plan
-                  </h3>
-                </div>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                  Manage your account tier, consultation credits, and SMS balance.
+                <p className="text-xs font-semibold text-slate-900 dark:text-white">
+                  Backup Recovery Keys
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  {remainingCodesCount !== null ? `${remainingCodesCount} keys active` : 'Emergency access codes'}
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setShowUpgradeModal(true)}
-                className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-medium cursor-pointer self-start sm:self-auto"
+                onClick={() => {
+                  const el = document.getElementById('recovery_keys_section');
+                  el?.scrollIntoView({ behavior: 'smooth' });
+                }}
+                className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium cursor-pointer"
               >
-                Manage Plan
+                View Keys
               </button>
             </div>
+          </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <div className="p-4 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-                <p className="text-xs text-slate-500 dark:text-slate-400">Account ID</p>
-                <p className="text-sm font-mono font-medium text-slate-900 dark:text-white mt-1 truncate">
-                  {user?.id || '—'}
-                </p>
+          {/* Recovery Keys Section */}
+          {!isGuest && (
+            <div id="recovery_keys_section" className="p-4 rounded-xl bg-slate-50 dark:bg-[#0b1320] border border-slate-200 dark:border-slate-800 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                    <KeyRound size={14} className="text-amber-500" />
+                    <span>Rotate Emergency Recovery Keys</span>
+                  </h4>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Generate brand new one-time emergency backup keys (invalidates previous keys).
+                  </p>
+                </div>
               </div>
-              <div className="p-4 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-                <p className="text-xs text-slate-500 dark:text-slate-400">SMS Credits</p>
-                <p className="text-sm font-semibold text-slate-900 dark:text-white mt-1">
-                  {user?.smsCredits ?? 25}
-                </p>
-              </div>
-              <div className="p-4 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-                <p className="text-xs text-slate-500 dark:text-slate-400">Account Storage</p>
-                <p className="text-sm font-semibold text-slate-900 dark:text-white mt-1">
-                  {formatStorageQuota(user?.storageQuotaBytes)}
-                </p>
-              </div>
-            </div>
 
-            <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 pt-1">
-              <span>Account Status: {user?.status || 'active'}</span>
-              {user?.createdAt && (
-                <span>Member since {new Date(user.createdAt).toLocaleDateString()}</span>
+              <form onSubmit={handleRegenerateCodes} className="flex flex-wrap items-center gap-2 max-w-md">
+                <input
+                  type="password"
+                  value={regenPassword}
+                  onChange={(e) => setRegenPassword(e.target.value)}
+                  placeholder="Enter current password"
+                  className="flex-1 min-w-[200px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={isRegeneratingCodes}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs sm:text-sm font-medium cursor-pointer disabled:opacity-60"
+                >
+                  <RefreshCw size={14} className={isRegeneratingCodes ? 'animate-spin' : ''} />
+                  <span>{isRegeneratingCodes ? 'Rotating...' : 'Rotate Keys'}</span>
+                </button>
+              </form>
+
+              {generatedCodes.length > 0 && (
+                <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 font-mono text-xs text-slate-800 dark:text-slate-200">
+                    {generatedCodes.map((code) => (
+                      <div
+                        key={code}
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-center"
+                      >
+                        {code}
+                      </div>
+                    ))}
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={handleCopyCodes}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-xs font-medium cursor-pointer"
+                    >
+                      {copiedCodes ? <Check size={14} /> : <Copy size={14} />}
+                      <span>{copiedCodes ? 'Copied' : 'Copy Keys'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDownloadCodes}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-xs font-medium cursor-pointer"
+                    >
+                      <Download size={14} />
+                      <span>Download (.txt)</span>
+                    </button>
+                  </div>
+                </div>
               )}
             </div>
-          </section>
-        )}
+          )}
+        </section>
+
+        {/* SECTION 3: Plan & Storage Quota Summary */}
+        <section className="bg-white dark:bg-[#111c2e] border border-slate-200 dark:border-slate-800/80 rounded-2xl p-5 sm:p-6 space-y-4 shadow-sm">
+          <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
+            <div>
+              <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <Crown size={18} className="text-amber-500" />
+                <span>Subscription & Storage Quota</span>
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Current active plan and remaining consultation credits.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowUpgradeModal(true)}
+              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium transition-colors cursor-pointer shadow-xs"
+            >
+              Upgrade Plan
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-1">
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-[#0b1320] border border-slate-200 dark:border-slate-800">
+              <p className="text-xs text-slate-500 dark:text-slate-400">Account ID</p>
+              <p className="text-xs font-mono font-semibold text-slate-900 dark:text-white mt-1 truncate">
+                {user?.id || '—'}
+              </p>
+            </div>
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-[#0b1320] border border-slate-200 dark:border-slate-800">
+              <p className="text-xs text-slate-500 dark:text-slate-400">SMS Credits Balance</p>
+              <p className="text-sm font-bold text-slate-900 dark:text-white mt-1">
+                {user?.smsCredits ?? 25} Credits
+              </p>
+            </div>
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-[#0b1320] border border-slate-200 dark:border-slate-800">
+              <p className="text-xs text-slate-500 dark:text-slate-400">Secure Storage Quota</p>
+              <p className="text-sm font-bold text-slate-900 dark:text-white mt-1">
+                {formatStorageQuota(user?.storageQuotaBytes)}
+              </p>
+            </div>
+          </div>
+        </section>
       </main>
 
       {/* Two-Factor Modal */}
@@ -1022,7 +995,7 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
           }
           setShowTwoFactorModal(false);
           notify(
-            enabled ? 'Two-factor authentication enabled.' : 'Two-factor authentication disabled.',
+            enabled ? 'Two-factor authentication enabled successfully.' : 'Two-factor authentication disabled.',
             'success'
           );
         }}

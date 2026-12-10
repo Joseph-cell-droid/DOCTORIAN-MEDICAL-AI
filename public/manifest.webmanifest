@@ -6,9 +6,9 @@
   "description": "Autonomous Neural Healthcare & Diagnostic Interface. Live telemetry analysis, AI diagnostics, offline core, E-Pharmacy, and emergency dispatch.",
   "start_url": "/",
   "display": "standalone",
-  "display_override": ["standalone", "minimal-ui", "window-controls-overlay"],
-  "background_color": "#03091a",
-  "theme_color": "#06b6d4",
+  "display_override": ["fullscreen", "standalone", "minimal-ui", "window-controls-overlay"],
+  "background_color": "#020817",
+  "theme_color": "#020817",
   "orientation": "any",
   "categories": ["medical", "health", "lifestyle", "utilities"],
   "icons": [

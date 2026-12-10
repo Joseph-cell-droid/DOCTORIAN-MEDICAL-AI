@@ -69,12 +69,13 @@ import {
   Smartphone
 } from 'lucide-react';
 import { Vitals, HealthStatus } from '../hooks/useArduino';
-import { DoctorianVideoConsultationModal } from './DoctorianVideoConsultationModal';
-import { DoctorianVoiceCallModal } from './DoctorianVoiceCallModal';
 import { HospitalLocationGuideModal } from './HospitalLocationGuideModal';
 import { useNearestHospital } from '../hooks/useNearestHospital';
 import { useLiveDashboardSummary } from '../hooks/useLiveDashboardSummary';
 import { useAppLanguage } from '../utils/translations';
+
+const DoctorianVideoConsultationModal = React.lazy(() => import('./DoctorianVideoConsultationModal'));
+const DoctorianVoiceCallModal = React.lazy(() => import('./DoctorianVoiceCallModal'));
 
 interface DashboardProps {
   onNavigate: (view: any) => void;
@@ -2475,23 +2476,29 @@ export const Dashboard: React.FC<DashboardProps> = ({
       {/* ========================================================================= */}
       {/* MODALS: Video Consultation & Voice Call                                    */}
       {/* ========================================================================= */}
-      <DoctorianVideoConsultationModal
-        isOpen={isVideoModalOpen}
-        onClose={() => setIsVideoModalOpen(false)}
-        onSwitchToVoice={() => {
-          setIsVideoModalOpen(false);
-          setIsVoiceModalOpen(true);
-        }}
-      />
+      <React.Suspense fallback={null}>
+        {isVideoModalOpen && (
+          <DoctorianVideoConsultationModal
+            isOpen={isVideoModalOpen}
+            onClose={() => setIsVideoModalOpen(false)}
+            onSwitchToVoice={() => {
+              setIsVideoModalOpen(false);
+              setIsVoiceModalOpen(true);
+            }}
+          />
+        )}
 
-      <DoctorianVoiceCallModal
-        isOpen={isVoiceModalOpen}
-        onClose={() => setIsVoiceModalOpen(false)}
-        onSwitchToVideo={() => {
-          setIsVoiceModalOpen(false);
-          setIsVideoModalOpen(true);
-        }}
-      />
+        {isVoiceModalOpen && (
+          <DoctorianVoiceCallModal
+            isOpen={isVoiceModalOpen}
+            onClose={() => setIsVoiceModalOpen(false)}
+            onSwitchToVideo={() => {
+              setIsVoiceModalOpen(false);
+              setIsVideoModalOpen(true);
+            }}
+          />
+        )}
+      </React.Suspense>
 
       {/* Emergency Call Countdown Alert Modal */}
       {isEmergencyCalling && emergencyCountdown !== null && (

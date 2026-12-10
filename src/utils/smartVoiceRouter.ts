@@ -139,7 +139,10 @@ export const VOICE_INTENTS: SmartVoiceIntent[] = [
     keywords: [
       'video call',
       'video clinic',
+      'video',
+      'start video',
       'call doctor',
+      'join call',
       'telehealth',
       'video consult',
       'camera call',

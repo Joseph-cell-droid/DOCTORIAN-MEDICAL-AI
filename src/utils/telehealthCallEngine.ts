@@ -626,14 +626,37 @@ export class TelehealthWebRTCSession {
       if (!detail || detail.roomId !== this.roomId) return;
 
       try {
-        if (detail.type === 'call:accept') {
+        if (detail.type === 'call:invite') {
+          this.onRemoteMediaState?.({ peerName: detail.fromName });
+          this.ensurePeerConnection();
+          sendCallSignal({
+            type: 'call:accept',
+            roomId: this.roomId,
+            mode: this.mode
+          });
+        } else if (detail.type === 'call:accept') {
           this.onRemoteMediaState?.({ peerName: detail.fromName });
           const pc = this.ensurePeerConnection();
+          if (this.localStream) {
+            const senders = pc.getSenders();
+            this.localStream.getTracks().forEach((track) => {
+              if (!senders.some((s) => s.track?.kind === track.kind)) {
+                pc.addTrack(track, this.localStream!);
+              }
+            });
+          }
           await this.renegotiateOffer();
-          void pc;
         } else if (detail.type === 'call:offer' && detail.payload) {
           this.onRemoteMediaState?.({ peerName: detail.fromName });
           const pc = this.ensurePeerConnection();
+          if (this.localStream) {
+            const senders = pc.getSenders();
+            this.localStream.getTracks().forEach((track) => {
+              if (!senders.some((s) => s.track?.kind === track.kind)) {
+                pc.addTrack(track, this.localStream!);
+              }
+            });
+          }
           await pc.setRemoteDescription(new RTCSessionDescription(detail.payload));
           for (const cand of this.pendingCandidates) {
             try {
@@ -659,6 +682,15 @@ export class TelehealthWebRTCSession {
             } catch {}
           }
           this.pendingCandidates = [];
+          if (this.localStream) {
+            const senders = this.pc.getSenders();
+            const hasMissingTrack = this.localStream
+              .getTracks()
+              .some((track) => !senders.some((s) => s.track?.kind === track.kind));
+            if (hasMissingTrack) {
+              this.setLocalStream(this.localStream);
+            }
+          }
           this.onStateChange('connected');
         } else if (detail.type === 'call:ice' && detail.payload) {
           if (this.pc && this.pc.remoteDescription) {

@@ -1,9 +1,8 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import { Mic, MicOff, ArrowRight, Check, X, Volume2 } from 'lucide-react';
+import { Mic, MicOff, ArrowUp, Check, X, Volume2, VolumeX } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { api } from '../api';
 import {
-  getSmartVoiceSuggestions,
   getTopUserInterestIds,
   getVoiceIntentById,
   resolveSmartVoiceCommand,
@@ -23,15 +22,19 @@ const DISMISS_PHRASES = new Set([
   'stop listening',
   'cancel',
   'exit',
-  'mute',
-  'never mind'
+  'dismiss',
+  'never mind',
+  'done'
 ]);
+
+const WAVE_HEIGHTS = [0.45, 0.85, 0.65, 0.95];
 
 export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNavigate }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [isListening, setIsListening] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [isSpeakingReply, setIsSpeakingReply] = useState(false);
   const [queryText, setQueryText] = useState('');
   const [interimText, setInterimText] = useState('');
   const [status, setStatus] = useState<'idle' | 'listening' | 'success' | 'answer' | 'error'>('idle');
@@ -58,26 +61,51 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
     }
   }, []);
 
-  // Close spotlight on Escape or outside click
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        closeSpotlight();
+  const stopMicStream = useCallback(() => {
+    keepListeningRef.current = false;
+    if (micRafRef.current) {
+      cancelAnimationFrame(micRafRef.current);
+      micRafRef.current = null;
+    }
+    setVoiceLevel(0);
+    speechEngine.stopMicrophoneAnalyser();
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // ignore stop errors
       }
-    };
-    const onPointerDown = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        closeSpotlight();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    document.addEventListener('mousedown', onPointerDown);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      document.removeEventListener('mousedown', onPointerDown);
-    };
-  }, [isOpen]);
+    }
+    setIsListening(false);
+  }, []);
+
+  const closeSpotlight = useCallback(() => {
+    if (resetTimerRef.current) {
+      window.clearTimeout(resetTimerRef.current);
+      resetTimerRef.current = null;
+    }
+    stopMicStream();
+    speechEngine.stopSpeaking();
+    setIsSpeakingReply(false);
+    setIsOpen(false);
+    setIsPaused(false);
+    setQueryText('');
+    setInterimText('');
+    setResultText('');
+    setStatus('idle');
+  }, [stopMicStream]);
+
+  const speakResponse = useCallback((text: string, langCode?: string, rate = 1.0, volume = 0.8) => {
+    const bcp = getLanguageFontProfile(langCode || getAppLanguage()).bcp47;
+    speechEngine.speak(text, {
+      rate,
+      volume,
+      lang: bcp || 'en-US',
+      onStart: () => setIsSpeakingReply(true),
+      onEnd: () => setIsSpeakingReply(false),
+      onError: () => setIsSpeakingReply(false)
+    });
+  }, []);
 
   const readLiveVitalsOutLoud = useCallback(() => {
     let hr = 76;
@@ -96,15 +124,14 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
     } catch {
       // keep safe baseline
     }
-    const summary = `Heart rate ${hr} beats per minute, blood oxygen ${spo2} percent, blood pressure ${bp}, temperature ${temp} degrees Celsius.`;
+    const summary = `Heart rate ${hr} bpm, blood oxygen ${spo2}%, blood pressure ${bp}, temperature ${temp}°C.`;
     setStatus('answer');
     setResultText(summary);
-    const bcp = getLanguageFontProfile(getAppLanguage()).bcp47;
-    speechEngine.speak(summary, { rate: 1.0, volume: 0.85, lang: bcp || 'en-US' });
-  }, []);
+    speakResponse(summary, getAppLanguage(), 1.0, 0.85);
+  }, [speakResponse]);
 
   const executeResolvedIntent = useCallback(
-    (intent: SmartVoiceIntent) => {
+    (intent: SmartVoiceIntent, spokenPhrase?: string) => {
       if (resetTimerRef.current) window.clearTimeout(resetTimerRef.current);
 
       if (intent.actionType === 'event' && intent.target === 'doctorian-read-vitals') {
@@ -113,14 +140,15 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
       }
 
       if (intent.actionType === 'event' && intent.target === 'doctorian-toggle-offline') {
-        const lower = queryText.toLowerCase();
+        const lower = (spokenPhrase || queryText).toLowerCase();
         const goOnline = /\bonline\b/.test(lower);
         localStorage.setItem('medical_forced_offline', goOnline ? 'false' : 'true');
         window.dispatchEvent(new CustomEvent('offline_forced_changed'));
         const msg = goOnline ? 'Switched to Online Mode' : 'Switched to Offline Mode';
         setStatus('success');
         setResultText(msg);
-        speechEngine.speak(msg, { rate: 1.05, volume: 0.75 });
+        speakResponse(msg, getAppLanguage(), 1.05, 0.72);
+        resetTimerRef.current = window.setTimeout(() => closeSpotlight(), 1000);
         return;
       }
 
@@ -141,48 +169,18 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
       }
 
       setStatus('success');
-      setResultText(`Opened ${intent.label}`);
-      const bcp = getLanguageFontProfile(getAppLanguage()).bcp47;
-      speechEngine.speak(`Opening ${intent.label}`, { rate: 1.08, volume: 0.65, lang: bcp || 'en-US' });
+      setResultText(`Opening ${intent.label}`);
+      speakResponse(`Opening ${intent.label}`, getAppLanguage(), 1.08, 0.65);
 
+      // Auto-dismiss smoothly after executing navigation/action so screen stays clean
       resetTimerRef.current = window.setTimeout(() => {
         if (isOpenRef.current) {
-          setQueryText('');
-          setInterimText('');
-          setStatus(keepListeningRef.current ? 'listening' : 'idle');
-          setResultText('');
+          closeSpotlight();
         }
-      }, 2400);
+      }, 950);
     },
-    [onNavigate, queryText, readLiveVitalsOutLoud]
+    [closeSpotlight, onNavigate, queryText, readLiveVitalsOutLoud, speakResponse]
   );
-
-  const stopMicStream = useCallback(() => {
-    keepListeningRef.current = false;
-    if (micRafRef.current) {
-      cancelAnimationFrame(micRafRef.current);
-      micRafRef.current = null;
-    }
-    setVoiceLevel(0);
-    speechEngine.stopMicrophoneAnalyser();
-    if (recognitionRef.current) {
-      try {
-        recognitionRef.current.stop();
-      } catch {
-        // ignore
-      }
-    }
-    setIsListening(false);
-  }, []);
-
-  const closeSpotlight = useCallback(() => {
-    stopMicStream();
-    setIsOpen(false);
-    setIsPaused(false);
-    setInterimText('');
-    setResultText('');
-    setStatus('idle');
-  }, [stopMicStream]);
 
   const processCommand = useCallback(
     async (rawText: string): Promise<boolean> => {
@@ -197,14 +195,14 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
       const activeLang = getAppLanguage();
       const forcedOffline = typeof localStorage !== 'undefined' && localStorage.getItem('medical_forced_offline') === 'true';
 
-      // Fast deterministic zero-latency local intent routing first
+      // Fast zero-latency deterministic local routing first
       const localRes = resolveSmartVoiceCommand(clean, activeLang);
-      if (localRes.matched && localRes.intent && localRes.confidence >= 0.68) {
-        executeResolvedIntent(localRes.intent);
+      if (localRes.matched && localRes.intent && localRes.confidence >= 0.65) {
+        executeResolvedIntent(localRes.intent, clean);
         return true;
       }
 
-      // Intelligent remote AI intent interpretation & medical Q&A when online
+      // Remote conversational intelligence when online
       if (!forcedOffline && (typeof navigator === 'undefined' || navigator.onLine)) {
         setIsProcessing(true);
         try {
@@ -219,15 +217,14 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
               ? getVoiceIntentById(remote.interpretedIntentId)
               : undefined;
           if (matchedIntent && remote.confidence >= 0.45) {
-            executeResolvedIntent(matchedIntent);
+            executeResolvedIntent(matchedIntent, clean);
             return true;
           }
           if (remote.spokenReply) {
             const reply = remote.spokenReply.trim().slice(0, 220);
             setStatus('answer');
             setResultText(reply);
-            const bcp = getLanguageFontProfile(activeLang).bcp47;
-            speechEngine.speak(reply, { rate: 1.0, volume: 0.78, lang: bcp || 'en-US' });
+            speakResponse(reply, activeLang, 1.0, 0.78);
             return true;
           }
         } catch {
@@ -236,7 +233,7 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
       }
 
       if (localRes.matched && localRes.intent) {
-        executeResolvedIntent(localRes.intent);
+        executeResolvedIntent(localRes.intent, clean);
         return true;
       }
 
@@ -244,16 +241,15 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
         const answer = localRes.offlineAnswer.slice(0, 220);
         setStatus('answer');
         setResultText(answer);
-        const bcp = getLanguageFontProfile(activeLang).bcp47;
-        speechEngine.speak(answer, { rate: 1.0, volume: 0.78, lang: bcp || 'en-US' });
+        speakResponse(answer, activeLang, 1.0, 0.78);
         return true;
       }
 
       setStatus('error');
-      setResultText(`Try saying "symptom check", "video call", or "open pharmacy".`);
+      setResultText('Try "video call", "check symptoms", or ask a health question.');
       return false;
     },
-    [closeSpotlight, executeResolvedIntent]
+    [closeSpotlight, executeResolvedIntent, speakResponse]
   );
 
   const startVoiceLevelMeter = useCallback(() => {
@@ -270,7 +266,7 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
         speechEngine.getAnalyserData(buf);
         let sum = 0;
         for (let i = 0; i < buf.length; i++) sum += buf[i];
-        setVoiceLevel(Math.min(1, sum / (buf.length * 140)));
+        setVoiceLevel(Math.min(1, sum / (buf.length * 130)));
       };
       micRafRef.current = requestAnimationFrame(tick);
     });
@@ -299,9 +295,7 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
           keepListeningRef.current = false;
           setIsListening(false);
           setStatus('error');
-          setResultText('Microphone blocked — type your command instead.');
-        } else if (ev.error === 'no-speech' && keepListeningRef.current) {
-          // Benign Android silence timeout; onend will restart cleanly
+          setResultText('Mic muted — type your request above.');
         }
       };
 
@@ -355,11 +349,7 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
     }
   }, [processCommand, startVoiceLevelMeter]);
 
-  const handleToggle = () => {
-    if (isOpen) {
-      closeSpotlight();
-      return;
-    }
+  const openSpotlight = useCallback(() => {
     setIsOpen(true);
     setResultText('');
     setQueryText('');
@@ -370,6 +360,50 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
       setStatus('idle');
     }
     window.setTimeout(() => inputRef.current?.focus(), 60);
+  }, [isSupported, startRecognition]);
+
+  // Global triggers & Escape/outside dismiss
+  useEffect(() => {
+    const onGlobalOpen = () => openSpotlight();
+    const onGlobalKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'j') {
+        e.preventDefault();
+        if (isOpenRef.current) closeSpotlight();
+        else openSpotlight();
+      }
+    };
+    window.addEventListener('doctorian-open-voice-cmd', onGlobalOpen);
+    window.addEventListener('keydown', onGlobalKey);
+    return () => {
+      window.removeEventListener('doctorian-open-voice-cmd', onGlobalOpen);
+      window.removeEventListener('keydown', onGlobalKey);
+    };
+  }, [closeSpotlight, openSpotlight]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeSpotlight();
+    };
+    const onPointerDown = (e: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        closeSpotlight();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    document.addEventListener('mousedown', onPointerDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('mousedown', onPointerDown);
+    };
+  }, [isOpen, closeSpotlight]);
+
+  const handleToggle = () => {
+    if (isOpen) {
+      closeSpotlight();
+      return;
+    }
+    openSpotlight();
   };
 
   const handleToggleMicPause = () => {
@@ -391,80 +425,94 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
     };
   }, [stopMicStream]);
 
-  // Live zero-latency smart prediction as user speaks or types
+  // Live zero-latency prediction while speaking or typing
   const livePrediction = useMemo(() => {
     const trimmed = (interimText || queryText).trim();
     if (!trimmed) return null;
     const res = resolveSmartVoiceCommand(trimmed, getAppLanguage());
-    return res.matched && res.intent ? res.intent : null;
+    return res.matched && res.intent && res.confidence >= 0.65 ? res.intent : null;
   }, [interimText, queryText]);
 
-  // Maximum 3 uncluttered smart suggestions only when input is empty
-  const quickSuggestions = useMemo(() => {
-    if (queryText.trim() || resultText) return [];
-    return getSmartVoiceSuggestions('', 3);
-  }, [queryText, resultText]);
+  const hasExpandedReply = Boolean(resultText || isProcessing || livePrediction);
 
   return (
     <div ref={containerRef} className="relative flex items-center">
-      {/* Single Uncluttered Voice Trigger */}
+      {/* Unified Modern Upper-Bar Voice AI Trigger */}
       <button
         type="button"
         onClick={handleToggle}
         id="voice-command-header-toggle"
         aria-label={isOpen ? 'Close voice command' : 'Open smart voice command'}
-        title={isOpen ? 'Close voice assistant' : 'Smart voice command'}
-        className={`relative w-10 h-10 rounded-full flex items-center justify-center transition-colors cursor-pointer shrink-0 border ${
+        title={isOpen ? 'Close voice assistant' : 'Smart Voice Command & AI'}
+        className={`relative h-8 w-8 sm:h-9 sm:w-9 rounded-xl flex items-center justify-center transition-all duration-150 cursor-pointer shrink-0 ${
           isListening
-            ? 'bg-emerald-600 border-emerald-500 text-white shadow-sm'
+            ? 'bg-emerald-600 text-white shadow-sm ring-1 ring-emerald-400/50'
             : isOpen
-            ? 'bg-slate-900 border-slate-700 text-white dark:bg-slate-100 dark:text-slate-900'
-            : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700 dark:border-slate-700 dark:text-slate-200'
+            ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-950 shadow-xs'
+            : 'text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-white/[0.12] hover:text-slate-950 dark:hover:text-white hover:shadow-xs'
         }`}
       >
         {isListening && (
           <span
-            className="absolute inset-0 rounded-full border-2 border-emerald-400/70 pointer-events-none transition-transform duration-100"
-            style={{ transform: `scale(${1 + voiceLevel * 0.35})`, opacity: 0.4 + voiceLevel * 0.6 }}
+            className="absolute inset-0 rounded-xl border-2 border-emerald-400/75 pointer-events-none transition-transform duration-100"
+            style={{ transform: `scale(${1 + voiceLevel * 0.25})`, opacity: 0.45 + voiceLevel * 0.55 }}
           />
         )}
-        {isSupported ? <Mic size={18} /> : <MicOff size={18} />}
+        {isSupported ? <Mic size={16} strokeWidth={1.75} /> : <MicOff size={16} strokeWidth={1.75} />}
       </button>
 
-      {/* Clean Minimal Smart Spotlight — Zero Crowded Buttons or Nested Cards */}
+      {/* SLEEK UNCLUTTERED FLOATING VOICE SPOTLIGHT — ZERO STACKED CARDS OR CROWDED BUTTONS */}
       <AnimatePresence>
         {isOpen && (
           <motion.div
-            initial={{ opacity: 0, y: 8, scale: 0.98 }}
+            initial={{ opacity: 0, y: -8, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 8, scale: 0.98 }}
+            exit={{ opacity: 0, y: -8, scale: 0.96 }}
             transition={{ duration: 0.16 }}
-            className="fixed sm:absolute top-16 sm:top-12 left-3 right-3 sm:left-auto sm:right-0 sm:w-[360px] z-[160] rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/80 shadow-2xl overflow-hidden"
+            className={`fixed top-14 sm:top-16 left-3 right-3 sm:left-auto sm:right-6 sm:w-[400px] z-[180] bg-white/95 dark:bg-slate-900/95 backdrop-blur-2xl border border-slate-200/90 dark:border-slate-700/80 shadow-2xl transition-all ${
+              hasExpandedReply ? 'rounded-3xl' : 'rounded-full'
+            }`}
             role="dialog"
             aria-label="Smart Voice Command"
           >
-            {/* Unified Input & Live Voice Bar */}
             <form
               onSubmit={(e) => {
                 e.preventDefault();
                 if (queryText.trim()) void processCommand(queryText);
               }}
-              className="flex items-center gap-2 px-3 py-2.5"
+              className="flex items-center gap-2 px-2 py-1.5"
             >
+              {/* Reactive Waveform Orb */}
               <button
                 type="button"
                 onClick={handleToggleMicPause}
                 disabled={!isSupported}
-                aria-label={isListening ? 'Pause microphone' : 'Start listening'}
-                className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
+                aria-label={isListening ? 'Pause listening' : 'Start listening'}
+                className={`relative w-10 h-10 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
                   isListening
-                    ? 'bg-emerald-500 text-white'
+                    ? 'bg-emerald-500 text-white shadow-sm shadow-emerald-500/30'
                     : isSupported
                     ? 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
                     : 'bg-slate-100 dark:bg-slate-800 text-slate-400 cursor-not-allowed'
                 }`}
               >
-                {isSupported ? <Mic size={17} /> : <MicOff size={17} />}
+                {isListening ? (
+                  <span className="flex items-center gap-[2.5px] h-4" aria-hidden="true">
+                    {WAVE_HEIGHTS.map((base, idx) => (
+                      <span
+                        key={idx}
+                        className="w-[2.5px] rounded-full bg-white transition-all duration-100"
+                        style={{
+                          height: `${Math.max(5, Math.round(6 + base * 10 * (0.25 + voiceLevel * 1.1)))}px`
+                        }}
+                      />
+                    ))}
+                  </span>
+                ) : isSupported ? (
+                  <Mic size={17} />
+                ) : (
+                  <MicOff size={17} />
+                )}
               </button>
 
               <input
@@ -477,84 +525,77 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
                   setInterimText('');
                   if (resultText) setResultText('');
                 }}
-                placeholder={isListening ? 'Listening — speak a command or question...' : 'Speak or type a command...'}
-                className="flex-1 min-w-0 bg-transparent text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none"
+                placeholder={
+                  isListening
+                    ? 'Listening — "video call", "check fever"...'
+                    : isPaused
+                    ? 'Paused — tap mic or type here'
+                    : 'Ask or say a command...'
+                }
+                className="flex-1 min-w-0 bg-transparent text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none px-1"
               />
 
-              {queryText.trim() && (
+              {queryText.trim() ? (
                 <button
                   type="submit"
                   aria-label="Run command"
-                  className="min-h-[36px] px-3 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold flex items-center gap-1 cursor-pointer shrink-0 hover:opacity-90"
+                  className="w-9 h-9 rounded-full bg-slate-900 dark:bg-white text-white dark:text-slate-900 flex items-center justify-center cursor-pointer shrink-0 hover:opacity-90 transition-opacity"
                 >
-                  <span>Go</span>
-                  <ArrowRight size={13} />
+                  <ArrowUp size={16} />
                 </button>
-              )}
+              ) : null}
 
               <button
                 type="button"
                 onClick={closeSpotlight}
                 aria-label="Close voice command"
-                className="w-9 h-9 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                className="w-9 h-9 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0 transition-colors"
               >
                 <X size={16} />
               </button>
             </form>
 
-            {/* Live Smart Status / Answer Line */}
-            {(isProcessing || resultText || livePrediction || isListening || isPaused) && (
-              <div className="px-4 py-2.5 border-t border-slate-100 dark:border-slate-800 text-xs flex items-center justify-between gap-2">
+            {/* Minimal Single-Line Intelligence Feedback (Appears ONLY when needed — zero stacked menus) */}
+            {hasExpandedReply && (
+              <div className="px-4 pb-3 pt-1 border-t border-slate-100 dark:border-slate-800/80 text-xs flex items-center justify-between gap-2">
                 {isProcessing ? (
-                  <span className="text-slate-500 dark:text-slate-400">Understanding your request...</span>
+                  <span className="text-slate-500 dark:text-slate-400">Thinking...</span>
                 ) : resultText ? (
-                  <div className="flex items-start gap-2 text-slate-700 dark:text-slate-200 leading-snug">
-                    {status === 'success' ? (
-                      <Check size={14} className="text-emerald-500 shrink-0 mt-0.5" />
-                    ) : status === 'answer' ? (
-                      <Volume2 size={14} className="text-blue-500 shrink-0 mt-0.5" />
-                    ) : null}
-                    <span>{resultText}</span>
+                  <div className="flex items-start justify-between gap-2 w-full text-slate-700 dark:text-slate-200 leading-snug">
+                    <div className="flex items-start gap-2 min-w-0">
+                      {status === 'success' ? (
+                        <Check size={14} className="text-emerald-500 shrink-0 mt-0.5" />
+                      ) : status === 'answer' ? (
+                        <Volume2 size={14} className="text-blue-500 shrink-0 mt-0.5" />
+                      ) : null}
+                      <span>{resultText}</span>
+                    </div>
+                    {isSpeakingReply && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          speechEngine.stopSpeaking();
+                          setIsSpeakingReply(false);
+                        }}
+                        aria-label="Stop speaking"
+                        className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 shrink-0 cursor-pointer"
+                      >
+                        <VolumeX size={14} />
+                      </button>
+                    )}
                   </div>
                 ) : livePrediction ? (
-                  <>
-                    <span className="text-slate-600 dark:text-slate-300 truncate">
-                      Action: <strong className="text-slate-900 dark:text-white">{livePrediction.label}</strong>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => executeResolvedIntent(livePrediction)}
-                      className="text-emerald-600 dark:text-emerald-400 font-semibold hover:underline cursor-pointer shrink-0"
-                    >
-                      Open
-                    </button>
-                  </>
-                ) : (
-                  <span className="text-slate-500 dark:text-slate-400">
-                    {isListening
-                      ? 'Listening · Try "video call", "check fever", or "read vitals"'
-                      : 'Tap the mic to speak or type above'}
-                  </span>
-                )}
-              </div>
-            )}
-
-            {/* Up to 3 Clean, Unboxed Suggestions When Idle */}
-            {quickSuggestions.length > 0 && (
-              <div className="border-t border-slate-100 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800/80">
-                {quickSuggestions.map((item) => (
                   <button
-                    key={item.id}
                     type="button"
-                    onClick={() => executeResolvedIntent(item)}
-                    className="w-full px-4 py-2.5 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors cursor-pointer"
+                    onClick={() => executeResolvedIntent(livePrediction, queryText)}
+                    className="w-full flex items-center justify-between text-left text-slate-700 dark:text-slate-200 hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer"
                   >
-                    <span className="text-xs font-medium text-slate-800 dark:text-slate-100">{item.label}</span>
-                    <span className="text-[11px] text-slate-400 dark:text-slate-500 truncate max-w-[170px]">
-                      {item.subtitle}
+                    <span className="truncate">
+                      Instant action: <strong className="font-semibold">{livePrediction.label}</strong>
                     </span>
+                    <span className="text-emerald-600 dark:text-emerald-400 font-semibold shrink-0 ml-2">Open →</span>
                   </button>
-                ))}
+                ) : null}
               </div>
             )}
           </motion.div>

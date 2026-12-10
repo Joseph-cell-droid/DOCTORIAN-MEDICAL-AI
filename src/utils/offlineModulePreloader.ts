@@ -87,26 +87,37 @@ function yieldToIdle(): Promise<void> {
   });
 }
 
+const FAST_BOOT_LOADERS: ModuleLoader[] = [
+  () => import('../components/Dashboard'),
+  () => import('../components/MedicalAI'),
+  () => import('../components/AppServerNetwork'),
+  () => import('../components/AppSettingsPage'),
+  () => import('../components/UgandaPatientTriage'),
+];
+
 export async function prefetchAllAppModules(options?: {
   includeSecondary?: boolean;
+  quickBoot?: boolean;
   onProgress?: (loadedCount: number, totalCount: number) => void;
 }): Promise<number> {
   if (typeof window === 'undefined') return 0;
   if (typeof navigator !== 'undefined' && !navigator.onLine) return 0;
   if (localStorage.getItem('medical_forced_offline') === 'true') return 0;
 
-  if (activePrefetchPromise && !options?.onProgress) {
+  if (activePrefetchPromise && !options?.onProgress && !options?.includeSecondary) {
     return activePrefetchPromise;
   }
 
   const run = async () => {
-    const queue = options?.includeSecondary === false
+    const queue = options?.quickBoot
+      ? FAST_BOOT_LOADERS
+      : options?.includeSecondary === false
       ? CORE_MENU_LOADERS
       : [...CORE_MENU_LOADERS, ...SECONDARY_MODULE_LOADERS];
 
     const total = queue.length;
     let loaded = 0;
-    const batchSize = 4;
+    const batchSize = options?.quickBoot ? 2 : 4;
 
     for (let i = 0; i < total; i += batchSize) {
       if (typeof navigator !== 'undefined' && !navigator.onLine) break;
@@ -137,6 +148,9 @@ export async function prefetchAllAppModules(options?: {
     return loaded;
   };
 
-  activePrefetchPromise = run();
-  return activePrefetchPromise;
+  const promise = run();
+  if (!options?.quickBoot) {
+    activePrefetchPromise = promise;
+  }
+  return promise;
 }

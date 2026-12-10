@@ -540,7 +540,7 @@ export function ChatInterface({ onMessageSent, isExploreView = false, user, onUp
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [isThinking, setIsThinking] = useState(false);
-  const selectedModel = 'gemini-3.7-flash';
+  const selectedModel = 'gemini-4-hydrogen';
   const [neuralContext, setNeuralContext] = useState<{ mood: string; preferredGreeting: string; lastGreeting: string | null }>({ mood: 'neutral', preferredGreeting: 'Professional', lastGreeting: null });
   const [localKnowledge, setLocalKnowledge] = useState<any[]>([]);
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -3466,7 +3466,7 @@ INSTRUCTIONS FOR FORMULATING LIVE RESPONSE:
           },
           abortControllerRef.current.signal,
           false,
-          'MINIMAL',
+          'LOW',
           images,
           targetLanguage
         );
@@ -3535,15 +3535,7 @@ INSTRUCTIONS FOR FORMULATING LIVE RESPONSE:
         engineSystemInstruction += `\n\n[Doctorian Patient Education AI PRO CORE ACTIVE]:\n- You are operating on the robust Doctorian 3.0 NEXUS clinical guide engine.\n- Provide highly detailed, authoritative medical feedback.`;
       }
 
-      const targetEngineId = clinicalEngine === 'medlm-medium' 
-        ? 'gemini-3.7-flash' 
-        : (clinicalEngine === 'medlm-large' 
-          ? 'gemini-3.7-flash' 
-          : (clinicalEngine === 'huggingface' 
-            ? 'gemini-3.7-flash' 
-            : (clinicalEngine === 'gemma-cloud'
-              ? 'gemini-3.7-flash'
-              : 'gemini-3.7-flash')));
+      const targetEngineId = 'gemini-4-hydrogen';
 
       const stream = api.ai.aiChatStream(
         [...messages, userMessage].map((m, mapIdx_3425) => ({
@@ -3573,7 +3565,7 @@ INSTRUCTIONS FOR FORMULATING LIVE RESPONSE:
         },
         abortControllerRef.current.signal,
         clinicalGrounding,
-        'MINIMAL',
+        'LOW',
         images,
         targetLanguage
       );

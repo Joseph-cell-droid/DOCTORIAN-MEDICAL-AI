@@ -41,7 +41,7 @@ import {
   RefreshCw,
   ArrowRight
 } from 'lucide-react';
-import { DoctorianVideoConsultationModal } from './DoctorianVideoConsultationModal';
+const DoctorianVideoConsultationModal = React.lazy(() => import('./DoctorianVideoConsultationModal'));
 import { HospitalLocationGuideModal } from './HospitalLocationGuideModal';
 import { useNearestHospital } from '../hooks/useNearestHospital';
 import { useLiveDashboardSummary, HospitalBedRecord } from '../hooks/useLiveDashboardSummary';
@@ -1145,10 +1145,14 @@ export const DoctorsDashboard: React.FC<DoctorsDashboardProps> = ({ addToast, on
       />
 
       {/* Video Call Modal */}
-      <DoctorianVideoConsultationModal
-        isOpen={isVideoCallOpen}
-        onClose={() => setIsVideoCallOpen(false)}
-      />
+      {isVideoCallOpen && (
+        <React.Suspense fallback={null}>
+          <DoctorianVideoConsultationModal
+            isOpen={isVideoCallOpen}
+            onClose={() => setIsVideoCallOpen(false)}
+          />
+        </React.Suspense>
+      )}
 
     </div>
   );

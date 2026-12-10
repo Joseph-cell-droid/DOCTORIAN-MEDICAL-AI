@@ -50,7 +50,7 @@ export const SmartInstallButton: React.FC<SmartInstallButtonProps> = ({
       ? Tablet
       : Smartphone;
 
-  // Compact smart button designed cleanly for the top bar (small, non-crowding, account + install aware)
+  // Compact smart button designed cleanly for the top bar icon dock
   if (variant === 'compact') {
     if (smartStatus === 'installed_and_registered') {
       return (
@@ -59,9 +59,9 @@ export const SmartInstallButton: React.FC<SmartInstallButtonProps> = ({
           onClick={() => onOpenFullModal?.()}
           title={`App Installed (${installedPackage.shortLabel}) · Registered as ${registeredEmailHint || 'Verified Account'}`}
           aria-label="App Installed and Account Registered"
-          className="h-9 sm:h-10 w-9 sm:w-auto sm:px-2.5 rounded-xl bg-emerald-500/12 dark:bg-emerald-500/15 hover:bg-emerald-500/20 border border-emerald-500/35 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+          className="h-8 w-8 sm:h-9 sm:w-9 xl:w-auto xl:px-2.5 rounded-xl bg-emerald-500/12 dark:bg-emerald-500/15 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition-all duration-150"
         >
-          <CheckCircle2 size={15} className="shrink-0" />
+          <CheckCircle2 size={16} strokeWidth={1.75} className="shrink-0" />
           <span className="hidden xl:inline whitespace-nowrap">Ready</span>
         </button>
       );
@@ -74,9 +74,9 @@ export const SmartInstallButton: React.FC<SmartInstallButtonProps> = ({
           onClick={() => onOpenFullModal?.()}
           title={`App Installed (${installedPackage.shortLabel}) · Offline Package Active`}
           aria-label="App Installed (Offline Active)"
-          className="h-9 sm:h-10 w-9 sm:w-auto sm:px-2.5 rounded-xl bg-emerald-500/12 dark:bg-emerald-500/15 hover:bg-emerald-500/20 border border-emerald-500/35 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+          className="h-8 w-8 sm:h-9 sm:w-9 xl:w-auto xl:px-2.5 rounded-xl bg-emerald-500/12 dark:bg-emerald-500/15 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition-all duration-150"
         >
-          <CheckCircle2 size={15} className="shrink-0" />
+          <CheckCircle2 size={16} strokeWidth={1.75} className="shrink-0" />
           <span className="hidden xl:inline whitespace-nowrap">Ready</span>
         </button>
       );
@@ -95,10 +95,10 @@ export const SmartInstallButton: React.FC<SmartInstallButtonProps> = ({
             : `Install Offline App (${recommendedPackage.shortLabel} · ${recommendedPackage.sizeLabel})`
         }
         aria-label={`Install Doctorian App (${recommendedPackage.sizeLabel})`}
-        className="h-9 sm:h-10 px-2 sm:px-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer shrink-0 shadow-xs transition-colors"
+        className="h-8 w-8 sm:h-9 sm:w-9 xl:w-auto xl:px-2.5 rounded-xl bg-slate-900 dark:bg-cyan-400 hover:bg-blue-600 dark:hover:bg-cyan-300 text-white dark:text-slate-950 text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer shrink-0 shadow-xs transition-all duration-150"
       >
-        <Download size={14} className="shrink-0" />
-        <span className="hidden lg:inline whitespace-nowrap">Install</span>
+        <Download size={16} strokeWidth={1.75} className="shrink-0" />
+        <span className="hidden xl:inline whitespace-nowrap">Install</span>
       </button>
     );
   }

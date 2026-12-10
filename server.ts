@@ -58,6 +58,10 @@ import {
   broadcastWatchVitalsUpdate,
   broadcastBiometricsPacket,
   computeWatchTriagePayload,
+  parseInterestList,
+  refreshSocketMetaForUser,
+  findMatchingUsersForSignal,
+  type NeuralAudienceMode,
   type NeuralSignalType
 } from './server/neuralBus.ts';
 import { createFastifyEhrApp } from './server/fastifyApp.ts';
@@ -114,32 +118,102 @@ const challengeLimiter = createRateLimiter({ name: 'auth-challenge', windowMs: 5
 const privilegedLimiter = createRateLimiter({ name: 'auth-privileged', windowMs: 10 * 60 * 1000, maxHits: 6, blockDurationMs: 15 * 60 * 1000 });
 const resetLimiter = createRateLimiter({ name: 'auth-reset', windowMs: 10 * 60 * 1000, maxHits: 6, blockDurationMs: 15 * 60 * 1000 });
 
+const GEMINI_PRIMARY_MODEL = 'gemini-4-hydrogen';
+const GEMINI_FALLBACK_MODEL = 'gemini-3.5-flash-lite';
+const GEMINI_HEALTH_TTL_MS = 45_000;
+const GEMINI_PRIMARY_COOLDOWN_MS = 5 * 60 * 1000;
+let geminiPrimaryCooldownUntil = 0;
+
+function getOrderedGeminiCandidates(): string[] {
+  return Date.now() < geminiPrimaryCooldownUntil
+    ? [GEMINI_FALLBACK_MODEL]
+    : [GEMINI_PRIMARY_MODEL, GEMINI_FALLBACK_MODEL];
+}
+
+function getCurrentActiveGeminiModel(): string {
+  return Date.now() < geminiPrimaryCooldownUntil ? GEMINI_FALLBACK_MODEL : GEMINI_PRIMARY_MODEL;
+}
+
 interface GeminiKeyHealth {
   keyHash: string;
   issue: 'API_KEY_INVALID' | 'PERMISSION_DENIED' | null;
   message: string | null;
+  checkedAt: number;
 }
 
 const geminiKeyHealth: GeminiKeyHealth = {
   keyHash: '',
   issue: null,
-  message: null
+  message: null,
+  checkedAt: 0
 };
 
 function isLikelyPlaceholderKey(apiKey: string): boolean {
   if (!apiKey || apiKey.length < 16) return true;
-  return /(your_|placeholder|changeme|replace_me|example|dummy|insert_key)/i.test(apiKey);
+  return /^(my_gemini|my_api|your_gemini|test_key|demo_key)/i.test(apiKey) ||
+    /(your_|placeholder|changeme|replace_me|example|dummy|insert_key)/i.test(apiKey);
+}
+
+function getCandidateGeminiKeys(): string[] {
+  const rawList = [
+    process.env.GEMINI_API_KEY,
+    process.env.GOOGLE_API_KEY,
+    process.env.VITE_GEMINI_API_KEY,
+    process.env.NEXT_PUBLIC_GEMINI_API_KEY
+  ];
+  const seen = new Set<string>();
+  const valid: string[] = [];
+  for (const item of rawList) {
+    const trimmed = String(item || '').trim();
+    if (!trimmed || isLikelyPlaceholderKey(trimmed) || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    valid.push(trimmed);
+  }
+  return valid;
+}
+
+function getActiveGeminiApiKey(): string {
+  const keys = getCandidateGeminiKeys();
+  return keys[0] || '';
 }
 
 function getKeyHash(apiKey: string): string {
   return crypto.createHash('sha256').update(apiKey).digest('hex').slice(0, 12);
 }
 
+function refreshGeminiKeyHealthIfExpired(keyHash: string): void {
+  if (geminiKeyHealth.keyHash !== keyHash) {
+    geminiKeyHealth.keyHash = keyHash;
+    geminiKeyHealth.issue = null;
+    geminiKeyHealth.message = null;
+    geminiKeyHealth.checkedAt = 0;
+    return;
+  }
+  if (geminiKeyHealth.issue !== null && Date.now() - geminiKeyHealth.checkedAt > GEMINI_HEALTH_TTL_MS) {
+    geminiKeyHealth.issue = null;
+    geminiKeyHealth.message = null;
+    geminiKeyHealth.checkedAt = 0;
+  }
+}
+
+function hasUsableGeminiKey(): { usable: boolean; keyHash: string } {
+  const apiKey = getActiveGeminiApiKey();
+  if (!apiKey) {
+    return { usable: false, keyHash: '' };
+  }
+  const keyHash = getKeyHash(apiKey);
+  refreshGeminiKeyHealthIfExpired(keyHash);
+  return {
+    usable: geminiKeyHealth.issue === null,
+    keyHash
+  };
+}
+
 function handleGeminiFailure(err: unknown, routeLabel: string): void {
   const raw = err instanceof Error ? `${err.name}: ${err.message}` : String(err || '');
   const isInvalid = /API_KEY_INVALID|API key not valid/i.test(raw);
   const isPermissionDenied = /PERMISSION_DENIED|\b403\b/i.test(raw);
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  const apiKey = getActiveGeminiApiKey();
   const keyHash = apiKey ? getKeyHash(apiKey) : '';
 
   if (isInvalid || isPermissionDenied) {
@@ -147,6 +221,7 @@ function handleGeminiFailure(err: unknown, routeLabel: string): void {
     const shouldLog = geminiKeyHealth.keyHash !== keyHash || geminiKeyHealth.issue !== issueType;
     geminiKeyHealth.keyHash = keyHash;
     geminiKeyHealth.issue = issueType;
+    geminiKeyHealth.checkedAt = Date.now();
     geminiKeyHealth.message =
       issueType === 'PERMISSION_DENIED'
         ? 'Gemini API permission denied. Please verify GEMINI_API_KEY in Settings > Secrets.'
@@ -157,22 +232,16 @@ function handleGeminiFailure(err: unknown, routeLabel: string): void {
     return;
   }
 
-  console.log(`[Doctorian AI] ${routeLabel} fallback active: ${raw.slice(0, 180)}`);
+  if (/\b503\b|UNAVAILABLE|\b429\b|RESOURCE_EXHAUSTED|high demand/i.test(raw)) {
+    geminiPrimaryCooldownUntil = Date.now() + GEMINI_PRIMARY_COOLDOWN_MS;
+    return;
+  }
+
+  console.log(`[Doctorian AI] ${routeLabel} switched to local clinical fallback.`);
 }
 
 // Initialize official Gemini SDK on server side only
-function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-  if (isLikelyPlaceholderKey(apiKey)) return null;
-  const keyHash = getKeyHash(apiKey);
-  if (geminiKeyHealth.keyHash !== keyHash) {
-    geminiKeyHealth.keyHash = keyHash;
-    geminiKeyHealth.issue = null;
-    geminiKeyHealth.message = null;
-  }
-  if (geminiKeyHealth.issue !== null) {
-    return null;
-  }
+function createGeminiClientForKey(apiKey: string): GoogleGenAI {
   return new GoogleGenAI({
     apiKey,
     httpOptions: {
@@ -181,6 +250,159 @@ function getGeminiClient(): GoogleGenAI | null {
       }
     }
   });
+}
+
+function getGeminiClient(): GoogleGenAI | null {
+  const apiKey = getActiveGeminiApiKey();
+  if (!apiKey) return null;
+  const keyHash = getKeyHash(apiKey);
+  refreshGeminiKeyHealthIfExpired(keyHash);
+  if (geminiKeyHealth.issue !== null) {
+    return null;
+  }
+  return createGeminiClientForKey(apiKey);
+}
+
+function buildCompliantGeminiConfig(
+  model: string,
+  opts: {
+    systemInstruction?: string;
+    thinkingLevel?: ThinkingLevel;
+    responseMimeType?: string;
+  }
+): Record<string, any> {
+  const config: Record<string, any> = {};
+  if (opts.systemInstruction) {
+    config.systemInstruction = opts.systemInstruction;
+  }
+  if (opts.responseMimeType) {
+    config.responseMimeType = opts.responseMimeType;
+  }
+  if (opts.thinkingLevel) {
+    // gemini-4-hydrogen rejects ThinkingLevel.MINIMAL with 400; map MINIMAL -> LOW on Gemini 4
+    const safeThinking =
+      model === GEMINI_PRIMARY_MODEL && opts.thinkingLevel === ThinkingLevel.MINIMAL
+        ? ThinkingLevel.LOW
+        : opts.thinkingLevel;
+    config.thinkingConfig = { thinkingLevel: safeThinking };
+  }
+  return config;
+}
+
+async function generateWithGeminiFallback(opts: {
+  contents: any;
+  systemInstruction?: string;
+  thinkingLevel?: ThinkingLevel;
+  responseMimeType?: string;
+  routeLabel: string;
+}): Promise<{ text: string; model: string } | null> {
+  const keys = getCandidateGeminiKeys();
+  if (keys.length === 0) return null;
+
+  const primaryHash = getKeyHash(keys[0]);
+  refreshGeminiKeyHealthIfExpired(primaryHash);
+
+  const candidates = getOrderedGeminiCandidates();
+  let lastError: unknown = null;
+
+  for (const apiKey of keys) {
+    const ai = createGeminiClientForKey(apiKey);
+    for (let i = 0; i < candidates.length; i++) {
+      const candidateModel = candidates[i];
+      try {
+        const result = await ai.models.generateContent({
+          model: candidateModel,
+          contents: opts.contents,
+          config: buildCompliantGeminiConfig(candidateModel, opts)
+        });
+        const text = result.text?.trim();
+        if (text) {
+          geminiKeyHealth.issue = null;
+          geminiKeyHealth.message = null;
+          geminiKeyHealth.checkedAt = 0;
+          return { text, model: candidateModel };
+        }
+      } catch (err) {
+        lastError = err;
+        const raw = err instanceof Error ? err.message : String(err || '');
+        if (/API_KEY_INVALID|API key not valid|PERMISSION_DENIED/i.test(raw)) {
+          break; // try next candidate key immediately
+        }
+        if (candidateModel === GEMINI_PRIMARY_MODEL && /\b503\b|UNAVAILABLE|\b429\b|RESOURCE_EXHAUSTED|high demand/i.test(raw)) {
+          geminiPrimaryCooldownUntil = Date.now() + GEMINI_PRIMARY_COOLDOWN_MS;
+        }
+      }
+    }
+  }
+
+  if (lastError) {
+    handleGeminiFailure(lastError, opts.routeLabel);
+  }
+  return null;
+}
+
+async function streamWithGeminiFallback(opts: {
+  contents: any;
+  systemInstruction?: string;
+  thinkingLevel?: ThinkingLevel;
+  routeLabel: string;
+  onChunk: (chunkText: string) => void;
+  shouldAbort?: () => boolean;
+}): Promise<{ model: string | null; streamed: boolean }> {
+  const keys = getCandidateGeminiKeys();
+  if (keys.length === 0) return { model: null, streamed: false };
+
+  const primaryHash = getKeyHash(keys[0]);
+  refreshGeminiKeyHealthIfExpired(primaryHash);
+
+  const candidates = getOrderedGeminiCandidates();
+  let lastError: unknown = null;
+
+  for (const apiKey of keys) {
+    const ai = createGeminiClientForKey(apiKey);
+    for (let i = 0; i < candidates.length; i++) {
+      const candidateModel = candidates[i];
+      let emitted = false;
+      try {
+        const stream = await ai.models.generateContentStream({
+          model: candidateModel,
+          contents: opts.contents,
+          config: buildCompliantGeminiConfig(candidateModel, opts)
+        });
+        for await (const chunk of stream) {
+          if (opts.shouldAbort?.()) break;
+          const textChunk = chunk.text || '';
+          if (textChunk) {
+            emitted = true;
+            opts.onChunk(textChunk);
+          }
+        }
+        if (emitted) {
+          geminiKeyHealth.issue = null;
+          geminiKeyHealth.message = null;
+          geminiKeyHealth.checkedAt = 0;
+          return { model: candidateModel, streamed: true };
+        }
+      } catch (err) {
+        lastError = err;
+        if (emitted) {
+          return { model: candidateModel, streamed: true };
+        }
+        const raw = err instanceof Error ? err.message : String(err || '');
+        if (/API_KEY_INVALID|API key not valid|PERMISSION_DENIED/i.test(raw)) {
+          break; // try next candidate key immediately
+        }
+        if (candidateModel === GEMINI_PRIMARY_MODEL && /\b503\b|UNAVAILABLE|\b429\b|RESOURCE_EXHAUSTED|high demand/i.test(raw)) {
+          geminiPrimaryCooldownUntil = Date.now() + GEMINI_PRIMARY_COOLDOWN_MS;
+        }
+      }
+    }
+  }
+
+  if (lastError) {
+    handleGeminiFailure(lastError, opts.routeLabel);
+  }
+  return { model: null, streamed: false };
 }
 
 app.use(securityHeadersMiddleware);
@@ -194,9 +416,13 @@ interface AuthUser {
   id: string;
   email: string;
   displayName: string;
+  photoURL?: string | null;
   role: 'patient' | 'doctor' | 'nurse' | 'laboratory' | 'pharmacist' | 'hospital_admin' | 'system_admin' | 'admin' | 'guest';
   specialty?: string | null;
   facility?: string | null;
+  address?: string | null;
+  interests?: string[];
+  preferredLanguage?: string;
   phone?: string | null;
   licenseNumber?: string | null;
   licenseVerified?: boolean;
@@ -289,7 +515,7 @@ function attachUser(req: AuthedRequest, _res: Response, next: NextFunction) {
       }
       // Always verify authoritative DB status & role
       const row = db
-        .prepare('SELECT id, email, display_name, role, specialty, facility, phone, license_number, status, license_verified, mfa_enabled, subscription_tier, subscription_status, credits, sms_credits, linked_patient_id, storageQuotaBytes FROM users WHERE id = ?')
+        .prepare('SELECT id, email, display_name, photo_url, role, specialty, facility, address, interests, preferred_language, phone, license_number, status, license_verified, mfa_enabled, subscription_tier, subscription_status, credits, sms_credits, linked_patient_id, storageQuotaBytes FROM users WHERE id = ?')
         .get(decoded.id) as any;
       if (!row || row.status !== 'active') {
         req.user = undefined;
@@ -299,9 +525,13 @@ function attachUser(req: AuthedRequest, _res: Response, next: NextFunction) {
         id: row.id,
         email: row.email,
         displayName: row.display_name,
+        photoURL: row.photo_url || null,
         role: row.role,
         specialty: row.specialty,
         facility: row.facility,
+        address: row.address || row.facility || null,
+        interests: parseInterestList(row.interests).length > 0 ? parseInterestList(row.interests) : parseInterestList(row.specialty),
+        preferredLanguage: row.preferred_language || 'en',
         phone: row.phone,
         licenseNumber: row.license_number,
         licenseVerified: Boolean(row.license_verified),
@@ -429,11 +659,7 @@ app.get('/api/health', (_req, res) => {
 });
 
 app.get('/api/ai/status', (_req, res) => {
-  const rawKey = (process.env.GEMINI_API_KEY || '').trim();
-  const keyHash = rawKey ? getKeyHash(rawKey) : '';
-  const hasUsableGemini =
-    !isLikelyPlaceholderKey(rawKey) &&
-    !(geminiKeyHealth.keyHash === keyHash && geminiKeyHealth.issue !== null);
+  const { usable: hasUsableGemini, keyHash } = hasUsableGeminiKey();
   const hfToken = (process.env.HF_TOKEN || process.env.VITE_HF_TOKEN || process.env.HUGGINGFACE_API_KEY || '').trim();
   const hasHf = Boolean(hfToken && !isLikelyPlaceholderKey(hfToken));
 
@@ -443,7 +669,9 @@ app.get('/api/ai/status', (_req, res) => {
     geminiKeyError: geminiKeyHealth.keyHash === keyHash ? geminiKeyHealth.issue : null,
     requiresSecretCheck: geminiKeyHealth.keyHash === keyHash && geminiKeyHealth.issue !== null,
     notice: geminiKeyHealth.keyHash === keyHash ? geminiKeyHealth.message : null,
-    geminiModel: 'gemini-4-hydrogen',
+    geminiModel: getCurrentActiveGeminiModel(),
+    geminiFallbackModel: GEMINI_FALLBACK_MODEL,
+    geminiModels: [GEMINI_PRIMARY_MODEL, GEMINI_FALLBACK_MODEL],
     huggingfaceConfigured: hasHf,
     huggingfaceModel: DEFAULT_HF_MODEL,
     ragCorpusCount: 9,
@@ -988,9 +1216,13 @@ app.post('/api/auth/verify-2fa', challengeLimiter, (req, res) => {
     id: userRow.id,
     email: userRow.email,
     displayName: userRow.display_name,
+    photoURL: userRow.photo_url || null,
     role: userRow.role,
     specialty: userRow.specialty,
     facility: userRow.facility,
+    address: userRow.address || userRow.facility || null,
+    interests: parseInterestList(userRow.interests).length > 0 ? parseInterestList(userRow.interests) : parseInterestList(userRow.specialty),
+    preferredLanguage: userRow.preferred_language || 'en',
     phone: userRow.phone,
     licenseNumber: userRow.license_number,
     licenseVerified: Boolean(userRow.license_verified),
@@ -1219,11 +1451,11 @@ app.post('/api/auth/social', loginLimiter, async (req, res) => {
 });
 
 app.patch('/api/auth/profile', requireNonGuest, (req: AuthedRequest, res) => {
-  const { displayName, phone, facility, specialty } = req.body || {};
+  const { displayName, phone, facility, specialty, address, interests, photoURL, preferredLanguage } = req.body || {};
   const updates: string[] = [];
   const params: any[] = [];
 
-  if (typeof displayName === 'string' && displayName.trim().length >= 3 && displayName.trim().length <= 80) {
+  if (typeof displayName === 'string' && displayName.trim().length >= 2 && displayName.trim().length <= 80) {
     updates.push('display_name = ?');
     params.push(displayName.trim());
   }
@@ -1239,6 +1471,23 @@ app.patch('/api/auth/profile', requireNonGuest, (req: AuthedRequest, res) => {
     updates.push('specialty = ?');
     params.push(specialty.trim() || null);
   }
+  if (typeof address === 'string' && address.trim().length <= 120) {
+    updates.push('address = ?');
+    params.push(address.trim() || null);
+  }
+  if (interests !== undefined) {
+    const cleanInterests = parseInterestList(interests);
+    updates.push('interests = ?');
+    params.push(JSON.stringify(cleanInterests));
+  }
+  if (typeof photoURL === 'string' && photoURL.length <= 600000) {
+    updates.push('photo_url = ?');
+    params.push(photoURL.trim() || null);
+  }
+  if (typeof preferredLanguage === 'string' && /^[a-z]{2,8}(-[A-Z]{2})?$/i.test(preferredLanguage.trim())) {
+    updates.push('preferred_language = ?');
+    params.push(preferredLanguage.trim().toLowerCase());
+  }
 
   if (updates.length === 0) {
     return res.status(400).json({ error: 'No valid profile fields supplied.' });
@@ -1246,16 +1495,35 @@ app.patch('/api/auth/profile', requireNonGuest, (req: AuthedRequest, res) => {
 
   params.push(req.user!.id);
   db.prepare(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`).run(...params);
-  const row = db.prepare('SELECT id, email, display_name, role, specialty, facility, phone, license_verified, subscription_tier, subscription_status, credits, sms_credits, linked_patient_id, storageQuotaBytes FROM users WHERE id = ?').get(req.user!.id) as any;
+
+  // Sync patient district & phone if linked
+  try {
+    if (typeof address === 'string' && address.trim()) {
+      db.prepare('UPDATE patients SET district = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?').run(address.trim().slice(0, 80), req.user!.id);
+    }
+    if (typeof phone === 'string') {
+      db.prepare('UPDATE patients SET phone = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?').run(phone.trim().slice(0, 30) || null, req.user!.id);
+    }
+  } catch {}
+
+  refreshSocketMetaForUser(req.user!.id);
+
+  const row = db.prepare('SELECT id, email, display_name, photo_url, role, specialty, facility, address, interests, preferred_language, phone, license_number, license_verified, mfa_enabled, subscription_tier, subscription_status, credits, sms_credits, linked_patient_id, storageQuotaBytes FROM users WHERE id = ?').get(req.user!.id) as any;
   const user: AuthUser = {
     id: row.id,
     email: row.email,
     displayName: row.display_name,
+    photoURL: row.photo_url || null,
     role: row.role,
     specialty: row.specialty,
     facility: row.facility,
+    address: row.address || row.facility || null,
+    interests: parseInterestList(row.interests).length > 0 ? parseInterestList(row.interests) : parseInterestList(row.specialty),
+    preferredLanguage: row.preferred_language || 'en',
     phone: row.phone,
+    licenseNumber: row.license_number,
     licenseVerified: Boolean(row.license_verified),
+    mfaEnabled: Boolean(row.mfa_enabled),
     subscriptionTier: row.subscription_tier || 'free',
     subscriptionStatus: row.subscription_status || 'active',
     credits: Number(row.credits ?? 400),
@@ -1263,8 +1531,29 @@ app.patch('/api/auth/profile', requireNonGuest, (req: AuthedRequest, res) => {
     linkedPatientId: row.linked_patient_id || null,
     storageQuotaBytes: Number(row.storageQuotaBytes ?? 1073741824)
   };
-  logAudit(user.id, user.email, user.role, 'PROFILE_UPDATED', 'auth', 'Updated own profile details');
+  logAudit(user.id, user.email, user.role, 'PROFILE_UPDATED', 'auth', 'Updated own account profile details');
   return res.json({ user });
+});
+
+app.post('/api/auth/change-password', requireNonGuest, (req: AuthedRequest, res) => {
+  const { currentPassword, newPassword } = req.body || {};
+  if (!currentPassword || !newPassword) {
+    return res.status(400).json({ error: 'Current password and new password are required.' });
+  }
+  const cleanNew = String(newPassword);
+  if (cleanNew.length < 8) {
+    return res.status(400).json({ error: 'New password must be at least 8 characters long.' });
+  }
+  const row = db.prepare('SELECT id, email, password_hash FROM users WHERE id = ?').get(req.user!.id) as any;
+  if (!row || !bcrypt.compareSync(String(currentPassword), row.password_hash)) {
+    recordSecurityEvent('PASSWORD_CHANGE_FAILED', 'high', getClientIp(req), req.user!.email, 'Incorrect current password supplied');
+    return res.status(401).json({ error: 'Current password is incorrect.' });
+  }
+  const nextHash = bcrypt.hashSync(cleanNew, 10);
+  db.prepare('UPDATE users SET password_hash = ?, password_updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(nextHash, row.id);
+  recordSecurityEvent('PASSWORD_CHANGED', 'info', getClientIp(req), row.email, 'Account password updated securely');
+  logAudit(row.id, row.email, req.user!.role, 'PASSWORD_CHANGED', 'auth', 'Account password changed');
+  return res.json({ success: true, message: 'Password updated successfully.' });
 });
 
 app.post('/api/auth/forgot-password', resetLimiter, (req, res) => {
@@ -1818,39 +2107,31 @@ app.post('/api/chat', async (req: AuthedRequest, res) => {
     const rag = retrieveClinicalEvidence(message, 3);
     const systemPrompt = buildClinicalSystemPrompt(effectiveRole, specialty, targetLanguage, rag.formattedContext);
 
-    // 1. Server-side Gemini (@google/genai) — Primary Active Model
-    const ai = getGeminiClient();
-    if (ai) {
-      try {
-        const conversationText = Array.isArray(history) && history.length
-          ? history
-              .slice(-8)
-              .map((h: any) => `${h.role === 'bot' || h.role === 'assistant' ? 'Clinician AI' : 'User'}: ${h.content}`)
-              .join('\n') + `\nUser: ${message}`
-          : message;
+    // 1. Server-side Gemini (@google/genai) — Primary Online Cloud Engine with Auto-Failover
+    const conversationText = Array.isArray(history) && history.length
+      ? history
+          .slice(-8)
+          .map((h: any) => `${h.role === 'bot' || h.role === 'assistant' ? 'Clinician AI' : 'User'}: ${h.content}`)
+          .join('\n') + `\nUser: ${message}`
+      : message;
 
-        const response = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: conversationText,
-          config: {
-            systemInstruction: systemPrompt,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }
-          }
-        });
-
-        const text = response.text?.trim();
-        if (text) {
-          return res.json({
-            response: text,
-            provider: 'Doctorian Clinical Cloud (Gemini 4)',
-            model: 'gemini-4-hydrogen',
-            citations: rag.entries,
-            outdatedWarnings: rag.outdatedWarnings
-          });
-        }
-      } catch (gemErr) {
-        handleGeminiFailure(gemErr, '/api/chat');
-      }
+    const gemReply = await generateWithGeminiFallback({
+      contents: conversationText,
+      systemInstruction: systemPrompt,
+      thinkingLevel: ThinkingLevel.LOW,
+      routeLabel: '/api/chat'
+    });
+    if (gemReply) {
+      return res.json({
+        response: gemReply.text,
+        provider:
+          gemReply.model === GEMINI_PRIMARY_MODEL
+            ? 'Doctorian Clinical Cloud (Gemini 4)'
+            : 'Doctorian Clinical Cloud (Gemini Flash Lite)',
+        model: gemReply.model,
+        citations: rag.entries,
+        outdatedWarnings: rag.outdatedWarnings
+      });
     }
 
     // 2. Hugging Face Inference Router backup if configured
@@ -2448,7 +2729,7 @@ app.get('/api/admin/local-model/download', requireAuth, requireRoles(['admin']),
 });
 
 app.post('/api/ai/voice/start', (_req, res) => {
-  res.json({ success: true, remaining: 999, model: 'gemini-4-hydrogen' });
+  res.json({ success: true, remaining: 999, model: GEMINI_PRIMARY_MODEL });
 });
 
 app.post('/api/ai/voice', async (req: AuthedRequest, res) => {
@@ -2458,24 +2739,14 @@ app.post('/api/ai/voice', async (req: AuthedRequest, res) => {
     return res.status(400).json({ error: 'Voice text prompt is required.' });
   }
   const rag = retrieveClinicalEvidence(cleanText, 2);
-  const ai = getGeminiClient();
-  if (ai) {
-    try {
-      const result = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: cleanText,
-        config: {
-          systemInstruction: `You are Medbot Live Voice Clinician. Language: ${language}. Be warm, concise, accurate to WHO & Uganda Clinical Guidelines, and avoid markdown asterisks. Clinical Context:\n${rag.formattedContext}`,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL }
-        }
-      });
-      const reply = result.text?.trim();
-      if (reply) {
-        return res.json({ text: reply, model: 'gemini-4-hydrogen' });
-      }
-    } catch (voiceErr) {
-      handleGeminiFailure(voiceErr, '/api/ai/voice');
-    }
+  const gemVoice = await generateWithGeminiFallback({
+    contents: cleanText,
+    systemInstruction: `You are Medbot Live Voice Clinician. Language: ${language}. Be warm, concise, accurate to WHO & Uganda Clinical Guidelines, and avoid markdown asterisks. Clinical Context:\n${rag.formattedContext}`,
+    thinkingLevel: ThinkingLevel.LOW,
+    routeLabel: '/api/ai/voice'
+  });
+  if (gemVoice) {
+    return res.json({ text: gemVoice.text, model: gemVoice.model });
   }
   return res.json({
     text: buildOfflineStructuredResponse(cleanText, req.user?.role || 'patient', rag).slice(0, 650),
@@ -2552,38 +2823,28 @@ app.post('/api/ai/chat', async (req: AuthedRequest, res) => {
     };
 
     try {
-      const ai = getGeminiClient();
-      if (ai) {
-        try {
-          const stream = await ai.models.generateContentStream({
-            model: 'gemini-4-hydrogen',
-            contents: { parts: buildParts() },
-            config: {
-              systemInstruction,
-              temperature,
-              thinkingConfig: { thinkingLevel }
-            }
-          });
-          let sentAny = false;
-          for await (const chunk of stream) {
-            if (clientClosed) break;
-            const textChunk = chunk.text || '';
-            if (textChunk) {
-              sentAny = true;
-              sendSse({ text: textChunk });
-            }
-          }
-          if (sentAny) {
-            sendSse({ credits: 'Gemini 4 Hydrogen Cloud Active', model: 'gemini-4-hydrogen', citations: rag.entries });
-            if (!clientClosed && !res.writableEnded) {
-              res.write('data: [DONE]\n\n');
-              res.end();
-            }
-            return;
-          }
-        } catch (gemStreamErr) {
-          handleGeminiFailure(gemStreamErr, '/api/ai/chat [SSE]');
+      const streamRes = await streamWithGeminiFallback({
+        contents: { parts: buildParts() },
+        systemInstruction,
+        thinkingLevel,
+        routeLabel: '/api/ai/chat [SSE]',
+        onChunk: (textChunk) => sendSse({ text: textChunk }),
+        shouldAbort: () => clientClosed
+      });
+      if (streamRes.streamed && streamRes.model) {
+        sendSse({
+          credits:
+            streamRes.model === GEMINI_PRIMARY_MODEL
+              ? 'Gemini 4 Hydrogen Cloud Active'
+              : 'Gemini Cloud Synapse Active',
+          model: streamRes.model,
+          citations: rag.entries
+        });
+        if (!clientClosed && !res.writableEnded) {
+          res.write('data: [DONE]\n\n');
+          res.end();
         }
+        return;
       }
 
       const hfToken = (process.env.HF_TOKEN || process.env.VITE_HF_TOKEN || process.env.HUGGINGFACE_API_KEY || '').trim();
@@ -2689,31 +2950,20 @@ app.post('/api/ai/chat', async (req: AuthedRequest, res) => {
 
   // Non-streaming JSON mode
   try {
-    const ai = getGeminiClient();
-    if (ai) {
-      try {
-        const result = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: { parts: buildParts() },
-          config: {
-            systemInstruction,
-            temperature,
-            thinkingConfig: { thinkingLevel }
-          }
-        });
-        const text = result.text?.trim();
-        if (text) {
-          return res.json({
-            text,
-            model: 'gemini-4-hydrogen',
-            provider: 'Google Gemini 4 Hydrogen',
-            creditsRemaining: 'Cloud Gemini 4 Active',
-            citations: rag.entries
-          });
-        }
-      } catch (gemErr) {
-        handleGeminiFailure(gemErr, '/api/ai/chat [JSON]');
-      }
+    const gemJson = await generateWithGeminiFallback({
+      contents: { parts: buildParts() },
+      systemInstruction,
+      thinkingLevel,
+      routeLabel: '/api/ai/chat [JSON]'
+    });
+    if (gemJson) {
+      return res.json({
+        text: gemJson.text,
+        model: gemJson.model,
+        provider: gemJson.model === GEMINI_PRIMARY_MODEL ? 'Google Gemini 4 Hydrogen' : 'Google Gemini Flash Lite',
+        creditsRemaining: gemJson.model === GEMINI_PRIMARY_MODEL ? 'Cloud Gemini 4 Active' : 'Cloud Gemini Active',
+        citations: rag.entries
+      });
     }
 
     const hfToken = (process.env.HF_TOKEN || process.env.VITE_HF_TOKEN || process.env.HUGGINGFACE_API_KEY || '').trim();
@@ -2920,8 +3170,7 @@ app.post('/api/voice/interpret', async (req: AuthedRequest, res) => {
       return res.status(400).json({ error: 'Voice audio recording or transcript text is required for interpretation.' });
     }
 
-    const ai = getGeminiClient();
-    if (ai) {
+    if (hasUsableGeminiKey().usable) {
       const instruction = [
         'You are the primary Voice Interpretation Engine for Doctorian, a Ugandan & East African clinical workstation.',
         `Active interface language: ${language}.`,
@@ -2953,34 +3202,31 @@ app.post('/api/voice/interpret', async (req: AuthedRequest, res) => {
         });
       }
 
-      try {
-        const aiRes = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: { parts },
-          config: {
-            systemInstruction: instruction,
-            responseMimeType: 'application/json'
-          }
-        });
+      const aiRes = await generateWithGeminiFallback({
+        contents: { parts },
+        systemInstruction: instruction,
+        responseMimeType: 'application/json',
+        routeLabel: '/api/voice/interpret'
+      });
 
-        const rawText = aiRes.text?.trim() || '';
-        if (rawText) {
-          try {
-            const parsed = JSON.parse(rawText);
-            return res.json({
-              transcript: String(parsed.transcript || cleanTranscript || '').trim(),
-              interpretedIntentId: String(parsed.interpretedIntentId || '').trim(),
-              actionSummary: String(parsed.actionSummary || 'Interpreted spoken command cleanly.').trim(),
-              spokenReply: String(parsed.spokenReply || '').trim(),
-              confidence: Math.min(1, Math.max(0.4, Number(parsed.confidence) || 0.92)),
-              provider: 'Gemini 4 Hydrogen Voice Interpreter'
-            });
-          } catch {
-            // Fall through to structured local interpretation if JSON parsing failed
-          }
+      if (aiRes?.text) {
+        try {
+          const parsed = JSON.parse(aiRes.text);
+          return res.json({
+            transcript: String(parsed.transcript || cleanTranscript || '').trim(),
+            interpretedIntentId: String(parsed.interpretedIntentId || '').trim(),
+            actionSummary: String(parsed.actionSummary || 'Interpreted spoken command cleanly.').trim(),
+            spokenReply: String(parsed.spokenReply || '').trim(),
+            confidence: Math.min(1, Math.max(0.4, Number(parsed.confidence) || 0.92)),
+            provider:
+              aiRes.model === GEMINI_PRIMARY_MODEL
+                ? 'Gemini 4 Hydrogen Voice Interpreter'
+                : 'Gemini Flash Lite Voice Interpreter',
+            model: aiRes.model
+          });
+        } catch {
+          // Fall through to structured local interpretation if JSON parsing failed
         }
-      } catch (voiceGemErr) {
-        handleGeminiFailure(voiceGemErr, '/api/voice/interpret');
       }
     }
 
@@ -3071,23 +3317,15 @@ app.post('/api/public/translate', async (req, res) => {
         }
       };
 
-      const ai = getGeminiClient();
-      if (ai) {
-        try {
-          const gemRes = await ai.models.generateContent({
-            model: 'gemini-4-hydrogen',
-            contents: [{ text: userPrompt }],
-            config: {
-              systemInstruction: instruction,
-              temperature: 0.15,
-              responseMimeType: 'application/json'
-            }
-          });
-          parsedMap = tryParseJsonMap(gemRes.text?.trim() || '');
-          if (parsedMap) provider = 'gemini-4-hydrogen';
-        } catch (gemErr) {
-          handleGeminiFailure(gemErr, '/api/public/translate');
-        }
+      const gemTrans = await generateWithGeminiFallback({
+        contents: [{ text: userPrompt }],
+        systemInstruction: instruction,
+        responseMimeType: 'application/json',
+        routeLabel: '/api/public/translate'
+      });
+      if (gemTrans?.text) {
+        parsedMap = tryParseJsonMap(gemTrans.text);
+        if (parsedMap) provider = gemTrans.model;
       }
 
       if (!parsedMap) {
@@ -3156,7 +3394,6 @@ app.post('/api/clinical/analyze-image', async (req: AuthedRequest, res) => {
     }
 
     const cleanBase64 = imageBase64.includes(',') ? imageBase64.split(',')[1] : imageBase64;
-    const ai = getGeminiClient();
     const modalityLower = String(modality || '').toLowerCase();
     const isMedicationScan = modalityLower.includes('medication') || modalityLower.includes('prescription');
     const isMonitorScan = modalityLower.includes('glucometer') || modalityLower.includes('meter') || modalityLower.includes('monitor');
@@ -3178,40 +3415,32 @@ app.post('/api/clinical/analyze-image', async (req: AuthedRequest, res) => {
       'Reference WHO and Uganda Clinical Guidelines (UCG 2023) where relevant.'
     ].join('\n');
 
-    if (ai) {
-      try {
-        const response = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: {
-            parts: [
-              {
-                inlineData: {
-                  mimeType,
-                  data: cleanBase64
-                }
-              },
-              {
-                text: `Modality / Sample Type: ${modality}\nClinical Context: ${clinicalNotes || 'Routine clinician review'}\nProvide structured preliminary visual observations following all safety rules.`
-              }
-            ]
+    const gemImg = await generateWithGeminiFallback({
+      contents: {
+        parts: [
+          {
+            inlineData: {
+              mimeType,
+              data: cleanBase64
+            }
           },
-          config: {
-            systemInstruction: safetyInstruction,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }
+          {
+            text: `Modality / Sample Type: ${modality}\nClinical Context: ${clinicalNotes || 'Routine clinician review'}\nProvide structured preliminary visual observations following all safety rules.`
           }
-        });
+        ]
+      },
+      systemInstruction: safetyInstruction,
+      thinkingLevel: ThinkingLevel.LOW,
+      routeLabel: '/api/clinical/analyze-image'
+    });
 
-        if (response.text) {
-          return res.json({
-            analysis: response.text,
-            provider: 'Gemini Multimodal Clinical Assistant',
-            model: 'gemini-4-hydrogen',
-            disclaimer: 'AI image observations are preliminary support only and must be verified by a radiologist or licensed clinician.'
-          });
-        }
-      } catch (imgGemErr) {
-        handleGeminiFailure(imgGemErr, '/api/clinical/analyze-image');
-      }
+    if (gemImg?.text) {
+      return res.json({
+        analysis: gemImg.text,
+        provider: 'Gemini Multimodal Clinical Assistant',
+        model: gemImg.model,
+        disclaimer: 'AI image observations are preliminary support only and must be verified by a radiologist or licensed clinician.'
+      });
     }
 
     const fallbackObservations = isMedicationScan
@@ -4117,11 +4346,7 @@ app.get('/api/admin/connections-summary', requireRoles(['admin']), (_req: Authed
   const smsDispatches = (db.prepare('SELECT COUNT(*) as c FROM sms_dispatches').get() as { c: number }).c;
   const auditCount = (db.prepare('SELECT COUNT(*) as c FROM audit_logs').get() as { c: number }).c;
 
-  const rawKey = (process.env.GEMINI_API_KEY || '').trim();
-  const keyHash = rawKey ? getKeyHash(rawKey) : '';
-  const hasUsableGemini =
-    !isLikelyPlaceholderKey(rawKey) &&
-    !(geminiKeyHealth.keyHash === keyHash && geminiKeyHealth.issue !== null);
+  const { usable: hasUsableGemini, keyHash } = hasUsableGeminiKey();
   const hfToken = (process.env.HF_TOKEN || process.env.VITE_HF_TOKEN || process.env.HUGGINGFACE_API_KEY || '').trim();
   const hasHf = Boolean(hfToken && !isLikelyPlaceholderKey(hfToken));
 
@@ -4143,7 +4368,8 @@ app.get('/api/admin/connections-summary', requireRoles(['admin']), (_req: Authed
       status: hasUsableGemini || hasHf ? 'connected' : 'offline-fallback',
       geminiConfigured: hasUsableGemini,
       geminiIssue: geminiKeyHealth.keyHash === keyHash ? geminiKeyHealth.issue : null,
-      geminiModel: 'gemini-4-hydrogen',
+      geminiModel: getCurrentActiveGeminiModel(),
+      geminiFallbackModel: GEMINI_FALLBACK_MODEL,
       huggingfaceConfigured: hasHf,
       huggingfaceModel: DEFAULT_HF_MODEL
     },
@@ -4618,10 +4844,12 @@ app.get('/api/network/users', requireNonGuest, (req: AuthedRequest, res) => {
   const meId = req.user!.id;
   const rows = db
     .prepare(`
-      SELECT id, email, display_name, role, specialty, facility, phone, status, created_at
-      FROM users
-      WHERE status = 'active' AND role != 'guest'
-      ORDER BY role ASC, display_name ASC
+      SELECT u.id, u.email, u.display_name, u.photo_url, u.role, u.specialty, u.facility, u.address, u.interests,
+             u.phone, u.status, u.created_at, p.district as patient_district
+      FROM users u
+      LEFT JOIN patients p ON p.user_id = u.id
+      WHERE u.status = 'active' AND u.role != 'guest'
+      ORDER BY u.role ASC, u.display_name ASC
     `)
     .all() as any[];
 
@@ -4630,13 +4858,19 @@ app.get('/api/network/users', requireNonGuest, (req: AuthedRequest, res) => {
     const conn = u.id === meId ? null : getConnectionBetween(meId, u.id);
     const connectionStatus = u.id === meId ? 'self' : conn?.status || 'none';
     const isConnected = connectionStatus === 'accepted';
+    const resolvedAddress = String(u.address || u.patient_district || u.facility || '').trim();
+    const parsedInterests = parseInterestList(u.interests);
+    const resolvedInterests = parsedInterests.length > 0 ? parsedInterests : parseInterestList(u.specialty);
     return {
       id: u.id,
       email: isConnected || req.user!.role === 'admin' || u.id === meId ? u.email : `${u.role}@doctorian.org`,
       displayName: u.display_name,
+      photoURL: u.photo_url || undefined,
       role: u.role,
       specialty: u.specialty,
       facility: u.facility,
+      address: resolvedAddress,
+      interests: resolvedInterests,
       phone: isConnected || req.user!.role === 'admin' || u.id === meId ? u.phone : undefined,
       isDoctor: u.role === 'doctor' || u.role === 'nurse',
       isAdmin: u.role === 'admin',
@@ -4651,6 +4885,32 @@ app.get('/api/network/users', requireNonGuest, (req: AuthedRequest, res) => {
   });
 
   res.json({ users, total: users.length, onlineCount: onlineSet.size });
+});
+
+app.get('/api/network/audience-preview', requireNonGuest, (req: AuthedRequest, res) => {
+  const modeParam = typeof req.query.audienceMode === 'string' ? req.query.audienceMode : 'channel_all';
+  const audienceMode: NeuralAudienceMode =
+    modeParam === 'address_match' || modeParam === 'interest_match' || modeParam === 'address_and_interest'
+      ? modeParam
+      : 'channel_all';
+  const targetAddress = typeof req.query.targetAddress === 'string' ? req.query.targetAddress.trim() : null;
+  const rawInterests = typeof req.query.targetInterests === 'string' ? req.query.targetInterests : '';
+  const targetInterests = parseInterestList(rawInterests);
+
+  const matched = findMatchingUsersForSignal({
+    senderId: req.user!.id,
+    audienceMode,
+    targetAddress,
+    targetInterests
+  });
+
+  res.json({
+    audienceMode,
+    targetAddress,
+    targetInterests,
+    matchedCount: matched.length,
+    recipients: matched.slice(0, 30)
+  });
 });
 
 app.get('/api/network/messages', requireNonGuest, (req: AuthedRequest, res) => {
@@ -4694,7 +4954,10 @@ app.post('/api/network/messages', requireNonGuest, (req: AuthedRequest, res) => 
     priority = 'normal',
     clientMsgId,
     clientCreatedAt,
-    deliveryMode
+    deliveryMode,
+    audienceMode = 'channel_all',
+    targetAddress,
+    targetInterests
   } = req.body || {};
 
   if (!content || !String(content).trim()) {
@@ -4703,7 +4966,7 @@ app.post('/api/network/messages', requireNonGuest, (req: AuthedRequest, res) => 
 
   const cleanText = String(content).trim().slice(0, 4000);
   const targetUserId =
-    recipientId && !String(recipientId).startsWith('role:') && recipientId !== 'all'
+    recipientId && !String(recipientId).startsWith('role:') && !String(recipientId).startsWith('room:') && recipientId !== 'all'
       ? String(recipientId)
       : null;
 
@@ -4769,6 +5032,37 @@ app.post('/api/network/messages', requireNonGuest, (req: AuthedRequest, res) => 
       ? messageType as NeuralSignalType
       : 'signal');
 
+  const normalizedAudienceMode: NeuralAudienceMode =
+    audienceMode === 'address_match' || audienceMode === 'interest_match' || audienceMode === 'address_and_interest'
+      ? audienceMode
+      : 'channel_all';
+
+  const resolvedTargetAddress =
+    typeof targetAddress === 'string' && targetAddress.trim()
+      ? targetAddress.trim().slice(0, 100)
+      : normalizedAudienceMode === 'address_match' || normalizedAudienceMode === 'address_and_interest'
+      ? req.user!.address || req.user!.facility || null
+      : null;
+
+  const senderInterestsList = Array.isArray(req.user!.interests) && req.user!.interests.length > 0
+    ? req.user!.interests
+    : parseInterestList(req.user!.specialty);
+
+  const parsedTargetInterests = parseInterestList(targetInterests);
+  const resolvedTargetInterests =
+    parsedTargetInterests.length > 0
+      ? parsedTargetInterests
+      : normalizedAudienceMode === 'interest_match' || normalizedAudienceMode === 'address_and_interest'
+      ? senderInterestsList
+      : [];
+
+  const matchedUsers = findMatchingUsersForSignal({
+    senderId: req.user!.id,
+    audienceMode: normalizedAudienceMode,
+    targetAddress: resolvedTargetAddress,
+    targetInterests: resolvedTargetInterests
+  });
+
   const signal = dispatchNeuralSignal({
     channel: String(channel),
     eventType: mappedType,
@@ -4776,6 +5070,12 @@ app.post('/api/network/messages', requireNonGuest, (req: AuthedRequest, res) => 
     senderName: req.user!.displayName,
     senderRole: req.user!.role,
     senderSpecialty: req.user!.specialty || undefined,
+    senderAddress: req.user!.address || req.user!.facility || null,
+    senderInterests: senderInterestsList,
+    audienceMode: normalizedAudienceMode,
+    targetAddress: resolvedTargetAddress,
+    targetInterests: resolvedTargetInterests,
+    matchedUserCount: matchedUsers.length,
     targetRole,
     targetUserId,
     recipientName: recipientName ? String(recipientName) : null,
@@ -4791,6 +5091,8 @@ app.post('/api/network/messages', requireNonGuest, (req: AuthedRequest, res) => 
   res.status(201).json({
     success: true,
     message: signal,
+    matchedUserCount: matchedUsers.length,
+    matchedRecipients: matchedUsers.slice(0, 25),
     serverDeliveryStatus: 'NEURAL_MESH_DELIVERED'
   });
 });
@@ -4921,11 +5223,17 @@ app.post('/api/comm/sync-outbox', requireNonGuest, (req: AuthedRequest, res) => 
       senderName: req.user!.displayName,
       senderRole: req.user!.role,
       senderSpecialty: req.user!.specialty || undefined,
+      senderAddress: req.user!.address || req.user!.facility || null,
+      senderInterests: Array.isArray(req.user!.interests) ? req.user!.interests : parseInterestList(req.user!.specialty),
+      audienceMode: item?.audienceMode || 'channel_all',
+      targetAddress: item?.targetAddress || null,
+      targetInterests: parseInterestList(item?.targetInterests),
       targetRole,
       targetUserId,
       recipientName: item?.recipientName ? String(item.recipientName).slice(0, 120) : null,
       subject: item?.subject ? String(item.subject).slice(0, 160) : undefined,
       content: cleanText,
+      payload: item?.attachments,
       priority,
       clientMsgId,
       clientCreatedAt: typeof item?.clientCreatedAt === 'string' ? item.clientCreatedAt : null,
@@ -5945,21 +6253,16 @@ app.post('/api/gsm/incoming-sms', async (req: AuthedRequest, res) => {
   const isEmergencyRelay = messageText.startsWith('[HIGH_REACTIVE_SMS');
   const rag = retrieveClinicalEvidence(messageText, 2);
 
-  try {
-    const ai = getGeminiClient();
-    if (ai && !isEmergencyRelay) {
-      const result = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: `Patient SMS query (${senderPhone}): ${messageText}\n\nProvide a concise <= 155 character clinical triage SMS response.`,
-        config: {
-          systemInstruction: 'You are Doctorian AI GSM SMS Clinical Triage. Reply in 140-155 chars max with actionable Uganda Clinical Guidelines guidance.',
-          temperature: 0.2
-        }
-      });
-      aiReply = (result.text || '').trim().slice(0, 160);
+  if (!isEmergencyRelay) {
+    const gemSms = await generateWithGeminiFallback({
+      contents: `Patient SMS query (${senderPhone}): ${messageText}\n\nProvide a concise <= 155 character clinical triage SMS response.`,
+      systemInstruction: 'You are Doctorian AI GSM SMS Clinical Triage. Reply in 140-155 chars max with actionable Uganda Clinical Guidelines guidance.',
+      thinkingLevel: ThinkingLevel.LOW,
+      routeLabel: '/api/gsm/incoming-sms'
+    });
+    if (gemSms?.text) {
+      aiReply = gemSms.text.slice(0, 160);
     }
-  } catch (gemErr) {
-    handleGeminiFailure(gemErr, '/api/gsm/incoming-sms');
   }
 
   if (!aiReply) {

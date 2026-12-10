@@ -19,6 +19,12 @@ export type NeuralSignalType =
   | 'lab_order'
   | 'sync';
 
+export type NeuralAudienceMode =
+  | 'channel_all'
+  | 'address_match'
+  | 'interest_match'
+  | 'address_and_interest';
+
 export interface NeuralSignalInput {
   channel?: string;
   eventType: NeuralSignalType;
@@ -26,6 +32,12 @@ export interface NeuralSignalInput {
   senderName: string;
   senderRole: string;
   senderSpecialty?: string;
+  senderAddress?: string | null;
+  senderInterests?: string[];
+  audienceMode?: NeuralAudienceMode;
+  targetAddress?: string | null;
+  targetInterests?: string[];
+  matchedUserCount?: number;
   targetRole?: 'all' | 'patient' | 'doctor' | 'nurse' | 'admin';
   targetUserId?: string | null;
   recipientName?: string | null;
@@ -49,6 +61,12 @@ export interface PersistedNeuralMessage {
   senderName: string;
   senderRole: string;
   senderSpecialty?: string;
+  senderAddress?: string;
+  senderInterests?: string[];
+  audienceMode?: NeuralAudienceMode;
+  targetAddress?: string;
+  targetInterests?: string[];
+  matchedUserCount?: number;
   recipientId: string;
   recipientName?: string;
   targetRole: string;
@@ -67,6 +85,9 @@ interface NeuralSocketMeta {
   userId: string;
   role: string;
   displayName: string;
+  address: string;
+  interests: string[];
+  specialty: string;
   connectedAt: number;
 }
 
@@ -187,7 +208,213 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
   return out;
 }
 
-function authenticateSocket(req: IncomingMessage): { userId: string; role: string; displayName: string } {
+export function parseInterestList(raw: unknown): string[] {
+  if (!raw) return [];
+  let items: string[] = [];
+  if (Array.isArray(raw)) {
+    items = raw.map((x) => String(x || '').trim());
+  } else if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) {
+          items = parsed.map((x) => String(x || '').trim());
+        }
+      } catch {
+        items = trimmed.split(/[,;|]/).map((s) => s.trim());
+      }
+    } else {
+      items = trimmed.split(/[,;|]/).map((s) => s.trim());
+    }
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of items) {
+    if (!item) continue;
+    const clean = item.slice(0, 60);
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(clean);
+    }
+  }
+  return out.slice(0, 20);
+}
+
+export function normalizeAddressTokens(address?: string | null): string[] {
+  const clean = String(address || '').trim().toLowerCase();
+  if (!clean) return [];
+  return clean
+    .split(/[,()/|\-]+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 2);
+}
+
+export function resolveUserRoutingProfile(userId: string): {
+  address: string;
+  interests: string[];
+  specialty: string;
+} {
+  if (!userId || userId.startsWith('anon-')) {
+    return { address: '', interests: [], specialty: '' };
+  }
+  try {
+    const row = db
+      .prepare(`
+        SELECT u.address, u.interests, u.specialty, u.facility, p.district as patient_district
+        FROM users u
+        LEFT JOIN patients p ON p.user_id = u.id
+        WHERE u.id = ?
+        LIMIT 1
+      `)
+      .get(userId) as any;
+    if (!row) return { address: '', interests: [], specialty: '' };
+    const address = String(row.address || row.patient_district || row.facility || '').trim();
+    const interests = parseInterestList(row.interests);
+    const specialty = String(row.specialty || '').trim();
+    if (interests.length === 0 && specialty) {
+      interests.push(...parseInterestList(specialty));
+    }
+    return { address, interests, specialty };
+  } catch {
+    return { address: '', interests: [], specialty: '' };
+  }
+}
+
+export function refreshSocketMetaForUser(userId: string): void {
+  if (!userId) return;
+  const profile = resolveUserRoutingProfile(userId);
+  for (const client of activeClients) {
+    if (client.userId === userId) {
+      client.address = profile.address;
+      client.interests = profile.interests;
+      client.specialty = profile.specialty;
+    }
+  }
+}
+
+export function doesRecipientMatchTargeting(
+  recipient: { address?: string | null; interests?: string[] | string | null; specialty?: string | null },
+  targeting: {
+    audienceMode?: NeuralAudienceMode;
+    targetAddress?: string | null;
+    targetInterests?: string[];
+  }
+): boolean {
+  const mode = targeting.audienceMode || 'channel_all';
+  const targetAddr = String(targeting.targetAddress || '').trim();
+  const targetInts = Array.isArray(targeting.targetInterests)
+    ? targeting.targetInterests.map((i) => i.trim().toLowerCase()).filter(Boolean)
+    : [];
+
+  if (mode === 'channel_all' || (!targetAddr && targetInts.length === 0)) {
+    return true;
+  }
+
+  let addrMatched = false;
+  if (targetAddr) {
+    const recipientAddrFull = String(recipient.address || '').trim().toLowerCase();
+    const targetAddrLower = targetAddr.toLowerCase();
+    if (recipientAddrFull) {
+      if (recipientAddrFull.includes(targetAddrLower) || targetAddrLower.includes(recipientAddrFull)) {
+        addrMatched = true;
+      } else {
+        const recTokens = normalizeAddressTokens(recipientAddrFull);
+        const tgtTokens = normalizeAddressTokens(targetAddrLower);
+        addrMatched = tgtTokens.some((tt) => recTokens.some((rt) => rt === tt || rt.includes(tt) || tt.includes(rt)));
+      }
+    }
+  }
+
+  let interestMatched = false;
+  if (targetInts.length > 0) {
+    const recInterestList = [
+      ...parseInterestList(recipient.interests),
+      ...parseInterestList(recipient.specialty)
+    ].map((x) => x.toLowerCase());
+    if (recInterestList.length > 0) {
+      interestMatched = targetInts.some((ti) =>
+        recInterestList.some((ri) => ri === ti || (ti.length >= 3 && ri.includes(ti)) || (ri.length >= 3 && ti.includes(ri)))
+      );
+    }
+  }
+
+  if (mode === 'address_match') {
+    return targetAddr ? addrMatched : true;
+  }
+  if (mode === 'interest_match') {
+    return targetInts.length > 0 ? interestMatched : true;
+  }
+  if (mode === 'address_and_interest') {
+    if (targetAddr && targetInts.length > 0) {
+      return addrMatched && interestMatched;
+    }
+    if (targetAddr) return addrMatched;
+    if (targetInts.length > 0) return interestMatched;
+    return true;
+  }
+  return true;
+}
+
+export function findMatchingUsersForSignal(opts: {
+  senderId?: string;
+  audienceMode?: NeuralAudienceMode;
+  targetAddress?: string | null;
+  targetInterests?: string[];
+}): Array<{ id: string; displayName: string; role: string; address: string; interests: string[]; isOnline: boolean }> {
+  const rows = db
+    .prepare(`
+      SELECT u.id, u.display_name, u.role, u.address, u.interests, u.specialty, u.facility,
+             p.district as patient_district
+      FROM users u
+      LEFT JOIN patients p ON p.user_id = u.id
+      WHERE u.status = 'active' AND u.role != 'guest'
+    `)
+    .all() as any[];
+
+  const onlineSet = getOnlineUserIds();
+  const matched: Array<{ id: string; displayName: string; role: string; address: string; interests: string[]; isOnline: boolean }> = [];
+  const seen = new Set<string>();
+
+  for (const row of rows) {
+    if (seen.has(row.id)) continue;
+    seen.add(row.id);
+    const addr = String(row.address || row.patient_district || row.facility || '').trim();
+    const ints = parseInterestList(row.interests);
+    const allInts = ints.length > 0 ? ints : parseInterestList(row.specialty);
+    if (
+      doesRecipientMatchTargeting(
+        { address: addr, interests: allInts, specialty: row.specialty },
+        {
+          audienceMode: opts.audienceMode || 'channel_all',
+          targetAddress: opts.targetAddress,
+          targetInterests: opts.targetInterests
+        }
+      )
+    ) {
+      matched.push({
+        id: row.id,
+        displayName: row.display_name,
+        role: row.role,
+        address: addr,
+        interests: allInts,
+        isOnline: onlineSet.has(row.id)
+      });
+    }
+  }
+  return matched;
+}
+
+function authenticateSocket(req: IncomingMessage): {
+  userId: string;
+  role: string;
+  displayName: string;
+  address: string;
+  interests: string[];
+  specialty: string;
+} {
   try {
     const baseOrigin = process.env.APP_URL || `http://localhost:${process.env.PORT || 3000}`;
     const reqUrl = new URL(req.url || '/', baseOrigin);
@@ -202,10 +429,14 @@ function authenticateSocket(req: IncomingMessage): { userId: string; role: strin
         jti?: string;
       };
       if (isTrackedSessionValid(decoded.jti, decoded.id)) {
+        const profile = resolveUserRoutingProfile(decoded.id);
         return {
           userId: decoded.id,
           role: decoded.role || 'patient',
-          displayName: decoded.displayName || 'Verified User'
+          displayName: decoded.displayName || 'Verified User',
+          address: profile.address,
+          interests: profile.interests,
+          specialty: profile.specialty
         };
       }
     }
@@ -215,7 +446,10 @@ function authenticateSocket(req: IncomingMessage): { userId: string; role: strin
   return {
     userId: `anon-${Math.random().toString(36).slice(2, 8)}`,
     role: 'guest',
-    displayName: 'Clinical Node Observer'
+    displayName: 'Clinical Node Observer',
+    address: '',
+    interests: [],
+    specialty: ''
   };
 }
 
@@ -226,6 +460,10 @@ function mapRowToSignal(row: any): PersistedNeuralMessage {
   } catch {
     parsedPayload = undefined;
   }
+  const targetAddress = row.target_address || parsedPayload?.targetAddress || undefined;
+  const targetInterests = parseInterestList(row.target_interests || parsedPayload?.targetInterests);
+  const audienceMode = (parsedPayload?.audienceMode as NeuralAudienceMode) || (targetAddress || targetInterests.length > 0 ? 'address_and_interest' : 'channel_all');
+
   return {
     id: row.id,
     clientMsgId: row.client_msg_id || undefined,
@@ -236,6 +474,12 @@ function mapRowToSignal(row: any): PersistedNeuralMessage {
     senderName: row.sender_name,
     senderRole: row.sender_role,
     senderSpecialty: row.sender_specialty || undefined,
+    senderAddress: parsedPayload?.senderAddress || undefined,
+    senderInterests: Array.isArray(parsedPayload?.senderInterests) ? parsedPayload.senderInterests : undefined,
+    audienceMode,
+    targetAddress,
+    targetInterests: targetInterests.length > 0 ? targetInterests : undefined,
+    matchedUserCount: typeof parsedPayload?.matchedUserCount === 'number' ? parsedPayload.matchedUserCount : undefined,
     recipientId: row.target_user_id || row.target_role || 'all',
     recipientName: row.recipient_name || undefined,
     targetRole: row.target_role || 'all',
@@ -256,6 +500,11 @@ function broadcastToSockets(signal: PersistedNeuralMessage) {
     signal
   });
 
+  const hasTargeting =
+    signal.audienceMode &&
+    signal.audienceMode !== 'channel_all' &&
+    (Boolean(signal.targetAddress) || Boolean(signal.targetInterests && signal.targetInterests.length > 0));
+
   for (const client of activeClients) {
     if (client.ws.readyState !== WebSocket.OPEN) continue;
 
@@ -269,6 +518,21 @@ function broadcastToSockets(signal: PersistedNeuralMessage) {
     // Privacy guard: keep direct 1:1 chats private to sender, target, and admin oversight
     if (signal.channel === 'direct' && !isTargetedUser && !isSender && !isAdminObserver) {
       continue;
+    }
+
+    // Address & Sender Interest targeted delivery
+    if (hasTargeting && !isSender && !isTargetedUser) {
+      const matched = doesRecipientMatchTargeting(
+        { address: client.address, interests: client.interests, specialty: client.specialty },
+        {
+          audienceMode: signal.audienceMode,
+          targetAddress: signal.targetAddress,
+          targetInterests: signal.targetInterests
+        }
+      );
+      if (!matched) {
+        continue;
+      }
     }
 
     if (isTargetedUser || isSender || isAllBroadcast || isRoleMatch || isAdminObserver) {
@@ -307,7 +571,53 @@ export function dispatchNeuralSignal(input: NeuralSignalInput): PersistedNeuralM
   const targetRole = input.targetRole || 'all';
   const priority = input.priority || 'normal';
   const deliveryMode = input.deliveryMode || (cleanClientMsgId ? 'offline_sync' : 'online');
-  const payloadJson = input.payload ? JSON.stringify(input.payload) : null;
+
+  const senderProfile = resolveUserRoutingProfile(input.senderId);
+  const resolvedSenderAddress = input.senderAddress !== undefined ? String(input.senderAddress || '').trim() : senderProfile.address;
+  const resolvedSenderInterests =
+    Array.isArray(input.senderInterests) && input.senderInterests.length > 0
+      ? parseInterestList(input.senderInterests)
+      : senderProfile.interests;
+
+  const audienceMode: NeuralAudienceMode = input.audienceMode || 'channel_all';
+  const cleanTargetAddress = input.targetAddress ? String(input.targetAddress).trim().slice(0, 100) : null;
+  const cleanTargetInterests =
+    Array.isArray(input.targetInterests) && input.targetInterests.length > 0
+      ? parseInterestList(input.targetInterests)
+      : audienceMode === 'interest_match' || audienceMode === 'address_and_interest'
+      ? resolvedSenderInterests
+      : [];
+
+  let matchedUserCount = input.matchedUserCount;
+  if (
+    matchedUserCount === undefined &&
+    audienceMode !== 'channel_all' &&
+    (cleanTargetAddress || cleanTargetInterests.length > 0)
+  ) {
+    matchedUserCount = findMatchingUsersForSignal({
+      senderId: input.senderId,
+      audienceMode,
+      targetAddress: cleanTargetAddress,
+      targetInterests: cleanTargetInterests
+    }).length;
+  }
+
+  const mergedPayload: Record<string, any> | undefined =
+    input.payload || audienceMode !== 'channel_all' || cleanTargetAddress || cleanTargetInterests.length > 0
+      ? {
+          ...(input.payload || {}),
+          ...(audienceMode !== 'channel_all' ? { audienceMode } : {}),
+          ...(cleanTargetAddress ? { targetAddress: cleanTargetAddress } : {}),
+          ...(cleanTargetInterests.length > 0 ? { targetInterests: cleanTargetInterests } : {}),
+          ...(resolvedSenderAddress ? { senderAddress: resolvedSenderAddress } : {}),
+          ...(resolvedSenderInterests.length > 0 ? { senderInterests: resolvedSenderInterests } : {}),
+          ...(typeof matchedUserCount === 'number' ? { matchedUserCount } : {})
+        }
+      : undefined;
+
+  const payloadJson = mergedPayload ? JSON.stringify(mergedPayload) : null;
+  const targetInterestsJson = cleanTargetInterests.length > 0 ? JSON.stringify(cleanTargetInterests) : null;
+
   let createdAt = new Date().toISOString();
   if (input.clientCreatedAt) {
     const parsedTime = Date.parse(input.clientCreatedAt);
@@ -319,8 +629,9 @@ export function dispatchNeuralSignal(input: NeuralSignalInput): PersistedNeuralM
   db.prepare(`
     INSERT INTO neural_messages (
       id, client_msg_id, delivery_mode, channel, event_type, sender_id, sender_name, sender_role, sender_specialty,
-      target_role, target_user_id, recipient_name, subject, content, payload_json, priority, is_read, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+      target_role, target_user_id, recipient_name, subject, content, payload_json, priority, is_read, created_at,
+      target_address, target_interests
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
   `).run(
     id,
     cleanClientMsgId,
@@ -338,7 +649,9 @@ export function dispatchNeuralSignal(input: NeuralSignalInput): PersistedNeuralM
     input.content,
     payloadJson,
     priority,
-    createdAt
+    createdAt,
+    cleanTargetAddress,
+    targetInterestsJson
   );
 
   const persisted: PersistedNeuralMessage = {
@@ -351,14 +664,20 @@ export function dispatchNeuralSignal(input: NeuralSignalInput): PersistedNeuralM
     senderName: input.senderName,
     senderRole: input.senderRole,
     senderSpecialty: input.senderSpecialty,
+    senderAddress: resolvedSenderAddress || undefined,
+    senderInterests: resolvedSenderInterests.length > 0 ? resolvedSenderInterests : undefined,
+    audienceMode,
+    targetAddress: cleanTargetAddress || undefined,
+    targetInterests: cleanTargetInterests.length > 0 ? cleanTargetInterests : undefined,
+    matchedUserCount,
     recipientId: input.targetUserId || targetRole,
     recipientName: input.recipientName || undefined,
     targetRole,
     subject: input.subject,
     content: input.content,
     messageType: input.eventType,
-    attachments: input.payload,
-    payload: input.payload,
+    attachments: mergedPayload,
+    payload: mergedPayload,
     priority,
     isRead: 0,
     createdAt
@@ -498,7 +817,37 @@ export function queryNeuralMessages(opts: {
     .prepare(`SELECT * FROM neural_messages ${whereSql} ORDER BY created_at DESC LIMIT ?`)
     .all(...params, limit) as any[];
 
-  return rows.reverse().map(mapRowToSignal);
+  const mapped = rows.reverse().map(mapRowToSignal);
+
+  // When an authenticated user reads group/channel history, honor address & sender-interest targeting
+  if (!opts.peerId && opts.userId) {
+    const viewerProfile = resolveUserRoutingProfile(opts.userId);
+    return mapped.filter((sig) => {
+      if (sig.senderId === opts.userId) return true;
+      if (sig.recipientId && sig.recipientId === opts.userId) return true;
+      if (
+        !sig.audienceMode ||
+        sig.audienceMode === 'channel_all' ||
+        (!sig.targetAddress && (!sig.targetInterests || sig.targetInterests.length === 0))
+      ) {
+        return true;
+      }
+      return doesRecipientMatchTargeting(
+        {
+          address: viewerProfile.address,
+          interests: viewerProfile.interests,
+          specialty: viewerProfile.specialty
+        },
+        {
+          audienceMode: sig.audienceMode,
+          targetAddress: sig.targetAddress,
+          targetInterests: sig.targetInterests
+        }
+      );
+    });
+  }
+
+  return mapped;
 }
 
 export function initNeuralBus(httpServer: http.Server) {
@@ -623,6 +972,9 @@ export function initNeuralBus(httpServer: http.Server) {
       userId: auth.userId,
       role: auth.role,
       displayName: auth.displayName,
+      address: auth.address,
+      interests: auth.interests,
+      specialty: auth.specialty,
       connectedAt: Date.now()
     };
     activeClients.add(meta);

@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import type express from 'express';
 import { db, logAudit } from './db.ts';
 import { getClientIp, recordSecurityEvent } from './security.ts';
-import { getOnlineUserIds } from './neuralBus.ts';
+import { getOnlineUserIds, parseInterestList } from './neuralBus.ts';
 
 export interface AbuseInspectionResult {
   isAbusive: boolean;
@@ -347,6 +347,7 @@ export function setupConnectionsRoutes(
     const users = db
       .prepare(`
         SELECT u.id, u.email, u.display_name, u.role, u.specialty, u.facility, u.phone, u.license_verified,
+               u.address, u.interests, u.photo_url,
                p.id as patient_id, p.mrn as patient_mrn, p.district as patient_district, p.risk_tier as patient_risk_tier
         FROM users u
         LEFT JOIN patients p ON p.user_id = u.id
@@ -377,12 +378,18 @@ export function setupConnectionsRoutes(
         }
       }
       const isConnected = uiStatus === 'accepted';
+      const resolvedAddress = String(u.address || u.patient_district || u.facility || '').trim();
+      const parsedInterests = parseInterestList(u.interests);
+      const resolvedInterests = parsedInterests.length > 0 ? parsedInterests : parseInterestList(u.specialty);
       return {
         id: u.id,
         displayName: u.display_name,
+        photoURL: u.photo_url || undefined,
         role: u.role,
         specialty: u.specialty || (u.role === 'patient' ? 'Registered Patient' : 'Healthcare Staff'),
         facility: u.facility || 'Doctorian Network',
+        address: resolvedAddress,
+        interests: resolvedInterests,
         licenseVerified: Boolean(u.license_verified),
         isOnline: onlineSet.has(u.id),
         // Restrict phone & patient details unless accepted friend/care connection or admin

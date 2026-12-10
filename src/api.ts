@@ -100,6 +100,11 @@ export interface User {
   smsCredits?: number;
   linkedPatientId?: string | null;
   storageQuotaBytes?: number;
+  specialty?: string | null;
+  facility?: string | null;
+  address?: string | null;
+  interests?: string[];
+  preferredLanguage?: string;
 }
 
 export interface HealthRecord {
@@ -621,22 +626,25 @@ export async function detectIntelligentBrainStatus(): Promise<IntelligentBrainSt
   const isSysOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
   const isForcedOffline = typeof localStorage !== 'undefined' && localStorage.getItem('medical_forced_offline') === 'true';
 
-  // 1. Online Priority: Test backend reachability and Gemini availability
-  if (isSysOnline && !isForcedOffline && !isServerUnreachable) {
+  // 1. Online Priority: Test backend reachability and live cloud AI status
+  if (isSysOnline && !isForcedOffline) {
     try {
       const pingStart = performance.now();
-      const res = await (originalBrowserFetch || fetch)('/api/health', { method: 'GET', signal: AbortSignal.timeout(1200) });
+      const res = await (originalBrowserFetch || fetch)('/api/ai/status', { method: 'GET', signal: AbortSignal.timeout(1800) });
       if (res && res.ok) {
         const latency = Math.round(performance.now() - pingStart);
-        return {
-          mode: 'gemini-online',
-          isOnline: true,
-          providerName: 'Google Gemini 4 AI',
-          modelName: 'gemini-4-hydrogen',
-          badgeText: 'Online · Gemini 4',
-          latencyMs: latency,
-          details: 'Primary Online Intelligence active with fast multimodal clinical reasoning'
-        };
+        const statusData = await res.json().catch(() => ({}));
+        if (statusData?.geminiConfigured || statusData?.huggingfaceConfigured || !statusData?.requiresSecretCheck) {
+          return {
+            mode: 'gemini-online',
+            isOnline: true,
+            providerName: statusData?.geminiConfigured ? 'Google Gemini Cloud AI' : 'Doctorian Cloud AI',
+            modelName: statusData?.geminiModel || 'gemini-4-hydrogen',
+            badgeText: 'Online · Cloud AI',
+            latencyMs: latency,
+            details: 'Online clinical cloud active with fast multimodal reasoning and auto-failover'
+          };
+        }
       }
     } catch (e) {
       // Backend unreachable or offline
@@ -1525,6 +1533,11 @@ export const api = {
       displayName?: string; 
       photoURL?: string;
       phone?: string;
+      facility?: string;
+      specialty?: string;
+      address?: string;
+      interests?: string[];
+      preferredLanguage?: string;
       doctorPhone?: string;
       doctorEmail?: string;
       doctorName?: string;
@@ -1579,6 +1592,17 @@ export const api = {
         console.warn("[Offline Auth] Profile update saved locally. Back-sync deferred.");
         return { ...activeUser, ...updates } as User;
       }
+    },
+    async changePassword(currentPassword: string, newPassword: string): Promise<{ success: boolean; message: string }> {
+      const res = await fetch(`${API_BASE}/auth/change-password`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ currentPassword, newPassword }),
+        credentials: "include",
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to update password");
+      return data;
     },
     webauthn: {
       async getCredentials() {
@@ -5271,6 +5295,28 @@ export const api = {
         return { messages: merged as any, count: merged.length, offlineCached: true };
       }
     },
+    async previewAudience(params: {
+      audienceMode: 'channel_all' | 'address_match' | 'interest_match' | 'address_and_interest';
+      targetAddress?: string;
+      targetInterests?: string[];
+    }): Promise<{
+      matchedCount: number;
+      recipients: Array<{ id: string; displayName: string; role: string; address: string; interests: string[]; isOnline: boolean }>;
+    }> {
+      try {
+        const q = new URLSearchParams();
+        q.set('audienceMode', params.audienceMode);
+        if (params.targetAddress) q.set('targetAddress', params.targetAddress);
+        if (params.targetInterests && params.targetInterests.length > 0) {
+          q.set('targetInterests', params.targetInterests.join(','));
+        }
+        const res = await fetch(`${API_BASE}/network/audience-preview?${q.toString()}`, { credentials: 'include' });
+        if (!res.ok) throw new Error('Failed to preview audience');
+        return await res.json();
+      } catch {
+        return { matchedCount: 0, recipients: [] };
+      }
+    },
     async sendMessage(data: {
       recipientId: string;
       recipientName?: string;
@@ -5281,7 +5327,17 @@ export const api = {
       messageType?: 'text' | 'clinical_note' | 'prescription' | 'vitals_alert' | 'referral' | 'lab_order';
       attachments?: any;
       priority?: 'normal' | 'urgent' | 'stat_emergency';
-    }): Promise<{ success: boolean; message: NetworkMessage; serverDeliveryStatus?: string; offlineQueued?: boolean }> {
+      audienceMode?: 'channel_all' | 'address_match' | 'interest_match' | 'address_and_interest';
+      targetAddress?: string;
+      targetInterests?: string[];
+    }): Promise<{
+      success: boolean;
+      message: NetworkMessage;
+      matchedUserCount?: number;
+      matchedRecipients?: any[];
+      serverDeliveryStatus?: string;
+      offlineQueued?: boolean;
+    }> {
       let senderMeta: any = null;
       try {
         const rawUser = localStorage.getItem("medical_user");
@@ -5302,6 +5358,9 @@ export const api = {
           content: data.content,
           replyTo: data.replyTo,
           attachments: mergedAttachments,
+          audienceMode: data.audienceMode,
+          targetAddress: data.targetAddress,
+          targetInterests: data.targetInterests,
           priority: data.priority || 'normal',
           senderId: senderMeta?.id || 'local-node',
           senderName: senderMeta?.displayName || 'Local Clinician/Patient',
@@ -6148,6 +6207,12 @@ export interface NetworkMessage {
   senderName: string;
   senderRole: string;
   senderSpecialty?: string;
+  senderAddress?: string;
+  senderInterests?: string[];
+  audienceMode?: 'channel_all' | 'address_match' | 'interest_match' | 'address_and_interest';
+  targetAddress?: string;
+  targetInterests?: string[];
+  matchedUserCount?: number;
   recipientId: string;
   recipientName?: string;
   recipientRole?: string;

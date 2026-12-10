@@ -461,7 +461,7 @@
   animation-play-state: paused;
 }
 
-/* Doctorian Smart Orbital Loading Ring Motion */
+/* Doctorian Smart Morphing Loading Ring Motion */
 @keyframes doctorian-orbital-spin {
   0% { transform: rotate(0deg); }
   100% { transform: rotate(360deg); }
@@ -472,16 +472,65 @@
   100% { transform: rotate(0deg); }
 }
 
+@keyframes doctorian-smart-arc {
+  0% {
+    stroke-dasharray: 12 88;
+    stroke-dashoffset: 0;
+  }
+  50% {
+    stroke-dasharray: 64 36;
+    stroke-dashoffset: -24;
+  }
+  100% {
+    stroke-dasharray: 12 88;
+    stroke-dashoffset: -97;
+  }
+}
+
+@keyframes doctorian-smart-halo {
+  0%, 100% {
+    transform: scale(0.88);
+    opacity: 0.35;
+  }
+  50% {
+    transform: scale(1.12);
+    opacity: 0.75;
+  }
+}
+
+@keyframes doctorian-smart-icon-pulse {
+  0%, 100% {
+    transform: scale(0.95);
+    opacity: 0.92;
+  }
+  50% {
+    transform: scale(1.06);
+    opacity: 1;
+  }
+}
+
 .doctorian-orbital-spin {
   transform-origin: 50% 50%;
-  animation: doctorian-orbital-spin 0.95s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+  animation: doctorian-orbital-spin 1.35s linear infinite;
   will-change: transform;
 }
 
 .doctorian-orbital-spin-reverse {
   transform-origin: 50% 50%;
-  animation: doctorian-orbital-spin-reverse 2.2s linear infinite;
+  animation: doctorian-orbital-spin-reverse 3.2s linear infinite;
   will-change: transform;
+}
+
+.doctorian-smart-arc {
+  animation: doctorian-smart-arc 1.45s cubic-bezier(0.42, 0, 0.58, 1) infinite;
+}
+
+.doctorian-smart-halo {
+  animation: doctorian-smart-halo 1.8s ease-in-out infinite;
+}
+
+.doctorian-smart-icon-pulse {
+  animation: doctorian-smart-icon-pulse 1.5s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -494,7 +543,10 @@
   .doctorian-topbar-border-beam,
   .doctorian-marquee-track,
   .doctorian-orbital-spin,
-  .doctorian-orbital-spin-reverse {
+  .doctorian-orbital-spin-reverse,
+  .doctorian-smart-arc,
+  .doctorian-smart-halo,
+  .doctorian-smart-icon-pulse {
     animation: none !important;
   }
 }

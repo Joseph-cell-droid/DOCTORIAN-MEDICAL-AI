@@ -498,6 +498,12 @@ export function initDatabase() {
     "ALTER TABLE sms_dispatches ADD COLUMN margin_ugx INTEGER NOT NULL DEFAULT 90",
     "ALTER TABLE neural_messages ADD COLUMN client_msg_id TEXT",
     "ALTER TABLE neural_messages ADD COLUMN delivery_mode TEXT NOT NULL DEFAULT 'online'",
+    "ALTER TABLE neural_messages ADD COLUMN target_address TEXT",
+    "ALTER TABLE neural_messages ADD COLUMN target_interests TEXT",
+    "ALTER TABLE users ADD COLUMN address TEXT",
+    "ALTER TABLE users ADD COLUMN interests TEXT",
+    "ALTER TABLE users ADD COLUMN photo_url TEXT",
+    "ALTER TABLE users ADD COLUMN preferred_language TEXT NOT NULL DEFAULT 'en'",
     "ALTER TABLE security_challenges ADD COLUMN payload_json TEXT"
   ];
   for (const sql of migrations) {
@@ -626,6 +632,29 @@ function seedInitialClinicalData() {
     insEnt.run('usr-lab-01', 'laboratory@doctorian.org', entHash, 'Dr. Moses Okurut (Lab)', 'laboratory', 'Clinical Pathology & Microbiology', 'Mulago National Referral Hospital', '+256 772 510 301', 'AHPC-LAB-3310');
     insEnt.run('usr-pharm-01', 'pharmacist@doctorian.org', entHash, 'Pharm. Diana Katusiime', 'pharmacist', 'Clinical Pharmacy & Dispensing', 'Mulago National Referral Hospital', '+256 772 620 402', 'PSU-PH-2209');
     insEnt.run('usr-hospadmin-01', 'hospadmin@doctorian.org', entHash, 'Patrick B. Ssemogerere', 'hospital_admin', 'Hospital Records & Compliance', 'Mbarara Regional Referral Hospital', '+256 772 730 503', 'HADM-MRRH-002');
+  } catch {}
+
+  // Backfill sensible default addresses & interests for seeded accounts where unset
+  try {
+    const seedProfileDefaults: Array<[string, string, string]> = [
+      ['usr-patient-01', 'Kampala (Kawempe)', JSON.stringify(['General Medicine', 'Respiratory Care', 'Maternal & Family'])],
+      ['usr-doctor-01', 'Kampala', JSON.stringify(['Internal Medicine', 'Infectious Diseases', 'General Medicine', 'Maternal & Family'])],
+      ['usr-nurse-01', 'Mbale', JSON.stringify(['Community Health', 'Triage', 'Maternal & Family', 'Pediatrics'])],
+      ['usr-admin-01', 'Kampala', JSON.stringify(['Hospital Operations', 'Emergency Dispatch', 'Community Health'])],
+      ['usr-admin-joseph', 'Kampala', JSON.stringify(['General Medicine', 'Emergency Dispatch', 'Digital Health', 'Community Health'])],
+      ['usr-lab-01', 'Kampala', JSON.stringify(['Diagnostics & Lab', 'Infectious Diseases', 'Malaria & Fever'])],
+      ['usr-pharm-01', 'Kampala', JSON.stringify(['Pharmacy & Medication', 'Internal Medicine'])],
+      ['usr-hospadmin-01', 'Mbarara', JSON.stringify(['Hospital Operations', 'Maternal & Family', 'Community Health'])]
+    ];
+    const updateDefaults = db.prepare(`
+      UPDATE users
+      SET address = COALESCE(NULLIF(TRIM(address), ''), ?),
+          interests = COALESCE(NULLIF(TRIM(interests), ''), ?)
+      WHERE id = ?
+    `);
+    for (const [uid, addr, ints] of seedProfileDefaults) {
+      updateDefaults.run(addr, ints, uid);
+    }
   } catch {}
 
   const patientCount = (db.prepare('SELECT COUNT(*) as cnt FROM patients').get() as { cnt: number }).cnt;

@@ -95,7 +95,6 @@ import { Compass,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { SEARCHABLE_ITEMS, HEALTH_TIPS } from './constants';
-import { VoiceCommandToggle } from './components/VoiceCommandToggle';
 import { EdgeScrollNavigation } from './components/EdgeScrollNavigation';
 import { MedicalAISplash } from './components/MedicalAISplash';
 import { DoctorianLoader } from './components/DoctorianLoader';
@@ -106,7 +105,7 @@ import { vibrateSOS, vibrateCriticalAlert, vibrateWarning, vibratePulse, stopVib
 import { trustDevice, untrustDevice, detectDeviceName } from './utils/deviceRecognition';
 import { SmartInstallButton } from './components/SmartInstallButton';
 import { saveRememberedAccount } from './utils/offlineVault';
-import { startNeuralMeshClient } from './utils/neuralClient';
+import { sendCallSignal, startNeuralMeshClient } from './utils/neuralClient';
 import { LiveAlarmNotificationCenter } from './components/LiveAlarmNotificationCenter';
 import { SmartAppTopBar } from './components/SmartAppTopBar';
 import { DoctorMentorCallAlarmOverlay } from './components/DoctorMentorCallAlarmOverlay';
@@ -518,6 +517,11 @@ export default function App() {
   const [isEhrExportOpen, setIsEhrExportOpen] = useState(false);
   const [isTelehealthOpen, setIsTelehealthOpen] = useState(false);
   const [telehealthRoomId, setTelehealthRoomId] = useState<string | undefined>(undefined);
+  const [incomingCallInvite, setIncomingCallInvite] = useState<{
+    roomId: string;
+    mode: 'video' | 'voice';
+    fromName: string;
+  } | null>(null);
   const [isAuditTrailOpen, setIsAuditTrailOpen] = useState(false);
   const [isDownloadAppOpen, setIsDownloadAppOpen] = useState(false);
   const [hasInstalledApp, setHasInstalledApp] = useState(false);
@@ -744,12 +748,33 @@ export default function App() {
         autoEscalateSeconds: 0
       });
     };
+    const onOpenNextgen = (e: Event) => {
+      const mode = (e as CustomEvent)?.detail?.mode as NextGenTechTab | undefined;
+      setNextGenInitialTab(mode || 'optical_pulse');
+      setIsNextGenSuiteOpen(true);
+    };
+    const onCallSignal = (e: Event) => {
+      const sig = (e as CustomEvent)?.detail;
+      if (!sig || !sig.roomId) return;
+      if (sig.type === 'call:invite') {
+        setIncomingCallInvite({
+          roomId: String(sig.roomId),
+          mode: sig.mode === 'voice' ? 'voice' : 'video',
+          fromName: String(sig.fromName || 'Doctorian Clinician')
+        });
+        import('./utils/telehealthCallEngine').then(({ playSoftCallTone }) => playSoftCallTone('ring')).catch(() => {});
+      } else if (sig.type === 'call:hangup' || sig.type === 'call:accept') {
+        setIncomingCallInvite((curr) => (curr && curr.roomId === sig.roomId ? null : curr));
+      }
+    };
     window.addEventListener('doctorian-open-video-call', onOpenVideo);
     window.addEventListener('doctorian-open-voice-call', onOpenVoice);
     window.addEventListener('doctorian-open-install-modal', onOpenInstall);
     window.addEventListener('doctorian-set-theme', onSetTheme);
     window.addEventListener('doctorian-trigger-doctor-alarm', onTriggerDoctorAlarm);
     window.addEventListener('doctorian-trigger-mentor-alarm', onTriggerMentorAlarm);
+    window.addEventListener('doctorian-open-nextgen', onOpenNextgen);
+    window.addEventListener('doctorian-call-signal', onCallSignal);
     return () => {
       window.removeEventListener('doctorian-open-video-call', onOpenVideo);
       window.removeEventListener('doctorian-open-voice-call', onOpenVoice);
@@ -757,6 +782,8 @@ export default function App() {
       window.removeEventListener('doctorian-set-theme', onSetTheme);
       window.removeEventListener('doctorian-trigger-doctor-alarm', onTriggerDoctorAlarm);
       window.removeEventListener('doctorian-trigger-mentor-alarm', onTriggerMentorAlarm);
+      window.removeEventListener('doctorian-open-nextgen', onOpenNextgen);
+      window.removeEventListener('doctorian-call-signal', onCallSignal);
     };
   }, []);
 
@@ -1849,6 +1876,10 @@ export default function App() {
       document.documentElement.classList.remove('dark');
     }
     localStorage.setItem('doctorian_dark_mode', isDarkMode.toString());
+    const themeMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeMeta) {
+      themeMeta.setAttribute('content', isDarkMode ? '#020817' : '#ffffff');
+    }
   }, [isDarkMode]);
 
   useEffect(() => {
@@ -2088,31 +2119,29 @@ export default function App() {
       }).catch(console.error);
     }
 
-    // Preload all feature menus, cards, pages, and modals into browser memory & offline cache
+    // Defer light primary route warming until well after first paint & interaction so boot is instant
     let preloadCancelled = false;
-    const preloadAllOfflineCapabilities = async () => {
+    const warmPrimaryRoutes = async () => {
       if (preloadCancelled) return;
       const isForcedOffline = localStorage.getItem('medical_forced_offline') === 'true';
       if (!navigator.onLine || isForcedOffline) return;
 
       try {
         const { prefetchAllAppModules } = await import('./utils/offlineModulePreloader');
-        await prefetchAllAppModules({ includeSecondary: true });
+        await prefetchAllAppModules({ quickBoot: true });
       } catch {
-        // Silently ignore background preload errors; safeLazy retries on actual navigation
-      }
-
-      if (!preloadCancelled && navigator.onLine) {
-        import('./utils/offlinePackageBuilder')
-          .then(({ syncCompleteOfflineApp }) => syncCompleteOfflineApp())
-          .catch(() => {});
+        // Silently ignore background warm errors; safeLazy loads modules on demand
       }
     };
     const idleTimer = window.setTimeout(() => {
-      void preloadAllOfflineCapabilities();
-    }, 900);
+      if ('requestIdleCallback' in window) {
+        (window as any).requestIdleCallback(() => void warmPrimaryRoutes(), { timeout: 3000 });
+      } else {
+        void warmPrimaryRoutes();
+      }
+    }, 4500);
     const handleReconnectPreload = () => {
-      void preloadAllOfflineCapabilities();
+      void warmPrimaryRoutes();
     };
     window.addEventListener('online', handleReconnectPreload);
 
@@ -3137,14 +3166,14 @@ export default function App() {
       </div>
 
       <main className={`flex-1 relative flex flex-col pt-[env(safe-area-inset-top,0px)] w-full animate-fadeIn ${
-        currentView === 'ai_nexus' ? 'pb-0 h-full min-h-0 overflow-hidden' : 'pb-[82px] sm:pb-[88px]'
+        currentView === 'ai_nexus' ? 'pb-0 h-full min-h-0 overflow-hidden' : 'pb-[calc(58px+env(safe-area-inset-bottom,0px))] sm:pb-[82px]'
       }`} id="main-content">
           <div className={`flex-1 flex flex-col items-stretch relative w-full ${
             currentView === 'ai_nexus'
               ? 'py-0 px-0 max-w-full h-full min-h-0 space-y-0' 
               : ['home', 'doctors_dashboard', 'vitality', 'settings', 'smart_watch', 'server_network'].includes(currentView)
               ? 'py-0 px-0 max-w-full space-y-0'
-              : 'py-3.5 sm:py-6 px-3 sm:px-6 lg:px-8 xl:px-10 max-w-[1640px] mx-auto w-full box-border space-y-4 sm:space-y-6 overflow-x-hidden'
+              : 'py-2.5 sm:py-5 px-2.5 sm:px-6 lg:px-8 xl:px-10 max-w-[1640px] mx-auto w-full box-border space-y-4 sm:space-y-6 overflow-x-hidden'
           }`}>
             {/* Side buttons remain exclusively on the left sidebar and are not repeated inside the page */}
             <Suspense fallback={
@@ -3821,8 +3850,7 @@ export default function App() {
                   </div>
                   <button
                     onClick={() => {
-                      setIsWindowsMenuOpen(true);
-                      addToast("Voice control engine initiated in Dock", "info");
+                      window.dispatchEvent(new CustomEvent('doctorian-open-voice-cmd'));
                     }}
                     className="w-10 h-10 rounded-xl bg-purple-600 text-white flex items-center justify-center hover:bg-purple-500 transition-all cursor-pointer shadow-xs"
                     title="Launch Voice Controls"
@@ -4766,6 +4794,66 @@ export default function App() {
 
       </div>
     </div>
+
+    {/* WhatsApp-Style Incoming Video / Voice Call Banner */}
+    <AnimatePresence>
+      {incomingCallInvite && (
+        <motion.div
+          key={`incoming-call-${incomingCallInvite.roomId}`}
+          initial={{ opacity: 0, y: -24, scale: 0.96 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, y: -24, scale: 0.96 }}
+          className="fixed top-[calc(env(safe-area-inset-top,0px)+12px)] left-3 right-3 sm:left-1/2 sm:-translate-x-1/2 sm:w-full sm:max-w-md z-[260] rounded-2xl bg-[#0b1424]/96 backdrop-blur-2xl border border-emerald-500/45 shadow-2xl p-3.5 flex items-center justify-between gap-3 text-white"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-11 h-11 rounded-full bg-emerald-500/20 border border-emerald-400/50 flex items-center justify-center shrink-0 animate-pulse">
+              {incomingCallInvite.mode === 'video' ? (
+                <Video size={20} className="text-emerald-400" />
+              ) : (
+                <PhoneCall size={20} className="text-emerald-400" />
+              )}
+            </div>
+            <div className="min-w-0">
+              <p className="text-sm font-bold truncate">{incomingCallInvite.fromName}</p>
+              <p className="text-xs text-emerald-300 font-medium truncate">
+                Incoming {incomingCallInvite.mode === 'video' ? 'Video' : 'Voice'} Call · Room {incomingCallInvite.roomId}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                sendCallSignal({
+                  type: 'call:hangup',
+                  roomId: incomingCallInvite.roomId,
+                  mode: incomingCallInvite.mode
+                });
+                setIncomingCallInvite(null);
+              }}
+              aria-label="Decline call"
+              className="px-3.5 py-2 rounded-full bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer"
+            >
+              Decline
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const { roomId, mode } = incomingCallInvite;
+                setTelehealthRoomId(roomId);
+                setIncomingCallInvite(null);
+                if (mode === 'voice') setIsVoiceCallOpen(true);
+                else setIsTelehealthOpen(true);
+              }}
+              aria-label="Accept call"
+              className="px-4 py-2 rounded-full bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold cursor-pointer"
+            >
+              Accept
+            </button>
+          </div>
+        </motion.div>
+      )}
+    </AnimatePresence>
 
     {/* Persistent Doctor & Patient Mentor Call Alarm Overlay */}
     <DoctorMentorCallAlarmOverlay

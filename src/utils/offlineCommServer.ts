@@ -26,6 +26,12 @@ export interface CommRoomSummary {
   onlineNodes: number;
 }
 
+export type AudienceRoutingMode =
+  | 'channel_all'
+  | 'address_match'
+  | 'interest_match'
+  | 'address_and_interest';
+
 export interface OfflineCommMessage {
   id: string;
   clientMsgId?: string;
@@ -33,6 +39,12 @@ export interface OfflineCommMessage {
   senderId: string;
   senderName: string;
   senderRole: string;
+  senderAddress?: string;
+  senderInterests?: string[];
+  audienceMode?: AudienceRoutingMode;
+  targetAddress?: string;
+  targetInterests?: string[];
+  matchedUserCount?: number;
   recipientId: string;
   recipientName?: string;
   subject?: string;
@@ -63,6 +75,9 @@ export interface CommOutboxItem {
     content: string;
   };
   attachments?: any;
+  audienceMode?: AudienceRoutingMode;
+  targetAddress?: string;
+  targetInterests?: string[];
   priority: 'normal' | 'urgent' | 'stat_emergency';
   clientCreatedAt: string;
   deliveryMode: 'offline_sync' | 'lan_p2p';
@@ -236,6 +251,12 @@ export function ingestRealtimeWsCommMessage(signal: any) {
     senderId: signal.senderId,
     senderName: signal.senderName,
     senderRole: signal.senderRole,
+    senderAddress: signal.senderAddress || signal.payload?.senderAddress,
+    senderInterests: signal.senderInterests || signal.payload?.senderInterests,
+    audienceMode: signal.audienceMode || signal.payload?.audienceMode,
+    targetAddress: signal.targetAddress || signal.payload?.targetAddress,
+    targetInterests: signal.targetInterests || signal.payload?.targetInterests,
+    matchedUserCount: signal.matchedUserCount ?? signal.payload?.matchedUserCount,
     recipientId: signal.recipientId || signal.targetRole || 'all',
     recipientName: signal.recipientName,
     subject: signal.subject,
@@ -557,6 +578,9 @@ export function enqueueOfflineCommMessage(input: {
   content: string;
   replyTo?: { id: string; senderName: string; content: string };
   attachments?: any;
+  audienceMode?: AudienceRoutingMode;
+  targetAddress?: string;
+  targetInterests?: string[];
   priority?: 'normal' | 'urgent' | 'stat_emergency';
   senderId: string;
   senderName: string;
@@ -581,6 +605,9 @@ export function enqueueOfflineCommMessage(input: {
       content: input.content,
       replyTo: input.replyTo,
       attachments: input.attachments,
+      audienceMode: input.audienceMode,
+      targetAddress: input.targetAddress,
+      targetInterests: input.targetInterests,
       priority: input.priority || 'normal',
       deliveryMode: 'lan_p2p',
       deliveryStatus: 'DELIVERED_LOCAL_P2P',
@@ -597,6 +624,9 @@ export function enqueueOfflineCommMessage(input: {
     content: input.content,
     replyTo: input.replyTo,
     attachments: input.attachments,
+    audienceMode: input.audienceMode,
+    targetAddress: input.targetAddress,
+    targetInterests: input.targetInterests,
     priority: input.priority || 'normal',
     clientCreatedAt,
     deliveryMode: deliveredViaP2P > 0 ? 'lan_p2p' : 'offline_sync',
@@ -621,6 +651,9 @@ export function enqueueOfflineCommMessage(input: {
     content: input.content,
     replyTo: input.replyTo,
     attachments: input.attachments,
+    audienceMode: input.audienceMode,
+    targetAddress: input.targetAddress,
+    targetInterests: input.targetInterests,
     priority: input.priority || 'normal',
     deliveryMode: deliveredViaP2P > 0 ? 'lan_p2p' : 'offline_sync',
     deliveryStatus: deliveredViaP2P > 0 ? 'DELIVERED_LOCAL_P2P' : 'QUEUED_OFFLINE',

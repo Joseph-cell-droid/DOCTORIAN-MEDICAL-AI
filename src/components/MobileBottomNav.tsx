@@ -289,9 +289,9 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 24, scale: 0.98, transition: { duration: 0.16 } }}
             transition={{ type: 'spring', damping: 26, stiffness: 320 }}
-            className="fixed inset-x-0 bottom-[74px] sm:bottom-[82px] z-[138] pointer-events-none flex flex-col items-center justify-end px-2 sm:px-5"
+            className="fixed inset-x-0 bottom-[calc(58px+env(safe-area-inset-bottom,0px))] sm:bottom-[82px] z-[138] pointer-events-none flex flex-col items-center justify-end px-1.5 sm:px-5"
           >
-            <div className="pointer-events-auto w-full max-w-4xl mx-auto rounded-3xl bg-white/98 dark:bg-[#07132c]/98 border border-slate-200 dark:border-cyan-500/35 p-3 sm:p-5 shadow-2xl max-h-[78dvh] flex flex-col overflow-hidden text-slate-900 dark:text-white">
+            <div className="pointer-events-auto w-full max-w-4xl mx-auto rounded-t-3xl sm:rounded-3xl bg-white/98 dark:bg-[#061126]/98 border border-slate-200 dark:border-white/15 p-3 sm:p-5 shadow-2xl max-h-[78dvh] flex flex-col overflow-hidden text-slate-900 dark:text-white">
               {/* Top Handle & Smart Account Summary */}
               <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-cyan-400/35 mx-auto mb-2.5 shrink-0" />
 
@@ -586,13 +586,13 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
         )}
       </AnimatePresence>
 
-      {/* Modern Uncrowded Floating Bottom App Navigation Bar */}
+      {/* Edge-to-Edge Docked Android Bottom Bar (WhatsApp / Instagram Native Style) */}
       <nav
         role="navigation"
-        aria-label="Modern App Navigation"
-        className="fixed bottom-2.5 sm:bottom-3.5 left-2.5 right-2.5 z-[140] pointer-events-none select-none pb-[env(safe-area-inset-bottom,0px)]"
+        aria-label="App Navigation"
+        className="fixed bottom-0 inset-x-0 sm:bottom-3 sm:left-1/2 sm:-translate-x-1/2 sm:inset-x-auto sm:w-full sm:max-w-lg z-[140] pointer-events-none select-none"
       >
-        <div className="pointer-events-auto max-w-lg mx-auto rounded-2xl bg-white/95 dark:bg-[#06132b]/95 border border-slate-200/90 dark:border-cyan-500/35 shadow-[0_12px_36px_rgba(2,12,35,0.2)] dark:shadow-[0_12px_38px_rgba(0,180,255,0.2)] backdrop-blur-2xl px-2 py-1.5 flex items-center justify-between gap-1">
+        <div className="pointer-events-auto w-full rounded-none sm:rounded-2xl bg-white/95 dark:bg-[#050d1f]/95 border-t border-slate-200/80 dark:border-white/10 sm:border sm:border-slate-200/90 sm:dark:border-cyan-500/25 shadow-[0_-4px_24px_rgba(2,12,35,0.08)] sm:shadow-[0_12px_36px_rgba(2,12,35,0.22)] backdrop-blur-2xl px-1.5 sm:px-3 pt-1 pb-[calc(env(safe-area-inset-bottom,0px)+4px)] sm:py-1.5 flex items-center justify-between gap-0.5">
           {/* 1. Home */}
           <button
             type="button"
@@ -601,20 +601,20 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
               onNavigate('home');
             }}
             aria-label={t('Home')}
-            className="flex-1 min-h-[44px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition-all cursor-pointer active:scale-95"
+            className="flex-1 min-h-[48px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition-all cursor-pointer active:scale-95"
           >
             <div
-              className={`w-9 h-6 rounded-lg flex items-center justify-center transition-colors ${
+              className={`w-10 h-6 rounded-full flex items-center justify-center transition-colors ${
                 isHomeActive
-                  ? 'bg-blue-600 text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-300'
+                  ? 'bg-blue-600/15 dark:bg-cyan-400/15 text-blue-600 dark:text-cyan-300'
+                  : 'text-slate-500 dark:text-slate-400'
               }`}
             >
-              <Home size={16} strokeWidth={isHomeActive ? 2.5 : 2} />
+              <Home size={19} strokeWidth={isHomeActive ? 2.4 : 1.9} />
             </div>
             <span
               className={`text-[10px] leading-none whitespace-nowrap ${
-                isHomeActive ? 'font-black text-blue-600 dark:text-cyan-300' : 'font-semibold text-slate-600 dark:text-slate-300'
+                isHomeActive ? 'font-bold text-blue-600 dark:text-cyan-300' : 'font-medium text-slate-500 dark:text-slate-400'
               }`}
             >
               {t('Home')}
@@ -629,46 +629,43 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
               onNavigate('ai_nexus');
             }}
             aria-label={t('Medbot')}
-            className="flex-1 min-h-[44px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition-all cursor-pointer active:scale-95"
+            className="flex-1 min-h-[48px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition-all cursor-pointer active:scale-95"
           >
             <div
-              className={`w-9 h-6 rounded-lg flex items-center justify-center transition-colors ${
+              className={`w-10 h-6 rounded-full flex items-center justify-center transition-colors ${
                 isAiActive
-                  ? 'bg-violet-600 text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-300'
+                  ? 'bg-violet-600/15 dark:bg-violet-400/15 text-violet-600 dark:text-violet-300'
+                  : 'text-slate-500 dark:text-slate-400'
               }`}
             >
-              <Bot size={16} strokeWidth={isAiActive ? 2.5 : 2} />
+              <Bot size={19} strokeWidth={isAiActive ? 2.4 : 1.9} />
             </div>
             <span
               className={`text-[10px] leading-none whitespace-nowrap ${
-                isAiActive ? 'font-black text-violet-600 dark:text-violet-300' : 'font-semibold text-slate-600 dark:text-slate-300'
+                isAiActive ? 'font-bold text-violet-600 dark:text-violet-300' : 'font-medium text-slate-500 dark:text-slate-400'
               }`}
             >
               {t('Medbot')}
             </span>
           </button>
 
-          {/* 3. Center Smart Hub Button */}
+          {/* 3. Center Smart Hub Trigger */}
           <div className="relative px-1 flex items-center justify-center shrink-0">
             <button
               type="button"
               onClick={() => setIsSwitcherOpen((o) => !o)}
               aria-label={t('Menu')}
               aria-expanded={isSwitcherOpen}
-              className={`w-12 h-11 rounded-2xl flex flex-col items-center justify-center gap-0.5 transition-all cursor-pointer active:scale-95 shadow-lg ${
+              className={`w-11 h-9 rounded-xl flex items-center justify-center transition-all cursor-pointer active:scale-95 ${
                 isSwitcherOpen
                   ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
-                  : 'bg-gradient-to-tr from-cyan-500 via-blue-600 to-indigo-600 text-white'
+                  : 'bg-gradient-to-tr from-cyan-500 to-blue-600 text-white shadow-sm'
               }`}
             >
-              {isSwitcherOpen ? <X size={17} strokeWidth={2.5} /> : <LayoutGrid size={17} strokeWidth={2.5} />}
-              <span className="text-[8px] font-black uppercase tracking-wide leading-none">
-                {isSwitcherOpen ? t('Close') : t('Menu')}
-              </span>
+              {isSwitcherOpen ? <X size={18} strokeWidth={2.4} /> : <LayoutGrid size={18} strokeWidth={2.2} />}
             </button>
             {unreadAlertsCount > 0 && !isSwitcherOpen && (
-              <span className="absolute -top-1 right-0 min-w-[16px] h-[16px] px-1 rounded-full bg-rose-600 text-white text-[9px] font-black flex items-center justify-center ring-2 ring-white dark:ring-[#06132b] tabular-nums pointer-events-none">
+              <span className="absolute -top-1 right-0 min-w-[16px] h-[16px] px-1 rounded-full bg-rose-600 text-white text-[9px] font-black flex items-center justify-center ring-2 ring-white dark:ring-[#050d1f] tabular-nums pointer-events-none">
                 {unreadAlertsCount > 9 ? '9+' : unreadAlertsCount}
               </span>
             )}
@@ -682,20 +679,20 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
               onNavigate('server_network');
             }}
             aria-label={t('Group Chat')}
-            className="flex-1 min-h-[44px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition-all cursor-pointer active:scale-95"
+            className="flex-1 min-h-[48px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition-all cursor-pointer active:scale-95"
           >
             <div
-              className={`w-9 h-6 rounded-lg flex items-center justify-center transition-colors ${
+              className={`w-10 h-6 rounded-full flex items-center justify-center transition-colors ${
                 isSmsActive
-                  ? 'bg-emerald-600 text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-300'
+                  ? 'bg-emerald-600/15 dark:bg-emerald-400/15 text-emerald-600 dark:text-emerald-300'
+                  : 'text-slate-500 dark:text-slate-400'
               }`}
             >
-              <MessageSquare size={16} strokeWidth={isSmsActive ? 2.5 : 2} />
+              <MessageSquare size={19} strokeWidth={isSmsActive ? 2.4 : 1.9} />
             </div>
             <span
               className={`text-[10px] leading-none whitespace-nowrap ${
-                isSmsActive ? 'font-black text-emerald-700 dark:text-emerald-300' : 'font-semibold text-slate-600 dark:text-slate-300'
+                isSmsActive ? 'font-bold text-emerald-700 dark:text-emerald-300' : 'font-medium text-slate-500 dark:text-slate-400'
               }`}
             >
               {t('Group Chat')}
@@ -710,20 +707,20 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
               onNavigate('settings');
             }}
             aria-label={t('Account')}
-            className="flex-1 min-h-[44px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition-all cursor-pointer active:scale-95"
+            className="flex-1 min-h-[48px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition-all cursor-pointer active:scale-95"
           >
             <div
-              className={`w-9 h-6 rounded-lg flex items-center justify-center transition-colors ${
+              className={`w-10 h-6 rounded-full flex items-center justify-center transition-colors ${
                 isAccountActive
-                  ? 'bg-indigo-600 text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-300'
+                  ? 'bg-indigo-600/15 dark:bg-indigo-400/15 text-indigo-600 dark:text-indigo-300'
+                  : 'text-slate-500 dark:text-slate-400'
               }`}
             >
-              <UserIcon size={16} strokeWidth={isAccountActive ? 2.5 : 2} />
+              <UserIcon size={19} strokeWidth={isAccountActive ? 2.4 : 1.9} />
             </div>
             <span
               className={`text-[10px] leading-none whitespace-nowrap ${
-                isAccountActive ? 'font-black text-indigo-600 dark:text-indigo-300' : 'font-semibold text-slate-600 dark:text-slate-300'
+                isAccountActive ? 'font-bold text-indigo-600 dark:text-indigo-300' : 'font-medium text-slate-500 dark:text-slate-400'
               }`}
             >
               {t('Account')}

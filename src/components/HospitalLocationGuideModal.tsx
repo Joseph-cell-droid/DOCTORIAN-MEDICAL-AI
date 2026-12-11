@@ -28,6 +28,7 @@ import {
   readCurrentPatientVitals
 } from '../utils/doseVitalsGuardian';
 import { getLocalPatientContext } from '../utils/telehealthCallEngine';
+import DoctorianGoogleMapModal from './DoctorianGoogleMapModal';
 
 interface HospitalLocationGuideModalProps {
   isOpen: boolean;
@@ -82,6 +83,7 @@ export const HospitalLocationGuideModal: React.FC<HospitalLocationGuideModalProp
   );
   const [copiedSms, setCopiedSms] = useState(false);
   const [smsStatusMsg, setSmsStatusMsg] = useState<string | null>(null);
+  const [showGoogleMapModal, setShowGoogleMapModal] = useState(false);
 
   useEffect(() => {
     setEmergencySmsPhone(hospital.ambulanceHotline || hospital.emergencyPhone || '999');
@@ -226,6 +228,15 @@ export const HospitalLocationGuideModal: React.FC<HospitalLocationGuideModalProp
                   <span>{isScanningGps ? t('Detecting Phone GPS...') : t('Use Phone Live GPS')}</span>
                 </button>
 
+                <button
+                  type="button"
+                  onClick={() => setShowGoogleMapModal(true)}
+                  className="px-4 py-2.5 rounded-full bg-cyan-600 hover:bg-cyan-500 border-2 border-cyan-300/40 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer shadow-lg"
+                >
+                  <Navigation size={14} />
+                  <span>Interactive Google Map</span>
+                </button>
+
                 {googleMapsDirUrl && (
                   <a
                     href={googleMapsDirUrl}
@@ -250,6 +261,18 @@ export const HospitalLocationGuideModal: React.FC<HospitalLocationGuideModalProp
               {gpsError && <p className="text-[11px] text-amber-300 font-semibold">{gpsError}</p>}
             </div>
           </div>
+
+          <DoctorianGoogleMapModal
+            isOpen={showGoogleMapModal}
+            onClose={() => setShowGoogleMapModal(false)}
+            hospital={hospital}
+            nearbyHospitals={nearbyHospitals}
+            userCoordinates={userCoordinates}
+            onSelectHospital={(h) => {
+              onSelectHospitalById(h.id);
+              setShowGoogleMapModal(false);
+            }}
+          />
 
           {/* Offline Emergency GPS Coordinate SMS Dispatch */}
           <div className="rounded-2xl bg-[#040d22] border border-amber-500/35 p-4 space-y-3">

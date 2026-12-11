@@ -29,9 +29,13 @@ export function initDatabase() {
       status TEXT NOT NULL DEFAULT 'active',
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
-    try {
-      db.exec('ALTER TABLE users ADD COLUMN recovery_email TEXT;');
-    } catch {}
+  `);
+
+  try {
+    db.prepare('ALTER TABLE users ADD COLUMN recovery_email TEXT;').run();
+  } catch {}
+
+  db.exec(`
 
 
     CREATE TABLE IF NOT EXISTS patients (

@@ -40,7 +40,7 @@ import {
   type EhrSyncQueueItem,
   type EhrSyncConflictItem
 } from './utils/ehrOfflineVault';
-import { sendNeuralSignal, flushNeuralOutbox, registerNeuralAuthTokenResolver } from './utils/neuralClient';
+import { sendNeuralSignal, flushNeuralOutbox, registerNeuralAuthTokenResolver, notifyNeuralAuthChanged } from './utils/neuralClient';
 import {
   cacheDirectorySnapshot,
   loadCachedDirectorySnapshot,
@@ -189,6 +189,10 @@ let inMemoryAuthToken: string | null = null;
 
 export function setInMemoryAuthToken(token: string | null) {
   inMemoryAuthToken = token;
+  notifyNeuralAuthChanged(token);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('doctorian-auth-updated', { detail: { token } }));
+  }
 }
 
 export function getInMemoryAuthToken(): string | null {
@@ -1309,7 +1313,8 @@ export const api = {
           email: data.email as string,
           role: data.role as string,
           displayName: data.displayName as string,
-          previewCode: data.previewCode as string,
+          previewCode: data.previewCode as string | undefined,
+          activeTrustedDevicesCount: typeof data.activeTrustedDevicesCount === 'number' ? data.activeTrustedDevicesCount : 0,
           message: data.message as string,
         };
       }
@@ -1324,7 +1329,7 @@ export const api = {
       }
 
       if (data.token) {
-        inMemoryAuthToken = String(data.token);
+        setInMemoryAuthToken(String(data.token));
       }
       // Cache profile metadata ONLY
       setStorageItem("medical_user", data.user);
@@ -1371,13 +1376,14 @@ export const api = {
           email: data.email as string,
           role: data.role as string,
           displayName: data.displayName as string,
-          previewCode: data.previewCode as string,
+          previewCode: data.previewCode as string | undefined,
+          activeTrustedDevicesCount: typeof data.activeTrustedDevicesCount === 'number' ? data.activeTrustedDevicesCount : 0,
           message: data.message as string,
         };
       }
 
       if (data.token) {
-        inMemoryAuthToken = String(data.token);
+        setInMemoryAuthToken(String(data.token));
       }
       if (typeof window !== "undefined") {
         localStorage.removeItem("medical_offline_users");
@@ -1415,7 +1421,7 @@ export const api = {
       }
 
       if (data.token) {
-        inMemoryAuthToken = String(data.token);
+        setInMemoryAuthToken(String(data.token));
       }
       if (data.user) {
         setStorageItem("medical_user", data.user);
@@ -1425,6 +1431,76 @@ export const api = {
         user: data.user as User,
         recoveryCodes: Array.isArray(data.recoveryCodes) ? data.recoveryCodes : undefined,
       };
+    },
+    async getPending2FAAlerts(): Promise<{
+      pending: Array<{
+        challengeId: string;
+        email: string;
+        deviceLabel: string;
+        ipAddress: string;
+        code?: string;
+        createdAt?: string;
+        expiresAt?: string;
+      }>;
+    }> {
+      if (isOffline()) return { pending: [] };
+      const headers: Record<string, string> = {};
+      if (inMemoryAuthToken) headers["Authorization"] = `Bearer ${inMemoryAuthToken}`;
+      const res = await fetch(`${API_BASE}/auth/2fa/pending`, { headers, credentials: "include" });
+      if (!res.ok) return { pending: [] };
+      const data = await res.json();
+      const rawList = Array.isArray(data?.pending) ? data.pending : Array.isArray(data?.alerts) ? data.alerts : [];
+      const pending = rawList.map((item: any) => ({
+        challengeId: String(item?.challengeId || ''),
+        email: String(item?.email || ''),
+        deviceLabel: String(item?.deviceLabel || 'Sign-in Device'),
+        ipAddress: String(item?.ipAddress || item?.ip || 'Local Network'),
+        code: item?.code ? String(item.code) : undefined,
+        createdAt: item?.createdAt || (item?.issuedAt ? new Date(Number(item.issuedAt)).toISOString() : undefined),
+        expiresAt: item?.expiresAt ? String(item.expiresAt) : undefined
+      })).filter((x: any) => Boolean(x.challengeId));
+      return { pending };
+    },
+    async respondTo2FAAlert(challengeId: string, action: 'approve' | 'deny'): Promise<{
+      success: boolean;
+      status: 'approved' | 'denied';
+      message?: string;
+    }> {
+      if (isOffline()) throw new Error("Responding to sign-in alerts requires server connection.");
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (inMemoryAuthToken) headers["Authorization"] = `Bearer ${inMemoryAuthToken}`;
+      const res = await fetch(`${API_BASE}/auth/2fa/respond`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ challengeId, decision: action }),
+        credentials: "include",
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to respond to verification alert");
+      return data;
+    },
+    async get2FAStatus(challengeId: string): Promise<{
+      status: 'pending' | 'approved' | 'verified' | 'denied' | 'expired';
+      user?: User;
+      pendingVerification?: boolean;
+      message?: string;
+    }> {
+      if (isOffline()) return { status: 'pending' };
+      const res = await fetch(`${API_BASE}/auth/2fa/status/${encodeURIComponent(challengeId)}`, {
+        credentials: "include",
+      });
+      const data = await res.json();
+      if (!res.ok && res.status !== 403) {
+        throw new Error(data.error || "Failed to check 2FA challenge status");
+      }
+      if (data.token) {
+        setInMemoryAuthToken(String(data.token));
+      }
+      if (data.user && (data.status === 'approved' || data.status === 'verified')) {
+        setStorageItem("medical_user", data.user);
+        saveRememberedAccount(data.user);
+      }
+      return data;
     },
     async notifyLogin(payload: { email: string; displayName?: string; role?: string }): Promise<void> {
       try {
@@ -1447,7 +1523,7 @@ export const api = {
       } catch {}
     },
     async logout() {
-      inMemoryAuthToken = null;
+      setInMemoryAuthToken(null);
       setStorageItem("medical_user", null);
       if (typeof window !== "undefined") {
         localStorage.removeItem("doctorian_token");
@@ -1479,7 +1555,7 @@ export const api = {
         clearTimeout(timeoutId);
         if (res.status === 401 || res.status === 403) {
           // Authoritative server rejected session -> clear any spoofed or stale client user
-          inMemoryAuthToken = null;
+          setInMemoryAuthToken(null);
           setStorageItem("medical_user", null);
           if (typeof window !== "undefined") {
             localStorage.removeItem("doctorian_token");
@@ -1876,6 +1952,8 @@ export const api = {
       spokenReply: string;
       confidence: number;
       provider: string;
+      searchQuery?: string;
+      openResearchGoogle?: boolean;
     }> {
       const res = await fetch(`${API_BASE}/voice/interpret`, {
         method: "POST",
@@ -2129,6 +2207,129 @@ export const api = {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `Failed to run ${action}`);
       return data;
+    },
+    aiModelManager: {
+      async getState() {
+        const res = await fetch(`${API_BASE}/ai-model-manager/state`, { credentials: "include" });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Failed to load Hospital AI Model Manager state");
+        return data as {
+          architecture: {
+            mode: string;
+            maxPackageLimitGB: number;
+            hospitalServerOfflineReady: boolean;
+            androidLanAccessEnabled: boolean;
+            windowsWorkstationEnabled: boolean;
+            commercialComplianceOnly: boolean;
+          };
+          canManageModels: boolean;
+          packages: Array<{
+            id: string;
+            name: string;
+            provider: string;
+            sizeGB: number;
+            max4GBCompliant: boolean;
+            license: string;
+            commercialEligible: boolean;
+            status: 'not_installed' | 'downloading' | 'installed' | 'disabled' | 'update_available';
+            version: string;
+            sha256Checksum: string;
+            checksumVerified: boolean;
+            deploymentTarget: string;
+            languages: string[];
+            isPreview: boolean;
+            notes: string;
+            updatedAt: string;
+            updatedBy: string;
+          }>;
+          languages: Array<{
+            languageCode: string;
+            primaryPackageId: string;
+            fallbackPackageId: string | null;
+            enabled: boolean;
+            clinicalApprovalStatus: 'approved' | 'clinician_review_required' | 'evaluation_only';
+            approvedBy: string | null;
+            approvedAt: string | null;
+            notes: string;
+          }>;
+          auditLogs: Array<{
+            id: string;
+            userId: string;
+            userName: string;
+            language: string;
+            packageId: string;
+            packageVersion: string;
+            sourceExcerpt: string;
+            translatedExcerpt: string;
+            preservedTokens: string[];
+            safetyStatus: 'verified_safe' | 'flagged_for_review' | 'clinician_approved' | 'blocked_dosage_mismatch';
+            flaggedReason: string | null;
+            reviewedBy: string | null;
+            reviewedAt: string | null;
+            createdAt: string;
+          }>;
+        };
+      },
+      async packageAction(id: string, action: 'download' | 'verify_checksum' | 'enable' | 'disable' | 'update' | 'remove') {
+        const res = await fetch(`${API_BASE}/ai-model-manager/packages/${encodeURIComponent(id)}/action`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action }),
+          credentials: "include",
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Model package action failed");
+        return data;
+      },
+      async updateLanguagePolicy(
+        languageCode: string,
+        updates: {
+          enabled?: boolean;
+          primaryPackageId?: string;
+          clinicalApprovalStatus?: 'approved' | 'clinician_review_required' | 'evaluation_only';
+        }
+      ) {
+        const res = await fetch(`${API_BASE}/ai-model-manager/languages/${encodeURIComponent(languageCode)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(updates),
+          credentials: "include",
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Failed to update language policy");
+        return data;
+      },
+      async logTranslation(payload: {
+        language: string;
+        packageId: string;
+        packageVersion: string;
+        sourceExcerpt: string;
+        translatedExcerpt: string;
+        preservedTokens: string[];
+        safetyStatus: 'verified_safe' | 'flagged_for_review' | 'clinician_approved' | 'blocked_dosage_mismatch';
+        flaggedReason?: string | null;
+      }) {
+        const res = await fetch(`${API_BASE}/ai-model-manager/translations/log`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+          credentials: "include",
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Failed to log translation");
+        return data;
+      },
+      async reviewTranslation(id: string, decision: 'clinician_approved' | 'blocked_dosage_mismatch') {
+        const res = await fetch(`${API_BASE}/ai-model-manager/translations/${encodeURIComponent(id)}/review`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ decision }),
+          credentials: "include",
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Failed to review translation");
+        return data;
+      },
     },
     async broadcast(payload: {
       subject: string;
@@ -4482,6 +4683,20 @@ export const api = {
         timestamp: string;
       };
     },
+    async transcribeAudio(audioBase64: string, mimeType = "audio/webm", language?: string) {
+      if (isOffline()) {
+        throw new Error("Offline mode: audio transcription requires connection or browser Speech Recognition.");
+      }
+      const res = await fetch(`${API_BASE}/ai/transcribe`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ audioBase64, mimeType, language }),
+        credentials: "include",
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Audio transcription failed");
+      return data as { transcript: string; provider: string };
+    },
     async getMapsFacilities(options: {
       query?: string;
       latitude?: number;
@@ -5434,7 +5649,13 @@ export const api = {
         return { rooms: loadCachedRoomList(), onlineNodes: 0, offlineCached: true };
       }
     },
-    async createRoom(payload: { name: string; description?: string; category?: string }): Promise<CommRoomSummary> {
+    async createRoom(payload: {
+      name: string;
+      description?: string;
+      category?: string;
+      defaultAddress?: string;
+      defaultInterests?: string[];
+    }): Promise<CommRoomSummary> {
       const { createOfflineCommRoomLocal, saveCustomCommRoomLocal } = await import("./utils/offlineCommServer");
       if (isOffline()) {
         return createOfflineCommRoomLocal(payload);

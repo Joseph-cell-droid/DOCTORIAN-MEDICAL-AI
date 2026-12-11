@@ -22,6 +22,8 @@ export interface CommRoomSummary {
   name: string;
   channel: string;
   description: string;
+  defaultAddress?: string;
+  defaultInterests?: string[];
   messageCount: number;
   onlineNodes: number;
 }
@@ -394,6 +396,8 @@ export function createOfflineCommRoomLocal(input: {
   name: string;
   description?: string;
   category?: string;
+  defaultAddress?: string;
+  defaultInterests?: string[];
 }): CommRoomSummary {
   const cleanName = input.name.trim().slice(0, 64);
   const slug = cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 32) || 'group';
@@ -403,6 +407,8 @@ export function createOfflineCommRoomLocal(input: {
     name: cleanName,
     channel,
     description: (input.description || `${input.category || 'Community'} group chat · Online & Offline Mesh`).trim(),
+    defaultAddress: input.defaultAddress?.trim() || undefined,
+    defaultInterests: Array.isArray(input.defaultInterests) && input.defaultInterests.length > 0 ? input.defaultInterests : undefined,
     messageCount: 0,
     onlineNodes: 1
   };

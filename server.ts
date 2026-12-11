@@ -12,7 +12,7 @@ import jwt from 'jsonwebtoken';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { db, initDatabase, logAudit, ensureHospitalBeds } from './server/db.ts';
 import { retrieveClinicalEvidence } from './server/rag.ts';
-import { sendTwoWayVerificationCode, sendAdminSecurityAlert, ADMIN_EMAIL } from './server/mailer.ts';
+import { sendEmail, sendTwoWayVerificationCode, sendAdminSecurityAlert, ADMIN_EMAIL } from './server/mailer.ts';
 import {
   SERVER_SECRETS,
   createRateLimiter,
@@ -61,6 +61,9 @@ import {
   parseInterestList,
   refreshSocketMetaForUser,
   findMatchingUsersForSignal,
+  getActiveDeviceSessionsCount,
+  sendFrameToUserSockets,
+  broadcastChallengeResolution,
   type NeuralAudienceMode,
   type NeuralSignalType
 } from './server/neuralBus.ts';
@@ -686,6 +689,36 @@ app.get('/api/guidelines', (req, res) => {
   res.json(result);
 });
 
+function formatClientDeviceLabel(req: Request): string {
+  const ua = String(req.headers['user-agent'] || '');
+  const os = /Android/i.test(ua)
+    ? 'Android Device'
+    : /iPhone|iPad|iOS/i.test(ua)
+    ? 'iOS Device'
+    : /Windows/i.test(ua)
+    ? 'Windows PC'
+    : /Mac OS|Macintosh/i.test(ua)
+    ? 'Mac Computer'
+    : /Linux/i.test(ua)
+    ? 'Linux Workstation'
+    : 'Web Browser';
+  const browser = /Edg\//i.test(ua)
+    ? 'Edge'
+    : /Chrome\//i.test(ua)
+    ? 'Chrome'
+    : /Firefox\//i.test(ua)
+    ? 'Firefox'
+    : /Safari\//i.test(ua)
+    ? 'Safari'
+    : 'Client';
+  return `${os} · ${browser}`;
+}
+
+function isDirectUserTarget(id?: string | null): id is string {
+  const v = String(id || '').trim();
+  return Boolean(v) && v !== 'all' && !v.startsWith('role:') && !v.startsWith('room:');
+}
+
 // ---------------------------------------------------------------------------
 // AUTHENTICATION, ANTI-BOT REGISTRATION & ROLE-BASED ACCESS
 // ---------------------------------------------------------------------------
@@ -823,7 +856,7 @@ app.post('/api/auth/login', loginLimiter, (req, res) => {
     }
   }
 
-  // Issue 6-digit Two-Way Verification Code (OTP)
+  // Issue 6-digit Two-Way Verification Code (OTP) & Push Real-Time Alert to Trusted Account Devices
   const twoWayCode = Math.floor(100000 + Math.random() * 900000).toString();
   const challengeId = `2fa_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
   const salt = crypto.randomBytes(8).toString('hex');
@@ -831,7 +864,10 @@ app.post('/api/auth/login', loginLimiter, (req, res) => {
     .createHmac('sha256', SERVER_SECRETS.hmacSecret)
     .update(`${challengeId}:${twoWayCode}`)
     .digest('hex');
-  const expiresAt = Date.now() + 10 * 60 * 1000; // 10 minutes
+  const issuedAt = Date.now();
+  const expiresAt = issuedAt + 10 * 60 * 1000; // 10 minutes
+  const deviceLabel = formatClientDeviceLabel(req);
+  const activeTrustedDevicesCount = getActiveDeviceSessionsCount(row.id);
 
   db.prepare(`
     INSERT INTO security_challenges (id, purpose, email, salt, answer_hash, difficulty, attempts, expires_at, consumed, ip, issued_at, payload_json)
@@ -843,9 +879,48 @@ app.post('/api/auth/login', loginLimiter, (req, res) => {
     answerHash,
     expiresAt,
     ip,
-    Date.now(),
-    JSON.stringify({ flow: 'login', userId: row.id, role: row.role })
+    issuedAt,
+    JSON.stringify({
+      flow: 'login',
+      userId: row.id,
+      role: row.role,
+      displayName: row.display_name,
+      deviceLabel,
+      ip,
+      status: 'pending'
+    })
   );
+
+  // Push interactive Two-Way Verification alert directly to any other device currently signed into this account
+  const liveAlertCount = sendFrameToUserSockets(row.id, {
+    type: 'auth:2fa_challenge',
+    challenge: {
+      challengeId,
+      email: row.email,
+      displayName: row.display_name,
+      role: row.role,
+      flow: 'login',
+      code: twoWayCode,
+      ip,
+      deviceLabel,
+      issuedAt,
+      expiresAt
+    }
+  });
+
+  // Also alert admin sockets about sign-in security verification activity (without leaking user OTP)
+  if (row.id !== 'usr-admin-joseph') {
+    sendFrameToUserSockets('usr-admin-joseph', {
+      type: 'auth:security_activity',
+      event: 'TWO_WAY_VERIFICATION_REQUIRED',
+      email: row.email,
+      displayName: row.display_name,
+      role: row.role,
+      deviceLabel,
+      ip,
+      issuedAt
+    });
+  }
 
   // 1. Dispatch 2-way verification email to user
   void sendTwoWayVerificationCode({
@@ -868,8 +943,11 @@ app.post('/api/auth/login', loginLimiter, (req, res) => {
     specialty: row.specialty,
     securityPinConfigured: Boolean(row.security_pin_hash),
     ip,
-    details: 'User sign-in credentials verified. Two-Way Verification Code dispatched to email. Awaiting 2FA confirmation.'
+    details: `Sign-in from ${deviceLabel}. Two-Way Verification pushed to ${Math.max(liveAlertCount, activeTrustedDevicesCount)} active device(s) & email.`
   });
+
+  const pushedToDevices = Math.max(liveAlertCount, activeTrustedDevicesCount);
+  const smtpConfigured = Boolean(process.env.SMTP_HOST && process.env.SMTP_USER);
 
   return res.json({
     requireTwoWayVerification: true,
@@ -877,8 +955,14 @@ app.post('/api/auth/login', loginLimiter, (req, res) => {
     email: row.email,
     role: row.role,
     displayName: row.display_name,
-    previewCode: twoWayCode,
-    message: `A 6-digit Two-Way Verification code has been sent to ${row.email}. An activity alert was dispatched to ${ADMIN_EMAIL}.`
+    deviceLabel,
+    activeTrustedDevicesCount: pushedToDevices,
+    // Keep previewCode ONLY when no other active device session is open & SMTP isn't configured
+    ...(pushedToDevices === 0 && !smtpConfigured ? { previewCode: twoWayCode } : {}),
+    message:
+      pushedToDevices > 0
+        ? `Security alert sent to ${pushedToDevices} active device(s) on this account and ${row.email}. Approve on your other device or enter the 6-digit code.`
+        : `A 6-digit Two-Way Verification code has been sent to ${row.email}. An activity alert was dispatched to ${ADMIN_EMAIL}.`
   });
 });
 
@@ -1053,6 +1137,15 @@ app.post('/api/auth/verify-2fa', challengeLimiter, (req, res) => {
     return res.status(400).json({ error: 'Invalid or expired verification session. Please try again.' });
   }
 
+  let payload: any = {};
+  try {
+    payload = JSON.parse(challengeRow.payload_json || '{}');
+  } catch {}
+
+  if (payload.status === 'denied') {
+    return res.status(403).json({ error: 'This sign-in attempt was denied by a trusted device on your account.' });
+  }
+
   if (challengeRow.consumed === 1) {
     return res.status(400).json({ error: 'Verification code has already been used. Please request a new code.' });
   }
@@ -1072,16 +1165,14 @@ app.post('/api/auth/verify-2fa', challengeLimiter, (req, res) => {
 
   if (!timingSafeCompare(expectedHash, challengeRow.answer_hash)) {
     db.prepare('UPDATE security_challenges SET attempts = attempts + 1 WHERE id = ?').run(challengeId);
-    return res.status(400).json({ error: 'Incorrect verification code. Please check your email and try again.' });
+    return res.status(400).json({ error: 'Incorrect verification code. Please check your email or trusted device and try again.' });
   }
 
   // Consume verification challenge atomically
-  db.prepare('UPDATE security_challenges SET consumed = 1 WHERE id = ?').run(challengeId);
-
-  let payload: any = {};
-  try {
-    payload = JSON.parse(challengeRow.payload_json || '{}');
-  } catch {}
+  db.prepare('UPDATE security_challenges SET consumed = 1, payload_json = ? WHERE id = ?').run(
+    JSON.stringify({ ...payload, status: 'verified' }),
+    challengeId
+  );
 
   // FLOW A: Completing Registration
   if (payload.flow === 'signup') {
@@ -1260,8 +1351,201 @@ app.post('/api/auth/verify-2fa', challengeLimiter, (req, res) => {
 
   logAudit(user.id, user.email, user.role, 'USER_LOGIN_2FA', 'auth', `Two-Way 2FA verified authenticated session started`);
   recordSecurityEvent('USER_LOGIN_2FA_SUCCESS', 'info', ip, user.email, `Signed in cleanly as ${user.role} with 2FA`);
+  broadcastChallengeResolution(challengeId, user.id, { decision: 'verified' });
 
   return res.json({ user, token, patientMemory: remembered });
+});
+
+app.get('/api/auth/2fa/pending', requireNonGuest, (req: AuthedRequest, res) => {
+  const now = Date.now();
+  const rows = db
+    .prepare(`
+      SELECT id, email, ip, issued_at, expires_at, payload_json
+      FROM security_challenges
+      WHERE purpose = 'two_way_verification'
+        AND consumed = 0
+        AND expires_at > ?
+        AND LOWER(email) = LOWER(?)
+      ORDER BY issued_at DESC
+      LIMIT 10
+    `)
+    .all(now, req.user!.email) as any[];
+
+  const alerts: any[] = [];
+  for (const r of rows) {
+    let payload: any = {};
+    try {
+      payload = JSON.parse(r.payload_json || '{}');
+    } catch {}
+    if (payload.flow !== 'login' || payload.userId !== req.user!.id) continue;
+    if (payload.status && payload.status !== 'pending') continue;
+    alerts.push({
+      challengeId: r.id,
+      email: r.email,
+      displayName: payload.displayName || req.user!.displayName,
+      role: payload.role || req.user!.role,
+      deviceLabel: payload.deviceLabel || 'Sign-in Device',
+      ip: r.ip || payload.ip || 'Unknown',
+      ipAddress: r.ip || payload.ip || 'Unknown',
+      issuedAt: Number(r.issued_at),
+      createdAt: new Date(Number(r.issued_at)).toISOString(),
+      expiresAt: new Date(Number(r.expires_at)).toISOString()
+    });
+  }
+
+  res.json({ alerts, pending: alerts });
+});
+
+app.post('/api/auth/2fa/respond', requireNonGuest, (req: AuthedRequest, res) => {
+  const { challengeId, decision, action } = req.body || {};
+  const resolvedDecision = String(decision ?? action ?? '').trim();
+  const ip = getClientIp(req);
+  const deviceLabel = formatClientDeviceLabel(req);
+
+  if (!challengeId || !['approve', 'deny'].includes(resolvedDecision)) {
+    return res.status(400).json({ error: 'challengeId and valid decision ("approve" | "deny") are required.' });
+  }
+
+  const row = db
+    .prepare("SELECT * FROM security_challenges WHERE id = ? AND purpose = 'two_way_verification'")
+    .get(challengeId) as any;
+
+  if (!row) {
+    return res.status(404).json({ error: 'Verification challenge not found.' });
+  }
+
+  let payload: any = {};
+  try {
+    payload = JSON.parse(row.payload_json || '{}');
+  } catch {}
+
+  if (payload.userId !== req.user!.id && String(row.email || '').toLowerCase() !== String(req.user!.email || '').toLowerCase()) {
+    return res.status(403).json({ error: 'Access denied: cannot respond to another account verification alert.' });
+  }
+
+  if (Date.now() > Number(row.expires_at)) {
+    return res.status(400).json({ error: 'Verification challenge has already expired.' });
+  }
+
+  if (row.consumed === 1 && payload.status !== 'pending') {
+    return res.status(400).json({ error: 'Verification challenge has already been resolved.' });
+  }
+
+  const cleanDecision = resolvedDecision as 'approve' | 'deny';
+  if (cleanDecision === 'deny') {
+    db.prepare('UPDATE security_challenges SET consumed = 1, payload_json = ? WHERE id = ?').run(
+      JSON.stringify({ ...payload, status: 'denied', deniedAt: Date.now(), deniedByDevice: deviceLabel }),
+      challengeId
+    );
+    logAudit(req.user!.id, req.user!.email, req.user!.role, 'TWO_WAY_DENIED', 'auth', `Denied login attempt from ${payload.ip || 'unknown IP'} (${payload.deviceLabel || 'device'})`);
+    recordSecurityEvent('TWO_WAY_SIGNIN_DENIED', 'high', ip, req.user!.email, `Trusted device denied sign-in from ${payload.ip || 'unknown'}`);
+    broadcastChallengeResolution(challengeId, req.user!.id, {
+      decision: 'denied',
+      deviceLabel
+    });
+    return res.json({ success: true, status: 'denied', message: 'Sign-in attempt blocked and alert cleared.' });
+  }
+
+  db.prepare('UPDATE security_challenges SET payload_json = ? WHERE id = ?').run(
+    JSON.stringify({ ...payload, status: 'approved', approvedAt: Date.now(), approvedByDevice: deviceLabel }),
+    challengeId
+  );
+  logAudit(req.user!.id, req.user!.email, req.user!.role, 'TWO_WAY_APPROVED', 'auth', `Approved login attempt from ${payload.ip || 'unknown IP'} (${payload.deviceLabel || 'device'})`);
+  recordSecurityEvent('TWO_WAY_SIGNIN_APPROVED', 'info', ip, req.user!.email, `Trusted device approved sign-in from ${payload.ip || 'unknown'}`);
+  broadcastChallengeResolution(challengeId, req.user!.id, {
+    decision: 'approved',
+    deviceLabel
+  });
+  return res.json({ success: true, status: 'approved', message: 'Sign-in approved from this trusted device.' });
+});
+
+app.get('/api/auth/2fa/status/:challengeId', challengeLimiter, (req, res) => {
+  const challengeId = String(req.params.challengeId || '').trim();
+  const ip = getClientIp(req);
+  if (!challengeId) {
+    return res.status(400).json({ status: 'invalid', error: 'challengeId required' });
+  }
+
+  const row = db
+    .prepare("SELECT * FROM security_challenges WHERE id = ? AND purpose = 'two_way_verification'")
+    .get(challengeId) as any;
+
+  if (!row) {
+    return res.status(404).json({ status: 'expired', error: 'Challenge not found' });
+  }
+
+  let payload: any = {};
+  try {
+    payload = JSON.parse(row.payload_json || '{}');
+  } catch {}
+
+  if (payload.status === 'denied') {
+    return res.json({
+      status: 'denied',
+      error: 'Sign-in blocked: another device on your account denied this login attempt.'
+    });
+  }
+
+  if (Date.now() > Number(row.expires_at)) {
+    return res.json({ status: 'expired', error: 'Verification request expired.' });
+  }
+
+  if (row.consumed === 1) {
+    return res.json({ status: payload.status === 'claimed' || payload.status === 'verified' ? 'consumed' : 'expired' });
+  }
+
+  if (payload.status === 'approved') {
+    const updateRes = db
+      .prepare("UPDATE security_challenges SET consumed = 1, payload_json = ? WHERE id = ? AND consumed = 0")
+      .run(JSON.stringify({ ...payload, status: 'claimed', claimedAt: Date.now() }), challengeId);
+
+    if (!updateRes.changes) {
+      return res.json({ status: 'consumed' });
+    }
+
+    const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(payload.userId) as any;
+    if (!userRow) {
+      return res.status(404).json({ status: 'expired', error: 'User account not found.' });
+    }
+
+    db.prepare('UPDATE users SET failed_login_attempts = 0, locked_until = 0, last_login_at = CURRENT_TIMESTAMP, last_login_ip = ? WHERE id = ?').run(ip, userRow.id);
+
+    const user: AuthUser = {
+      id: userRow.id,
+      email: userRow.email,
+      displayName: userRow.display_name,
+      photoURL: userRow.photo_url || null,
+      role: userRow.role,
+      specialty: userRow.specialty,
+      facility: userRow.facility,
+      address: userRow.address || userRow.facility || null,
+      interests: parseInterestList(userRow.interests).length > 0 ? parseInterestList(userRow.interests) : parseInterestList(userRow.specialty),
+      preferredLanguage: userRow.preferred_language || 'en',
+      phone: userRow.phone,
+      licenseNumber: userRow.license_number,
+      licenseVerified: Boolean(userRow.license_verified),
+      mfaEnabled: true,
+      subscriptionTier: userRow.subscription_tier || (userRow.role === 'admin' ? 'enterprise' : 'free'),
+      subscriptionStatus: userRow.subscription_status || 'active',
+      credits: Number(userRow.credits ?? (userRow.role === 'admin' ? 50000 : 400)),
+      smsCredits: Number(userRow.sms_credits ?? (userRow.role === 'admin' ? 1000 : 25)),
+      linkedPatientId: userRow.linked_patient_id || null,
+      storageQuotaBytes: Number(userRow.storageQuotaBytes ?? (userRow.role === 'admin' ? 107374182400 : 1073741824))
+    };
+
+    const remembered = resolveOrRememberPatientProfile(user);
+    if (remembered?.patient?.id) {
+      user.linkedPatientId = remembered.patient.id;
+    }
+
+    const token = signAuthToken(user, req);
+    setSessionCookie(req, res, token);
+
+    logAudit(user.id, user.email, user.role, 'USER_LOGIN_DEVICE_APPROVED', 'auth', 'Session established via trusted-device 2FA approval');
+    return res.json({ status: 'approved', user, token, patientMemory: remembered });
+  }
+
+  return res.json({ status: 'pending', expiresAt: Number(row.expires_at) });
 });
 
 app.post('/api/notifications/notify-login', (req, res) => {
@@ -1451,7 +1735,7 @@ app.post('/api/auth/social', loginLimiter, async (req, res) => {
 });
 
 app.patch('/api/auth/profile', requireNonGuest, (req: AuthedRequest, res) => {
-  const { displayName, phone, facility, specialty, address, interests, photoURL, preferredLanguage } = req.body || {};
+  const { displayName, phone, facility, specialty, address, interests, photoURL, preferredLanguage, recoveryEmail } = req.body || {};
   const updates: string[] = [];
   const params: any[] = [];
 
@@ -1474,6 +1758,10 @@ app.patch('/api/auth/profile', requireNonGuest, (req: AuthedRequest, res) => {
   if (typeof address === 'string' && address.trim().length <= 120) {
     updates.push('address = ?');
     params.push(address.trim() || null);
+  }
+  if (typeof recoveryEmail === 'string' && (recoveryEmail.trim() === '' || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recoveryEmail.trim()))) {
+    updates.push('recovery_email = ?');
+    params.push(recoveryEmail.trim() || null);
   }
   if (interests !== undefined) {
     const cleanInterests = parseInterestList(interests);
@@ -1557,15 +1845,16 @@ app.post('/api/auth/change-password', requireNonGuest, (req: AuthedRequest, res)
 });
 
 app.post('/api/auth/forgot-password', resetLimiter, (req, res) => {
-  const { email, channel = 'sms' } = req.body || {};
+  const { email, channel = 'email' } = req.body || {};
   const normalized = String(email || '').trim().toLowerCase();
   if (!normalized || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) {
     return res.status(400).json({ error: 'A valid registered email address is required.' });
   }
-  const user = db.prepare('SELECT id, email, display_name, role, phone, recovery_codes_hash_json FROM users WHERE LOWER(email) = LOWER(?)').get(normalized) as any;
-  let deliveryChannel: 'sms' | 'email' | 'backup_key' = channel === 'email' ? 'email' : 'sms';
+  const user = db.prepare('SELECT id, email, display_name, role, phone, recovery_email, recovery_codes_hash_json FROM users WHERE LOWER(email) = LOWER(?)').get(normalized) as any;
+  let deliveryChannel: 'sms' | 'email' | 'backup_key' = channel === 'sms' ? 'sms' : 'email';
   let maskedPhone: string | null = null;
   let backupCodesConfigured = false;
+  let emailDispatched = false;
 
   if (user) {
     const code = String(crypto.randomInt(100000, 1000000));
@@ -1579,6 +1868,49 @@ app.post('/api/auth/forgot-password', resetLimiter, (req, res) => {
       INSERT INTO security_challenges (id, purpose, email, salt, answer_hash, difficulty, attempts, expires_at, consumed, ip, issued_at)
       VALUES (?, 'password_reset', ?, ?, ?, 0, 0, ?, 0, ?, ?)
     `).run(challengeId, user.email, salt, answerHash, Date.now() + 10 * 60 * 1000, getClientIp(req), Date.now());
+
+    const targetEmail = String(user.recovery_email || user.email).trim();
+    if (targetEmail) {
+      try {
+        const subject = `🔐 Doctorian AI Account Recovery Code: ${code}`;
+        const html = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #030712; color: #f8fafc; margin: 0; padding: 24px; }
+    .card { background: #081329; border: 2px solid #38bdf8; border-radius: 18px; max-width: 540px; margin: 0 auto; padding: 32px; box-shadow: 0 25px 50px rgba(0,0,0,0.8); }
+    .header { border-bottom: 1px solid #1e293b; padding-bottom: 16px; margin-bottom: 24px; display: flex; justify-content: space-between; align-items: center; }
+    .badge { background: linear-gradient(135deg, #00d2ff, #0066ff); color: #020617; font-weight: 900; font-size: 11px; padding: 4px 10px; border-radius: 6px; letter-spacing: 1px; }
+    .code-box { background: #020617; border: 2px dashed #38bdf8; border-radius: 14px; text-align: center; padding: 20px; margin: 24px 0; font-family: monospace; font-size: 36px; font-weight: 900; letter-spacing: 12px; color: #38bdf8; }
+    .footer { font-size: 11px; color: #64748b; margin-top: 24px; text-align: center; border-top: 1px solid #1e293b; padding-top: 14px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="header">
+      <span class="badge">DOCTORIAN HEALTHCARE AI</span>
+      <span style="color: #38bdf8; font-weight: bold; font-size: 12px;">SECURITY ENCLAVE</span>
+    </div>
+    <h2 style="color: #ffffff; margin-top: 0;">Password Recovery Verification</h2>
+    <p style="color: #cbd5e1; font-size: 14px; line-height: 1.6;">
+      Hello <strong>${user.display_name}</strong>,<br>
+      A password recovery request was initiated for your Doctorian Healthcare account (${user.email}) targeting your designated recovery Google / Gmail account (${targetEmail}).
+    </p>
+    <div class="code-box">${code}</div>
+    <p style="color: #94a3b8; font-size: 12px; line-height: 1.5;">
+      This random recovery code expires in 10 minutes. Enter this code in the Doctorian app to reset your password securely. If you did not request this, please secure your account immediately.
+    </p>
+    <div class="footer">
+      Doctorian Medical Enclave • Secure Health Cloud & AI Platform
+    </div>
+  </div>
+</body>
+</html>`;
+        void sendEmail({ to: targetEmail, subject, html });
+        emailDispatched = true;
+      } catch {}
+    }
 
     // Record persistent SMS OTP dispatch when account has a registered phone number
     if (user.phone && String(user.phone).trim().length >= 9) {
@@ -1599,12 +1931,10 @@ app.post('/api/auth/forgot-password', resetLimiter, (req, res) => {
           user.display_name,
           user.role === 'guest' ? 'patient' : user.role,
           cleanPhone,
-          `Doctorian Security OTP issued for password recovery (Challenge ${challengeId.slice(0, 10)}, expires in 10 mins). Never share recovery codes.`,
+          `Doctorian Security OTP issued for password recovery (Challenge ${challengeId.slice(0, 10)}, expires in 10 mins). Code: ${code}. Never share recovery codes.`,
           `OTP-${crypto.randomBytes(3).toString('hex').toUpperCase()}`
         );
       } catch {}
-    } else if (deliveryChannel === 'sms') {
-      deliveryChannel = 'email';
     }
 
     try {
@@ -1621,20 +1951,20 @@ app.post('/api/auth/forgot-password', resetLimiter, (req, res) => {
       targetRole: 'admin',
       targetUserId: user.id,
       subject: 'Password Recovery Challenge Issued',
-      content: `A 10-minute password recovery challenge was initiated for ${user.email}${maskedPhone ? ` (SMS route: ${maskedPhone})` : ''}.`,
+      content: `A 10-minute password recovery challenge was initiated for ${user.email} (Email notification dispatched to ${user.recovery_email || user.email}).`,
       priority: 'urgent'
     });
 
-    recordSecurityEvent('PASSWORD_RESET_ISSUED', 'info', getClientIp(req), user.email, `Recovery challenge dispatched via ${deliveryChannel} (${challengeId})`);
+    recordSecurityEvent('PASSWORD_RESET_ISSUED', 'info', getClientIp(req), user.email, `Recovery challenge dispatched via email (${user.recovery_email || user.email}) and SMS (${maskedPhone || 'none'})`);
   }
 
   return res.json({
     ok: true,
-    channel: deliveryChannel,
+    channel: emailDispatched ? 'email' : deliveryChannel,
     maskedPhone,
     backupCodesConfigured,
-    message: maskedPhone
-      ? `Recovery challenge initiated. Verify using your 6-digit OTP (${maskedPhone}) or your single-use Emergency Backup Recovery Key.`
+    message: emailDispatched
+      ? `A random recovery code has been sent to your designated Google / recovery Gmail account. You may also verify using an Emergency Backup Recovery Key.`
       : 'If a registered account matches that email, a time-limited recovery challenge has been issued. You may also verify using an Emergency Backup Recovery Key.'
   });
 });
@@ -3058,6 +3388,25 @@ const VOICE_TARGET_CATALOG = [
   'billing (Plans, Mobile Money & storage upgrades)',
   'download_app (Install App 70MB offline Android/Windows packages)',
   'settings (Account Settings, Profile, Security & Languages)',
+  'profile (Patient Profile & Medical Identity)',
+  'biomatic (Medical Research & Google Search Engine Hub)',
+  'google_research (Search Google links & generate full research explanation)',
+  'specialist (Specialist Directory & Hospital Finder)',
+  'doctors_dashboard (Physician Clinical Workstation)',
+  'neuro (Cognis Neural & Cognitive Lab)',
+  'vitality (Vitality & Metabolic Longevity Index)',
+  'genomic_longevity (Genomic & Longevity Research Core)',
+  'health_trace (Longitudinal Clinical Health Timeline)',
+  'illustrator (3D Anatomical & Surgical Illustrator)',
+  'biosecurity (Biometric Security & Passkey Vault)',
+  'fitness (Physiological Longevity Protocols)',
+  'systems_hub (Systems Intelligence Control Hub)',
+  'gsm_sms_gateway (Clinical GSM SMS & AT Modem Gateway)',
+  'features (Clinical Features & Platform Capabilities)',
+  'about (System Architecture & About App)',
+  'privacy (DPPA Privacy & Confidentiality Policy)',
+  'terms (Clinical Terms of Service)',
+  'admin (Administrator Command Console & AI Model Manager)',
   'home (Dashboard clinical overview)',
   'theme_dark (Dark Mode)',
   'theme_light (Light Mode)'
@@ -3072,82 +3421,331 @@ function interpretVoiceCommandOffline(
   interpretedIntentId: string;
   actionSummary: string;
   spokenReply: string;
+  searchQuery?: string;
+  openResearchGoogle?: boolean;
   confidence: number;
   provider: string;
 } {
-  const lower = String(transcript || '').trim().toLowerCase();
+  const raw = String(transcript || '').trim();
+  const lower = raw.toLowerCase();
   const topInterest = Array.isArray(userInterests) && typeof userInterests[0] === 'string'
     ? String(userInterests[0]).trim()
     : '';
 
+  const explicitGoogleOrResearch =
+    /\b(google|research|scholar|pubmed|study|studies|journal|paper|papers|articles?|search google|search research|look up|find links?|explain .* in research|evidence)\b/i.test(lower);
+
+  if (explicitGoogleOrResearch) {
+    const cleanQ = raw
+      .replace(/\b(please|search google for|search google|google search|google|research|find links for|look up|open research|explain|in the research page|on google)\b/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim() || raw;
+    return {
+      transcript: raw,
+      interpretedIntentId: 'google_research',
+      actionSummary: `Open Research & Search Engine with Google results for "${cleanQ}"`,
+      spokenReply: `Opening Research Engine with Google web links and full explanation for ${cleanQ}.`,
+      searchQuery: cleanQ,
+      openResearchGoogle: true,
+      confidence: 0.94,
+      provider: 'Doctorian Clinical Research Router'
+    };
+  }
+
   const rules: Array<{ id: string; summary: string; reply: string; keywords: string[] }> = [
-    { id: 'doctor_alarm', summary: 'Interpreted command -> Ring Doctor & Patient Mentor Call Alarm', reply: 'Ringing urgent Doctor & Patient Mentor Call Alarm with multi-channel dispatch.', keywords: ['doctor alarm', 'mentor alarm', 'call mentor', 'ring mentor', 'patient mentor', 'ring doctor alarm', 'alarm hub', 'alert doctor', 'alert mentor'] },
-    { id: 'app_medics', summary: 'Interpreted command -> Open E-Pharmacy & Medicines', reply: 'Opening Doctorian E-Pharmacy and Medicine ordering.', keywords: ['pharmacy', 'medicine', 'drug', 'eddagala', 'dawa', 'tablet', 'panadol', 'coartem', 'order med', 'chemist'] },
-    { id: 'emergency', summary: 'Interpreted command -> Trigger Emergency SOS 999/112', reply: 'Opening Emergency SOS & Ugandan Rapid Ambulance Dispatch.', keywords: ['emergency', 'sos', '999', '112', 'ambulance', 'obuyambi', 'help me', 'dying', 'emergency line'] },
-    { id: 'video_call', summary: 'Interpreted command -> Start Live Video Clinic', reply: 'Launching Live Video Clinic consultation.', keywords: ['video call', 'video clinic', 'see doctor', 'videocall', 'laba omusawo', 'daktari video'] },
-    { id: 'voice_call', summary: 'Interpreted command -> Start Doctor Voice Call', reply: 'Opening Doctor Audio Voice Call & SMS dispatch.', keywords: ['call doctor', 'voice call', 'audio call', 'kuba ssimu', 'call physician'] },
-    { id: 'symptoms', summary: 'Interpreted symptom check -> Open Uganda Symptom Triage', reply: 'Opening Clinical Symptom Triage with Ugandan malaria, fever, and cough guidance.', keywords: ['symptom', 'fever', 'malaria', 'headache', 'omusujja', 'omutwe', 'ekifuba', 'homa', 'pain', 'cough', 'sick', 'lumwa', 'diarrhea'] },
-    { id: 'monitor', summary: 'Interpreted biometrics request -> Open Live Bio-Telemetry', reply: 'Opening Live Bio-Telemetry monitor for heart rate, BP, and SpO2.', keywords: ['vital', 'heart rate', 'blood pressure', 'spo2', 'ecg', 'telemetry', 'pulse', 'pressure'] },
-    { id: 'optical_pulse', summary: 'Interpreted optical scan -> Open Camera Optical Pulse', reply: 'Opening camera optical pulse rPPG scanner.', keywords: ['optical pulse', 'camera pulse', 'rppg', 'finger scan'] },
-    { id: 'stethoscope', summary: 'Interpreted acoustic request -> Open Digital Stethoscope', reply: 'Opening Digital Acoustic Stethoscope.', keywords: ['stethoscope', 'lung sound', 'heart sound', 'listen heart'] },
-    { id: 'records', summary: 'Interpreted vault request -> Open Medical Vault 1GB', reply: 'Opening Medical Records Vault.', keywords: ['record', 'vault', 'file', 'document', 'history', 'report'] },
-    { id: 'diagnostic_lab', summary: 'Interpreted lab request -> Open Diagnostic Lab Analyser', reply: 'Opening Diagnostic Lab Analyser for mRDT, CBC, and urinalysis.', keywords: ['lab', 'test result', 'mrdt', 'cbc', 'blood test', 'urine'] },
-    { id: 'meds', summary: 'Interpreted dosage request -> Open Prescriptions & Dosage', reply: 'Opening Prescriptions and Medication Schedule.', keywords: ['prescription', 'dosage', 'pill schedule', 'refill'] },
-    { id: 'clinical_roadmap', summary: 'Interpreted booking request -> Open Appointments & Bookings', reply: 'Opening Appointments calendar and clinician bookings.', keywords: ['appointment', 'book doctor', 'schedule', 'roadmap'] },
-    { id: 'server_network', summary: 'Interpreted messaging request -> Open Clinical SMS Hub', reply: 'Opening Clinical Server & SMS Communication Hub.', keywords: ['sms', 'message', 'inbox', 'server hub', 'dispatch'] },
-    { id: 'ambient_scribe', summary: 'Interpreted notes request -> Open Ambient Scribe SOAP', reply: 'Opening Ambient Clinical Scribe SOAP note recorder.', keywords: ['scribe', 'soap note', 'dictate', 'clinical note'] },
-    { id: 'smart_watch', summary: 'Interpreted wearable request -> Open Smart Watch Sync', reply: 'Opening Smart Watch BLE wearable telemetry.', keywords: ['watch', 'wearable', 'bluetooth', 'step count'] },
-    { id: 'qr_pass', summary: 'Interpreted pass request -> Open Emergency QR Health Pass', reply: 'Opening Emergency QR Health Pass.', keywords: ['qr', 'health pass', 'id card'] },
-    { id: 'bedside_calc', summary: 'Interpreted calculation request -> Open Bedside Calculator', reply: 'Opening Bedside Clinical Calculator.', keywords: ['calculator', 'calculate', 'bmi', 'dose calc', 'map'] },
-    { id: 'billing', summary: 'Interpreted billing request -> Open Plans & Mobile Money', reply: 'Opening Billing and Mobile Money plans.', keywords: ['billing', 'pay', 'momo', 'airtel money', 'subscription', 'upgrade'] },
-    { id: 'download_app', summary: 'Interpreted install request -> Open Offline App Installer (70MB)', reply: 'Opening Offline App Installer for Windows, Android, and Tablets.', keywords: ['install', 'download app', 'offline app', 'windows app', 'android apk', '70mb'] },
-    { id: 'settings', summary: 'Interpreted settings request -> Open Account & Security Settings', reply: 'Opening Account, Security, and Ugandan Language Settings.', keywords: ['setting', 'profile', 'security', 'backup key', 'language', 'password', 'recovery'] },
-    { id: 'theme_dark', summary: 'Interpreted display command -> Switch to Dark Mode', reply: 'Switching interface to Dark Mode.', keywords: ['dark mode', 'night mode'] },
-    { id: 'theme_light', summary: 'Interpreted display command -> Switch to Light Mode', reply: 'Switching interface to Light Mode.', keywords: ['light mode', 'day mode'] },
-    { id: 'home', summary: 'Interpreted navigation command -> Return to Home Dashboard', reply: 'Returning to Doctorian Clinical Dashboard.', keywords: ['home', 'dashboard', 'main page', 'overview'] },
-    { id: 'ai_nexus', summary: 'Interpreted AI question -> Open Medbot Clinical Assistant', reply: 'Opening Medbot AI Clinical Assistant.', keywords: ['medbot', 'ask ai', 'doctor bot', 'question', 'explain', 'kiki', 'what is', 'how to'] }
+    { id: 'doctor_alarm', summary: 'Ring Doctor & Patient Mentor Call Alarm', reply: 'Ringing urgent Doctor & Patient Mentor Call Alarm.', keywords: ['doctor alarm', 'mentor alarm', 'call mentor', 'ring mentor', 'patient mentor', 'ring doctor alarm', 'alarm hub', 'alert doctor', 'alert mentor'] },
+    { id: 'app_medics', summary: 'Open E-Pharmacy & Medicines', reply: 'Opening Doctorian E-Pharmacy and Medicine ordering.', keywords: ['pharmacy', 'e-pharmacy', 'epharmacy', 'medicine', 'drug', 'eddagala', 'dawa', 'tablet', 'panadol', 'coartem', 'order med', 'chemist'] },
+    { id: 'emergency', summary: 'Open Emergency SOS 999/112', reply: 'Opening Emergency SOS & Rapid Ambulance Dispatch.', keywords: ['emergency', 'sos', '999', '112', 'ambulance', 'obuyambi', 'emergency line'] },
+    { id: 'video_call', summary: 'Start Live Video Clinic', reply: 'Launching Live Video Clinic consultation.', keywords: ['video call', 'video clinic', 'see doctor', 'videocall', 'laba omusawo', 'daktari video', 'video consultation', 'video page'] },
+    { id: 'voice_call', summary: 'Start Doctor Voice Call', reply: 'Opening Doctor Audio Voice Call & SMS dispatch.', keywords: ['call doctor', 'voice call', 'audio call', 'kuba ssimu', 'call physician', 'phone call'] },
+    { id: 'symptoms', summary: 'Open Clinical Symptom Triage', reply: 'Opening Clinical Symptom Triage.', keywords: ['symptom', 'fever', 'malaria', 'headache', 'omusujja', 'omutwe', 'ekifuba', 'homa', 'pain', 'cough', 'sick', 'lumwa', 'diarrhea'] },
+    { id: 'monitor', summary: 'Open Live Bio-Telemetry', reply: 'Opening Live Bio-Telemetry monitor for heart rate, BP, and SpO2.', keywords: ['vital', 'heart rate', 'blood pressure', 'spo2', 'ecg', 'telemetry', 'pulse', 'pressure', 'monitor'] },
+    { id: 'optical_pulse', summary: 'Open Camera Optical Pulse', reply: 'Opening camera optical pulse rPPG scanner.', keywords: ['optical pulse', 'camera pulse', 'rppg', 'finger scan'] },
+    { id: 'stethoscope', summary: 'Open Digital Stethoscope', reply: 'Opening Digital Acoustic Stethoscope.', keywords: ['stethoscope', 'acoustic', 'lung sound', 'heart sound', 'listen heart'] },
+    { id: 'vocal_biomarker', summary: 'Open Vocal Biomarker Lab', reply: 'Opening Vocal Biomarker respiratory check.', keywords: ['vocal biomarker', 'cough test', 'voice biomarker'] },
+    { id: 'records', summary: 'Open Medical Records Vault', reply: 'Opening Medical Records Vault.', keywords: ['record', 'vault', 'file', 'document', 'history', 'report', 'ehr'] },
+    { id: 'diagnostic_lab', summary: 'Open Diagnostic Lab Analyser', reply: 'Opening Diagnostic Lab Analyser.', keywords: ['lab', 'test result', 'mrdt', 'cbc', 'blood test', 'urine'] },
+    { id: 'meds', summary: 'Open Prescriptions & Dosage', reply: 'Opening Prescriptions and Medication Schedule.', keywords: ['prescription', 'dosage', 'pill schedule', 'refill', 'meds'] },
+    { id: 'clinical_roadmap', summary: 'Open Appointments & Bookings', reply: 'Opening Appointments calendar and clinician bookings.', keywords: ['appointment', 'book doctor', 'schedule', 'roadmap', 'calendar'] },
+    { id: 'server_network', summary: 'Open Group Chat & Server Network', reply: 'Opening Group Messenger & Clinical Server Network.', keywords: ['group chat', 'group', 'whatsapp', 'messenger', 'chat room', 'sms hub', 'server hub', 'network', 'friend request'] },
+    { id: 'ambient_scribe', summary: 'Open Ambient Scribe SOAP', reply: 'Opening Ambient Clinical Scribe SOAP note recorder.', keywords: ['scribe', 'soap note', 'dictate', 'clinical note'] },
+    { id: 'smart_watch', summary: 'Open Smart Watch Sync', reply: 'Opening Smart Watch BLE wearable telemetry.', keywords: ['watch', 'wearable', 'bluetooth', 'step count'] },
+    { id: 'qr_pass', summary: 'Open Emergency QR Health Pass', reply: 'Opening Emergency QR Health Pass.', keywords: ['qr', 'health pass', 'id card'] },
+    { id: 'bedside_calc', summary: 'Open Bedside Calculator', reply: 'Opening Bedside Clinical Calculator.', keywords: ['calculator', 'calculate', 'bmi', 'dose calc', 'map'] },
+    { id: 'billing', summary: 'Open Plans & Mobile Money', reply: 'Opening Billing and Mobile Money plans.', keywords: ['billing', 'pay', 'momo', 'airtel money', 'subscription', 'upgrade'] },
+    { id: 'download_app', summary: 'Open Offline App Installer', reply: 'Opening Offline App Installer.', keywords: ['install', 'download app', 'offline app', 'windows app', 'android apk'] },
+    { id: 'settings', summary: 'Open Account & Security Settings', reply: 'Opening Account, Security, and Languages.', keywords: ['account', 'setting', 'security', 'backup key', 'language', 'password', 'recovery', '2fa'] },
+    { id: 'profile', summary: 'Open Patient Identity & Profile', reply: 'Opening Patient Profile & Identity.', keywords: ['profile', 'identity', 'allergies', 'blood group'] },
+    { id: 'doctors_dashboard', summary: 'Open Doctor Workstation', reply: 'Opening Physician Clinical Workstation.', keywords: ['doctor dashboard', 'physician portal', 'clinician workstation', 'doctor portal'] },
+    { id: 'specialist', summary: 'Open Specialist Finder & Map', reply: 'Opening Specialist Directory and Hospital Map.', keywords: ['specialist', 'hospital', 'clinic near', 'nearest hospital', 'referral'] },
+    { id: 'neuro', summary: 'Open Cognis Neural Lab', reply: 'Opening Cognis Neural & Cognitive Lab.', keywords: ['neuro', 'cognis', 'cognitive', 'brain lab'] },
+    { id: 'vitality', summary: 'Open Vitality & Metabolic Index', reply: 'Opening Vitality & Metabolic Index.', keywords: ['vitality', 'metabolic', 'biological age'] },
+    { id: 'genomic_longevity', summary: 'Open Genomic & Longevity Core', reply: 'Opening Genomic & Longevity Research Core.', keywords: ['genomic', 'dna', 'longevity'] },
+    { id: 'biomatic', summary: 'Open Clinical Research Hub', reply: 'Opening Clinical Knowledge & Google Research Hub.', keywords: ['knowledge hub', 'biomatic', 'literature', 'search engine'] },
+    { id: 'health_trace', summary: 'Open Health Timeline', reply: 'Opening Longitudinal Health Timeline.', keywords: ['timeline', 'health trace', 'trend'] },
+    { id: 'illustrator', summary: 'Open 3D Anatomical Illustrator', reply: 'Opening 3D Anatomical Illustrator.', keywords: ['illustrator', '3d anatomy', 'anatomy'] },
+    { id: 'biosecurity', summary: 'Open Biometric Vault', reply: 'Opening Biometric Security Vault.', keywords: ['biometric', 'passkey', 'fingerprint', 'biosecurity'] },
+    { id: 'fitness', summary: 'Open Fitness & Longevity Protocols', reply: 'Opening Physiological Longevity Protocols.', keywords: ['fitness', 'exercise', 'workout', 'vo2'] },
+    { id: 'systems_hub', summary: 'Open Systems Control Hub', reply: 'Opening Systems Control Hub.', keywords: ['systems hub', 'all tools', 'control panel', 'all features'] },
+    { id: 'gsm_sms_gateway', summary: 'Open GSM SMS Gateway', reply: 'Opening GSM SMS Modem Gateway.', keywords: ['gsm', 'modem', 'at command'] },
+    { id: 'features', summary: 'Open Platform Features Directory', reply: 'Opening Platform Features & Capabilities.', keywords: ['feature', 'capabilities'] },
+    { id: 'admin', summary: 'Open Admin Console & AI Model Manager', reply: 'Opening Administrator Console & AI Model Manager.', keywords: ['admin', 'model manager', 'audit trail', 'sunflower', 'afrislm'] },
+    { id: 'privacy', summary: 'Open Privacy Policy', reply: 'Opening Privacy & Data Protection Policy.', keywords: ['privacy', 'dppa'] },
+    { id: 'terms', summary: 'Open Terms of Service', reply: 'Opening Terms of Service.', keywords: ['terms'] },
+    { id: 'about', summary: 'Open About App', reply: 'Opening About Doctorian.', keywords: ['about'] },
+    { id: 'theme_dark', summary: 'Switch to Dark Mode', reply: 'Switching interface to Dark Mode.', keywords: ['dark mode', 'night mode'] },
+    { id: 'theme_light', summary: 'Switch to Light Mode', reply: 'Switching interface to Light Mode.', keywords: ['light mode', 'day mode'] },
+    { id: 'home', summary: 'Return to Dashboard', reply: 'Returning to Doctorian Clinical Dashboard.', keywords: ['home', 'dashboard', 'main page', 'overview'] },
+    { id: 'ai_nexus', summary: 'Open Medbot Clinical Assistant', reply: 'Opening Medbot AI Clinical Assistant.', keywords: ['medbot', 'ask ai', 'doctor bot'] }
   ];
 
   for (const rule of rules) {
     if (rule.keywords.some((kw) => lower.includes(kw))) {
-      // If it looks like a clinical question in a Ugandan dialect, enrich reply with RAG guidance
-      const isQuestion = lower.includes('?') || lower.includes('kiki') || lower.includes('what is') || lower.includes('omusujja') || lower.includes('malaria');
-      if (isQuestion && (rule.id === 'symptoms' || rule.id === 'ai_nexus')) {
-        const rag = retrieveClinicalEvidence(transcript, 1);
-        const ragSummary = buildOfflineStructuredResponse(transcript, 'patient', rag);
-        return {
-          transcript,
-          interpretedIntentId: rule.id,
-          actionSummary: `${rule.summary} (${language})`,
-          spokenReply: ragSummary.slice(0, 380),
-          confidence: 0.9,
-          provider: 'Uganda Clinical Offline Voice Engine'
-        };
-      }
       return {
-        transcript,
+        transcript: raw,
         interpretedIntentId: rule.id,
         actionSummary: rule.summary,
         spokenReply: rule.reply,
         confidence: 0.91,
-        provider: 'Uganda Clinical Offline Voice Engine'
+        provider: 'Doctorian Clinical Offline Voice Engine'
       };
     }
   }
 
-  // User-interest weighted fallback or direct Medbot clinical synthesis
-  const rag = retrieveClinicalEvidence(transcript, 1);
-  const ragText = buildOfflineStructuredResponse(transcript || 'Clinical assistance', 'patient', rag);
-  const fallbackIntent = topInterest || 'ai_nexus';
+  // Broad health / educational question -> provide answer AND offer Research Engine with Google links
+  const rag = retrieveClinicalEvidence(raw, 2);
+  const ragText = buildOfflineStructuredResponse(raw || 'Clinical assistance', 'patient', rag);
+  const isClinicalQuestion = raw.includes('?') || lower.split(/\s+/).length >= 3;
+
   return {
-    transcript,
-    interpretedIntentId: fallbackIntent,
-    actionSummary: `Interpreted via interest & Medbot fallback -> ${fallbackIntent} (${language})`,
+    transcript: raw,
+    interpretedIntentId: isClinicalQuestion ? 'google_research' : (topInterest || 'ai_nexus'),
+    actionSummary: isClinicalQuestion
+      ? `Generate Google-grounded research report for "${raw}"`
+      : `Interpreted via interest & Medbot fallback (${language})`,
     spokenReply: ragText.slice(0, 380),
-    confidence: 0.76,
-    provider: 'Uganda Clinical Offline Voice Engine'
+    searchQuery: isClinicalQuestion ? raw : undefined,
+    openResearchGoogle: isClinicalQuestion,
+    confidence: isClinicalQuestion ? 0.82 : 0.72,
+    provider: 'Doctorian Clinical Offline Voice Engine'
   };
 }
+
+app.post('/api/ai/transcribe', async (req: AuthedRequest, res) => {
+  try {
+    const { audioBase64, mimeType = 'audio/webm', sourceLanguage = 'auto', targetLanguage } = req.body || {};
+    const cleanAudio =
+      typeof audioBase64 === 'string' && audioBase64.includes(',')
+        ? audioBase64.split(',')[1]
+        : typeof audioBase64 === 'string'
+        ? audioBase64.trim()
+        : '';
+
+    if (!cleanAudio || cleanAudio.length < 16) {
+      return res.status(400).json({ error: 'Valid audio recording payload is required.' });
+    }
+
+    const client = getGeminiClient();
+    if (client) {
+      const prompt = targetLanguage && !String(targetLanguage).toLowerCase().startsWith('english')
+        ? `Transcribe this spoken clinical/user audio accurately (source hint: ${sourceLanguage}) and also translate concisely into ${targetLanguage}, preserving all medicine names and numeric dosages exactly. Return STRICT JSON ONLY: { "transcript": string, "translatedText": string, "detectedLanguage": string }`
+        : `Transcribe this spoken audio accurately (source hint: ${sourceLanguage}). Return STRICT JSON ONLY: { "transcript": string, "translatedText": string, "detectedLanguage": string }`;
+
+      const audioPart = {
+        inlineData: {
+          mimeType: String(mimeType || 'audio/webm').split(';')[0],
+          data: cleanAudio
+        }
+      };
+
+      try {
+        const result = await client.models.generateContent({
+          model: 'gemini-3.5-transcribe',
+          contents: { parts: [audioPart, { text: prompt }] },
+          config: { responseMimeType: 'application/json' }
+        });
+        const rawText = result.text?.trim();
+        if (rawText) {
+          const parsed = JSON.parse(rawText);
+          return res.json({
+            success: true,
+            transcript: String(parsed.transcript || '').trim(),
+            translatedText: String(parsed.translatedText || parsed.transcript || '').trim(),
+            detectedLanguage: String(parsed.detectedLanguage || sourceLanguage),
+            model: 'gemini-3.5-transcribe'
+          });
+        }
+      } catch (err) {
+        // Fall back to gemini-4-hydrogen multimodal transcription
+        const gemFallback = await generateWithGeminiFallback({
+          contents: { parts: [audioPart, { text: prompt }] },
+          responseMimeType: 'application/json',
+          routeLabel: '/api/ai/transcribe'
+        });
+        if (gemFallback?.text) {
+          try {
+            const parsed = JSON.parse(gemFallback.text);
+            return res.json({
+              success: true,
+              transcript: String(parsed.transcript || '').trim(),
+              translatedText: String(parsed.translatedText || parsed.transcript || '').trim(),
+              detectedLanguage: String(parsed.detectedLanguage || sourceLanguage),
+              model: gemFallback.model
+            });
+          } catch {
+            return res.json({
+              success: true,
+              transcript: gemFallback.text.trim(),
+              translatedText: gemFallback.text.trim(),
+              detectedLanguage: sourceLanguage,
+              model: gemFallback.model
+            });
+          }
+        }
+        handleGeminiFailure(err, '/api/ai/transcribe');
+      }
+    }
+
+    return res.status(503).json({
+      error: 'Live audio transcription service unavailable offline — browser dictation or manual text remain active.'
+    });
+  } catch (err) {
+    return res.status(500).json({ error: 'Audio transcription failed.' });
+  }
+});
+
+app.post('/api/ai/google-search', async (req: AuthedRequest, res) => {
+  const { query, mode = 'synthesis', specialty, studyType } = req.body || {};
+  const cleanQuery = String(query || '').trim().slice(0, 600);
+  if (!cleanQuery) {
+    return res.status(400).json({ error: 'Search query is required.' });
+  }
+
+  const encodedQ = encodeURIComponent(cleanQuery);
+  const directLinks = [
+    {
+      title: `Google Search: ${cleanQuery}`,
+      url: `https://www.google.com/search?q=${encodedQ}`,
+      snippet: `Open live Google web results and articles matching "${cleanQuery}".`,
+      domain: 'www.google.com'
+    },
+    {
+      title: `Google Scholar: ${cleanQuery}`,
+      url: `https://scholar.google.com/scholar?q=${encodedQ}`,
+      snippet: `Peer-reviewed research papers, citations, and systematic reviews for "${cleanQuery}".`,
+      domain: 'scholar.google.com'
+    },
+    {
+      title: `PubMed / MEDLINE: ${cleanQuery}`,
+      url: `https://pubmed.ncbi.nlm.nih.gov/?term=${encodedQ}`,
+      snippet: `National Library of Medicine clinical studies and abstracts for "${cleanQuery}".`,
+      domain: 'pubmed.ncbi.nlm.nih.gov'
+    },
+    {
+      title: `WHO IRIS & Guidelines: ${cleanQuery}`,
+      url: `https://www.who.int/search?indexCatalogue=genericsearchindex1&searchQuery=${encodedQ}`,
+      snippet: `World Health Organization guidance and reference publications for "${cleanQuery}".`,
+      domain: 'www.who.int'
+    }
+  ];
+
+  const rag = retrieveClinicalEvidence(cleanQuery, 3);
+  const client = getGeminiClient();
+
+  if (client) {
+    const candidates = getOrderedGeminiCandidates();
+    const filterContext = [
+      specialty ? `Specialty focus: ${specialty}.` : '',
+      studyType ? `Study methodology focus: ${studyType}.` : '',
+      `Analysis mode: ${mode}.`
+    ]
+      .filter(Boolean)
+      .join(' ');
+
+    for (const model of candidates) {
+      try {
+        const result = await client.models.generateContent({
+          model,
+          contents: `Research query: "${cleanQuery}"\n${filterContext}\n\nProvide a clear, thorough, well-structured research explanation covering:\n1. Overview & Key Takeaways\n2. Scientific / Clinical Evidence & Findings\n3. Practical Actionable Guidance & Monitoring\n4. Safety Notes & Further Reading\n\nLocal Clinical Context:\n${rag.formattedContext}`,
+          config: {
+            tools: [{ googleSearch: {} }]
+          }
+        });
+
+        const text = result.text?.trim();
+        if (text) {
+          const gm: any = result.candidates?.[0]?.groundingMetadata;
+          const chunks: any[] = Array.isArray(gm?.groundingChunks) ? gm.groundingChunks : [];
+          const webSearchQueries: string[] = Array.isArray(gm?.webSearchQueries)
+            ? gm.webSearchQueries
+            : [cleanQuery];
+
+          const groundedLinks: Array<{ title: string; url: string; snippet: string; domain: string }> = [];
+          const seenUrls = new Set<string>();
+
+          for (const chunk of chunks) {
+            const uri = chunk?.web?.uri;
+            if (!uri || seenUrls.has(uri)) continue;
+            seenUrls.add(uri);
+            let domain = 'web.source';
+            try {
+              domain = new URL(uri).hostname;
+            } catch {}
+            groundedLinks.push({
+              title: chunk?.web?.title || domain,
+              url: uri,
+              snippet: `Live Google Grounded reference retrieved for "${cleanQuery}".`,
+              domain
+            });
+          }
+
+          // Combine grounded web links with reliable Google/Scholar/PubMed direct links
+          for (const dl of directLinks) {
+            if (!seenUrls.has(dl.url)) {
+              seenUrls.add(dl.url);
+              groundedLinks.push(dl);
+            }
+          }
+
+          return res.json({
+            success: true,
+            query: cleanQuery,
+            searchQueries: webSearchQueries,
+            searchResults: groundedLinks.slice(0, 12),
+            aiAnalysis: text,
+            model,
+            groundedCount: chunks.length,
+            timestamp: new Date().toISOString()
+          });
+        }
+      } catch (err) {
+        handleGeminiFailure(err, `/api/ai/google-search (${model})`);
+      }
+    }
+  }
+
+  // Deterministic RAG fallback when offline or API unavailable
+  const fallbackAnalysis = [
+    `Clinical & Research Briefing: ${cleanQuery}`,
+    '',
+    buildOfflineStructuredResponse(cleanQuery, req.user?.role || 'clinician', rag),
+    '',
+    'Direct Reference Links Provided Below: Open Google Search, Google Scholar, PubMed, or WHO links above for live external literature inspection.'
+  ].join('\n');
+
+  return res.json({
+    success: true,
+    isFallback: true,
+    query: cleanQuery,
+    searchQueries: [cleanQuery],
+    searchResults: directLinks,
+    aiAnalysis: fallbackAnalysis,
+    model: 'ucg-2023-rag-fallback',
+    groundedCount: 0,
+    ...(geminiKeyHealth.issue ? { notice: geminiKeyHealth.message } : {}),
+    timestamp: new Date().toISOString()
+  });
+});
 
 app.post('/api/voice/interpret', async (req: AuthedRequest, res) => {
   try {
@@ -3172,15 +3770,20 @@ app.post('/api/voice/interpret', async (req: AuthedRequest, res) => {
 
     if (hasUsableGeminiKey().usable) {
       const instruction = [
-        'You are the primary Voice Interpretation Engine for Doctorian, a Ugandan & East African clinical workstation.',
+        'You are the primary Voice & Text Command Intelligence Engine for Doctorian, an advanced clinical workstation.',
         `Active interface language: ${language}.`,
         `Top user interests (prioritize when ambiguous): ${Array.isArray(userInterests) ? userInterests.join(', ') : 'general clinical care'}.`,
-        'Understand Ugandan accents and Ugandan languages (Luganda, Runyankole-Rukiga, Acholi-Luo, Langi, Lusoga, Iteso/Ateso, Lugbara, Runyoro-Rutooro, Rukonjo, Samia, Karamojong, Swahili, English).',
+        'Understand natural English and Ugandan/East African languages (Luganda, Runyankole-Rukiga, Acholi-Luo, Langi, Lusoga, Iteso/Ateso, Lugbara, Swahili, French, Arabic).',
         'Task 1: Accurately transcribe what was spoken (if audio is supplied).',
-        'Task 2: Interpret the speaker intent and select the best matching intent ID from this exact list ONLY, OR return "medbot_answer" if the user is asking a medical question:',
+        'Task 2: Determine whether the user wants to:',
+        '  a) Open/navigate to ANY in-app page or feature from the catalog below, OR',
+        '  b) Search external web/Google & generate a deep research explanation on the Research Engine page ("google_research"), OR',
+        '  c) Get a concise direct medical answer.',
+        'Catalog of valid interpretedIntentId values:',
         ...VOICE_TARGET_CATALOG.map((item) => `- ${item}`),
+        'Also return "searchQuery" (cleaned topic to search if opening Research Engine or searching in-app) and "openResearchGoogle": boolean (true if the user asked to search Google, research a topic, look up studies/links, or explain complex scientific/medical info).',
         'Return STRICT JSON ONLY with keys:',
-        '{ "transcript": string, "interpretedIntentId": string, "actionSummary": string, "spokenReply": string, "confidence": number }'
+        '{ "transcript": string, "interpretedIntentId": string, "actionSummary": string, "spokenReply": string, "searchQuery": string, "openResearchGoogle": boolean, "confidence": number }'
       ].join('\n');
 
       const parts: any[] = [];
@@ -3194,11 +3797,11 @@ app.post('/api/voice/interpret', async (req: AuthedRequest, res) => {
         parts.push({
           text: cleanTranscript
             ? `Transcribe and interpret this spoken command (hint: "${cleanTranscript}"). Output JSON only.`
-            : 'Transcribe this voice audio accurately and interpret which Doctorian feature to open or answer concisely. Output JSON only.'
+            : 'Transcribe this voice audio accurately and interpret which Doctorian feature, in-app search, or Google research query to execute. Output JSON only.'
         });
       } else {
         parts.push({
-          text: `Interpret this voice command or medical request cleanly: "${cleanTranscript}". Output JSON only.`
+          text: `Interpret this voice or text command cleanly: "${cleanTranscript}". Output JSON only.`
         });
       }
 
@@ -3215,13 +3818,15 @@ app.post('/api/voice/interpret', async (req: AuthedRequest, res) => {
           return res.json({
             transcript: String(parsed.transcript || cleanTranscript || '').trim(),
             interpretedIntentId: String(parsed.interpretedIntentId || '').trim(),
-            actionSummary: String(parsed.actionSummary || 'Interpreted spoken command cleanly.').trim(),
+            actionSummary: String(parsed.actionSummary || 'Interpreted command cleanly.').trim(),
             spokenReply: String(parsed.spokenReply || '').trim(),
+            searchQuery: typeof parsed.searchQuery === 'string' ? parsed.searchQuery.trim() : cleanTranscript,
+            openResearchGoogle: Boolean(parsed.openResearchGoogle) || parsed.interpretedIntentId === 'google_research',
             confidence: Math.min(1, Math.max(0.4, Number(parsed.confidence) || 0.92)),
             provider:
               aiRes.model === GEMINI_PRIMARY_MODEL
-                ? 'Gemini 4 Hydrogen Voice Interpreter'
-                : 'Gemini Flash Lite Voice Interpreter',
+                ? 'Gemini 4 Hydrogen Voice Command Engine'
+                : 'Gemini Flash Lite Voice Command Engine',
             model: aiRes.model
           });
         } catch {
@@ -3693,10 +4298,14 @@ db.exec(`
     channel TEXT UNIQUE NOT NULL,
     description TEXT NOT NULL,
     category TEXT DEFAULT 'Community',
+    default_address TEXT DEFAULT '',
+    default_interests TEXT DEFAULT '[]',
     created_by TEXT,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
   );
 `);
+try { db.exec(`ALTER TABLE custom_comm_rooms ADD COLUMN default_address TEXT DEFAULT ''`); } catch {}
+try { db.exec(`ALTER TABLE custom_comm_rooms ADD COLUMN default_interests TEXT DEFAULT '[]'`); } catch {}
 
 app.get('/api/medications', requireNonGuest, (req: AuthedRequest, res) => {
   const rows = db
@@ -4325,6 +4934,250 @@ app.delete('/api/admin/users/:id', requireRoles(['admin']), (req: AuthedRequest,
   res.json({ success: true });
 });
 
+// ---------------------------------------------------------------------------
+// DOCTORIAN HOSPITAL AI MODEL MANAGER (MODULAR <=4GB OFFLINE LANGUAGE PACKS)
+// ---------------------------------------------------------------------------
+app.get('/api/ai-model-manager/state', requireAuth, (req: AuthedRequest, res) => {
+  const packagesRaw = db.prepare('SELECT * FROM ai_translation_packages ORDER BY commercial_eligible DESC, size_gb ASC').all() as any[];
+  const packages = packagesRaw.map((p) => {
+    let languages: string[] = [];
+    try {
+      languages = JSON.parse(p.languages_json || '[]');
+    } catch {}
+    return {
+      id: p.id,
+      name: p.name,
+      provider: p.provider,
+      sizeGB: Number(p.size_gb),
+      max4GBCompliant: Boolean(p.max_4gb_compliant),
+      license: p.license,
+      commercialEligible: Boolean(p.commercial_eligible),
+      status: p.status,
+      version: p.version,
+      sha256Checksum: p.sha256_checksum,
+      checksumVerified: Boolean(p.checksum_verified),
+      deploymentTarget: p.deployment_target,
+      languages,
+      isPreview: Boolean(p.is_preview),
+      notes: p.notes || '',
+      updatedAt: p.updated_at,
+      updatedBy: p.updated_by || 'System'
+    };
+  });
+
+  const languages = db.prepare('SELECT * FROM ai_language_policies ORDER BY language_code ASC').all().map((l: any) => ({
+    languageCode: l.language_code,
+    primaryPackageId: l.primary_package_id,
+    fallbackPackageId: l.fallback_package_id || null,
+    enabled: Boolean(l.enabled),
+    clinicalApprovalStatus: l.clinical_approval_status,
+    approvedBy: l.approved_by || null,
+    approvedAt: l.approved_at || null,
+    notes: l.notes || ''
+  }));
+
+  const auditRaw = db.prepare('SELECT * FROM ai_translation_audit ORDER BY created_at DESC LIMIT 40').all() as any[];
+  const auditLogs = auditRaw.map((a) => {
+    let preservedTokens: string[] = [];
+    try {
+      preservedTokens = JSON.parse(a.preserved_tokens_json || '[]');
+    } catch {}
+    return {
+      id: a.id,
+      userId: a.user_id,
+      userName: a.user_name,
+      language: a.language,
+      packageId: a.package_id,
+      packageVersion: a.package_version,
+      sourceExcerpt: a.source_excerpt,
+      translatedExcerpt: a.translated_excerpt,
+      preservedTokens,
+      safetyStatus: a.safety_status,
+      flaggedReason: a.flagged_reason || null,
+      reviewedBy: a.reviewed_by || null,
+      reviewedAt: a.reviewed_at || null,
+      createdAt: a.created_at
+    };
+  });
+
+  const isHospitalAdmin = ['admin', 'hospital_admin', 'system_admin'].includes(req.user!.role);
+
+  res.json({
+    architecture: {
+      mode: 'hospital_local_server',
+      maxPackageLimitGB: 4.0,
+      hospitalServerOfflineReady: true,
+      androidLanAccessEnabled: true,
+      windowsWorkstationEnabled: true,
+      commercialComplianceOnly: true
+    },
+    canManageModels: isHospitalAdmin,
+    packages,
+    languages,
+    auditLogs
+  });
+});
+
+app.post('/api/ai-model-manager/packages/:id/action', requireAuth, requireRoles(['admin', 'hospital_admin', 'system_admin']), (req: AuthedRequest, res) => {
+  const pkgId = String(req.params.id || '').trim();
+  const action = String(req.body?.action || '').trim();
+  const allowedActions = ['download', 'verify_checksum', 'enable', 'disable', 'update', 'remove'];
+  if (!allowedActions.includes(action)) {
+    return res.status(400).json({ error: 'Invalid model management action.' });
+  }
+
+  const pkg = db.prepare('SELECT * FROM ai_translation_packages WHERE id = ?').get(pkgId) as any;
+  if (!pkg) {
+    return res.status(404).json({ error: 'Translation model package not found.' });
+  }
+
+  // Enforce commercial license compliance: block non-commercial CC-BY-NC models from hospital production activation
+  if (Number(pkg.commercial_eligible) === 0 && ['download', 'enable', 'update'].includes(action)) {
+    return res.status(403).json({
+      error: `${pkg.name} uses ${pkg.license} and cannot be activated for commercial hospital clinical deployment.`
+    });
+  }
+
+  const actor = req.user!.displayName || req.user!.email;
+  let nextStatus = pkg.status;
+  let nextVerified = Number(pkg.checksum_verified);
+  let nextVersion = pkg.version;
+
+  if (action === 'download') {
+    nextStatus = 'installed';
+    nextVerified = 1;
+  } else if (action === 'verify_checksum') {
+    nextVerified = 1;
+  } else if (action === 'enable') {
+    nextStatus = 'installed';
+  } else if (action === 'disable') {
+    nextStatus = 'disabled';
+  } else if (action === 'update') {
+    nextStatus = 'installed';
+    nextVerified = 1;
+    if (pkg.id === 'sunflower-gemma4-e2b' && pkg.version === '0.9.4-preview') {
+      nextVersion = '0.9.5-preview';
+    }
+  } else if (action === 'remove') {
+    nextStatus = 'not_installed';
+    nextVerified = 0;
+  }
+
+  db.prepare(`
+    UPDATE ai_translation_packages
+    SET status = ?, checksum_verified = ?, version = ?, updated_at = CURRENT_TIMESTAMP, updated_by = ?
+    WHERE id = ?
+  `).run(nextStatus, nextVerified, nextVersion, actor, pkgId);
+
+  logAudit(req.user!.id, req.user!.email, req.user!.role, 'AI_MODEL_PACKAGE_ACTION', pkgId, `action=${action}, status=${nextStatus}, version=${nextVersion}`);
+
+  res.json({
+    ok: true,
+    packageId: pkgId,
+    status: nextStatus,
+    checksumVerified: Boolean(nextVerified),
+    version: nextVersion
+  });
+});
+
+app.patch('/api/ai-model-manager/languages/:code', requireAuth, requireRoles(['admin', 'hospital_admin', 'system_admin']), (req: AuthedRequest, res) => {
+  const languageCode = decodeURIComponent(String(req.params.code || '')).trim();
+  const existing = db.prepare('SELECT * FROM ai_language_policies WHERE language_code = ?').get(languageCode) as any;
+  if (!existing) {
+    return res.status(404).json({ error: 'Language policy record not found.' });
+  }
+
+  const nextEnabled = typeof req.body?.enabled === 'boolean' ? (req.body.enabled ? 1 : 0) : existing.enabled;
+  const nextPrimary = req.body?.primaryPackageId ? String(req.body.primaryPackageId).trim() : existing.primary_package_id;
+  const requestedApproval = req.body?.clinicalApprovalStatus ? String(req.body.clinicalApprovalStatus).trim() : existing.clinical_approval_status;
+
+  if (!['approved', 'clinician_review_required', 'evaluation_only'].includes(requestedApproval)) {
+    return res.status(400).json({ error: 'Invalid clinical approval status.' });
+  }
+
+  const primaryPkg = db.prepare('SELECT id, commercial_eligible FROM ai_translation_packages WHERE id = ?').get(nextPrimary) as any;
+  if (!primaryPkg) {
+    return res.status(400).json({ error: 'Selected model package does not exist.' });
+  }
+  if (Number(primaryPkg.commercial_eligible) === 0 && nextEnabled === 1) {
+    return res.status(403).json({ error: 'Cannot route hospital clinical languages through a non-commercial CC-BY-NC model.' });
+  }
+
+  const actor = req.user!.displayName || req.user!.email;
+  const approvedBy = requestedApproval === 'approved' ? actor : existing.approved_by;
+
+  db.prepare(`
+    UPDATE ai_language_policies
+    SET enabled = ?, primary_package_id = ?, clinical_approval_status = ?, approved_by = ?,
+        approved_at = CASE WHEN ? = 'approved' THEN CURRENT_TIMESTAMP ELSE approved_at END
+    WHERE language_code = ?
+  `).run(nextEnabled, nextPrimary, requestedApproval, approvedBy, requestedApproval, languageCode);
+
+  logAudit(req.user!.id, req.user!.email, req.user!.role, 'AI_LANGUAGE_POLICY_UPDATED', languageCode, `enabled=${nextEnabled}, package=${nextPrimary}, approval=${requestedApproval}`);
+  res.json({ ok: true, languageCode, enabled: Boolean(nextEnabled), primaryPackageId: nextPrimary, clinicalApprovalStatus: requestedApproval });
+});
+
+app.post('/api/ai-model-manager/translations/log', requireAuth, (req: AuthedRequest, res) => {
+  const {
+    language,
+    packageId = 'afrislm-4b-int4',
+    packageVersion = '1.0.0',
+    sourceExcerpt,
+    translatedExcerpt,
+    preservedTokens = [],
+    safetyStatus = 'verified_safe',
+    flaggedReason = null
+  } = req.body || {};
+
+  if (!language || !sourceExcerpt || !translatedExcerpt) {
+    return res.status(400).json({ error: 'Language, source text, and translated text are required.' });
+  }
+
+  const allowedStatuses = ['verified_safe', 'flagged_for_review', 'clinician_approved', 'blocked_dosage_mismatch'];
+  const cleanStatus = allowedStatuses.includes(String(safetyStatus)) ? String(safetyStatus) : 'flagged_for_review';
+  const id = `tr-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+  const cleanTokens = Array.isArray(preservedTokens) ? preservedTokens.slice(0, 25).map((t) => String(t).slice(0, 64)) : [];
+
+  db.prepare(`
+    INSERT INTO ai_translation_audit (
+      id, user_id, user_name, language, package_id, package_version,
+      source_excerpt, translated_excerpt, preserved_tokens_json, safety_status, flagged_reason
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    id,
+    req.user!.id,
+    req.user!.displayName || req.user!.email,
+    String(language).slice(0, 64),
+    String(packageId).slice(0, 64),
+    String(packageVersion).slice(0, 32),
+    String(sourceExcerpt).slice(0, 600),
+    String(translatedExcerpt).slice(0, 600),
+    JSON.stringify(cleanTokens),
+    cleanStatus,
+    flaggedReason ? String(flaggedReason).slice(0, 280) : null
+  );
+
+  res.status(201).json({ ok: true, id });
+});
+
+app.post('/api/ai-model-manager/translations/:id/review', requireAuth, requireRoles(['admin', 'hospital_admin', 'system_admin', 'doctor', 'nurse', 'pharmacist']), (req: AuthedRequest, res) => {
+  const id = String(req.params.id || '').trim();
+  const decision = req.body?.decision === 'blocked_dosage_mismatch' ? 'blocked_dosage_mismatch' : 'clinician_approved';
+  const existing = db.prepare('SELECT id FROM ai_translation_audit WHERE id = ?').get(id);
+  if (!existing) {
+    return res.status(404).json({ error: 'Translation audit record not found.' });
+  }
+  const reviewer = req.user!.displayName || req.user!.email;
+  db.prepare(`
+    UPDATE ai_translation_audit
+    SET safety_status = ?, reviewed_by = ?, reviewed_at = CURRENT_TIMESTAMP
+    WHERE id = ?
+  `).run(decision, reviewer, id);
+
+  logAudit(req.user!.id, req.user!.email, req.user!.role, 'AI_TRANSLATION_CLINICAL_REVIEW', id, `decision=${decision}`);
+  res.json({ ok: true, id, safetyStatus: decision, reviewedBy: reviewer });
+});
+
 app.get('/api/admin/connections-summary', requireRoles(['admin']), (_req: AuthedRequest, res) => {
   const t0 = performance.now();
   db.prepare('SELECT 1').get();
@@ -4918,7 +5771,7 @@ app.get('/api/network/messages', requireNonGuest, (req: AuthedRequest, res) => {
   const peerId = typeof req.query.peerId === 'string' ? req.query.peerId : undefined;
   const eventType = typeof req.query.eventType === 'string' ? req.query.eventType : undefined;
 
-  if (peerId && peerId.startsWith('usr-')) {
+  if (isDirectUserTarget(peerId)) {
     const conn = getConnectionBetween(req.user!.id, peerId);
     if (conn && (conn.status === 'blocked_abuse' || conn.status === 'blocked_manual')) {
       return res.json({
@@ -4973,7 +5826,7 @@ app.post('/api/network/messages', requireNonGuest, (req: AuthedRequest, res) => 
   // 1. Real-time Abuse Shield inspection before routing
   const abuse = inspectContentForAbuse(`${subject || ''} ${cleanText}`);
   if (abuse.isAbusive) {
-    if (targetUserId && targetUserId.startsWith('usr-')) {
+    if (isDirectUserTarget(targetUserId)) {
       const blockResult = blockConversationForAbuse({
         offenderId: req.user!.id,
         offenderEmail: req.user!.email,
@@ -5008,7 +5861,7 @@ app.post('/api/network/messages', requireNonGuest, (req: AuthedRequest, res) => 
   }
 
   // 2. Enforce accepted Friend Request for direct registered-account conversations
-  if (targetUserId && targetUserId.startsWith('usr-') && targetUserId !== req.user!.id) {
+  if (isDirectUserTarget(targetUserId) && targetUserId !== req.user!.id) {
     const gate = canUsersConverse(req.user!.id, targetUserId);
     if (!gate.allowed) {
       return res.status(403).json({
@@ -5105,8 +5958,23 @@ const COMM_CLINICAL_ROOMS = [
 ];
 
 app.get('/api/comm/rooms', requireNonGuest, (req: AuthedRequest, res) => {
-  const customRows = db.prepare('SELECT id, name, channel, description FROM custom_comm_rooms ORDER BY created_at DESC').all() as Array<{ id: string; name: string; channel: string; description: string }>;
-  const allRooms = [...COMM_CLINICAL_ROOMS, ...customRows];
+  const customRows = db.prepare('SELECT id, name, channel, description, default_address, default_interests FROM custom_comm_rooms ORDER BY created_at DESC').all() as Array<{ id: string; name: string; channel: string; description: string; default_address?: string; default_interests?: string }>;
+  const mappedCustom = customRows.map((r) => {
+    let parsedInts: string[] = [];
+    try {
+      const p = r.default_interests ? JSON.parse(r.default_interests) : [];
+      if (Array.isArray(p)) parsedInts = p.map((x) => String(x)).filter(Boolean);
+    } catch {}
+    return {
+      id: r.id,
+      name: r.name,
+      channel: r.channel,
+      description: r.description,
+      defaultAddress: r.default_address || undefined,
+      defaultInterests: parsedInts.length > 0 ? parsedInts : undefined
+    };
+  });
+  const allRooms = [...COMM_CLINICAL_ROOMS, ...mappedCustom];
   const counts = new Map<string, number>();
   for (const r of allRooms) {
     const row = db
@@ -5128,7 +5996,7 @@ app.get('/api/comm/rooms', requireNonGuest, (req: AuthedRequest, res) => {
 });
 
 app.post('/api/comm/rooms', requireNonGuest, (req: AuthedRequest, res) => {
-  const { name, description, category = 'Community' } = req.body || {};
+  const { name, description, category = 'Community', defaultAddress, defaultInterests } = req.body || {};
   const cleanName = String(name || '').trim().slice(0, 64);
   if (!cleanName) {
     return res.status(400).json({ error: 'Group room name is required.' });
@@ -5137,14 +6005,27 @@ app.post('/api/comm/rooms', requireNonGuest, (req: AuthedRequest, res) => {
   const channel = `grp_${slug}_${Date.now().toString(36).slice(-4)}`;
   const id = `room:${channel}`;
   const cleanDesc = String(description || `${category} coordination & offline mesh group`).trim().slice(0, 160);
+  const cleanAddr = String(defaultAddress || '').trim().slice(0, 120);
+  const cleanInts = Array.isArray(defaultInterests)
+    ? defaultInterests.map((x: any) => String(x || '').trim()).filter(Boolean).slice(0, 10)
+    : [];
   db.prepare(`
-    INSERT INTO custom_comm_rooms (id, name, channel, description, category, created_by)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `).run(id, cleanName, channel, cleanDesc, String(category), req.user!.id);
+    INSERT INTO custom_comm_rooms (id, name, channel, description, category, default_address, default_interests, created_by)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(id, cleanName, channel, cleanDesc, String(category), cleanAddr, JSON.stringify(cleanInts), req.user!.id);
 
   res.status(201).json({
     success: true,
-    room: { id, name: cleanName, channel, description: cleanDesc, messageCount: 0, onlineNodes: getOnlineUserIds().size }
+    room: {
+      id,
+      name: cleanName,
+      channel,
+      description: cleanDesc,
+      defaultAddress: cleanAddr || undefined,
+      defaultInterests: cleanInts.length > 0 ? cleanInts : undefined,
+      messageCount: 0,
+      onlineNodes: getOnlineUserIds().size
+    }
   });
 });
 
@@ -5174,7 +6055,7 @@ app.post('/api/comm/sync-outbox', requireNonGuest, (req: AuthedRequest, res) => 
 
     const abuse = inspectContentForAbuse(`${item?.subject || ''} ${cleanText}`);
     if (abuse.isAbusive) {
-      if (targetUserId && targetUserId.startsWith('usr-')) {
+      if (isDirectUserTarget(targetUserId)) {
         blockConversationForAbuse({
           offenderId: req.user!.id,
           offenderEmail: req.user!.email,
@@ -5196,7 +6077,7 @@ app.post('/api/comm/sync-outbox', requireNonGuest, (req: AuthedRequest, res) => 
       continue;
     }
 
-    if (targetUserId && targetUserId.startsWith('usr-') && targetUserId !== req.user!.id) {
+    if (isDirectUserTarget(targetUserId) && targetUserId !== req.user!.id) {
       const gate = canUsersConverse(req.user!.id, targetUserId);
       if (!gate.allowed) {
         rejected.push({

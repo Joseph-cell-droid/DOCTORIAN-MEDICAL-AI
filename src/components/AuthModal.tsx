@@ -8,6 +8,7 @@ import {
   Copy, Download, MessageSquare, ShieldAlert
 } from 'lucide-react';
 import { api, User as UserType, setInMemoryAuthToken } from '../api';
+import { watch2FAChallengeOnSocket } from '../utils/neuralClient';
 import { startAuthentication } from '@simplewebauthn/browser';
 import { signInWithSocial, googleProvider, githubProvider, facebookProvider } from '../firebase';
 import { PasswordStrengthIndicator } from './PasswordStrengthIndicator';
@@ -37,7 +38,7 @@ interface AuthModalProps {
   onAuthorizeSuccess?: () => void;
 }
 
-type AuthView = 'login' | 'signup' | 'forgot-password' | 'verify-code' | 'reset-password' | 'authorize' | 'recovery-keys';
+type AuthView = 'login' | 'signup' | 'forgot-password' | 'verify-code' | 'reset-password' | 'authorize' | 'recovery-keys' | 'two-factor';
 
 export const AuthModal: React.FC<AuthModalProps> = ({ 
   isOpen, 
@@ -88,6 +89,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [isResetLockedOut, setIsResetLockedOut] = useState(false);
   const [agreedToTerms, setAgreedToTerms] = useState(false);
   const [showTermsOverlay, setShowTermsOverlay] = useState<'terms' | 'privacy' | null>(null);
+  const [twoFactorChallenge, setTwoFactorChallenge] = useState<{
+    challengeId: string;
+    email: string;
+    role?: string;
+    previewCode?: string;
+    activeTrustedDevicesCount?: number;
+    flow: 'login' | 'signup';
+  } | null>(null);
+  const [twoFactorCode, setTwoFactorCode] = useState('');
 
   const loadRegistrationChallenge = async (targetFormat: HumanChallengeFormat = humanFormat) => {
     setHumanVerifiedLocally(false);
@@ -125,10 +135,89 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   useEffect(() => {
     if (isOpen && initialView) {
       setView(initialView);
+      setTwoFactorChallenge(null);
+      setTwoFactorCode('');
       setError(null);
       setSuccessMessage(null);
     }
   }, [isOpen, initialView]);
+
+  const finishVerifiedModalAuth = async (user: UserType, flow: 'login' | 'signup') => {
+    if (flow === 'login') {
+      if (portalType === 'doctor' && user.role !== 'doctor' && user.role !== 'nurse' && user.role !== 'admin') {
+        await api.auth.logout();
+        throw new Error('Access Denied: This account is registered as a Patient. Please use the Patient Sign In portal.');
+      }
+      if (portalType === 'admin' && user.role !== 'admin' && user.email?.toLowerCase() !== 'josephhaxzy@gmail.com') {
+        await api.auth.logout();
+        throw new Error('Access Denied: Restricted Administrative Node. This account does not have System Administrator privileges.');
+      }
+    }
+    if (flow === 'signup' && Array.isArray((user as any).recoveryCodes) && (user as any).recoveryCodes.length > 0) {
+      setIssuedRecoveryCodes((user as any).recoveryCodes);
+      setPendingSignedUpUser(user);
+      setSavedBackupKeysAck(false);
+      setCopiedBackupKeys(false);
+      setTwoFactorChallenge(null);
+      setSuccessMessage('Account provisioned! Save your 8 Emergency Backup Recovery Keys now.');
+      setView('recovery-keys');
+      return;
+    }
+    setSuccessMessage(flow === 'signup' ? 'Account verified! Welcome to Doctorian.' : `Welcome back, ${user.displayName || user.email}!`);
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    setTwoFactorChallenge(null);
+    onSuccess(user, flow === 'signup');
+    onClose();
+  };
+
+  useEffect(() => {
+    if (!isOpen || view !== 'two-factor' || !twoFactorChallenge?.challengeId) return;
+    watch2FAChallengeOnSocket(twoFactorChallenge.challengeId);
+    let stopped = false;
+
+    const checkStatus = async () => {
+      if (stopped) return;
+      try {
+        const res = await api.auth.get2FAStatus(twoFactorChallenge.challengeId);
+        if (stopped) return;
+        if (res.status === 'denied') {
+          setError(res.message || 'Sign-in attempt was denied from your trusted device.');
+          setTwoFactorChallenge(null);
+          setView('login');
+        } else if (res.pendingVerification) {
+          setSuccessMessage(res.message || 'Clinician account verified and awaiting Hospital Admin approval.');
+          setTwoFactorChallenge(null);
+          setView('login');
+        } else if (res.user && (res.status === 'approved' || res.status === 'verified')) {
+          await finishVerifiedModalAuth(res.user, twoFactorChallenge.flow);
+        }
+      } catch (err: any) {
+        if (!stopped && err?.message) {
+          setError(err.message);
+        }
+      }
+    };
+
+    const onResolved = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ challengeId?: string; status?: string }>).detail;
+      if (detail?.challengeId !== twoFactorChallenge.challengeId) return;
+      if (detail.status === 'denied') {
+        setError('Sign-in attempt was denied and blocked from your trusted device.');
+        setTwoFactorChallenge(null);
+        setView('login');
+      } else {
+        void checkStatus();
+      }
+    };
+
+    window.addEventListener('doctorian-2fa-resolved', onResolved);
+    const poll = window.setInterval(() => void checkStatus(), 2500);
+    return () => {
+      stopped = true;
+      window.removeEventListener('doctorian-2fa-resolved', onResolved);
+      window.clearInterval(poll);
+    };
+  }, [isOpen, view, twoFactorChallenge]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -210,11 +299,25 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     try {
       if (view === 'login') {
         const authRes = (await api.auth.login(email, password)) as any;
-        let user: UserType = authRes;
-        if (authRes.requireTwoWayVerification && authRes.previewCode) {
-          const verifyRes = await api.auth.verify2FA(authRes.challengeId, authRes.previewCode);
-          if (verifyRes.user) user = verifyRes.user;
+        if (authRes.requireTwoWayVerification) {
+          setTwoFactorChallenge({
+            challengeId: authRes.challengeId,
+            email: authRes.email || email,
+            role: authRes.role,
+            previewCode: authRes.previewCode,
+            activeTrustedDevicesCount: authRes.activeTrustedDevicesCount,
+            flow: 'login'
+          });
+          setTwoFactorCode('');
+          setSuccessMessage(
+            authRes.activeTrustedDevicesCount > 0
+              ? `Verification alert pushed to ${authRes.activeTrustedDevicesCount} active device(s) for ${authRes.email || email}.`
+              : `Enter the 6-digit verification code dispatched to ${authRes.email || email}.`
+          );
+          setView('two-factor');
+          return;
         }
+        const user: UserType = authRes;
         
         // Enforce role-portal separation
         if (portalType === 'doctor') {
@@ -315,19 +418,21 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           signupExtraPayload
         )) as any;
 
-        let user: UserType = signupRes;
-        if (signupRes.requireTwoWayVerification && signupRes.previewCode) {
-          const verifyRes = await api.auth.verify2FA(signupRes.challengeId, signupRes.previewCode);
-          if (verifyRes.user) user = verifyRes.user;
-          if (verifyRes.pendingVerification) {
-            setSuccessMessage(
-              verifyRes.message ||
-                'Clinician account registered and awaiting Hospital Admin license approval.'
-            );
-            loadRegistrationChallenge();
-            return;
-          }
+        if (signupRes.requireTwoWayVerification) {
+          setTwoFactorChallenge({
+            challengeId: signupRes.challengeId,
+            email: signupRes.email || email,
+            role: signupRes.role,
+            previewCode: signupRes.previewCode,
+            activeTrustedDevicesCount: signupRes.activeTrustedDevicesCount,
+            flow: 'signup'
+          });
+          setTwoFactorCode('');
+          setSuccessMessage(`Two-Way Verification Code dispatched to ${signupRes.email || email}.`);
+          setView('two-factor');
+          return;
         }
+        const user: UserType = signupRes;
 
         if (user.status === 'pending_verification') {
           setSuccessMessage(
@@ -410,6 +515,22 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         setResetToken(null);
         setSuccessMessage("Password rotated securely and previous device sessions revoked. Please sign in.");
         setTimeout(() => setView('login'), 1500);
+      } else if (view === 'two-factor' && twoFactorChallenge) {
+        const cleanCode = twoFactorCode.trim().replace(/\D/g, '');
+        if (cleanCode.length !== 6) {
+          throw new Error('Please enter the 6-digit Two-Way Verification Code.');
+        }
+        const verifyRes = await api.auth.verify2FA(twoFactorChallenge.challengeId, cleanCode);
+        if (verifyRes.pendingVerification) {
+          setSuccessMessage(verifyRes.message || 'Clinician account verified and awaiting Hospital Admin license approval.');
+          setTwoFactorChallenge(null);
+          setView('login');
+          return;
+        }
+        if (verifyRes.user) {
+          const verifiedUser: any = { ...verifyRes.user, recoveryCodes: verifyRes.recoveryCodes };
+          await finishVerifiedModalAuth(verifiedUser, twoFactorChallenge.flow);
+        }
       }
     } catch (err: any) {
       let errorMessage = err instanceof Error ? err.message : 'Operation failed';
@@ -550,7 +671,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </div>
 
             {/* Scrollable Content */}
-            <div className="flex-1 overflow-y-auto custom-scrollbar px-6 sm:px-8 py-5">
+            <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar px-6 sm:px-8 py-5">
               
               {/* Primary Sign In / Sign Up Segmented Switcher */}
               {isMainAuthView && (
@@ -606,6 +727,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   {view === 'reset-password' && 'Create strong new password'}
                   {view === 'authorize' && 'Security Verification'}
                   {view === 'recovery-keys' && 'Save Emergency Backup Keys'}
+                  {view === 'two-factor' && 'Two-Way Verification'}
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-sm mx-auto leading-relaxed">
                   {view === 'login' && (
@@ -619,6 +741,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   {view === 'reset-password' && 'Choose a strong unused password — old sessions will be revoked'}
                   {view === 'authorize' && 'Passkey or biometric authorization required for this action'}
                   {view === 'recovery-keys' && 'Store these 8 single-use keys offline. They are shown only once.'}
+                  {view === 'two-factor' && `Confirm sign-in from your trusted device or enter the 6-digit code sent to ${twoFactorChallenge?.email || email}.`}
                 </p>
               </div>
 
@@ -1562,6 +1685,73 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     </div>
                   )}
 
+                </form>
+              )}
+
+              {/* TWO-WAY VERIFICATION STEP */}
+              {view === 'two-factor' && twoFactorChallenge && (
+                <form onSubmit={handleSubmit} className="space-y-4 text-left">
+                  <div className="p-3.5 rounded-xl bg-blue-50/80 dark:bg-blue-950/35 border border-blue-200 dark:border-blue-800/60 text-xs text-slate-700 dark:text-slate-200 space-y-1">
+                    <p className="font-semibold text-blue-700 dark:text-blue-300 flex items-center gap-1.5">
+                      <ShieldCheck size={15} />
+                      <span>Cross-Device Security Check</span>
+                    </p>
+                    <p className="text-[11px] leading-relaxed">
+                      {twoFactorChallenge.activeTrustedDevicesCount && twoFactorChallenge.activeTrustedDevicesCount > 0
+                        ? `Alert sent to ${twoFactorChallenge.activeTrustedDevicesCount} active device(s). Approve on your other device to sign in automatically, or type the 6-digit code.`
+                        : `Enter the 6-digit verification code sent to ${twoFactorChallenge.email}.`}
+                    </p>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label htmlFor="modal-2fa-code" className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                      6-Digit Verification Code
+                    </label>
+                    <input
+                      id="modal-2fa-code"
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      required
+                      autoFocus
+                      value={twoFactorCode}
+                      onChange={(e) => setTwoFactorCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="000000"
+                      className="w-full py-3 px-4 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-250 dark:border-slate-700 text-center text-2xl font-mono font-bold tracking-[0.35em] text-slate-900 dark:text-white outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                    />
+                  </div>
+
+                  {twoFactorChallenge.previewCode && (
+                    <button
+                      type="button"
+                      onClick={() => setTwoFactorCode(twoFactorChallenge.previewCode!)}
+                      className="w-full py-2 px-3 rounded-xl border border-blue-200 dark:border-blue-800 text-xs font-mono text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/30 cursor-pointer"
+                    >
+                      Quick-Fill Code: {twoFactorChallenge.previewCode}
+                    </button>
+                  )}
+
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTwoFactorChallenge(null);
+                        setView('login');
+                        setError(null);
+                      }}
+                      className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer"
+                    >
+                      Back
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={isLoading || twoFactorCode.trim().length !== 6}
+                      className="flex-1 py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                    >
+                      {isLoading ? <DoctorianLoader size={15} className="text-white" /> : <ShieldCheck size={15} />}
+                      <span>Verify & Continue</span>
+                    </button>
+                  </div>
                 </form>
               )}
 

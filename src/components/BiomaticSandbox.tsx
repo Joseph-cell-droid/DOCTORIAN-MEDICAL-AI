@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { 
   Compass, Globe, Search, Bookmark, BookmarkCheck, 
   ExternalLink, Dna, Activity, Shield, Sparkles, Filter,
@@ -528,6 +528,19 @@ const CLINICAL_GUIDELINES_DATABASE: ClinicalGuidelineRecord[] = [
 export const BiomaticSandbox: React.FC = () => {
   // Main Sub-Tab State: 'discover' (default), 'pharma', 'differential', 'guidelines', 'omics', 'epidemic'
   const [activeTab, setActiveTab] = useState<'discover' | 'pharma' | 'differential' | 'guidelines' | 'omics' | 'epidemic'>('discover');
+
+  useEffect(() => {
+    try {
+      if (sessionStorage.getItem('doctorian_pending_research_query')) {
+        setActiveTab('discover');
+      }
+    } catch {}
+    const onResearchQuery = () => {
+      setActiveTab('discover');
+    };
+    window.addEventListener('doctorian-research-query', onResearchQuery);
+    return () => window.removeEventListener('doctorian-research-query', onResearchQuery);
+  }, []);
 
   // ======================================================================
   // DISCOVER TAB STATES

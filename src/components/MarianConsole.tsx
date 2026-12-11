@@ -17,6 +17,7 @@ import {
 import { 
   MarianMTRegistry,
   SunbirdAIRegistry,
+  MODULAR_TRANSLATION_PACKAGES,
   getTranslationEngine,
   setTranslationEngine,
   TranslationEngine,
@@ -24,8 +25,11 @@ import {
   clearMarianLogs, 
   isMarianMTModeActive, 
   setMarianMTModeActive,
-  addMarianLog
+  addMarianLog,
+  runClinicalSafeTranslation,
+  type ClinicalTranslationSafetyResult
 } from '../utils/marianMT';
+import { api } from '../api';
 
 interface MarianConsoleProps {
   isOpen: boolean;
@@ -43,9 +47,10 @@ export function MarianConsole({
   currentLanguage 
 }: MarianConsoleProps) {
   const [logs, setLogs] = useState<any[]>([]);
-  const [playgroundText, setPlaygroundText] = useState('Welcome back, doctor. Patient heart rate is elevated.');
+  const [playgroundText, setPlaygroundText] = useState('Give Artemether-Lumefantrine 80/480 mg twice daily for 3 days. Seek emergency care if fever reaches 39.0°C.');
   const [playgroundTarget, setPlaygroundTarget] = useState('Luganda');
   const [playgroundResult, setPlaygroundResult] = useState('');
+  const [safetyReport, setSafetyReport] = useState<ClinicalTranslationSafetyResult | null>(null);
   const [isTranslating, setIsTranslating] = useState(false);
   const [backend, setBackend] = useState<'WebGPU' | 'WebAssembly' | 'WebGL'>('WebGPU');
   const [engine, setEngine] = useState<TranslationEngine>(() => getTranslationEngine());
@@ -81,12 +86,23 @@ export function MarianConsole({
     if (!playgroundText.trim()) return;
     setIsTranslating(true);
     setPlaygroundResult('');
+    setSafetyReport(null);
     
     try {
-      const { runMarianInference } = await import('../utils/marianMT');
-      const result = await runMarianInference(playgroundText, playgroundTarget, engine);
-      setPlaygroundResult(result);
-    } catch (err) {
+      const report = await runClinicalSafeTranslation(playgroundText, playgroundTarget, engine);
+      setPlaygroundResult(report.translatedText);
+      setSafetyReport(report);
+      void api.admin.aiModelManager.logTranslation({
+        language: playgroundTarget,
+        packageId: report.packageId,
+        packageVersion: report.packageVersion,
+        sourceExcerpt: playgroundText,
+        translatedExcerpt: report.translatedText,
+        preservedTokens: report.preservedTokens,
+        safetyStatus: report.safetyStatus,
+        flaggedReason: report.flaggedReason
+      }).catch(() => {});
+    } catch {
       setPlaygroundResult('Translation pipeline error.');
     } finally {
       setIsTranslating(false);
@@ -151,9 +167,9 @@ export function MarianConsole({
 
         {/* Engine Switcher Ribbon */}
         <div className="px-6 py-3 bg-slate-950/80 border-b border-slate-800 flex items-center justify-between gap-3 flex-wrap">
-          <div className="flex items-center gap-2">
-            <span className="text-[10px] font-black uppercase tracking-widest text-slate-400">Active Engine:</span>
-            <div className="flex items-center p-1 bg-slate-900 border border-slate-800 rounded-xl gap-1">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-[10px] font-black uppercase tracking-widest text-slate-400">Active Package:</span>
+            <div className="flex items-center flex-wrap p-1 bg-slate-900 border border-slate-800 rounded-xl gap-1">
               <button
                 onClick={() => handleEngineChange('hybrid')}
                 className={`px-3 py-1.5 rounded-lg text-[9px] font-black uppercase tracking-widest transition-all cursor-pointer ${
@@ -162,17 +178,37 @@ export function MarianConsole({
                     : 'text-slate-400 hover:text-white'
                 }`}
               >
-                Hybrid Auto-Route
+                Modular Auto-Route
+              </button>
+              <button
+                onClick={() => handleEngineChange('afrislm')}
+                className={`px-3 py-1.5 rounded-lg text-[9px] font-black uppercase tracking-widest transition-all cursor-pointer ${
+                  engine === 'afrislm'
+                    ? 'bg-cyan-600 text-white shadow-sm'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                AfriSLM 4B (3.1 GB)
+              </button>
+              <button
+                onClick={() => handleEngineChange('sunflower_gemma4')}
+                className={`px-3 py-1.5 rounded-lg text-[9px] font-black uppercase tracking-widest transition-all cursor-pointer ${
+                  engine === 'sunflower_gemma4'
+                    ? 'bg-emerald-600 text-white shadow-sm'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                Sunflower-Gemma4 (3.8 GB)
               </button>
               <button
                 onClick={() => handleEngineChange('sunbird_ai')}
                 className={`px-3 py-1.5 rounded-lg text-[9px] font-black uppercase tracking-widest transition-all cursor-pointer flex items-center gap-1 ${
                   engine === 'sunbird_ai'
-                    ? 'bg-emerald-600 text-white shadow-sm'
+                    ? 'bg-teal-600 text-white shadow-sm'
                     : 'text-slate-400 hover:text-white'
                 }`}
               >
-                <Sparkles size={10} /> Sunbird AI (Makerere)
+                <Sparkles size={10} /> Sunbird Cactus
               </button>
               <button
                 onClick={() => handleEngineChange('marian_mt')}
@@ -182,16 +218,14 @@ export function MarianConsole({
                     : 'text-slate-400 hover:text-white'
                 }`}
               >
-                Marian MT (Helsinki)
+                Clinical Packs
               </button>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
-            <span className="text-[9px] font-bold text-slate-400">
-              {engine === 'hybrid' ? '⚡ Auto: Sunbird AI for African vernaculars, Marian for global' :
-               engine === 'sunbird_ai' ? '🇺🇬 Sunbird AI: Specialized for Ugandan languages' :
-               '🌐 Marian MT: Helsinki-NLP multilingual models'}
+            <span className="text-[10px] font-semibold text-slate-400">
+              {MODULAR_TRANSLATION_PACKAGES.filter((p) => p.commercialEligible).length} commercial packages under 4 GB · Dosage lock active
             </span>
           </div>
         </div>
@@ -379,14 +413,24 @@ export function MarianConsole({
 
                 {/* Result output */}
                 {playgroundResult && (
-                  <div className="p-3 bg-blue-500/5 border border-blue-500/10 rounded-xl">
-                    <div className="text-[8px] font-black uppercase tracking-widest text-blue-400 flex items-center justify-between">
-                      <span>Translated Result</span>
-                      <span className="text-emerald-400">
-                        {SunbirdAIRegistry[playgroundTarget] && engine !== 'marian_mt' ? 'Sunbird AI Engine' : 'Marian MT Engine'}
+                  <div className="p-3 bg-blue-500/5 border border-blue-500/15 rounded-xl space-y-1.5">
+                    <div className="text-[9px] font-bold uppercase tracking-wider text-blue-400 flex items-center justify-between gap-2">
+                      <span>{safetyReport?.packageName || 'Translated Result'}</span>
+                      <span className={safetyReport?.safetyStatus === 'verified_safe' ? 'text-emerald-400' : 'text-amber-400'}>
+                        {safetyReport?.safetyStatus === 'verified_safe' ? 'Verified Safe' : 'Clinician Review Flagged'}
                       </span>
                     </div>
-                    <div className="text-xs font-bold text-slate-100 mt-1">{playgroundResult}</div>
+                    <div className="text-xs font-bold text-slate-100">{playgroundResult}</div>
+                    {safetyReport && safetyReport.preservedTokens.length > 0 && (
+                      <div className="text-[10px] font-mono text-emerald-300">
+                        Locked tokens: {safetyReport.preservedTokens.join(' · ')}
+                      </div>
+                    )}
+                    {safetyReport?.flaggedReason && (
+                      <div className="text-[10px] text-amber-300">
+                        {safetyReport.flaggedReason}
+                      </div>
+                    )}
                   </div>
                 )}
 

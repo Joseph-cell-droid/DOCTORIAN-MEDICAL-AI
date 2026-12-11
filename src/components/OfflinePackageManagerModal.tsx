@@ -223,6 +223,15 @@ export const OfflinePackageManagerModal: React.FC<OfflinePackageManagerModalProp
               );
             })}
           </div>
+
+          <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#0d1936] border border-slate-200 dark:border-slate-800 space-y-1.5">
+            <p className="text-xs font-bold text-slate-900 dark:text-white">
+              Modular Offline AI Language Packs (&le; 4.0 GB each)
+            </p>
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              Install only the languages needed on each device, or connect Android phones and Windows PCs over Hospital Wi-Fi to the Hospital AI Server running AfriSLM 4B INT4 (3.1 GB, Apache 2.0) and Sunflower-Gemma4-E2B (3.8 GB, Apache 2.0).
+            </p>
+          </div>
         </div>
       </motion.div>
     </div>

@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useCallback, useEffect } from 'react';
+import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import { 
   Search, BookOpen, ExternalLink, Bookmark, BookmarkCheck,
   Volume2, VolumeX, Pause, Play, Download, Copy, Check, Sparkles,
@@ -231,7 +231,9 @@ export const ResearchEngine: React.FC = () => {
   } | null>(null);
   const [googleSearchError, setGoogleSearchError] = useState<string | null>(null);
 
-  const handleExecuteGoogleSearch = async (overrideQuery?: string) => {
+  const googleResultsRef = useRef<HTMLDivElement | null>(null);
+
+  const handleExecuteGoogleSearch = useCallback(async (overrideQuery?: string) => {
     const queryToSearch = overrideQuery || searchQuery.trim() || liveAiQuery.trim() || selectedArticle?.title || 'Cardiovascular trials GLP-1 SGLT2';
     if (!queryToSearch) return;
 
@@ -257,7 +259,41 @@ export const ResearchEngine: React.FC = () => {
     } finally {
       setGoogleSearchLoading(false);
     }
-  };
+  }, [aiClinicalMode, liveAiQuery, searchQuery, selectedArticle?.title, selectedSpecialty, selectedStudyType]);
+
+  useEffect(() => {
+    const runCommandQuery = (rawQ: string) => {
+      const clean = rawQ.trim();
+      if (!clean) return;
+      setSearchQuery(clean);
+      setLiveAiQuery(clean);
+      void handleExecuteGoogleSearch(clean);
+      window.setTimeout(() => {
+        googleResultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 160);
+    };
+
+    try {
+      const pending = sessionStorage.getItem('doctorian_pending_research_query');
+      if (pending) {
+        sessionStorage.removeItem('doctorian_pending_research_query');
+        runCommandQuery(pending);
+      }
+    } catch {}
+
+    const onResearchQuery = (ev: Event) => {
+      const q = (ev as CustomEvent<{ query?: string }>).detail?.query;
+      if (q) {
+        try {
+          sessionStorage.removeItem('doctorian_pending_research_query');
+        } catch {}
+        runCommandQuery(q);
+      }
+    };
+
+    window.addEventListener('doctorian-research-query', onResearchQuery);
+    return () => window.removeEventListener('doctorian-research-query', onResearchQuery);
+  }, [handleExecuteGoogleSearch]);
 
   // Filter Articles
   const filteredArticles = useMemo(() => {
@@ -635,7 +671,7 @@ Structure your response into clear markdown with:
 
         {/* GOOGLE SEARCH BACKEND LIVE RESULTS DISPLAY */}
         {(googleSearchLoading || googleSearchData || googleSearchError) && (
-          <div className={`mt-6 p-6 md:p-8 rounded-3xl border shadow-2xl space-y-6 transition-all ${
+          <div ref={googleResultsRef} className={`mt-6 p-6 md:p-8 rounded-3xl border shadow-2xl space-y-6 transition-all ${
             highContrastMode
               ? 'bg-black border-4 border-cyan-400 text-cyan-300'
               : 'bg-gradient-to-br from-slate-950 via-blue-950/30 to-slate-950 border-blue-500/40 text-slate-100'
@@ -644,7 +680,7 @@ Structure your response into clear markdown with:
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="px-2.5 py-0.5 rounded-md text-[10px] font-black uppercase tracking-widest bg-blue-500/20 text-blue-300 border border-blue-500/40 flex items-center gap-1">
-                    <Bot size={13} /> Google Search Backend Active
+                    <Bot size={13} /> Google Search &amp; Explanation Active
                   </span>
                   {googleSearchData?.timestamp && (
                     <span className="text-[10px] font-mono text-emerald-400 font-bold uppercase">
@@ -654,8 +690,34 @@ Structure your response into clear markdown with:
                 </div>
                 <h3 className="text-lg sm:text-xl font-black uppercase tracking-tight text-white flex items-center gap-2">
                   <Sparkles className="text-blue-400" size={20} />
-                  <span>Google Backend Results: <span className="text-blue-400">"{googleSearchData?.query || searchQuery}"</span></span>
+                  <span>Google Results: <span className="text-blue-400">&ldquo;{googleSearchData?.query || searchQuery}&rdquo;</span></span>
                 </h3>
+                <div className="flex flex-wrap items-center gap-2 pt-1.5">
+                  <a
+                    href={`https://www.google.com/search?q=${encodeURIComponent(googleSearchData?.query || searchQuery)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-2.5 py-1 rounded-lg bg-blue-600/20 border border-blue-500/40 text-blue-200 hover:bg-blue-600/35 text-[11px] font-semibold inline-flex items-center gap-1"
+                  >
+                    <span>Open Google Search</span> <ExternalLink size={11} />
+                  </a>
+                  <a
+                    href={`https://scholar.google.com/scholar?q=${encodeURIComponent(googleSearchData?.query || searchQuery)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-slate-200 hover:bg-slate-700 text-[11px] font-semibold inline-flex items-center gap-1"
+                  >
+                    <span>Google Scholar</span> <ExternalLink size={11} />
+                  </a>
+                  <a
+                    href={`https://pubmed.ncbi.nlm.nih.gov/?term=${encodeURIComponent(googleSearchData?.query || searchQuery)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-slate-200 hover:bg-slate-700 text-[11px] font-semibold inline-flex items-center gap-1"
+                  >
+                    <span>PubMed</span> <ExternalLink size={11} />
+                  </a>
+                </div>
               </div>
 
               {googleSearchData && (
@@ -713,7 +775,7 @@ Structure your response into clear markdown with:
                           <a
                             href={item.url}
                             target="_blank"
-                            rel="noreferrer"
+                            rel="noopener noreferrer"
                             className="text-[11px] font-black uppercase text-slate-400 hover:text-blue-400 flex items-center gap-1"
                           >
                             <span>Source Link</span> <ExternalLink size={12} />

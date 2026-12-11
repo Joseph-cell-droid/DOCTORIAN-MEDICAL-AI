@@ -35,6 +35,7 @@ import {
 } from 'lucide-react';
 import { startAuthentication } from '@simplewebauthn/browser';
 import { api, User as UserType } from '../api';
+import { watch2FAChallengeOnSocket } from '../utils/neuralClient';
 import { signInWithSocial, googleProvider } from '../firebase';
 import { notifyLoginInGmail } from '../services/gmailNotification';
 import { AppOperationsSettingsModal } from './AppOperationsSettingsModal';
@@ -108,19 +109,82 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
   const [adminSignupPin, setAdminSignupPin] = useState('');
   const [showAdminSignupPin, setShowAdminSignupPin] = useState(false);
 
-  // Two-Way Verification (Email 2FA) State
+  // Two-Way Verification (Email & Cross-Device 2FA) State
   const [twoWayChallenge, setTwoWayChallenge] = useState<{
     challengeId: string;
     email: string;
     role: string;
     displayName?: string;
     previewCode?: string;
+    activeTrustedDevicesCount?: number;
     message?: string;
     flow: 'login' | 'signup';
   } | null>(null);
   const [twoWayCodeInput, setTwoWayCodeInput] = useState('');
   const [isVerifying2FA, setIsVerifying2FA] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(0);
+
+  // Live Cross-Device Approval / Denial Listener while waiting on Two-Way Verification
+  useEffect(() => {
+    if (activeCard !== 'two_way_verification' || !twoWayChallenge?.challengeId) return;
+    watch2FAChallengeOnSocket(twoWayChallenge.challengeId);
+    let cancelled = false;
+
+    const finalizeRemoteApproval = async (user: UserType) => {
+      if (cancelled) return;
+      if (rememberMe) {
+        trustDevice(true);
+      }
+      notifyLoginInGmail(user).catch(() => {});
+      setSuccessMessage(`Approved from your trusted device! Welcome, ${user.displayName || user.email}!`);
+      await new Promise((r) => setTimeout(r, 450));
+      if (cancelled) return;
+      setActiveCard('none');
+      setTwoWayChallenge(null);
+      onSuccess(user, twoWayChallenge.flow === 'signup');
+    };
+
+    const checkStatus = async () => {
+      if (cancelled) return;
+      try {
+        const res = await api.auth.get2FAStatus(twoWayChallenge.challengeId);
+        if (cancelled) return;
+        if (res.status === 'denied') {
+          setError(res.message || 'Sign-in attempt was denied and blocked from your trusted device.');
+          setTwoWayChallenge(null);
+          setActiveCard('signin');
+        } else if (res.pendingVerification) {
+          setSuccessMessage(res.message || 'Clinician account verified and awaiting Hospital Admin approval.');
+          setTwoWayChallenge(null);
+          setActiveCard('signin');
+        } else if (res.user && (res.status === 'approved' || res.status === 'verified')) {
+          await finalizeRemoteApproval(res.user);
+        }
+      } catch {
+        // retry cleanly
+      }
+    };
+
+    const onResolved = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ challengeId?: string; status?: string }>).detail;
+      if (detail?.challengeId !== twoWayChallenge.challengeId) return;
+      if (detail.status === 'denied') {
+        setError('Sign-in attempt was denied and blocked from your trusted device.');
+        setTwoWayChallenge(null);
+        setActiveCard('signin');
+      } else {
+        void checkStatus();
+      }
+    };
+
+    window.addEventListener('doctorian-2fa-resolved', onResolved);
+    const poll = window.setInterval(() => void checkStatus(), 2500);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('doctorian-2fa-resolved', onResolved);
+      window.clearInterval(poll);
+    };
+  }, [activeCard, twoWayChallenge, rememberMe, onSuccess]);
 
   // Feedback states
   const [isLoading, setIsLoading] = useState(false);
@@ -400,13 +464,18 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
           role: result.role,
           displayName: result.displayName,
           previewCode: result.previewCode,
+          activeTrustedDevicesCount: result.activeTrustedDevicesCount,
           message: result.message,
           flow: 'login'
         });
         setTwoWayCodeInput('');
         setResendCooldown(60);
         setActiveCard('two_way_verification');
-        setSuccessMessage(`Two-Way Verification Code dispatched to ${result.email}. Admin tracking alert forwarded to josephhaxzy@gmail.com.`);
+        setSuccessMessage(
+          result.activeTrustedDevicesCount > 0
+            ? `Verification alert pushed to ${result.activeTrustedDevicesCount} active device(s) and emailed to ${result.email}.`
+            : `Two-Way Verification Code dispatched to ${result.email}.`
+        );
         return;
       }
 
@@ -551,13 +620,14 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
           role: result.role,
           displayName: result.displayName,
           previewCode: result.previewCode,
+          activeTrustedDevicesCount: result.activeTrustedDevicesCount,
           message: result.message,
           flow: 'signup'
         });
         setTwoWayCodeInput('');
         setResendCooldown(60);
         setActiveCard('two_way_verification');
-        setSuccessMessage(`Two-Way Verification Code dispatched to ${result.email}. Admin tracking alert sent to josephhaxzy@gmail.com.`);
+        setSuccessMessage(`Two-Way Verification Code dispatched to ${result.email}.`);
         return;
       }
 
@@ -770,20 +840,24 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
   };
 
   return (
-    <div
-      className="min-h-screen w-full relative flex flex-col justify-between overflow-x-hidden select-none bg-[#020817] text-white"
-      style={{
-        backgroundImage: `radial-gradient(ellipse at 50% 20%, rgba(3, 105, 161, 0.28) 0%, rgba(2, 6, 23, 0.88) 75%), url('/doctorian_auth_bg.jpg')`,
-        backgroundSize: 'cover',
-        backgroundPosition: 'center',
-        backgroundRepeat: 'no-repeat',
-        backgroundAttachment: 'fixed'
-      }}
-    >
-      {/* High-tech Cybernetic Overlays */}
-      <div className="absolute inset-0 bg-gradient-to-b from-[#020817]/70 via-[#020b22]/75 to-[#020817]/95 pointer-events-none" />
-      <div className="absolute inset-0 bg-[radial-gradient(circle_at_20%_40%,rgba(6,182,212,0.14),transparent_45%)] pointer-events-none" />
-      <div className="absolute inset-0 bg-[radial-gradient(circle_at_80%_40%,rgba(59,130,246,0.14),transparent_45%)] pointer-events-none" />
+    <div className="h-[100dvh] w-full relative overflow-y-auto overflow-x-hidden overscroll-y-contain scroll-smooth bg-[#020817] text-white">
+      {/* Fixed Backdrop & High-tech Cybernetic Overlays */}
+      <div
+        aria-hidden="true"
+        className="fixed inset-0 pointer-events-none z-0"
+        style={{
+          backgroundImage: `radial-gradient(ellipse at 50% 20%, rgba(3, 105, 161, 0.28) 0%, rgba(2, 6, 23, 0.88) 75%), url('/doctorian_auth_bg.jpg')`,
+          backgroundSize: 'cover',
+          backgroundPosition: 'center',
+          backgroundRepeat: 'no-repeat'
+        }}
+      >
+        <div className="absolute inset-0 bg-gradient-to-b from-[#020817]/70 via-[#020b22]/75 to-[#020817]/95" />
+        <div className="absolute inset-0 bg-[radial-gradient(circle_at_20%_40%,rgba(6,182,212,0.14),transparent_45%)]" />
+        <div className="absolute inset-0 bg-[radial-gradient(circle_at_80%_40%,rgba(59,130,246,0.14),transparent_45%)]" />
+      </div>
+
+      <div className="min-h-full w-full relative z-10 flex flex-col justify-between">
 
       {/* ========================================================================= */}
       {/* TOP HEADER SECTION (Matches Photo Screen 2 Layout)                        */}
@@ -2005,18 +2079,26 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                   </span>
                   <h2 className="text-2xl font-black text-white tracking-tight">Two-Way Verification</h2>
                   <p className="text-xs sm:text-sm text-slate-300 mt-1.5 leading-relaxed">
-                    We dispatched a 6-digit verification code to <br />
-                    <strong className="text-cyan-300 font-mono">{twoWayChallenge?.email}</strong>
+                    {twoWayChallenge?.activeTrustedDevicesCount && twoWayChallenge.activeTrustedDevicesCount > 0 ? (
+                      <>
+                        Security alert pushed to <strong className="text-emerald-300">{twoWayChallenge.activeTrustedDevicesCount} active device(s)</strong> for <strong className="text-cyan-300 font-mono">{twoWayChallenge?.email}</strong>. Tap Approve there or enter the 6-digit code below.
+                      </>
+                    ) : (
+                      <>
+                        We dispatched a 6-digit verification code to <br />
+                        <strong className="text-cyan-300 font-mono">{twoWayChallenge?.email}</strong>
+                      </>
+                    )}
                   </p>
                 </div>
 
-                {/* Mandatory Admin Notification Notice */}
+                {/* Cross-Device Security Status Notice */}
                 <div className="mb-5 p-3.5 rounded-xl bg-blue-950/40 border border-cyan-500/50 flex items-start gap-3">
                   <Mail size={18} className="text-cyan-400 shrink-0 mt-0.5" />
                   <div className="text-xs text-slate-200 leading-snug">
-                    <p className="font-bold text-cyan-300 mb-0.5">Automated Admin Alert Dispatched</p>
+                    <p className="font-bold text-cyan-300 mb-0.5">Live Security Alert Active</p>
                     <p className="text-[11px] text-slate-300">
-                      An encrypted notification of this {twoWayChallenge?.flow === 'signup' ? 'registration' : 'sign-in'} was automatically dispatched to Super Administrator (<strong className="text-cyan-200">josephhaxzy@gmail.com</strong>).
+                      This session automatically unlocks if approved on your signed-in device, or is blocked immediately if denied.
                     </p>
                   </div>
                 </div>
@@ -2173,12 +2255,12 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
       {/* ========================================================================= */}
       <AnimatePresence>
         {signupRecoveryCodes && pendingSignedUpUser && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-y-auto bg-black/85 backdrop-blur-md">
             <motion.div
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              className="w-full max-w-md bg-[#030d24] border border-cyan-500/40 rounded-3xl p-6 shadow-2xl space-y-4"
+              className="w-full max-w-md my-auto bg-[#030d24] border border-cyan-500/40 rounded-3xl p-6 shadow-2xl space-y-4"
             >
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-400/40 flex items-center justify-center text-amber-300">
@@ -2269,12 +2351,12 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
       {/* ========================================================================= */}
       <AnimatePresence>
         {showForgotModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-y-auto bg-black/80 backdrop-blur-md">
             <motion.div
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              className="w-full max-w-md bg-[#030d24] border border-cyan-500/40 rounded-3xl p-6 shadow-2xl relative"
+              className="w-full max-w-md my-auto bg-[#030d24] border border-cyan-500/40 rounded-3xl p-6 shadow-2xl relative"
             >
               <button
                 type="button"
@@ -2520,6 +2602,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
       />
+      </div>
     </div>
   );
 };

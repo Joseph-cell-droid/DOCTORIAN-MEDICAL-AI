@@ -40,8 +40,17 @@ import {
   MoreVertical,
   MapPin,
   Tag,
-  Paperclip
+  Paperclip,
+  Languages
 } from 'lucide-react';
+import { SUPPORTED_LANGUAGES, getAppLanguage, normalizeLanguageCode } from '../utils/translations';
+import {
+  getSpeechLocaleForLanguage,
+  isWebSpeechRecognitionAvailable,
+  startAudioClipRecorder,
+  translateClinicalSpeechText,
+  type RecorderSessionHandle
+} from '../utils/voiceTranslator';
 import { QRCodeSVG } from 'qrcode.react';
 import { api, User, NetworkMessage } from '../api';
 import { triggerDoctorMentorCallAlarm } from '../utils/doctorMentorAlarmEngine';
@@ -184,12 +193,23 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
   const [isBroadcasting, setIsBroadcasting] = useState(false);
   const [broadcastPreviewCount, setBroadcastPreviewCount] = useState(0);
 
-  // Create Group Modal State
+  // Create Group Modal State (with default Address & Interest targeting)
   const [isNewGroupOpen, setIsNewGroupOpen] = useState(false);
-  const [newGroupForm, setNewGroupForm] = useState({
+  const [newGroupForm, setNewGroupForm] = useState<{
+    name: string;
+    description: string;
+    category: string;
+    defaultAddress: string;
+    defaultInterests: string[];
+  }>({
     name: '',
     description: '',
-    category: 'Community Care'
+    category: 'Community Care',
+    defaultAddress: currentUser?.address || currentUser?.facility || '',
+    defaultInterests:
+      Array.isArray(currentUser?.interests) && currentUser.interests.length > 0
+        ? currentUser.interests
+        : ['General Medicine']
   });
 
   // Friend Request Note & Loading
@@ -240,7 +260,25 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
   const [pollQuestion, setPollQuestion] = useState('');
   const [pollOptions, setPollOptions] = useState<string[]>(['Yes — Ready', 'Needs Review', 'Follow-up Required']);
   const [isDictating, setIsDictating] = useState(false);
+  const [isClipTranscribing, setIsClipTranscribing] = useState(false);
+  const [chatVoiceTargetLang, setChatVoiceTargetLang] = useState<string>(() => normalizeLanguageCode(getAppLanguage()));
+  const [autoTranslateVoiceInput, setAutoTranslateVoiceInput] = useState<boolean>(true);
+  const [translatedMessagesMap, setTranslatedMessagesMap] = useState<
+    Record<string, { translatedText: string; targetLanguage: string; preservedTerms: string[] }>
+  >({});
+  const [translatingMessageId, setTranslatingMessageId] = useState<string | null>(null);
   const recognitionRef = useRef<any>(null);
+  const voiceClipRecorderRef = useRef<RecorderSessionHandle | null>(null);
+
+  useEffect(() => {
+    return () => {
+      try {
+        recognitionRef.current?.stop();
+      } catch {}
+      voiceClipRecorderRef.current?.cancel();
+      voiceClipRecorderRef.current = null;
+    };
+  }, []);
 
   // Zero-Internet Direct LAN P2P WebRTC state
   const [p2pPeers, setP2pPeers] = useState<Array<{ id: string; label: string; state: string; connectedAt?: string }>>(() => getOfflineP2PPeers());
@@ -538,6 +576,17 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
   const selectedRoom = rooms.find((r) => r.id === selectedPeerId) || null;
   const selectedPeer = !selectedRoom ? accounts.find((a) => a.id === selectedPeerId) || null : null;
 
+  useEffect(() => {
+    if (!selectedRoom) return;
+    const hasDefAddr = Boolean(selectedRoom.defaultAddress && selectedRoom.defaultAddress.trim());
+    const hasDefInts = Array.isArray(selectedRoom.defaultInterests) && selectedRoom.defaultInterests.length > 0;
+    if (hasDefAddr && selectedRoom.defaultAddress) setTargetAddress(selectedRoom.defaultAddress);
+    if (hasDefInts && selectedRoom.defaultInterests) setTargetInterests(selectedRoom.defaultInterests);
+    if (hasDefAddr && hasDefInts) setAudienceMode('address_and_interest');
+    else if (hasDefAddr) setAudienceMode('address_match');
+    else if (hasDefInts) setAudienceMode('interest_match');
+  }, [selectedRoom?.id]);
+
   const doesAccountMatchMyAddressOrInterests = useCallback(
     (acc: any) => {
       const accAddr = String(acc.address || acc.facility || '').toLowerCase();
@@ -572,12 +621,26 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
     const created = await api.comm.createRoom({
       name: newGroupForm.name,
       description: newGroupForm.description,
-      category: newGroupForm.category
+      category: newGroupForm.category,
+      defaultAddress: newGroupForm.defaultAddress.trim() || undefined,
+      defaultInterests: newGroupForm.defaultInterests.length > 0 ? newGroupForm.defaultInterests : undefined
     });
     setRooms(loadCachedRoomList());
     setSelectedPeerId(created.id);
+    if (created.defaultAddress) setTargetAddress(created.defaultAddress);
+    if (created.defaultInterests?.length) setTargetInterests(created.defaultInterests);
+    if (created.defaultAddress && created.defaultInterests?.length) setAudienceMode('address_and_interest');
     setMobileThreadOpen(true);
-    setNewGroupForm({ name: '', description: '', category: 'Community Care' });
+    setNewGroupForm({
+      name: '',
+      description: '',
+      category: 'Community Care',
+      defaultAddress: currentUser?.address || currentUser?.facility || '',
+      defaultInterests:
+        Array.isArray(currentUser?.interests) && currentUser.interests.length > 0
+          ? currentUser.interests
+          : ['General Medicine']
+    });
     setIsNewGroupOpen(false);
     onShowToast?.(`Group "${created.name}" created.`, 'success');
   };
@@ -683,42 +746,112 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
     }
   };
 
-  const handleToggleDictation = () => {
-    if (isDictating && recognitionRef.current) {
-      try {
-        recognitionRef.current.stop();
-      } catch {}
-      setIsDictating(false);
+  const handleTranslateChatMessage = async (msgId: string, sourceText: string) => {
+    if (translatedMessagesMap[msgId] && translatedMessagesMap[msgId].targetLanguage === chatVoiceTargetLang) {
+      setTranslatedMessagesMap((prev) => {
+        const next = { ...prev };
+        delete next[msgId];
+        return next;
+      });
       return;
     }
-    const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (!SpeechRec) {
-      onShowToast?.('Voice dictation is not supported in this browser.', 'info');
-      return;
-    }
+    setTranslatingMessageId(msgId);
     try {
-      const rec = new SpeechRec();
-      rec.lang = 'en-US';
-      rec.interimResults = false;
-      rec.maxAlternatives = 1;
-      rec.onresult = (event: any) => {
-        const transcript = event?.results?.[0]?.[0]?.transcript;
-        if (transcript) {
-          setMessageText((prev) => (prev ? `${prev.trim()} ${transcript}` : transcript));
-          emitComposerTyping(true);
+      const result = await translateClinicalSpeechText(sourceText, chatVoiceTargetLang);
+      setTranslatedMessagesMap((prev) => ({
+        ...prev,
+        [msgId]: {
+          translatedText: result.translatedText,
+          targetLanguage: result.targetLanguage,
+          preservedTerms: result.preservedTokens
         }
-      };
-      rec.onerror = () => {
+      }));
+    } catch {
+      onShowToast?.('Could not translate message right now.', 'error');
+    } finally {
+      setTranslatingMessageId(null);
+    }
+  };
+
+  const handleToggleDictation = async () => {
+    if (isDictating) {
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch {}
+        recognitionRef.current = null;
         setIsDictating(false);
-        onShowToast?.('Could not capture microphone speech.', 'error');
-      };
-      rec.onend = () => setIsDictating(false);
-      recognitionRef.current = rec;
-      rec.start();
+        return;
+      }
+      if (voiceClipRecorderRef.current) {
+        setIsDictating(false);
+        setIsClipTranscribing(true);
+        try {
+          const result = await voiceClipRecorderRef.current.stopAndTranscribe(chatVoiceTargetLang);
+          voiceClipRecorderRef.current = null;
+          let outputText = result.transcript;
+          if (outputText && autoTranslateVoiceInput && chatVoiceTargetLang !== 'English') {
+            const tr = await translateClinicalSpeechText(outputText, chatVoiceTargetLang).catch(() => null);
+            if (tr?.translatedText) outputText = tr.translatedText;
+          }
+          if (outputText) {
+            setMessageText((prev) => (prev ? `${prev.trim()} ${outputText}` : outputText));
+            emitComposerTyping(true);
+          } else {
+            onShowToast?.('No clear speech detected in clip.', 'info');
+          }
+        } catch (err: any) {
+          onShowToast?.(err?.message || 'Voice transcription failed.', 'error');
+        } finally {
+          setIsClipTranscribing(false);
+        }
+        return;
+      }
+    }
+
+    if (isWebSpeechRecognitionAvailable()) {
+      const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+      try {
+        const rec = new SpeechRec();
+        rec.lang = autoTranslateVoiceInput && chatVoiceTargetLang !== 'English' ? 'en-US' : getSpeechLocaleForLanguage(chatVoiceTargetLang);
+        rec.interimResults = false;
+        rec.maxAlternatives = 1;
+        rec.onresult = async (event: any) => {
+          const transcript = event?.results?.[0]?.[0]?.transcript?.trim();
+          if (!transcript) return;
+          let inserted = transcript;
+          if (autoTranslateVoiceInput && chatVoiceTargetLang !== 'English') {
+            const tr = await translateClinicalSpeechText(transcript, chatVoiceTargetLang).catch(() => null);
+            if (tr?.translatedText) inserted = tr.translatedText;
+          }
+          setMessageText((prev) => (prev ? `${prev.trim()} ${inserted}` : inserted));
+          emitComposerTyping(true);
+        };
+        rec.onerror = () => {
+          setIsDictating(false);
+          onShowToast?.('Could not capture microphone speech.', 'error');
+        };
+        rec.onend = () => {
+          recognitionRef.current = null;
+          setIsDictating(false);
+        };
+        recognitionRef.current = rec;
+        rec.start();
+        setIsDictating(true);
+        return;
+      } catch {
+        setIsDictating(false);
+      }
+    }
+
+    // Universal audio clip recorder -> /api/ai/transcribe + translation fallback
+    try {
+      const session = await startAudioClipRecorder();
+      voiceClipRecorderRef.current = session;
       setIsDictating(true);
     } catch {
       setIsDictating(false);
-      onShowToast?.('Microphone unavailable.', 'error');
+      onShowToast?.('Microphone unavailable for voice input.', 'error');
     }
   };
 
@@ -1818,7 +1951,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                                 )}
 
                                 {quote && (
-                                  <div className="mb-1.5 px-2.5 py-1 rounded bg-black/5 dark:bg-black/25 border-l-4 border-[#00a884] text-[11.5px]">
+                                  <div className="mb-1.5 px-2.5 py-1.5 rounded-lg bg-black/[0.04] dark:bg-black/25 border border-slate-200/80 dark:border-slate-700/70 text-[11.5px]">
                                     <p className="font-semibold text-[#008069] dark:text-[#25d366] truncate">
                                       {quote.senderName}
                                     </p>
@@ -1870,7 +2003,19 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                                     </p>
                                   </div>
                                 ) : (
-                                  <p className="whitespace-pre-wrap break-words">{m.content}</p>
+                                  <div>
+                                    <p className="whitespace-pre-wrap break-words">{m.content}</p>
+                                    {translatedMessagesMap[m.id] && (
+                                      <div className="mt-1.5 pt-1.5 border-t border-black/10 dark:border-white/10 text-[12px] text-[#008069] dark:text-[#25d366]">
+                                        <p className="text-[10px] font-semibold uppercase tracking-wider opacity-75">
+                                          {translatedMessagesMap[m.id].targetLanguage}
+                                        </p>
+                                        <p className="whitespace-pre-wrap break-words">
+                                          {translatedMessagesMap[m.id].translatedText}
+                                        </p>
+                                      </div>
+                                    )}
+                                  </div>
                                 )}
 
                                 {isQueuedOffline && selectedPeer?.phone && (
@@ -1952,6 +2097,24 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                                 >
                                   <Star size={12} className={isStarred ? 'fill-amber-400' : ''} />
                                 </button>
+                                {!parsedPoll && (
+                                  <button
+                                    type="button"
+                                    disabled={translatingMessageId === m.id}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      void handleTranslateChatMessage(m.id, m.content);
+                                    }}
+                                    className={`w-6 h-6 rounded-full hover:bg-slate-100 dark:hover:bg-[#2a3942] flex items-center justify-center cursor-pointer ${
+                                      translatedMessagesMap[m.id]
+                                        ? 'text-[#00a884]'
+                                        : 'text-slate-600 dark:text-slate-300'
+                                    }`}
+                                    title={`Translate to ${chatVoiceTargetLang}`}
+                                  >
+                                    <Languages size={12} />
+                                  </button>
+                                )}
                                 {currentThreadKey && (
                                   <button
                                     type="button"
@@ -2026,7 +2189,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                     className="relative z-20 px-3 sm:px-4 py-2.5 bg-[#f0f2f5] dark:bg-[#202c33] border-t border-slate-200 dark:border-slate-800 space-y-2"
                   >
                     {replyingTo && (
-                      <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-white dark:bg-[#182229] border-l-4 border-[#00a884] text-xs">
+                      <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-white dark:bg-[#182229] border border-slate-200 dark:border-slate-700 text-xs">
                         <div className="min-w-0">
                           <p className="font-semibold text-[#008069] dark:text-[#25d366] truncate">
                             {replyingTo.senderName}
@@ -2180,21 +2343,61 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                       </div>
                     )}
 
-                    {/* Quick reply suggestions */}
-                    {smartReplyChips.length > 0 && !messageText && (
-                      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-                        {smartReplyChips.map((chip) => (
+                    {/* Compact Voice-to-Text Translation Bar + Quick Replies */}
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      {smartReplyChips.length > 0 && !messageText ? (
+                        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar flex-1 min-w-0">
+                          {smartReplyChips.map((chip) => (
+                            <button
+                              key={chip}
+                              type="button"
+                              onClick={() => setMessageText(chip)}
+                              className="px-2.5 py-1 rounded-full bg-white dark:bg-[#2a3942] text-[11px] text-slate-700 dark:text-slate-200 whitespace-nowrap cursor-pointer"
+                            >
+                              {chip}
+                            </button>
+                          ))}
+                        </div>
+                      ) : (
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          {isDictating
+                            ? 'Listening — tap mic to finish voice input'
+                            : isClipTranscribing
+                            ? 'Transcribing & translating speech...'
+                            : 'Voice & message language'}
+                        </span>
+                      )}
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <select
+                          value={chatVoiceTargetLang}
+                          onChange={(e) => setChatVoiceTargetLang(e.target.value)}
+                          aria-label="Chat voice and translation language"
+                          className="px-2 py-1 rounded-full bg-white dark:bg-[#2a3942] border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
+                        >
+                          {SUPPORTED_LANGUAGES.map((lang) => (
+                            <option key={lang.code} value={lang.code}>
+                              {lang.nativeLabel}
+                            </option>
+                          ))}
+                        </select>
+                        {chatVoiceTargetLang !== 'English' && (
                           <button
-                            key={chip}
                             type="button"
-                            onClick={() => setMessageText(chip)}
-                            className="px-2.5 py-1 rounded-full bg-white dark:bg-[#2a3942] text-[11px] text-slate-700 dark:text-slate-200 whitespace-nowrap cursor-pointer"
+                            onClick={() => setAutoTranslateVoiceInput((v) => !v)}
+                            className={`px-2 py-1 rounded-full text-[11px] font-medium flex items-center gap-1 cursor-pointer ${
+                              autoTranslateVoiceInput
+                                ? 'bg-[#00a884]/15 text-[#008069] dark:text-[#25d366]'
+                                : 'bg-white dark:bg-[#2a3942] text-slate-500 dark:text-slate-400'
+                            }`}
+                            title="Automatically translate dictated voice into selected language"
                           >
-                            {chip}
+                            <Languages size={11} />
+                            <span>{autoTranslateVoiceInput ? 'Translate ON' : 'Translate OFF'}</span>
                           </button>
-                        ))}
+                        )}
                       </div>
-                    )}
+                    </div>
 
                     <div className="flex items-center gap-2">
                       <button
@@ -2216,18 +2419,29 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                             emitComposerTyping(Boolean(e.target.value.trim()));
                           }}
                           onBlur={() => emitComposerTyping(false)}
-                          placeholder="Type a message"
+                          placeholder="Type or dictate a message"
                           className="flex-1 min-w-0 py-1 bg-transparent text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none"
                         />
                         <button
                           type="button"
-                          onClick={handleToggleDictation}
-                          title={isDictating ? 'Stop voice dictation' : 'Voice input'}
+                          disabled={isClipTranscribing}
+                          onClick={() => void handleToggleDictation()}
+                          title={isDictating ? 'Stop voice dictation' : `Voice dictation (${chatVoiceTargetLang})`}
                           className={`w-7 h-7 rounded-full flex items-center justify-center cursor-pointer shrink-0 ${
-                            isDictating ? 'bg-rose-500 text-white' : 'text-slate-500 dark:text-slate-300'
+                            isDictating
+                              ? 'bg-rose-500 text-white'
+                              : isClipTranscribing
+                              ? 'text-[#00a884]'
+                              : 'text-slate-500 dark:text-slate-300'
                           }`}
                         >
-                          {isDictating ? <MicOff size={16} /> : <Mic size={16} />}
+                          {isClipTranscribing ? (
+                            <RefreshCw size={15} className="animate-spin" />
+                          ) : isDictating ? (
+                            <MicOff size={16} />
+                          ) : (
+                            <Mic size={16} />
+                          )}
                         </button>
                       </div>
 
@@ -2764,18 +2978,59 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                     className="w-full px-3 py-2 rounded-lg bg-[#f0f2f5] dark:bg-[#202c33] text-slate-900 dark:text-white focus:outline-none"
                   />
                 </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="font-medium text-slate-600 dark:text-slate-300 block mb-1">Category</label>
+                    <select
+                      value={newGroupForm.category}
+                      onChange={(e) => setNewGroupForm((f) => ({ ...f, category: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-lg bg-[#f0f2f5] dark:bg-[#202c33] text-slate-900 dark:text-white focus:outline-none"
+                    >
+                      <option value="Community Care">Community Care</option>
+                      <option value="Clinical Team">Clinical Team</option>
+                      <option value="Family Health">Family Health</option>
+                      <option value="Rural VHT Mesh">Rural VHT Mesh</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="font-medium text-slate-600 dark:text-slate-300 block mb-1">Default Address / District</label>
+                    <input
+                      type="text"
+                      placeholder="e.g. Kampala, Gulu"
+                      value={newGroupForm.defaultAddress}
+                      onChange={(e) => setNewGroupForm((f) => ({ ...f, defaultAddress: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-lg bg-[#f0f2f5] dark:bg-[#202c33] text-slate-900 dark:text-white focus:outline-none"
+                    />
+                  </div>
+                </div>
                 <div>
-                  <label className="font-medium text-slate-600 dark:text-slate-300 block mb-1">Category</label>
-                  <select
-                    value={newGroupForm.category}
-                    onChange={(e) => setNewGroupForm((f) => ({ ...f, category: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-lg bg-[#f0f2f5] dark:bg-[#202c33] text-slate-900 dark:text-white focus:outline-none"
-                  >
-                    <option value="Community Care">Community Care</option>
-                    <option value="Clinical Team">Clinical Team</option>
-                    <option value="Family Health">Family Health</option>
-                    <option value="Rural VHT Mesh">Rural VHT Mesh</option>
-                  </select>
+                  <label className="font-medium text-slate-600 dark:text-slate-300 block mb-1">Interest Tags</label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {COMMON_HEALTH_INTERESTS.slice(0, 8).map((tag) => {
+                      const active = newGroupForm.defaultInterests.some((t) => t.toLowerCase() === tag.toLowerCase());
+                      return (
+                        <button
+                          key={tag}
+                          type="button"
+                          onClick={() =>
+                            setNewGroupForm((f) => ({
+                              ...f,
+                              defaultInterests: active
+                                ? f.defaultInterests.filter((t) => t.toLowerCase() !== tag.toLowerCase())
+                                : [...f.defaultInterests, tag]
+                            }))
+                          }
+                          className={`px-2 py-1 rounded-md text-[11px] cursor-pointer ${
+                            active
+                              ? 'bg-[#00a884] text-white font-medium'
+                              : 'bg-[#f0f2f5] dark:bg-[#202c33] text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          {tag}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
                 <div>
                   <label className="font-medium text-slate-600 dark:text-slate-300 block mb-1">Description</label>

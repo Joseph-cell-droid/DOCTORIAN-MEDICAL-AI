@@ -109,6 +109,7 @@ import { sendCallSignal, startNeuralMeshClient } from './utils/neuralClient';
 import { LiveAlarmNotificationCenter } from './components/LiveAlarmNotificationCenter';
 import { SmartAppTopBar } from './components/SmartAppTopBar';
 import { DoctorMentorCallAlarmOverlay } from './components/DoctorMentorCallAlarmOverlay';
+import { TwoFactorAlertModal } from './components/TwoFactorAlertModal';
 import {
   handleIncomingNeuralCallAlarm,
   triggerDoctorMentorCallAlarm,
@@ -3018,6 +3019,7 @@ export default function App() {
             }}
           />
         </Suspense>
+        <TwoFactorAlertModal user={user} onToast={addToast} />
         <SmartInstallButton
           variant="floating"
           user={user}
@@ -4920,6 +4922,8 @@ export default function App() {
         </Suspense>
       </SafeNavErrorBoundary>
     )}
+
+    <TwoFactorAlertModal user={user} onToast={addToast} />
 
   </div>
 </ErrorBoundary>

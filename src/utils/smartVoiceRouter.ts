@@ -1,7 +1,7 @@
 import { runAutonomousOfflineMedicalAI } from './offlineMedicalAI';
 import { SUPPORTED_LANGUAGES, normalizeLanguageCode } from './translations';
 
-export type VoiceActionType = 'view' | 'nextgen' | 'popover_lab' | 'event' | 'theme' | 'language';
+export type VoiceActionType = 'view' | 'nextgen' | 'popover_lab' | 'event' | 'theme' | 'language' | 'google_research';
 
 export interface SmartVoiceIntent {
   id: string;
@@ -17,6 +17,7 @@ export interface SmartVoiceIntent {
 export interface SmartVoiceResolution {
   matched: boolean;
   intent?: SmartVoiceIntent;
+  searchQuery?: string;
   confidence: number;
   interpretedSummary?: string;
   offlineAnswer?: string;
@@ -429,6 +430,280 @@ export const VOICE_INTENTS: SmartVoiceIntent[] = [
     category: 'system',
     keywords: ['offline mode', 'go offline', 'work offline', 'online mode', 'go online'],
     defaultWeight: 3
+  },
+  {
+    id: 'google_research',
+    label: 'Google Medical Research',
+    subtitle: 'Open Google links & AI explanation in Research Hub',
+    actionType: 'google_research',
+    target: 'biomatic',
+    category: 'diagnostics',
+    keywords: [
+      'google',
+      'search google',
+      'google search',
+      'web search',
+      'search web',
+      'look up',
+      'find links',
+      'research engine',
+      'explain online',
+      'google links'
+    ],
+    defaultWeight: 9
+  },
+  {
+    id: 'biomatic',
+    label: 'Research & Literature Hub',
+    subtitle: 'Clinical studies, PubMed, Google search & guidelines',
+    actionType: 'view',
+    target: 'biomatic',
+    category: 'diagnostics',
+    keywords: [
+      'research',
+      'research hub',
+      'biomatic',
+      'literature',
+      'pubmed',
+      'journal',
+      'journals',
+      'clinical trials',
+      'guidelines',
+      'study',
+      'studies',
+      'search engine'
+    ],
+    defaultWeight: 8
+  },
+  {
+    id: 'specialist',
+    label: 'Specialist Directory',
+    subtitle: 'Connect with verified specialists',
+    actionType: 'view',
+    target: 'specialist',
+    category: 'telehealth',
+    keywords: ['specialist', 'specialists', 'referral', 'cardiologist', 'pediatrician', 'find doctor', 'consult specialist'],
+    defaultWeight: 6
+  },
+  {
+    id: 'doctors_dashboard',
+    label: 'Doctor Workstation',
+    subtitle: 'Clinician triage & Rx console',
+    actionType: 'view',
+    target: 'doctors_dashboard',
+    category: 'telehealth',
+    keywords: ['doctor portal', 'doctors dashboard', 'clinician portal', 'workstation', 'doctor workspace'],
+    defaultWeight: 5
+  },
+  {
+    id: 'neuro',
+    label: 'Cognis Neural Lab',
+    subtitle: 'Brain fitness & cognitive analytics',
+    actionType: 'view',
+    target: 'neuro',
+    category: 'diagnostics',
+    keywords: ['neuro', 'neural lab', 'brain', 'cognitive', 'memory', 'cognis'],
+    defaultWeight: 5
+  },
+  {
+    id: 'vitality',
+    label: 'Vitality & Metabolic Matrix',
+    subtitle: 'Biological age & circadian energy',
+    actionType: 'view',
+    target: 'vitality',
+    category: 'diagnostics',
+    keywords: ['vitality', 'metabolic', 'longevity', 'biological age', 'energy matrix'],
+    defaultWeight: 4
+  },
+  {
+    id: 'genomic_longevity',
+    label: 'Genomic Research Core',
+    subtitle: 'DNA & precision medicine protocols',
+    actionType: 'view',
+    target: 'genomic_longevity',
+    category: 'diagnostics',
+    keywords: ['genomic', 'dna', 'genetics', 'epigenetic', 'precision medicine'],
+    defaultWeight: 4
+  },
+  {
+    id: 'health_trace',
+    label: 'Health Progress Timeline',
+    subtitle: 'Longitudinal biomarker history',
+    actionType: 'view',
+    target: 'health_trace',
+    category: 'diagnostics',
+    keywords: ['health trace', 'timeline', 'progress', 'biomarker history', 'trends'],
+    defaultWeight: 5
+  },
+  {
+    id: 'illustrator',
+    label: '3D Medical Illustrator',
+    subtitle: '3D anatomy & surgical animations',
+    actionType: 'view',
+    target: 'illustrator',
+    category: 'diagnostics',
+    keywords: ['3d', 'anatomy', 'illustrator', 'medical animation', 'organs', 'diagram'],
+    defaultWeight: 4
+  },
+  {
+    id: 'biosecurity',
+    label: 'Biometric & 2FA Vault',
+    subtitle: 'Passkeys, 2FA & zero-knowledge privacy',
+    actionType: 'view',
+    target: 'biosecurity',
+    category: 'system',
+    keywords: ['biosecurity', '2fa', 'two factor', 'passkey', 'biometric', 'security vault', 'privacy lock'],
+    defaultWeight: 5
+  },
+  {
+    id: 'profile',
+    label: 'Medical Identity Profile',
+    subtitle: 'Blood type, allergies & emergency contacts',
+    actionType: 'view',
+    target: 'profile',
+    category: 'system',
+    keywords: ['my profile', 'medical profile', 'allergies', 'blood type', 'emergency contacts'],
+    defaultWeight: 5
+  },
+  {
+    id: 'fitness',
+    label: 'Fitness & Cardio Protocols',
+    subtitle: 'Exercise & VO2 conditioning',
+    actionType: 'view',
+    target: 'fitness',
+    category: 'diagnostics',
+    keywords: ['fitness', 'exercise', 'workout', 'vo2', 'cardio protocol'],
+    defaultWeight: 4
+  },
+  {
+    id: 'systems_hub',
+    label: 'Systems Intelligence Hub',
+    subtitle: 'Quick launcher & module matrix',
+    actionType: 'view',
+    target: 'systems_hub',
+    category: 'system',
+    keywords: ['systems hub', 'all modules', 'app hub', 'command matrix', 'tools list'],
+    defaultWeight: 4
+  },
+  {
+    id: 'gsm_sms_gateway',
+    label: 'SMS & GSM Relay',
+    subtitle: 'Offline cellular emergency relay',
+    actionType: 'view',
+    target: 'gsm_sms_gateway',
+    category: 'telehealth',
+    keywords: ['gsm', 'sms gateway', 'modem', 'at commands', 'sms relay'],
+    defaultWeight: 4
+  },
+  {
+    id: 'features',
+    label: 'Clinical Features',
+    subtitle: 'Full Doctorian capability tour',
+    actionType: 'view',
+    target: 'features',
+    category: 'system',
+    keywords: ['features', 'capabilities', 'tour', 'what can you do'],
+    defaultWeight: 3
+  },
+  {
+    id: 'admin',
+    label: 'Hospital Admin Console',
+    subtitle: 'System oversight & Hospital AI manager',
+    actionType: 'view',
+    target: 'admin',
+    category: 'system',
+    keywords: ['admin', 'administrator', 'hospital admin', 'directorate', 'ai model manager'],
+    defaultWeight: 4
+  },
+  {
+    id: 'about',
+    label: 'About Doctorian',
+    subtitle: 'Architecture & clinical standards',
+    actionType: 'view',
+    target: 'about',
+    category: 'system',
+    keywords: ['about', 'architecture', 'platform info', 'documentation'],
+    defaultWeight: 2
+  },
+  {
+    id: 'privacy',
+    label: 'Privacy & DPPA 2019',
+    subtitle: 'Uganda DPPA data protection policy',
+    actionType: 'view',
+    target: 'privacy',
+    category: 'system',
+    keywords: ['privacy', 'privacy policy', 'dppa', 'data protection'],
+    defaultWeight: 2
+  },
+  {
+    id: 'terms',
+    label: 'Terms of Service',
+    subtitle: 'Clinical & telehealth terms',
+    actionType: 'view',
+    target: 'terms',
+    category: 'system',
+    keywords: ['terms', 'terms of service', 'legal', 'agreement'],
+    defaultWeight: 2
+  },
+  {
+    id: 'tumor_board',
+    label: 'AI Tumor Board',
+    subtitle: 'Multi-specialist oncology consensus',
+    actionType: 'nextgen',
+    target: 'tumor_board',
+    category: 'diagnostics',
+    keywords: ['tumor board', 'oncology', 'cancer consensus'],
+    defaultWeight: 3
+  },
+  {
+    id: 'organ_twin',
+    label: '4D Organ Twin',
+    subtitle: 'Interactive organ digital twin',
+    actionType: 'nextgen',
+    target: 'organ_twin',
+    category: 'diagnostics',
+    keywords: ['organ twin', 'digital twin', '4d heart'],
+    defaultWeight: 3
+  },
+  {
+    id: 'offline_mesh',
+    label: 'Hospital AI Server',
+    subtitle: 'Local hospital AI & offline packs',
+    actionType: 'nextgen',
+    target: 'offline_mesh',
+    category: 'system',
+    keywords: ['hospital ai', 'language packs', 'translation packs', 'afrislm', 'sunbird', 'local server'],
+    defaultWeight: 4
+  },
+  {
+    id: 'marian_translator',
+    label: 'Offline Translation Engine',
+    subtitle: 'Manage & test clinical translation packs',
+    actionType: 'event',
+    target: 'doctorian-open-marian',
+    category: 'system',
+    keywords: ['translator', 'translation engine', 'marian', 'voice translate', 'translate text'],
+    defaultWeight: 5
+  },
+  {
+    id: 'open_alerts',
+    label: 'Notifications & Alarms',
+    subtitle: 'View live clinical notifications',
+    actionType: 'event',
+    target: 'doctorian-open-alerts',
+    category: 'system',
+    keywords: ['notifications', 'alerts', 'alarms', 'bell'],
+    defaultWeight: 4
+  },
+  {
+    id: 'open_search',
+    label: 'Full System Search',
+    subtitle: 'Search across every Doctorian page',
+    actionType: 'event',
+    target: 'doctorian-open-search',
+    category: 'system',
+    keywords: ['search app', 'global search', 'find page'],
+    defaultWeight: 4
   }
 ];
 
@@ -562,6 +837,49 @@ export function getSmartVoiceSuggestions(partialInput: string, limit = 5): Smart
   return scored.length > 0 ? scored : getInterestRankedCommands(limit);
 }
 
+export function extractGoogleSearchQuery(rawInput: string): string {
+  const stripped = rawInput
+    .trim()
+    .replace(/^(please\s+)?(open|run|search|look\s*up|find|google|research|explain)\s+(on\s+google\s+|google\s+|the\s+web\s+|online\s+)?(for|about)?\s*/i, '')
+    .replace(/\b(on\s+google|in\s+google|google\s+links|and\s+explain(\s+it)?(\s+in\s+research(\s+hub)?)?)\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return stripped || rawInput.trim();
+}
+
+export function searchAppEverything(query: string, limit = 8): SmartVoiceIntent[] {
+  const q = cleanCommandPhrase(query);
+  if (!q) return getInterestRankedCommands(limit);
+  const low = query.trim().toLowerCase();
+  const tokens = q.split(' ').filter(Boolean);
+
+  return VOICE_INTENTS.map((intent) => {
+    let score = 0;
+    const labelLow = intent.label.toLowerCase();
+    const subLow = intent.subtitle.toLowerCase();
+    if (labelLow === low || labelLow === q) score += 120;
+    else if (labelLow.includes(q) || labelLow.includes(low)) score += 65;
+    if (subLow.includes(q) || subLow.includes(low)) score += 35;
+
+    for (const kw of intent.keywords) {
+      if (low === kw || q === kw) score += 90;
+      else if (low.includes(kw) || kw.includes(q)) score += 40;
+      for (const tok of tokens) {
+        if (tok.length < 2) continue;
+        if (kw.includes(tok) || labelLow.includes(tok)) score += 20;
+        else if (tok.length >= 4 && levenshtein(phoneticNorm(tok), phoneticNorm(kw.split(' ')[0])) <= 1) {
+          score += 14;
+        }
+      }
+    }
+    return { intent, score };
+  })
+    .filter((entry) => entry.score >= 16)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit)
+    .map((entry) => entry.intent);
+}
+
 export function resolveSmartVoiceCommand(rawInput: string, activeLanguage = 'English'): SmartVoiceResolution {
   const trimmed = rawInput.trim();
   if (!trimmed) {
@@ -573,6 +891,26 @@ export function resolveSmartVoiceCommand(rawInput: string, activeLanguage = 'Eng
   }
 
   const low = trimmed.toLowerCase();
+
+  // 0. Direct Google Web Search & Research Hub Explanation Intent
+  const explicitGoogleTrigger =
+    /\b(google|web search|online search|find links|google links|research hub|explain .* research)\b/i.test(low) ||
+    /^(google|research|search web|look up)\b/i.test(low);
+  if (explicitGoogleTrigger) {
+    const googleIntent = VOICE_INTENTS.find((it) => it.id === 'google_research');
+    const cleanQuery = extractGoogleSearchQuery(trimmed);
+    if (googleIntent && cleanQuery) {
+      recordUserInterest('google_research');
+      return {
+        matched: true,
+        intent: googleIntent,
+        searchQuery: cleanQuery,
+        confidence: 0.96,
+        interpretedSummary: `Search Google & explain "${cleanQuery}" in Research Hub`,
+        suggestions: getSmartVoiceSuggestions(cleanQuery, 4)
+      };
+    }
+  }
 
   // 1. Direct spoken language switching (e.g. "switch to Luganda", "speak Swahili")
   if (/\b(language|speak|translate|switch to|use)\b/.test(low) || SUPPORTED_LANGUAGES.some((l) => low === l.code.toLowerCase())) {

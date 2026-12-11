@@ -6,6 +6,7 @@ import {
   Activity, Radio, Server, Fingerprint
 } from 'lucide-react';
 import { api, User } from '../api';
+import { watch2FAChallengeOnSocket } from '../utils/neuralClient';
 
 export interface AdminOnboardingPortalProps {
   onAdminAuthenticated: () => void;
@@ -30,8 +31,103 @@ export const AdminOnboardingPortal: React.FC<AdminOnboardingPortalProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Passkey / PIN
+  // Passkey / PIN & Two-Way Verification
   const [pinInput, setPinInput] = useState('');
+  const [pending2FA, setPending2FA] = useState<{
+    challengeId: string;
+    email: string;
+    previewCode?: string;
+    activeTrustedDevicesCount?: number;
+    clearance?: string;
+  } | null>(null);
+  const [twoFactorCode, setTwoFactorCode] = useState('');
+
+  React.useEffect(() => {
+    if (!pending2FA?.challengeId) return;
+    watch2FAChallengeOnSocket(pending2FA.challengeId);
+    let stopped = false;
+
+    const completeVerifiedAdmin = async (user: User) => {
+      if (stopped) return;
+      if (user.role !== 'admin' && user.email?.toLowerCase() !== 'josephhaxzy@gmail.com') {
+        await api.auth.logout();
+        setPending2FA(null);
+        setError('Access Denied: Account does not possess verified Administrator privileges.');
+        return;
+      }
+      if (pending2FA.clearance?.trim()) {
+        await api.auth.verifyPrivileged('admin', pending2FA.clearance.trim(), user.email);
+      }
+      localStorage.setItem('medical_user', JSON.stringify(user));
+      setPending2FA(null);
+      onUserUpdate(user);
+      onAdminAuthenticated();
+      addToast?.(`Administrator ${user.displayName || user.email} verified!`, 'success');
+    };
+
+    const checkStatus = async () => {
+      if (stopped) return;
+      try {
+        const res = await api.auth.get2FAStatus(pending2FA.challengeId);
+        if (stopped) return;
+        if (res.status === 'denied') {
+          setPending2FA(null);
+          setError(res.message || 'Sign-in attempt was denied from your trusted device.');
+        } else if (res.user && (res.status === 'approved' || res.status === 'verified')) {
+          await completeVerifiedAdmin(res.user);
+        }
+      } catch {
+        // retry on next interval
+      }
+    };
+
+    const onResolved = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ challengeId?: string; status?: string }>).detail;
+      if (detail?.challengeId !== pending2FA.challengeId) return;
+      if (detail.status === 'denied') {
+        setPending2FA(null);
+        setError('Sign-in attempt was denied and blocked from your trusted device.');
+      } else {
+        void checkStatus();
+      }
+    };
+
+    window.addEventListener('doctorian-2fa-resolved', onResolved);
+    const poll = window.setInterval(() => void checkStatus(), 2500);
+    return () => {
+      stopped = true;
+      window.removeEventListener('doctorian-2fa-resolved', onResolved);
+      window.clearInterval(poll);
+    };
+  }, [pending2FA, onAdminAuthenticated, onUserUpdate, addToast]);
+
+  const handleSubmitPending2FA = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pending2FA) return;
+    setIsSubmitting(true);
+    setError(null);
+    try {
+      const verifyRes = await api.auth.verify2FA(pending2FA.challengeId, twoFactorCode.trim());
+      if (!verifyRes.user) throw new Error('Verification failed.');
+      const user = verifyRes.user;
+      if (user.role !== 'admin' && user.email?.toLowerCase() !== 'josephhaxzy@gmail.com') {
+        await api.auth.logout();
+        throw new Error('Access Denied: Account does not possess verified Administrator privileges.');
+      }
+      if (pending2FA.clearance?.trim()) {
+        await api.auth.verifyPrivileged('admin', pending2FA.clearance.trim(), user.email);
+      }
+      localStorage.setItem('medical_user', JSON.stringify(user));
+      setPending2FA(null);
+      onUserUpdate(user);
+      onAdminAuthenticated();
+      addToast?.(`Administrator ${user.displayName || user.email} cryptographically verified!`, 'success');
+    } catch (err: any) {
+      setError(err?.message || 'Invalid verification code.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
 
   // Verified Server Admin Login
   const handleQuickAdminLogin = async (email: string, pass: string, _name: string) => {
@@ -39,11 +135,17 @@ export const AdminOnboardingPortal: React.FC<AdminOnboardingPortalProps> = ({
     setError(null);
     try {
       const authResult = (await api.auth.login(email, pass)) as any;
-      let user: User = authResult;
-      if (authResult.requireTwoWayVerification && authResult.previewCode) {
-        const verifyRes = await api.auth.verify2FA(authResult.challengeId, authResult.previewCode);
-        if (verifyRes.user) user = verifyRes.user;
+      if (authResult.requireTwoWayVerification) {
+        setPending2FA({
+          challengeId: authResult.challengeId,
+          email: authResult.email || email,
+          previewCode: authResult.previewCode,
+          activeTrustedDevicesCount: authResult.activeTrustedDevicesCount
+        });
+        setTwoFactorCode('');
+        return;
       }
+      const user: User = authResult;
       if (user.role !== 'admin' && user.email?.toLowerCase() !== 'josephhaxzy@gmail.com') {
         await api.auth.logout();
         throw new Error('Access Denied: Account does not possess verified Administrator privileges.');
@@ -72,11 +174,18 @@ export const AdminOnboardingPortal: React.FC<AdminOnboardingPortalProps> = ({
 
     try {
       const authResult = (await api.auth.login(newAdminEmail.trim(), newAdminPassword.trim())) as any;
-      let user: User = authResult;
-      if (authResult.requireTwoWayVerification && authResult.previewCode) {
-        const verifyRes = await api.auth.verify2FA(authResult.challengeId, authResult.previewCode);
-        if (verifyRes.user) user = verifyRes.user;
+      if (authResult.requireTwoWayVerification) {
+        setPending2FA({
+          challengeId: authResult.challengeId,
+          email: authResult.email || newAdminEmail.trim(),
+          previewCode: authResult.previewCode,
+          activeTrustedDevicesCount: authResult.activeTrustedDevicesCount,
+          clearance: clearanceCode.trim()
+        });
+        setTwoFactorCode('');
+        return;
       }
+      const user: User = authResult;
       if (user.role !== 'admin' && user.email?.toLowerCase() !== 'josephhaxzy@gmail.com') {
         await api.auth.logout();
         throw new Error("SECURITY VIOLATION: Only pre-provisioned System Administrators may access this portal.");
@@ -128,7 +237,7 @@ export const AdminOnboardingPortal: React.FC<AdminOnboardingPortalProps> = ({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 relative z-10">
             <div className="flex items-center gap-3.5">
               <div className="w-12 h-12 rounded-2xl bg-blue-600/30 border border-blue-400/40 flex items-center justify-center text-cyan-400 shrink-0 shadow-lg shadow-blue-500/20">
-                <Shield size={26} className="animate-pulse" />
+                <Shield size={26} />
               </div>
               <div>
                 <div className="flex items-center gap-2">
@@ -205,8 +314,54 @@ export const AdminOnboardingPortal: React.FC<AdminOnboardingPortalProps> = ({
             </div>
           )}
 
-          {/* TAB 1: Create Brand New Admin */}
-          {activeTab === 'create_new' && (
+          {pending2FA ? (
+            <form onSubmit={handleSubmitPending2FA} className="max-w-md mx-auto space-y-4 py-4">
+              <div className="p-4 rounded-2xl bg-blue-50 dark:bg-blue-950/35 border border-blue-200 dark:border-blue-800 text-xs text-slate-700 dark:text-slate-200 space-y-1">
+                <p className="font-bold text-blue-700 dark:text-cyan-300">Two-Way Administrator Verification</p>
+                <p>
+                  Enter the 6-digit verification code sent to <strong>{pending2FA.email}</strong>
+                  {pending2FA.activeTrustedDevicesCount && pending2FA.activeTrustedDevicesCount > 0
+                    ? ` or tap Approve Sign-In on your ${pending2FA.activeTrustedDevicesCount} active trusted device(s).`
+                    : '.'}
+                </p>
+              </div>
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={6}
+                required
+                value={twoFactorCode}
+                onChange={(e) => setTwoFactorCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                placeholder="000000"
+                className="w-full px-4 py-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-center text-2xl font-mono tracking-[0.4em] font-black text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500"
+              />
+              {pending2FA.previewCode && (
+                <button
+                  type="button"
+                  onClick={() => setTwoFactorCode(pending2FA.previewCode!)}
+                  className="w-full py-2 rounded-xl border border-blue-300 dark:border-blue-700 text-xs font-mono text-blue-700 dark:text-cyan-300 hover:bg-blue-50 dark:hover:bg-blue-950/40 cursor-pointer"
+                >
+                  Fill Code: {pending2FA.previewCode}
+                </button>
+              )}
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPending2FA(null)}
+                  className="px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer"
+                >
+                  Back
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmitting || twoFactorCode.length !== 6}
+                  className="flex-1 py-3 bg-blue-600 hover:bg-blue-500 text-white rounded-xl font-black text-xs uppercase tracking-wider cursor-pointer disabled:opacity-50"
+                >
+                  {isSubmitting ? 'Verifying...' : 'Verify Admin Session'}
+                </button>
+              </div>
+            </form>
+          ) : activeTab === 'create_new' && (
             <form onSubmit={handleCreateNewAdmin} className="space-y-4">
               <div className="p-4 bg-blue-50 dark:bg-blue-950/30 rounded-2xl border border-blue-200 dark:border-blue-900 mb-4 flex items-center gap-3">
                 <Sparkles size={20} className="text-blue-600 dark:text-cyan-400 shrink-0" />

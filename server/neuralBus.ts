@@ -89,6 +89,7 @@ interface NeuralSocketMeta {
   interests: string[];
   specialty: string;
   connectedAt: number;
+  watchedChallengeId?: string | null;
 }
 
 const activeClients = new Set<NeuralSocketMeta>();
@@ -171,6 +172,58 @@ export function getOnlineUserIds(): Set<string> {
     }
   }
   return online;
+}
+
+export function getActiveDeviceSessionsCount(userId: string): number {
+  if (!userId) return 0;
+  let count = 0;
+  for (const c of activeClients) {
+    if (c.ws.readyState === WebSocket.OPEN && c.userId === userId && !c.userId.startsWith('anon-')) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export function sendFrameToUserSockets(userId: string, frame: Record<string, any>): number {
+  if (!userId) return 0;
+  const serialized = JSON.stringify(frame);
+  let sent = 0;
+  for (const c of activeClients) {
+    if (c.ws.readyState === WebSocket.OPEN && c.userId === userId) {
+      try {
+        c.ws.send(serialized);
+        sent += 1;
+      } catch {}
+    }
+  }
+  return sent;
+}
+
+export function broadcastChallengeResolution(
+  challengeId: string,
+  userId: string | null | undefined,
+  payload: Record<string, any>
+): number {
+  const serialized = JSON.stringify({
+    type: 'auth:2fa_resolved',
+    challengeId,
+    ts: Date.now(),
+    ...payload
+  });
+  let sent = 0;
+  for (const c of activeClients) {
+    if (c.ws.readyState !== WebSocket.OPEN) continue;
+    const isTargetUser = Boolean(userId && c.userId === userId);
+    const isWatchingChallenge = Boolean(c.watchedChallengeId && c.watchedChallengeId === challengeId);
+    if (isTargetUser || isWatchingChallenge) {
+      try {
+        c.ws.send(serialized);
+        sent += 1;
+      } catch {}
+    }
+  }
+  return sent;
 }
 
 function broadcastPresenceSnapshot() {
@@ -407,6 +460,39 @@ export function findMatchingUsersForSignal(opts: {
   return matched;
 }
 
+export function verifySocketTokenIdentity(token: string): {
+  userId: string;
+  role: string;
+  displayName: string;
+  address: string;
+  interests: string[];
+  specialty: string;
+} | null {
+  try {
+    if (!token) return null;
+    const decoded = jwt.verify(token, SERVER_SECRETS.jwtSecret) as {
+      id: string;
+      role: string;
+      displayName?: string;
+      jti?: string;
+    };
+    if (decoded?.id && isTrackedSessionValid(decoded.jti, decoded.id)) {
+      const profile = resolveUserRoutingProfile(decoded.id);
+      return {
+        userId: decoded.id,
+        role: decoded.role || 'patient',
+        displayName: decoded.displayName || 'Verified User',
+        address: profile.address,
+        interests: profile.interests,
+        specialty: profile.specialty
+      };
+    }
+  } catch {
+    // Invalid or expired socket token
+  }
+  return null;
+}
+
 function authenticateSocket(req: IncomingMessage): {
   userId: string;
   role: string;
@@ -422,23 +508,8 @@ function authenticateSocket(req: IncomingMessage): {
     const cookies = parseCookies(req.headers.cookie);
     const token = queryToken || cookies.doctorian_token;
     if (token) {
-      const decoded = jwt.verify(token, SERVER_SECRETS.jwtSecret) as {
-        id: string;
-        role: string;
-        displayName?: string;
-        jti?: string;
-      };
-      if (isTrackedSessionValid(decoded.jti, decoded.id)) {
-        const profile = resolveUserRoutingProfile(decoded.id);
-        return {
-          userId: decoded.id,
-          role: decoded.role || 'patient',
-          displayName: decoded.displayName || 'Verified User',
-          address: profile.address,
-          interests: profile.interests,
-          specialty: profile.specialty
-        };
-      }
+      const verified = verifySocketTokenIdentity(token);
+      if (verified) return verified;
     }
   } catch {
     // Fallback to anonymous observer node with minimal broadcast visibility
@@ -509,9 +580,14 @@ function broadcastToSockets(signal: PersistedNeuralMessage) {
     if (client.ws.readyState !== WebSocket.OPEN) continue;
 
     // Role & recipient routing
-    const isTargetedUser = signal.recipientId && signal.recipientId === client.userId;
+    const isTargetedUser = Boolean(signal.recipientId && signal.recipientId === client.userId);
     const isSender = signal.senderId === client.userId;
-    const isAllBroadcast = signal.targetRole === 'all' && !signal.recipientId?.startsWith('usr-');
+    const isDirectRecipientId =
+      Boolean(signal.recipientId) &&
+      signal.recipientId !== 'all' &&
+      !signal.recipientId.startsWith('role:') &&
+      !signal.recipientId.startsWith('room:');
+    const isAllBroadcast = signal.targetRole === 'all' && !isDirectRecipientId;
     const isRoleMatch = signal.targetRole === client.role || (signal.targetRole === 'doctor' && client.role === 'nurse');
     const isAdminObserver = client.role === 'admin';
 
@@ -1003,14 +1079,54 @@ export function initNeuralBus(httpServer: http.Server) {
           ws.send(JSON.stringify({ type: 'pong', clientTs: msg.clientTs ?? null, ts: Date.now() }));
           return;
         }
+        if (msg?.type === 'auth') {
+          const nextToken = typeof msg.token === 'string' ? msg.token.trim() : '';
+          if (nextToken) {
+            const verified = verifySocketTokenIdentity(nextToken);
+            if (verified) {
+              meta.userId = verified.userId;
+              meta.role = verified.role;
+              meta.displayName = verified.displayName;
+              meta.address = verified.address;
+              meta.interests = verified.interests;
+              meta.specialty = verified.specialty;
+              meta.watchedChallengeId = null;
+              broadcastPresenceSnapshot();
+              const recent = queryNeuralMessages({ userId: meta.userId, userRole: meta.role, limit: 25 });
+              ws.send(
+                JSON.stringify({
+                  type: 'auth:ack',
+                  node: { userId: meta.userId, role: meta.role, displayName: meta.displayName },
+                  onlineUserIds: Array.from(getOnlineUserIds()),
+                  recentSignals: recent
+                })
+              );
+              return;
+            }
+          }
+          // Downgrade to guest observer when token is cleared on logout
+          meta.userId = `anon-${Math.random().toString(36).slice(2, 8)}`;
+          meta.role = 'guest';
+          meta.displayName = 'Clinical Node Observer';
+          meta.address = '';
+          meta.interests = [];
+          meta.specialty = '';
+          broadcastPresenceSnapshot();
+          ws.send(JSON.stringify({ type: 'auth:ack', node: { userId: meta.userId, role: meta.role, displayName: meta.displayName } }));
+          return;
+        }
+        if (msg?.type === 'auth:watch_challenge' && typeof msg.challengeId === 'string') {
+          meta.watchedChallengeId = msg.challengeId.trim().slice(0, 96);
+          return;
+        }
         if (msg?.type === 'chat:typing') {
           const channel = String(msg.channel || 'general_ward').slice(0, 64);
           const targetUserId = msg.targetUserId ? String(msg.targetUserId).slice(0, 64) : null;
           const typingFrame = JSON.stringify({
             type: 'chat:typing',
             channel,
-            senderId: auth.userId,
-            senderName: String(msg.senderName || auth.displayName).slice(0, 80),
+            senderId: meta.userId,
+            senderName: String(msg.senderName || meta.displayName).slice(0, 80),
             targetUserId,
             isTyping: Boolean(msg.isTyping),
             ts: Date.now()
@@ -1038,7 +1154,7 @@ export function initNeuralBus(httpServer: http.Server) {
           const readFrame = JSON.stringify({
             type: 'chat:read',
             channel: String(msg.channel || 'direct').slice(0, 64),
-            readerId: auth.userId,
+            readerId: meta.userId,
             targetUserId: msg.targetUserId ? String(msg.targetUserId).slice(0, 64) : null,
             messageIds,
             ts: Date.now()
@@ -1075,9 +1191,9 @@ export function initNeuralBus(httpServer: http.Server) {
           const callFrame = JSON.stringify({
             type: msg.type,
             roomId: String(msg.roomId || '').slice(0, 48),
-            fromUserId: auth.userId,
-            fromName: String(msg.fromName || auth.displayName).slice(0, 80),
-            fromRole: auth.role,
+            fromUserId: meta.userId,
+            fromName: String(msg.fromName || meta.displayName).slice(0, 80),
+            fromRole: meta.role,
             targetUserId: msg.targetUserId ? String(msg.targetUserId).slice(0, 64) : null,
             targetRole: msg.targetRole ? String(msg.targetRole).slice(0, 24) : 'all',
             mode: msg.mode === 'voice' ? 'voice' : 'video',
@@ -1087,7 +1203,7 @@ export function initNeuralBus(httpServer: http.Server) {
 
           for (const client of activeClients) {
             if (client.ws.readyState !== WebSocket.OPEN) continue;
-            if (client.userId === auth.userId && client.ws === ws) continue;
+            if (client.userId === meta.userId && client.ws === ws) continue;
             const matchesUser = msg.targetUserId && client.userId === msg.targetUserId;
             const matchesRole = !msg.targetRole || msg.targetRole === 'all' || client.role === msg.targetRole || client.role === 'admin';
             if (matchesUser || matchesRole) {
@@ -1107,9 +1223,9 @@ export function initNeuralBus(httpServer: http.Server) {
           dispatchNeuralSignal({
             channel: msg.channel || 'neural_mesh',
             eventType,
-            senderId: auth.userId,
-            senderName: msg.senderName || auth.displayName,
-            senderRole: auth.role,
+            senderId: meta.userId,
+            senderName: msg.senderName || meta.displayName,
+            senderRole: meta.role,
             targetRole: msg.targetRole || 'all',
             targetUserId: msg.targetUserId || null,
             recipientName: msg.recipientName || null,

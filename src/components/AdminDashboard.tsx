@@ -69,6 +69,7 @@ import {
   getNeuralConnectionState,
   reconnectNeuralMeshClient
 } from '../utils/neuralClient';
+import { HospitalAiModelManager } from './HospitalAiModelManager';
 
 interface AdminDashboardProps {
   addToast?: (msg: string, type: 'success' | 'error' | 'info') => void;
@@ -103,6 +104,7 @@ type AdminSection =
   | 'connections'
   | 'controls'
   | 'systems'
+  | 'models'
   | 'users'
   | 'security';
 
@@ -1137,6 +1139,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ addToast, onNavi
     { id: 'connections', label: 'Connections & Streaming', icon: Wifi },
     { id: 'controls', label: 'App Controls', icon: Settings },
     { id: 'systems', label: 'App Systems', icon: Layers },
+    { id: 'models', label: 'AI Model Manager', icon: Cpu },
     { id: 'users', label: 'Users & Staff', icon: Users },
     { id: 'security', label: 'Security & Audit', icon: ShieldCheck }
   ];
@@ -2986,6 +2989,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ addToast, onNavi
             )}
           </div>
         </div>
+
+        {/* FULL-WIDTH HOSPITAL AI MODEL MANAGER SECTION */}
+        {activeSection === 'models' && (
+          <section className="pt-1">
+            <HospitalAiModelManager onShowToast={addToast} />
+          </section>
+        )}
       </div>
 
       {/* SMART ALERTS MODAL */}

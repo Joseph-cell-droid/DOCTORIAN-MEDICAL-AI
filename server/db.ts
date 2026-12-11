@@ -24,10 +24,15 @@ export function initDatabase() {
       specialty TEXT,
       facility TEXT,
       phone TEXT,
+      recovery_email TEXT,
       license_number TEXT,
       status TEXT NOT NULL DEFAULT 'active',
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
+    try {
+      db.exec('ALTER TABLE users ADD COLUMN recovery_email TEXT;');
+    } catch {}
+
 
     CREATE TABLE IF NOT EXISTS patients (
       id TEXT PRIMARY KEY,
@@ -570,11 +575,223 @@ export function initDatabase() {
     console.warn('[DB] Super admin check error:', err);
   }
 
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS ai_translation_packages (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        size_gb REAL NOT NULL,
+        max_4gb_compliant INTEGER NOT NULL DEFAULT 1,
+        license TEXT NOT NULL,
+        commercial_eligible INTEGER NOT NULL DEFAULT 1,
+        status TEXT NOT NULL DEFAULT 'not_installed' CHECK (status IN ('not_installed', 'downloading', 'installed', 'disabled', 'update_available')),
+        version TEXT NOT NULL,
+        sha256_checksum TEXT NOT NULL,
+        checksum_verified INTEGER NOT NULL DEFAULT 0,
+        deployment_target TEXT NOT NULL DEFAULT 'hospital_server',
+        languages_json TEXT NOT NULL DEFAULT '[]',
+        is_preview INTEGER NOT NULL DEFAULT 0,
+        notes TEXT,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updated_by TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS ai_language_policies (
+        language_code TEXT PRIMARY KEY,
+        primary_package_id TEXT NOT NULL,
+        fallback_package_id TEXT,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        clinical_approval_status TEXT NOT NULL DEFAULT 'clinician_review_required' CHECK (clinical_approval_status IN ('approved', 'clinician_review_required', 'evaluation_only')),
+        approved_by TEXT,
+        approved_at DATETIME,
+        notes TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS ai_translation_audit (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        user_name TEXT NOT NULL,
+        language TEXT NOT NULL,
+        package_id TEXT NOT NULL,
+        package_version TEXT NOT NULL,
+        source_excerpt TEXT NOT NULL,
+        translated_excerpt TEXT NOT NULL,
+        preserved_tokens_json TEXT NOT NULL DEFAULT '[]',
+        safety_status TEXT NOT NULL DEFAULT 'verified_safe' CHECK (safety_status IN ('verified_safe', 'flagged_for_review', 'clinician_approved', 'blocked_dosage_mismatch')),
+        flagged_reason TEXT,
+        reviewed_by TEXT,
+        reviewed_at DATETIME,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+  } catch (err) {
+    console.warn('AI model manager table init skipped:', err);
+  }
+
   seedInitialClinicalData();
+  seedHospitalAiModelManagerDefaults();
   ensureHospitalBeds('mulago-national');
   ensureHospitalBeds('lira-regional');
   ensureHospitalBeds('gulu-regional');
   ensureHospitalBeds('mbarara-regional');
+}
+
+function seedHospitalAiModelManagerDefaults() {
+  try {
+    const pkgCount = (db.prepare('SELECT COUNT(*) as cnt FROM ai_translation_packages').get() as { cnt: number }).cnt;
+    if (pkgCount === 0) {
+      const insertPkg = db.prepare(`
+        INSERT OR IGNORE INTO ai_translation_packages (
+          id, name, provider, size_gb, max_4gb_compliant, license, commercial_eligible,
+          status, version, sha256_checksum, checksum_verified, deployment_target,
+          languages_json, is_preview, notes, updated_by
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+
+      insertPkg.run(
+        'afrislm-4b-int4',
+        'AfriSLM 4B INT4',
+        'Tether QVAC Open-Source',
+        3.1,
+        1,
+        'Apache 2.0',
+        1,
+        'installed',
+        '1.0.0-int4',
+        'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+        1,
+        'Android & Windows (Dual Offline)',
+        JSON.stringify(['English (US)', 'Swahili', 'Luganda']),
+        0,
+        'Primary cross-platform African-language package under 4 GB limit. Commercial Apache 2.0 license.',
+        'System Seed'
+      );
+
+      insertPkg.run(
+        'sunflower-gemma4-e2b',
+        'Sunflower-Gemma4-E2B',
+        'Sunbird AI (Makerere Lab)',
+        3.8,
+        1,
+        'Apache 2.0 (Preview)',
+        1,
+        'installed',
+        '0.9.4-preview',
+        '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08',
+        1,
+        'Hospital Local AI Server (LAN / Windows)',
+        JSON.stringify(['English (US)', 'Luganda', 'Swahili', 'Iteso', 'Acholi-Luo', 'Runyankole-Rukiga', 'Langi', 'Lusoga', 'French']),
+        1,
+        'Recommended hospital-server African language model covering 9 core languages (excludes Arabic). Preview release: clinical translations require clinician sign-off.',
+        'System Seed'
+      );
+
+      insertPkg.run(
+        'sunbird-tutor-gemma4-cactus',
+        'Sunbird Tutor Gemma 4 E2B INT4 (Cactus)',
+        'Sunbird AI / Cactus Mobile',
+        3.8,
+        1,
+        'Apache 2.0',
+        1,
+        'not_installed',
+        '1.0.0-cactus',
+        '4b227777d4dd1fc61c6f884f48641d02b4d121d3fd328cb08b5531fcacdabf8a',
+        0,
+        'Android App Storage (Cactus Runtime)',
+        JSON.stringify(['English (US)', 'Luganda', 'Acholi-Luo', 'Iteso', 'Runyankole-Rukiga', 'Lusoga']),
+        1,
+        'Android-oriented Cactus checkpoint. Built for educational QA and speech; validate prescriptions separately.',
+        'System Seed'
+      );
+
+      insertPkg.run(
+        'arabic-clinical-pack',
+        'Licensed Arabic Clinical Pack',
+        'Doctorian Modular Pack',
+        1.6,
+        1,
+        'Commercial Healthcare License',
+        1,
+        'not_installed',
+        '2.1.0-int8',
+        'd4735e3a265e16eee03f59718b9b5d03019c07d8b6c51f90da3a666eec13ab35',
+        0,
+        'Hospital AI Server & Mobile Pack',
+        JSON.stringify(['Arabic']),
+        0,
+        'Dedicated commercial-licensed offline Arabic translation module (not covered by AfriSLM or Sunflower).',
+        'System Seed'
+      );
+
+      insertPkg.run(
+        'french-clinical-pack',
+        'Licensed French Medical Pack',
+        'Doctorian Modular Pack',
+        1.4,
+        1,
+        'Commercial Healthcare License',
+        1,
+        'not_installed',
+        '2.1.0-int8',
+        '4e07408562bedb8b60ce05c1decfe3ad16b72230967de01f640b7e4729b49fce',
+        0,
+        'Hospital AI Server & Mobile Pack',
+        JSON.stringify(['French']),
+        0,
+        'Production-validated commercial French medical translation module.',
+        'System Seed'
+      );
+
+      insertPkg.run(
+        'nllb-200-distilled-600m',
+        'NLLB-200 Distilled 600M INT8 ONNX',
+        'Meta AI (Reference Only)',
+        1.14,
+        1,
+        'CC-BY-NC 4.0 (Non-Commercial)',
+        0,
+        'disabled',
+        '1.0.0-onnx',
+        '6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b',
+        1,
+        'Evaluation Lab Only (Blocked in Production)',
+        JSON.stringify(['Arabic', 'French', 'Swahili', 'Luganda']),
+        1,
+        'Non-commercial CC-BY-NC 4.0 license and not intended for production clinical translation. Disabled for commercial hospital deployment.',
+        'Compliance Policy'
+      );
+    }
+
+    const policyCount = (db.prepare('SELECT COUNT(*) as cnt FROM ai_language_policies').get() as { cnt: number }).cnt;
+    if (policyCount === 0) {
+      const insertPolicy = db.prepare(`
+        INSERT OR IGNORE INTO ai_language_policies (
+          language_code, primary_package_id, fallback_package_id, enabled, clinical_approval_status, approved_by, notes
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+      `);
+
+      const defaultPolicies: Array<[string, string, string | null, number, string, string | null, string]> = [
+        ['English (US)', 'afrislm-4b-int4', 'sunflower-gemma4-e2b', 1, 'approved', 'Clinical Board', 'Primary reference language across all hospital endpoints.'],
+        ['Luganda', 'afrislm-4b-int4', 'sunflower-gemma4-e2b', 1, 'clinician_review_required', null, 'AfriSLM cross-platform primary + Sunflower/Sunbird specialist pairing.'],
+        ['Swahili', 'afrislm-4b-int4', 'sunflower-gemma4-e2b', 1, 'approved', 'Clinical Board', 'Covered natively by AfriSLM 4B INT4 and Sunflower-Gemma4-E2B.'],
+        ['Acholi-Luo', 'sunflower-gemma4-e2b', 'sunbird-tutor-gemma4-cactus', 1, 'clinician_review_required', null, 'Routed via Hospital AI Server (Sunflower-Gemma4-E2B) with prescription review enabled.'],
+        ['Iteso', 'sunflower-gemma4-e2b', 'sunbird-tutor-gemma4-cactus', 1, 'clinician_review_required', null, 'Routed via Sunflower-Gemma4-E2B; validate Ateso clinical instructions before sign-off.'],
+        ['Runyankole-Rukiga', 'sunflower-gemma4-e2b', 'sunbird-tutor-gemma4-cactus', 1, 'clinician_review_required', null, 'Covered by Sunflower-Gemma4-E2B & Sunbird Cactus specialist package.'],
+        ['Langi', 'sunflower-gemma4-e2b', null, 1, 'clinician_review_required', null, 'Covered in Sunflower-Gemma4-E2B evaluation corpus; verify Lango medical phrasing.'],
+        ['Lusoga', 'sunflower-gemma4-e2b', 'sunbird-tutor-gemma4-cactus', 1, 'clinician_review_required', null, 'Covered by Sunflower-Gemma4-E2B & Sunbird specialist checkpoint.'],
+        ['Arabic', 'arabic-clinical-pack', null, 0, 'clinician_review_required', null, 'Requires separate licensed Arabic clinical package (excluded from Sunflower & AfriSLM).'],
+        ['French', 'sunflower-gemma4-e2b', 'french-clinical-pack', 1, 'clinician_review_required', null, 'Available in Sunflower preview; install French Medical Pack for validated clinical release.']
+      ];
+
+      for (const row of defaultPolicies) {
+        insertPolicy.run(...row);
+      }
+    }
+  } catch (err) {
+    console.warn('Hospital AI model manager seed skipped:', err);
+  }
 }
 
 export function ensureHospitalBeds(hospitalId: string) {

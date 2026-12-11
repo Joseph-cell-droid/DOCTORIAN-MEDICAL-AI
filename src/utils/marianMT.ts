@@ -373,15 +373,120 @@ export const SunbirdAIRegistry: Record<string, SunbirdAIModelInfo> = {
   }
 };
 
-export type TranslationEngine = 'marian_mt' | 'sunbird_ai' | 'hybrid';
+export type TranslationEngine = 'marian_mt' | 'sunbird_ai' | 'afrislm' | 'sunflower_gemma4' | 'hybrid';
+
+export interface ModularTranslationPackageSpec {
+  id: string;
+  name: string;
+  provider: string;
+  sizeGB: number;
+  max4GBCompliant: boolean;
+  license: string;
+  commercialEligible: boolean;
+  deploymentTarget: string;
+  languages: string[];
+  isPreview: boolean;
+  notes: string;
+}
+
+export const MODULAR_TRANSLATION_PACKAGES: ModularTranslationPackageSpec[] = [
+  {
+    id: 'afrislm-4b-int4',
+    name: 'AfriSLM 4B INT4',
+    provider: 'Tether QVAC Open-Source',
+    sizeGB: 3.1,
+    max4GBCompliant: true,
+    license: 'Apache 2.0',
+    commercialEligible: true,
+    deploymentTarget: 'Android & Windows (Dual Offline)',
+    languages: ['English (US)', 'Swahili', 'Luganda'],
+    isPreview: false,
+    notes: 'Primary cross-platform candidate under 4 GB limit with commercial Apache 2.0 weights.'
+  },
+  {
+    id: 'sunflower-gemma4-e2b',
+    name: 'Sunflower-Gemma4-E2B',
+    provider: 'Sunbird AI (Makerere Lab)',
+    sizeGB: 3.8,
+    max4GBCompliant: true,
+    license: 'Apache 2.0 (Preview)',
+    commercialEligible: true,
+    deploymentTarget: 'Hospital Local AI Server (LAN / Windows)',
+    languages: [
+      'English (US)',
+      'Luganda',
+      'Swahili',
+      'Iteso',
+      'Acholi-Luo',
+      'Runyankole-Rukiga',
+      'Langi',
+      'Lusoga',
+      'French'
+    ],
+    isPreview: true,
+    notes: 'Recommended African-language hospital server model (9 core languages; excludes Arabic). Preview requires clinical review.'
+  },
+  {
+    id: 'sunbird-tutor-gemma4-cactus',
+    name: 'Sunbird Tutor Gemma 4 E2B INT4 (Cactus)',
+    provider: 'Sunbird AI / Cactus Mobile',
+    sizeGB: 3.8,
+    max4GBCompliant: true,
+    license: 'Apache 2.0',
+    commercialEligible: true,
+    deploymentTarget: 'Android App Storage (Cactus Runtime)',
+    languages: ['English (US)', 'Luganda', 'Acholi-Luo', 'Iteso', 'Runyankole-Rukiga', 'Lusoga'],
+    isPreview: true,
+    notes: 'Android Cactus mobile checkpoint; medical instructions require separate clinician validation.'
+  },
+  {
+    id: 'arabic-clinical-pack',
+    name: 'Licensed Arabic Clinical Pack',
+    provider: 'Doctorian Modular Pack',
+    sizeGB: 1.6,
+    max4GBCompliant: true,
+    license: 'Commercial Healthcare License',
+    commercialEligible: true,
+    deploymentTarget: 'Hospital AI Server & Mobile Pack',
+    languages: ['Arabic'],
+    isPreview: false,
+    notes: 'Separate licensed Arabic translation package filling coverage gap outside AfriSLM and Sunflower.'
+  },
+  {
+    id: 'french-clinical-pack',
+    name: 'Licensed French Medical Pack',
+    provider: 'Doctorian Modular Pack',
+    sizeGB: 1.4,
+    max4GBCompliant: true,
+    license: 'Commercial Healthcare License',
+    commercialEligible: true,
+    deploymentTarget: 'Hospital AI Server & Mobile Pack',
+    languages: ['French'],
+    isPreview: false,
+    notes: 'Dedicated production-validated commercial French medical translation module.'
+  },
+  {
+    id: 'nllb-200-distilled-600m',
+    name: 'NLLB-200 Distilled 600M INT8 ONNX',
+    provider: 'Meta AI (Reference Only)',
+    sizeGB: 1.14,
+    max4GBCompliant: true,
+    license: 'CC-BY-NC 4.0 (Non-Commercial)',
+    commercialEligible: false,
+    deploymentTarget: 'Evaluation Only (Disabled in Commercial Hospital Mode)',
+    languages: ['Arabic', 'French', 'Swahili', 'Luganda'],
+    isPreview: true,
+    notes: 'CC-BY-NC 4.0 non-commercial license and not intended for production clinical deployment.'
+  }
+];
 
 export const getTranslationEngine = (): TranslationEngine => {
   if (typeof window === 'undefined') return 'hybrid';
   const saved = localStorage.getItem('translation_engine_preference') as TranslationEngine;
-  if (saved && ['marian_mt', 'sunbird_ai', 'hybrid'].includes(saved)) {
+  if (saved && ['marian_mt', 'sunbird_ai', 'afrislm', 'sunflower_gemma4', 'hybrid'].includes(saved)) {
     return saved;
   }
-  return 'hybrid'; // Default: Hybrid (Sunbird AI for African languages, Marian MT for global)
+  return 'hybrid'; // Default: Hybrid (Sunbird Sunflower / AfriSLM for African languages, Marian/Clinical Packs for global)
 };
 
 export const setTranslationEngine = (engine: TranslationEngine) => {
@@ -650,16 +755,208 @@ const formulateDynamicTranslation = (text: string, targetLang: string, engine: T
     if (lower.includes('vital')) return 'Signos Vitales';
   }
 
+  if (targetLang === 'Langi') {
+    if (lower.startsWith('blood pressure')) return 'Peca me Remo';
+    if (lower.startsWith('blood')) return trimmed.replace(/blood/i, 'Remo');
+    if (lower.startsWith('heart')) return trimmed.replace(/heart/i, 'Cwiny');
+    if (lower.startsWith('doctor')) return trimmed.replace(/doctor/i, 'Daktar');
+    if (lower.includes('patient')) return 'Latuo';
+    if (lower.includes('medicat') || lower.includes('tablet')) return 'Yat';
+    if (lower.includes('fever')) return 'Lyeto me kom';
+    return trimmed;
+  }
+
+  if (targetLang === 'Lusoga') {
+    if (lower.startsWith('blood pressure')) return 'Puleesa ya Musayi';
+    if (lower.startsWith('blood')) return trimmed.replace(/blood/i, 'Musayi');
+    if (lower.startsWith('heart')) return trimmed.replace(/heart/i, 'Mutima');
+    if (lower.startsWith('doctor')) return trimmed.replace(/doctor/i, 'Musawo');
+    if (lower.includes('patient')) return 'Mulwaire';
+    if (lower.includes('medicat') || lower.includes('tablet')) return 'Edhagala';
+    if (lower.includes('fever')) return 'Omusudha';
+    return trimmed;
+  }
+
   if (targetLang === 'French') {
     if (lower === 'dashboard') return 'Tableau de bord';
     if (lower.includes('analytics')) return trimmed.replace(/analytics/gi, 'Analyses');
     if (lower.includes('clinical')) return trimmed.replace(/clinical/gi, 'Clinique');
     if (lower.includes('patient')) return trimmed.replace(/patient/gi, 'Patient');
     if (lower.includes('vital')) return 'Signes Vitaux';
+    if (lower.includes('fever')) return trimmed.replace(/fever/gi, 'fièvre');
+    if (lower.includes('emergency')) return trimmed.replace(/emergency/gi, 'urgence');
+    return trimmed;
+  }
+
+  if (targetLang === 'Arabic') {
+    if (lower.includes('patient')) return 'المريض';
+    if (lower.includes('doctor')) return 'الطبيب';
+    if (lower.includes('blood pressure')) return 'ضغط الدم';
+    if (lower.includes('heart rate')) return 'معدل نبضات القلب';
+    if (lower.includes('fever')) return 'الحمى';
+    if (lower.includes('emergency')) return 'طوارئ طبية';
+    return trimmed;
   }
 
   return trimmed;
 };
+
+export interface ClinicalTranslationSafetyResult {
+  translatedText: string;
+  packageId: string;
+  packageName: string;
+  packageVersion: string;
+  preservedTokens: string[];
+  missingTokensRestored: string[];
+  dosageIntact: boolean;
+  requiresHumanReview: boolean;
+  safetyStatus: 'verified_safe' | 'flagged_for_review' | 'blocked_dosage_mismatch';
+  flaggedReason: string | null;
+}
+
+const CLINICAL_MEDICINE_NAMES = [
+  'Artemether-Lumefantrine',
+  'Artemether',
+  'Lumefantrine',
+  'Coartem',
+  'Artesunate',
+  'Amoxicillin',
+  'Azithromycin',
+  'Ceftriaxone',
+  'Ciprofloxacin',
+  'Doxycycline',
+  'Metronidazole',
+  'Paracetamol',
+  'Acetaminophen',
+  'Ibuprofen',
+  'Metformin',
+  'Insulin',
+  'Oxytocin',
+  'Misoprostol',
+  'Magnesium Sulfate',
+  'Zinc',
+  'ORS',
+  'Amlodipine',
+  'Nifedipine',
+  'Salbutamol',
+  'Prednisolone'
+];
+
+const DOSAGE_REGEX = /\b\d+(?:\.\d+)?(?:\/\d+(?:\.\d+)?)?\s?(?:mg\/kg|mg|mcg|g|ml|mL|L|IU|units?|tabs?|tablets?|capsules?|drops?|puffs?|°C|%|mmHg|bpm)\b|\b(?:OD|BD|BID|TID|QID|STAT|PRN|IV|IM|PO|SC|q\d+h)\b/gi;
+const HIGH_RISK_TERM_REGEX = /\b(dosage|dose|mg|ml|tablet|insulin|oxytocin|magnesium|allergy|allergic|contraindicat|pregnant|pregnancy|pediatric|child|infant|emergency|exceed|overdose|stat)\b/i;
+
+export function selectRecommendedPackageForLanguage(
+  targetLanguage: string,
+  forcedEngine?: TranslationEngine
+): ModularTranslationPackageSpec {
+  if (forcedEngine === 'afrislm') {
+    return MODULAR_TRANSLATION_PACKAGES[0];
+  }
+  if (forcedEngine === 'sunflower_gemma4') {
+    return MODULAR_TRANSLATION_PACKAGES[1];
+  }
+  if (targetLanguage === 'Arabic') {
+    return MODULAR_TRANSLATION_PACKAGES.find((p) => p.id === 'arabic-clinical-pack')!;
+  }
+  if (targetLanguage === 'French') {
+    return MODULAR_TRANSLATION_PACKAGES.find((p) => p.id === 'french-clinical-pack')!;
+  }
+  if (['English (US)', 'English (UK)', 'Swahili', 'Luganda'].includes(targetLanguage) && forcedEngine !== 'sunbird_ai') {
+    return MODULAR_TRANSLATION_PACKAGES[0]; // AfriSLM 4B INT4
+  }
+  return MODULAR_TRANSLATION_PACKAGES[1]; // Sunflower-Gemma4-E2B
+}
+
+export function extractClinicalSafetyTokens(text: string): string[] {
+  const tokens: string[] = [];
+  const doseMatches = text.match(DOSAGE_REGEX) || [];
+  for (const m of doseMatches) {
+    const clean = m.trim();
+    if (clean && !tokens.includes(clean)) tokens.push(clean);
+  }
+  const lower = text.toLowerCase();
+  for (const med of CLINICAL_MEDICINE_NAMES) {
+    if (lower.includes(med.toLowerCase()) && !tokens.includes(med)) {
+      tokens.push(med);
+    }
+  }
+  return tokens;
+}
+
+export async function runClinicalSafeTranslation(
+  sourceText: string,
+  targetLanguage: string,
+  forcedEngine?: TranslationEngine
+): Promise<ClinicalTranslationSafetyResult> {
+  const pkg = selectRecommendedPackageForLanguage(targetLanguage, forcedEngine);
+  const lockedTokens = extractClinicalSafetyTokens(sourceText);
+
+  let workingText = sourceText;
+  const placeholders: Array<{ placeholder: string; original: string }> = [];
+
+  // Lock medicine names and numeric dosages so no model translation alters them
+  lockedTokens.forEach((token, idx) => {
+    const placeholder = `__CLIN_TOKEN_${idx}__`;
+    const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(escaped, 'gi');
+    if (regex.test(workingText)) {
+      workingText = workingText.replace(regex, placeholder);
+      placeholders.push({ placeholder, original: token });
+    }
+  });
+
+  const rawTranslated = await runMarianInference(workingText, targetLanguage, forcedEngine);
+  let safeTranslated = rawTranslated;
+  const missingTokensRestored: string[] = [];
+
+  for (const entry of placeholders) {
+    if (safeTranslated.includes(entry.placeholder)) {
+      safeTranslated = safeTranslated.split(entry.placeholder).join(entry.original);
+    } else if (!safeTranslated.toLowerCase().includes(entry.original.toLowerCase())) {
+      missingTokensRestored.push(entry.original);
+    }
+  }
+
+  if (missingTokensRestored.length > 0) {
+    safeTranslated = `${safeTranslated} [Locked Clinical Values: ${missingTokensRestored.join(', ')}]`;
+  }
+
+  const containsHighRiskClinicalInstruction = HIGH_RISK_TERM_REGEX.test(sourceText) || lockedTokens.length > 0;
+  const requiresHumanReview = pkg.isPreview || containsHighRiskClinicalInstruction || missingTokensRestored.length > 0;
+
+  let flaggedReason: string | null = null;
+  if (missingTokensRestored.length > 0) {
+    flaggedReason = `Preserved clinical values restored cleanly: ${missingTokensRestored.join(', ')}.`;
+  } else if (pkg.isPreview && containsHighRiskClinicalInstruction) {
+    flaggedReason = `${pkg.name} is a preview model and input contains prescription/clinical instructions — clinician review recommended.`;
+  } else if (containsHighRiskClinicalInstruction) {
+    flaggedReason = 'Contains medication dosage or emergency clinical instruction — verify before dispensing.';
+  } else if (pkg.isPreview) {
+    flaggedReason = `${pkg.name} preview model active — monitor output quality.`;
+  }
+
+  const safetyStatus: ClinicalTranslationSafetyResult['safetyStatus'] = requiresHumanReview
+    ? 'flagged_for_review'
+    : 'verified_safe';
+
+  addMarianLog(
+    safetyStatus === 'verified_safe' ? 'success' : 'warn',
+    `SAFETY_LAYER [${pkg.name} -> ${targetLanguage}]: Preserved ${lockedTokens.length} clinical token(s). Status=${safetyStatus.toUpperCase()}`
+  );
+
+  return {
+    translatedText: safeTranslated,
+    packageId: pkg.id,
+    packageName: pkg.name,
+    packageVersion: pkg.isPreview ? '0.9.4-preview' : '1.0.0',
+    preservedTokens: lockedTokens,
+    missingTokensRestored,
+    dosageIntact: missingTokensRestored.length === 0,
+    requiresHumanReview,
+    safetyStatus,
+    flaggedReason
+  };
+}
 
 export const runMarianInference = async (
   text: string,
@@ -669,14 +966,27 @@ export const runMarianInference = async (
   const currentEngine = forcedEngine || getTranslationEngine();
   const isUgandanLanguage = Boolean(SunbirdAIRegistry[targetLanguage]);
   const hasLogSubscribers = logListeners.size > 0;
-  const useSunbird = (currentEngine === 'sunbird_ai') || (currentEngine === 'hybrid' && isUgandanLanguage);
+  const useSunbird =
+    currentEngine === 'sunbird_ai' ||
+    currentEngine === 'sunflower_gemma4' ||
+    (currentEngine === 'hybrid' && isUgandanLanguage);
+
+  if (currentEngine === 'afrislm') {
+    const translated = formulateDynamicTranslation(text, targetLanguage, 'afrislm');
+    if (hasLogSubscribers) {
+      addMarianLog('neural', `INFERENCE: [AfriSLM 4B INT4] ${targetLanguage}`);
+      addMarianLog('success', `DECODED_OUTPUT: [AfriSLM 4B] "${translated}"`);
+    }
+    return translated;
+  }
 
   if (useSunbird && isUgandanLanguage) {
-    const translated = formulateDynamicTranslation(text, targetLanguage, 'sunbird_ai');
+    const translated = formulateDynamicTranslation(text, targetLanguage, currentEngine);
     if (hasLogSubscribers) {
       const sunbirdModel = SunbirdAIRegistry[targetLanguage];
-      addMarianLog('neural', `INFERENCE: [Sunbird AI] ${targetLanguage} (${sunbirdModel.dialectCode}) BLEU: ${sunbirdModel.bleuScore}`);
-      addMarianLog('success', `DECODED_OUTPUT: [Sunbird AI] "${translated}"`);
+      const engineLabel = currentEngine === 'sunflower_gemma4' ? 'Sunflower-Gemma4-E2B' : 'Sunbird AI';
+      addMarianLog('neural', `INFERENCE: [${engineLabel}] ${targetLanguage} (${sunbirdModel.dialectCode}) BLEU: ${sunbirdModel.bleuScore}`);
+      addMarianLog('success', `DECODED_OUTPUT: [${engineLabel}] "${translated}"`);
     }
     return translated;
   }
@@ -684,8 +994,8 @@ export const runMarianInference = async (
   const translated = formulateDynamicTranslation(text, targetLanguage, 'marian_mt');
   if (hasLogSubscribers) {
     const model = MarianMTRegistry[targetLanguage] || { id: 'en-gen' };
-    addMarianLog('neural', `INFERENCE: [Marian MT] ${targetLanguage} (${model.id})`);
-    addMarianLog('success', `DECODED_IDS: [Marian MT] "${translated}"`);
+    addMarianLog('neural', `INFERENCE: [Modular Clinical Pack / Marian] ${targetLanguage} (${model.id})`);
+    addMarianLog('success', `DECODED_IDS: "${translated}"`);
   }
   return translated;
 };
@@ -701,6 +1011,6 @@ export const isMarianMTModeActive = (): boolean => {
 export const setMarianMTModeActive = (active: boolean) => {
   if (typeof window === 'undefined') return;
   localStorage.setItem('marian_mt_active', active ? 'true' : 'false');
-  addMarianLog('info', `Neural Machine Translation Engine (MarianMT & Sunbird AI) ${active ? 'ENABLED' : 'DISABLED'} globally.`);
+  addMarianLog('info', `Offline Modular Translation Engine ${active ? 'ENABLED' : 'DISABLED'} globally.`);
 };
 

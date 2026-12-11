@@ -36,6 +36,13 @@ import { UGANDAN_CLINICIAN_PERSONAS, ClinicianPersona } from '../utils/ugandanMe
 import { speechEngine } from '../utils/speechEngine';
 import { SUPPORTED_LANGUAGES, getAppLanguage, getLanguageFontProfile, normalizeLanguageCode } from '../utils/translations';
 import {
+  getSpeechLocaleForLanguage,
+  isWebSpeechRecognitionAvailable,
+  startAudioClipRecorder,
+  translateClinicalSpeechText,
+  type RecorderSessionHandle
+} from '../utils/voiceTranslator';
+import {
   createCallRoomId,
   generateClinicalCallReply,
   generatePostCallSoapSummary,
@@ -57,17 +64,6 @@ interface DoctorianVideoConsultationModalProps {
   onSwitchToVoice?: () => void;
   initialRoomId?: string;
 }
-
-const VIDEO_BCP47_MAP: Record<string, { stt: string; tts: string }> = {
-  English: { stt: 'en-US', tts: 'en-US' },
-  Swahili: { stt: 'sw-KE', tts: 'sw-KE' },
-  Luganda: { stt: 'en-UG', tts: 'en-UG' },
-  'Acholi-Luo': { stt: 'en-UG', tts: 'en-UG' },
-  'Runyankole-Rukiga': { stt: 'en-UG', tts: 'en-UG' },
-  French: { stt: 'fr-FR', tts: 'fr-FR' },
-  Spanish: { stt: 'es-ES', tts: 'es-ES' },
-  Arabic: { stt: 'ar-SA', tts: 'ar-SA' }
-};
 
 export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultationModalProps> = ({
   isOpen,
@@ -95,6 +91,8 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
   const [showChrome, setShowChrome] = useState(true);
   const [liveVoiceTranslate, setLiveVoiceTranslate] = useState<boolean>(true);
   const [interimSpoken, setInterimSpoken] = useState<string>('');
+  const [isRecordingVoiceClip, setIsRecordingVoiceClip] = useState(false);
+  const [isClipTranscribing, setIsClipTranscribing] = useState(false);
 
   // Slide-up bottom drawer (hidden by default so call screen stays plain & card-free)
   const [drawerTab, setDrawerTab] = useState<'dialogue' | 'invite' | 'vitals' | 'soap' | null>(null);
@@ -170,6 +168,7 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
   const pendingJoinRoomRef = useRef<string | null>(initialRoomId ? initialRoomId.trim().toUpperCase() : null);
   const transcriptBottomRef = useRef<HTMLDivElement | null>(null);
   const remoteFrameTimeoutRef = useRef<number | null>(null);
+  const voiceClipRecorderRef = useRef<RecorderSessionHandle | null>(null);
 
   const formatTimer = (sec: number) => {
     const m = Math.floor(sec / 60);
@@ -448,6 +447,10 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
     speechEngine.stopListening();
     speechEngine.stopSpeaking();
     speechEngine.stopMicrophoneAnalyser();
+    voiceClipRecorderRef.current?.cancel();
+    voiceClipRecorderRef.current = null;
+    setIsRecordingVoiceClip(false);
+    setIsClipTranscribing(false);
     if (localStreamRef.current) {
       localStreamRef.current.getTracks().forEach((t) => t.stop());
       localStreamRef.current = null;
@@ -513,18 +516,28 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
     [selectedSmsContact, roomId, autoSmsEnabled, customSmsNote, pairedNotifyId, callSeconds, patientCtx.name]
   );
 
-  // Process user speech/text query and speak clinical answer
+  // Process user speech/text query and speak clinical answer with dosage-safe translation
   const handleClinicianTurn = useCallback(
     async (userQuery: string) => {
       const cleaned = userQuery.trim();
       if (!cleaned) return;
 
       const stamp = formatTimer(callSeconds);
+      const patientEntryId = `pt-${Date.now()}`;
+      let translatedPatientText: string | undefined;
+      if (liveVoiceTranslate && language !== 'English') {
+        const res = await translateClinicalSpeechText(cleaned, language).catch(() => null);
+        if (res && res.translatedText && res.translatedText !== cleaned) {
+          translatedPatientText = res.translatedText;
+        }
+      }
+
       const patientEntry: CallTranscriptEntry = {
-        id: `pt-${Date.now()}`,
+        id: patientEntryId,
         speaker: 'Patient',
         speakerName: patientCtx.name,
         text: cleaned,
+        translatedText: translatedPatientText,
         time: stamp
       };
       setTranscript((prev) => [...prev, patientEntry]);
@@ -539,24 +552,32 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
         forceOffline: isOfflineMode
       });
 
+      let safeTranslation = translation;
+      if (liveVoiceTranslate && language !== 'English') {
+        const verified = await translateClinicalSpeechText(reply, language).catch(() => null);
+        if (verified && verified.translatedText && verified.translatedText !== reply) {
+          safeTranslation = verified.translatedText;
+        }
+      }
+
       setIsThinking(false);
       setInterimSpoken('');
       setLiveCaption(reply);
-      setLiveCaptionTranslated(translation);
+      setLiveCaptionTranslated(safeTranslation);
 
       const docEntry: CallTranscriptEntry = {
         id: `doc-${Date.now()}`,
         speaker: 'Doctor',
         speakerName: selectedClinician.name,
         text: reply,
-        translatedText: language !== 'English' ? translation : undefined,
+        translatedText: language !== 'English' ? safeTranslation : undefined,
         time: formatTimer(callSeconds + 1)
       };
       setTranscript((prev) => [...prev, docEntry]);
 
       if (isSpeakerOn && !hasRemoteStream && !remoteFallbackFrame) {
-        const bcp = (VIDEO_BCP47_MAP[language] || VIDEO_BCP47_MAP.English).tts;
-        const spokenOutput = liveVoiceTranslate && language !== 'English' && translation ? translation : reply;
+        const bcp = getSpeechLocaleForLanguage(language);
+        const spokenOutput = liveVoiceTranslate && language !== 'English' && safeTranslation ? safeTranslation : reply;
         speechEngine.speak(spokenOutput, {
           rate: 0.96,
           lang: bcp,
@@ -580,6 +601,43 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
     ]
   );
 
+  // Push-to-transcribe clip capture (universal fallback when Web Speech API is unavailable)
+  const handleToggleVoiceClipTranslate = useCallback(async () => {
+    if (isRecordingVoiceClip && voiceClipRecorderRef.current) {
+      setIsRecordingVoiceClip(false);
+      setIsClipTranscribing(true);
+      try {
+        const result = await voiceClipRecorderRef.current.stopAndTranscribe(language);
+        voiceClipRecorderRef.current = null;
+        if (result.transcript) {
+          if (liveVoiceTranslate && language !== 'English') {
+            const tr = await translateClinicalSpeechText(result.transcript, language).catch(() => null);
+            setLiveCaption(result.transcript);
+            if (tr?.translatedText) setLiveCaptionTranslated(tr.translatedText);
+            setShowCaptions(true);
+          }
+          await handleClinicianTurn(result.transcript);
+        }
+      } catch {
+        setLiveCaption('Could not transcribe voice clip; please speak closer or type.');
+      } finally {
+        setIsClipTranscribing(false);
+      }
+      return;
+    }
+
+    try {
+      const session = await startAudioClipRecorder();
+      voiceClipRecorderRef.current = session;
+      setIsRecordingVoiceClip(true);
+      setShowCaptions(true);
+      setInterimSpoken('Listening to voice clip...');
+    } catch {
+      setIsRecordingVoiceClip(false);
+      setDrawerTab('dialogue');
+    }
+  }, [handleClinicianTurn, isRecordingVoiceClip, language, liveVoiceTranslate]);
+
   // Live speech captioning when in AI Studio mode & Mic is ON
   useEffect(() => {
     if (!isOpen || !isMicOn || hasRemoteStream || remoteFallbackFrame) {
@@ -588,8 +646,8 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
       return;
     }
 
-    if (speechEngine.isSTTSupported()) {
-      const sttLang = (VIDEO_BCP47_MAP[language] || VIDEO_BCP47_MAP.English).stt;
+    if (speechEngine.isSTTSupported() || isWebSpeechRecognitionAvailable()) {
+      const sttLang = getSpeechLocaleForLanguage(language);
       speechEngine.startListening(
         {
           onResult: (spoken, isFinal) => {
@@ -634,7 +692,7 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
       }
     ]);
     if (isSpeakerOn && !hasRemoteStream && !remoteFallbackFrame) {
-      const bcp = (VIDEO_BCP47_MAP[language] || VIDEO_BCP47_MAP.English).tts;
+      const bcp = getSpeechLocaleForLanguage(language);
       const spokenGreeting = liveVoiceTranslate && language !== 'English' && g.translation ? g.translation : g.primary;
       speechEngine.speak(spokenGreeting, {
         rate: 0.96,
@@ -947,7 +1005,7 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
         )}
       </AnimatePresence>
 
-      {/* BOTTOM-ONLY WHATSAPP CIRCULAR BUTTONS — ZERO WRAPPING CARD, ZERO TOP BUTTONS */}
+      {/* PLAIN MINIMAL-ICON BOTTOM DOCK (STRICTLY 5 CIRCULAR ICONS) */}
       <AnimatePresence>
         {(showChrome || drawerTab !== null) && (
           <motion.footer
@@ -957,80 +1015,70 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
             transition={{ duration: 0.16 }}
             className="absolute bottom-0 inset-x-0 z-25 pb-[calc(env(safe-area-inset-bottom,0px)+20px)] pt-4 px-3 flex items-center justify-center pointer-events-none"
           >
-            <div className="pointer-events-auto flex items-center justify-center gap-3 sm:gap-5">
-              {/* 1. Flip Camera */}
-              <button
-                type="button"
-                onClick={() => setFacingMode((m) => (m === 'user' ? 'environment' : 'user'))}
-                aria-label="Flip front/rear camera"
-                title="Flip Camera"
-                className="w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-black/45 hover:bg-black/65 backdrop-blur-md text-white flex items-center justify-center cursor-pointer transition-all active:scale-90"
-              >
-                <SwitchCamera size={21} />
-              </button>
-
-              {/* 2. Video On/Off */}
-              <button
-                type="button"
-                onClick={() => setIsCameraOn((v) => !v)}
-                aria-label={isCameraOn ? 'Turn off camera' : 'Turn on camera'}
-                title={isCameraOn ? 'Camera On' : 'Camera Off'}
-                className={`w-12 h-12 sm:w-14 sm:h-14 rounded-full backdrop-blur-md flex items-center justify-center cursor-pointer transition-all active:scale-90 ${
-                  isCameraOn ? 'bg-black/45 hover:bg-black/65 text-white' : 'bg-white text-slate-950'
-                }`}
-              >
-                {isCameraOn ? <Video size={21} /> : <VideoOff size={21} />}
-              </button>
-
-              {/* 3. Speaker */}
-              <button
-                type="button"
-                onClick={() => {
-                  if (isSpeakerOn) speechEngine.stopSpeaking();
-                  setIsSpeakerOn((v) => !v);
-                }}
-                aria-label={isSpeakerOn ? 'Mute speaker' : 'Unmute speaker'}
-                title="Speaker"
-                className={`w-12 h-12 sm:w-14 sm:h-14 rounded-full backdrop-blur-md flex items-center justify-center cursor-pointer transition-all active:scale-90 ${
-                  isSpeakerOn ? 'bg-black/45 hover:bg-black/65 text-white' : 'bg-white text-slate-950'
-                }`}
-              >
-                {isSpeakerOn ? <Volume2 size={21} /> : <VolumeX size={21} />}
-              </button>
-
-              {/* 4. Microphone */}
+            <div className="pointer-events-auto flex items-center justify-center gap-4 sm:gap-6">
+              {/* 1. Microphone */}
               <button
                 type="button"
                 onClick={() => setIsMicOn((v) => !v)}
                 aria-label={isMicOn ? 'Mute microphone' : 'Unmute microphone'}
                 title={isMicOn ? 'Mute' : 'Unmute'}
                 className={`w-12 h-12 sm:w-14 sm:h-14 rounded-full backdrop-blur-md flex items-center justify-center cursor-pointer transition-all active:scale-90 ${
-                  isMicOn ? 'bg-black/45 hover:bg-black/65 text-white' : 'bg-white text-slate-950'
+                  isMicOn ? 'bg-black/50 hover:bg-black/70 text-white' : 'bg-white text-slate-950'
                 }`}
               >
                 {isMicOn ? <Mic size={21} /> : <MicOff size={21} />}
               </button>
 
-              {/* 5. Call Peer / Chat / Options Sheet */}
+              {/* 2. Camera On/Off */}
+              <button
+                type="button"
+                onClick={() => setIsCameraOn((v) => !v)}
+                aria-label={isCameraOn ? 'Turn off camera' : 'Turn on camera'}
+                title={isCameraOn ? 'Camera On' : 'Camera Off'}
+                className={`w-12 h-12 sm:w-14 sm:h-14 rounded-full backdrop-blur-md flex items-center justify-center cursor-pointer transition-all active:scale-90 ${
+                  isCameraOn ? 'bg-black/50 hover:bg-black/70 text-white' : 'bg-white text-slate-950'
+                }`}
+              >
+                {isCameraOn ? <Video size={21} /> : <VideoOff size={21} />}
+              </button>
+
+              {/* 3. Voice-to-Text Translation & Captions */}
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !showCaptions;
+                  setShowCaptions(next);
+                  if (next) setLiveVoiceTranslate(true);
+                }}
+                aria-label="Toggle live voice translation captions"
+                title={`Voice-to-Text Translation (${language})`}
+                className={`w-12 h-12 sm:w-14 sm:h-14 rounded-full backdrop-blur-md flex items-center justify-center cursor-pointer transition-all active:scale-90 ${
+                  showCaptions ? 'bg-cyan-400 text-slate-950' : 'bg-black/50 hover:bg-black/70 text-white'
+                }`}
+              >
+                <Languages size={21} />
+              </button>
+
+              {/* 4. Options, Camera Flip, Speaker & Chat Drawer */}
               <button
                 type="button"
                 onClick={() =>
                   setDrawerTab((t) => (t ? null : hasLiveRemoteFeed ? 'dialogue' : 'invite'))
                 }
-                aria-label="Call peer, chat and options"
-                title="Call Peer, Chat & Options"
+                aria-label="Call options, camera flip, chat and peer invite"
+                title="Options, Chat & Call Peer"
                 className={`w-12 h-12 sm:w-14 sm:h-14 rounded-full backdrop-blur-md flex items-center justify-center cursor-pointer transition-all active:scale-90 ${
                   drawerTab
                     ? 'bg-white text-slate-950'
                     : peerState === 'ringing'
-                    ? 'bg-emerald-500 text-white animate-pulse'
-                    : 'bg-black/45 hover:bg-black/65 text-white'
+                    ? 'bg-emerald-500 text-white'
+                    : 'bg-black/50 hover:bg-black/70 text-white'
                 }`}
               >
                 <MoreHorizontal size={21} />
               </button>
 
-              {/* 6. Red End Call */}
+              {/* 5. End Call */}
               <button
                 type="button"
                 onClick={handleHangUp}
@@ -1055,7 +1103,7 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
             transition={{ type: 'spring', damping: 28, stiffness: 300 }}
             className="fixed inset-x-0 bottom-[calc(env(safe-area-inset-bottom,0px)+88px)] z-30 mx-auto max-w-lg px-3"
           >
-            <div className="rounded-3xl bg-[#0c1322]/95 backdrop-blur-2xl border border-white/15 shadow-2xl overflow-hidden flex flex-col max-h-[62dvh]">
+            <div className="rounded-3xl bg-[#0c1322]/95 backdrop-blur-2xl border border-white/15 shadow-2xl overflow-hidden flex flex-col max-h-[64dvh]">
               {/* Sheet Header & Clean Tabs */}
               <div className="px-3.5 py-2.5 border-b border-white/10 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
@@ -1085,6 +1133,29 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
                 <div className="flex items-center gap-1 shrink-0">
                   <button
                     type="button"
+                    onClick={() => setFacingMode((m) => (m === 'user' ? 'environment' : 'user'))}
+                    aria-label="Flip front/rear camera"
+                    title="Flip Camera"
+                    className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white cursor-pointer"
+                  >
+                    <SwitchCamera size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isSpeakerOn) speechEngine.stopSpeaking();
+                      setIsSpeakerOn((v) => !v);
+                    }}
+                    aria-label={isSpeakerOn ? 'Mute speaker' : 'Unmute speaker'}
+                    title={isSpeakerOn ? 'Speaker On' : 'Speaker Muted'}
+                    className={`w-8 h-8 rounded-full flex items-center justify-center cursor-pointer transition-colors ${
+                      isSpeakerOn ? 'bg-white/10 hover:bg-white/20 text-white' : 'bg-white text-slate-950'
+                    }`}
+                  >
+                    {isSpeakerOn ? <Volume2 size={14} /> : <VolumeX size={14} />}
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setShowCaptions((v) => !v)}
                     aria-label="Toggle live captions"
                     title="Live Captions"
@@ -1092,7 +1163,7 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
                       showCaptions ? 'bg-cyan-500 text-slate-950' : 'bg-white/10 hover:bg-white/20 text-white'
                     }`}
                   >
-                    <Subtitles size={15} />
+                    <Subtitles size={14} />
                   </button>
                   <button
                     type="button"
@@ -1100,7 +1171,7 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
                     aria-label="Close panel"
                     className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white cursor-pointer shrink-0"
                   >
-                    <X size={15} />
+                    <X size={14} />
                   </button>
                 </div>
               </div>
@@ -1108,7 +1179,7 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
               {/* TAB: LIVE CHAT & TRANSLATION */}
               {drawerTab === 'dialogue' && (
                 <div className="flex-1 min-h-0 flex flex-col">
-                  <div className="px-3 py-2 border-b border-white/10 flex items-center justify-between gap-2">
+                  <div className="px-3 py-2 border-b border-white/10 flex flex-wrap items-center justify-between gap-2">
                     <select
                       value={language}
                       onChange={(e) => {
@@ -1118,7 +1189,7 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
                         setLiveCaption(g.primary);
                         setLiveCaptionTranslated(g.translation);
                       }}
-                      aria-label="Language"
+                      aria-label="Translation language"
                       className="bg-slate-900 border border-white/15 rounded-lg px-2 py-1 text-xs text-white focus:outline-none"
                     >
                       {SUPPORTED_LANGUAGES.map((lang) => (
@@ -1136,7 +1207,7 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
                         }`}
                       >
                         <Languages size={12} />
-                        <span>Translate</span>
+                        <span>Translate {liveVoiceTranslate ? 'ON' : 'OFF'}</span>
                       </button>
                       <button
                         type="button"
@@ -1206,6 +1277,25 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
                   </div>
 
                   <form onSubmit={handleSendText} className="p-2.5 border-t border-white/10 flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isClipTranscribing}
+                      onClick={() => void handleToggleVoiceClipTranslate()}
+                      title={isRecordingVoiceClip ? 'Stop & translate voice clip' : 'Record & translate voice clip'}
+                      className={`w-9 h-9 rounded-full flex items-center justify-center cursor-pointer shrink-0 transition-colors ${
+                        isRecordingVoiceClip
+                          ? 'bg-rose-500 text-white'
+                          : 'bg-white/10 hover:bg-white/20 text-cyan-300'
+                      }`}
+                    >
+                      {isClipTranscribing ? (
+                        <DoctorianLoader className="w-4 h-4 text-cyan-300" />
+                      ) : isRecordingVoiceClip ? (
+                        <MicOff size={15} />
+                      ) : (
+                        <Mic size={15} />
+                      )}
+                    </button>
                     <input
                       type="text"
                       value={messageInput}

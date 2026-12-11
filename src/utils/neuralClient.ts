@@ -58,6 +58,7 @@ export interface NeuralSignalPacket {
 
 const LOCAL_SIGNALS_KEY = 'doctorian_neural_signals_cache_v1';
 const CHANNEL_NAME = 'doctorian_neural_mesh';
+const AUTH_ALERT_CHANNEL_NAME = 'doctorian_auth_alerts';
 
 let socket: WebSocket | null = null;
 let reconnectTimer: number | null = null;
@@ -65,7 +66,23 @@ let heartbeatTimer: number | null = null;
 let reconnectAttempt = 0;
 let lastPingSentTs = 0;
 let bc: BroadcastChannel | null = null;
+let authBc: BroadcastChannel | null = null;
 let started = false;
+
+function getAuthBroadcastChannel(): BroadcastChannel | null {
+  if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') return null;
+  if (!authBc) {
+    authBc = new BroadcastChannel(AUTH_ALERT_CHANNEL_NAME);
+    authBc.onmessage = (event) => {
+      if (event?.data?.type === 'auth:2fa_challenge' && event.data.challenge) {
+        window.dispatchEvent(new CustomEvent('doctorian-2fa-alert', { detail: event.data.challenge }));
+      } else if (event?.data?.type === 'auth:2fa_resolved' && event.data.detail) {
+        window.dispatchEvent(new CustomEvent('doctorian-2fa-resolved', { detail: event.data.detail }));
+      }
+    };
+  }
+  return authBc;
+}
 
 function getBroadcastChannel(): BroadcastChannel | null {
   if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') return null;
@@ -134,6 +151,10 @@ function connectSocket() {
       lastPingSentTs = Date.now();
       try {
         socket?.send(JSON.stringify({ type: 'ping', clientTs: lastPingSentTs }));
+        const latestTok = tokenResolver ? tokenResolver() : null;
+        if (latestTok) {
+          socket?.send(JSON.stringify({ type: 'auth', token: latestTok }));
+        }
       } catch {}
       window.dispatchEvent(new CustomEvent('doctorian-neural-status', { detail: { connected: true, latencyMs: wsLatencyMs } }));
       void flushNeuralOutbox();
@@ -156,6 +177,18 @@ function connectSocket() {
             wsLatencyMs = Math.max(1, Date.now() - ref);
             window.dispatchEvent(new CustomEvent('doctorian-neural-status', { detail: { connected: true, latencyMs: wsLatencyMs } }));
           }
+        } else if (data?.type === 'auth:ack') {
+          window.dispatchEvent(new CustomEvent('doctorian-neural-auth-synced', { detail: data }));
+        } else if (data?.type === 'auth:2fa_challenge' && data.challenge) {
+          try {
+            getAuthBroadcastChannel()?.postMessage({ type: 'auth:2fa_challenge', challenge: data.challenge });
+          } catch {}
+          window.dispatchEvent(new CustomEvent('doctorian-2fa-alert', { detail: data.challenge }));
+        } else if (data?.type === 'auth:2fa_resolved') {
+          try {
+            getAuthBroadcastChannel()?.postMessage({ type: 'auth:2fa_resolved', detail: data });
+          } catch {}
+          window.dispatchEvent(new CustomEvent('doctorian-2fa-resolved', { detail: data }));
         } else if (data?.type === 'neural:connected') {
           if (Array.isArray(data.onlineUserIds)) {
             liveOnlineUserIds = data.onlineUserIds;
@@ -223,8 +256,14 @@ export function startNeuralMeshClient() {
   if (typeof window === 'undefined' || started) return;
   started = true;
   getBroadcastChannel();
+  getAuthBroadcastChannel();
   getCommBroadcastChannel();
   connectSocket();
+
+  window.addEventListener('doctorian-auth-updated', (event: Event) => {
+    const token = (event as CustomEvent)?.detail?.token ?? (tokenResolver ? tokenResolver() : null);
+    notifyNeuralAuthChanged(token);
+  });
 
   window.addEventListener('online', () => {
     reconnectAttempt = 0;
@@ -248,6 +287,36 @@ export function startNeuralMeshClient() {
       try { socket.close(); } catch {}
     }
   });
+}
+
+export function notifyNeuralAuthChanged(token?: string | null) {
+  if (typeof window === 'undefined') return;
+  const resolved = token !== undefined ? token : (tokenResolver ? tokenResolver() : null);
+  if (socket && socket.readyState === WebSocket.OPEN) {
+    try {
+      socket.send(JSON.stringify({ type: 'auth', token: resolved || null }));
+    } catch {}
+  } else if (resolved) {
+    reconnectNeuralMeshClient();
+  }
+}
+
+export function watch2FAChallengeOnSocket(challengeId: string) {
+  if (typeof window === 'undefined' || !challengeId) return;
+  getAuthBroadcastChannel();
+  if (!socket || socket.readyState !== WebSocket.OPEN) {
+    connectSocket();
+  }
+  const tryWatch = (attempt = 0) => {
+    if (socket && socket.readyState === WebSocket.OPEN) {
+      try {
+        socket.send(JSON.stringify({ type: 'auth:watch_challenge', challengeId }));
+      } catch {}
+    } else if (attempt < 8) {
+      window.setTimeout(() => tryWatch(attempt + 1), 350);
+    }
+  };
+  tryWatch(0);
 }
 
 export function reconnectNeuralMeshClient() {
@@ -381,9 +450,16 @@ export async function sendNeuralSignal(input: {
   }
 
   try {
+    const reqHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+    const authTok = tokenResolver ? tokenResolver() : null;
+    if (authTok) reqHeaders['Authorization'] = `Bearer ${authTok}`;
+    if (typeof document !== 'undefined') {
+      const csrfMatch = document.cookie.match(/(?:^|; )csrfToken=([^;]*)/);
+      if (csrfMatch) reqHeaders['X-CSRF-Token'] = decodeURIComponent(csrfMatch[1]);
+    }
     const res = await fetch('/api/neural/signal', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: reqHeaders,
       body: JSON.stringify(input),
       credentials: 'include'
     });

@@ -386,7 +386,7 @@ export const HelpCenter: React.FC<SubViewProps> = ({ user, onNavigate, onStartTu
                   </div>
                   <h3 className="text-xl font-black uppercase tracking-tight text-slate-950 dark:text-white">Cognis Ambient Soundscape</h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed mt-2 font-semibold">
-                    Inoculate yourself from mental fatigue. Priming the soundscape triggers gentle background binaural beats when interacting with <span className="text-blue-600 dark:text-blue-500 font-bold">CognisHub Node</span> or <span className="text-blue-600 dark:text-blue-500 font-bold">Neural Training Hub</span>.
+                    Inoculate yourself from mental fatigue. Priming the soundscape triggers gentle background binaural beats when interacting with <span className="text-blue-600 dark:text-blue-500 font-bold">Research Hub</span> or <span className="text-blue-600 dark:text-blue-500 font-bold">Neural Training Hub</span>.
                   </p>
                 </div>
 

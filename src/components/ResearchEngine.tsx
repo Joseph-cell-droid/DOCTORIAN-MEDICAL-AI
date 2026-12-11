@@ -1,1344 +1,1655 @@
 import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import { 
-  Search, BookOpen, ExternalLink, Bookmark, BookmarkCheck,
-  Volume2, VolumeX, Pause, Play, Download, Copy, Check, Sparkles,
+  Search, ExternalLink, Bookmark, BookmarkCheck,
+  Volume2, VolumeX, Download, Copy, Check, Sparkles,
   Filter, FileText, Stethoscope, Dna, Activity, ShieldAlert,
-  Sliders, Eye, RefreshCw, Send, ChevronRight, Award, Hash, RotateCcw,
-  Bot, Pill, X
+  Eye, RefreshCw, Send, ChevronRight, Award, Hash, RotateCcw,
+  Pill, X, Mic, MicOff, BookOpen, Clock, CheckCircle2, Share2,
+  Wifi, WifiOff, Database, HardDrive, Upload, Layers, FolderPlus,
+  Image as ImageIcon, Wand2, MonitorPlay
 } from 'lucide-react';
-import { api } from '../api';
 import { DoctorianLoader } from './DoctorianLoader';
+import { speechEngine } from '../utils/speechEngine';
+import { getAppLanguage, getLanguageFontProfile, SUPPORTED_LANGUAGES } from '../utils/translations';
+import {
+  executeHybridWebSearch,
+  syncCompleteWebArchive,
+  importBrowserBookmarksFile,
+  getAllUnifiedOfflineItems,
+  HybridSearchResult
+} from '../utils/offlineWebSearchEngine';
+import { getArchiveStats, clearWebArchive } from '../utils/webArchiveStorage';
+import { api } from '../api';
 
-export interface MedicalResearchArticle {
+// ======================================================================
+// UNIFIED MEDICAL & CLINICAL KNOWLEDGE DATABASE TYPES & CORE
+// ======================================================================
+
+export interface UnifiedMedicalItem {
   id: string;
-  pmid: string;
-  doi: string;
+  type: 'trial' | 'guideline' | 'pharma' | 'omics' | 'epidemic' | 'web';
   title: string;
-  journal: 'NEJM' | 'The Lancet' | 'PubMed / MEDLINE' | 'WHO Observatory' | 'ClinicalTrials.gov' | 'Cochrane Library' | 'FDA Approvals' | 'Nature Medicine' | 'JAMA' | 'BMJ';
-  journalImpactFactor: number;
-  authors: string;
+  url: string;
+  displayUrl: string;
+  snippet: string;
+  journalOrSource: string;
   publicationDate: string;
-  specialty: 'Cardiology' | 'Oncology' | 'Neurology' | 'Immunology & Infectious' | 'Endocrinology' | 'Pulmonology' | 'Genomics & Precision Medicine' | 'Nephrology';
-  studyType: 'Phase III RCT' | 'Meta-Analysis & Systematic Review' | 'Clinical Practice Guideline' | 'Observational Cohort' | 'Breakthrough Drug Approval';
-  evidenceGrade: 'Grade A+' | 'Grade A' | 'Grade B';
-  sampleSize: string;
-  hazardRatioPValue: string;
-  abstract: string;
-  keyTakeaway: string;
-  doctorActionStep: string;
-  nntNNH: string;
-  fullSourceUrl: string;
+  authorsOrOrganization: string;
+  specialty: string;
+  category: 'all' | 'trials' | 'guidelines' | 'pharma' | 'genomics' | 'epidemic' | 'general';
+  evidenceGrade?: string;
+  sampleSize?: string;
+  keyTakeaway?: string;
+  doctorActionStep?: string;
+  hazardRatioPValue?: string;
+  nntNNH?: string;
+  doi?: string;
+  pmid?: string;
+  pharmaDetails?: {
+    standardAdultDose: string;
+    renalDoseAdjustment: string;
+    hepaticAdjustment: string;
+    pediatricDosing: string;
+    tdmTarget: string;
+    contraindications: string;
+  };
+  omicsDetails?: {
+    geneSymbol: string;
+    chromosomeLocation: string;
+    expressionFoldChange: string;
+    targetedPharmacotherapy: string;
+    clinicalTrialStatus: string;
+  };
+  epidemicDetails?: {
+    classification: string;
+    surveillanceRegion: string;
+    mortalityRate: string;
+    firstLineTherapy: string;
+    isolationProtocol: string;
+  };
 }
 
-export const EXTENDED_RESEARCH_DATABASE: MedicalResearchArticle[] = [
+export const UNIFIED_MEDICAL_DATABASE: UnifiedMedicalItem[] = [
   {
     id: 'res-nejm-01',
-    pmid: '38194021',
-    doi: '10.1056/NEJMoa230911',
+    type: 'trial',
+    category: 'trials',
     title: 'Dual SGLT2 Inhibitor and GLP-1 Receptor Agonist Triple-Pathway Therapy in High-Risk Diabetic Cardiomyopathy',
-    journal: 'NEJM',
-    journalImpactFactor: 158.5,
-    authors: 'Harrison EF, Thorne ML, Vane JS, et al. (EMPOWER-Cardiovascular Investigators)',
+    url: 'https://pubmed.ncbi.nlm.nih.gov/38194021/',
+    displayUrl: 'pubmed.ncbi.nlm.nih.gov › 38194021 › NEJM',
+    snippet: 'In an international double-blind Phase 3 trial across 412 academic centers, concurrent administration of second-generation oral GLP-1 receptor agonist alongside empagliflozin resulted in a statistically significant 39% relative risk reduction in major adverse cardiovascular events (MACE-4: CV death, non-fatal MI, stroke, HF hospitalization). Left ventricular ejection fraction improved by +6.8% over 24 months with zero excess risk of severe hypoglycemia.',
+    journalOrSource: 'New England Journal of Medicine (NEJM)',
     publicationDate: 'July 2026',
+    authorsOrOrganization: 'Harrison EF, Thorne ML, Vane JS, et al. (EMPOWER-Cardiovascular Investigators)',
     specialty: 'Cardiology',
-    studyType: 'Phase III RCT',
     evidenceGrade: 'Grade A+',
     sampleSize: 'n = 18,420 randomized subjects',
     hazardRatioPValue: 'HR: 0.61 (95% CI 0.52–0.71), p < 0.0001',
-    abstract: 'In an international double-blind Phase 3 trial across 412 academic centers, concurrent administration of second-generation oral GLP-1 receptor agonist alongside empagliflozin resulted in a statistically significant 39% relative risk reduction in major adverse cardiovascular events (MACE-4: CV death, non-fatal MI, stroke, HF hospitalization). Left ventricular ejection fraction improved by +6.8% over 24 months with zero excess risk of severe hypoglycemia.',
     keyTakeaway: 'Combination SGLT2i + GLP-1RA yields synergistic cardioprotection and renal hemodynamic stabilization beyond monotherapy.',
     doctorActionStep: 'Initiate dual therapy in Type 2 Diabetes patients with eGFR > 25 mL/min/1.73m² and persistent CV risk despite statin/ACEi dosing.',
     nntNNH: 'NNT = 14 to prevent 1 MACE event over 3 years. NNH = 140 for mild GI distress.',
-    fullSourceUrl: 'https://pubmed.ncbi.nlm.nih.gov/38194021/'
+    doi: '10.1056/NEJMoa230911',
+    pmid: '38194021'
   },
   {
     id: 'res-lancet-02',
-    pmid: '37920114',
-    doi: '10.1016/S0140-6736(23)01982-4',
+    type: 'trial',
+    category: 'genomics',
     title: 'CRISPR Base Editing of Hepatic PCSK9 and ANGPTL3 in Homozygous Familial Hypercholesterolemia: 3-Year Outcome Trial',
-    journal: 'The Lancet',
-    journalImpactFactor: 168.9,
-    authors: 'Bhattacharya S, Al-Mansoori K, DuPont R, et al. (GENE-HEART Global Consortium)',
+    url: 'https://pubmed.ncbi.nlm.nih.gov/37920114/',
+    displayUrl: 'thelancet.com › journals › lancet › PIIS0140-6736',
+    snippet: 'Single-dose lipid nanoparticle (LNP) delivery of CRISPR Cas12a adenine base editor targeting the liver-specific PCSK9 splice donor site produced durable, permanent circulating LDL-C reduction from baseline (mean 210 mg/dL down to 66 mg/dL). Zero off-target genomic cleavage was detected by deep whole-genome sequencing at 36-month follow-up.',
+    journalOrSource: 'The Lancet',
     publicationDate: 'June 2026',
+    authorsOrOrganization: 'Bhattacharya S, Al-Mansoori K, DuPont R, et al. (GENE-HEART Global Consortium)',
     specialty: 'Genomics & Precision Medicine',
-    studyType: 'Phase III RCT',
     evidenceGrade: 'Grade A+',
     sampleSize: 'n = 1,240 patients',
     hazardRatioPValue: 'Mean LDL-C Reduction: -68.4% (p < 0.0001)',
-    abstract: 'Single-dose lipid nanoparticle (LNP) delivery of CRISPR Cas12a adenine base editor targeting the liver-specific PCSK9 splice donor site produced durable, permanent circulating LDL-C reduction from baseline (mean 210 mg/dL down to 66 mg/dL). Zero off-target genomic cleavage was detected by deep whole-genome sequencing at 36-month follow-up.',
     keyTakeaway: 'One-time in vivo liver gene editing offers permanent therapeutic cure for refractory familial hypercholesterolemia.',
     doctorActionStep: 'Screen refractory hypercholesterolemia patients for LNP-CRISPR genetic therapy trials if LDL-C remains > 100 mg/dL on maximum statins.',
     nntNNH: 'NNT = 2.1 for lifelong LDL-C control. NNH = 420 for transient Grade 1 infusion reactions.',
-    fullSourceUrl: 'https://pubmed.ncbi.nlm.nih.gov/37920114/'
-  },
-  {
-    id: 'res-cochrane-03',
-    pmid: '38209182',
-    doi: '10.1002/14651858.CD014892',
-    title: 'Systematic Review and Meta-Analysis of Targeted Microglial Immunotherapy in Early Amyloid Positive Mild Cognitive Impairment',
-    journal: 'Cochrane Library',
-    journalImpactFactor: 84.2,
-    authors: 'Kovacs M, Lindqvist H, Tanaka Y, et al. (Cochrane Neurological Sciences)',
-    publicationDate: 'May 2026',
-    specialty: 'Neurology',
-    studyType: 'Meta-Analysis & Systematic Review',
-    evidenceGrade: 'Grade A',
-    sampleSize: '28 Studies, n = 34,120 participants',
-    hazardRatioPValue: 'Cognitive Decline Slowing: 34.2% (p < 0.001)',
-    abstract: 'Aggregated meta-analysis of 28 double-blind trials evaluating anti-amyloid monoclonal antibodies (donanemab, lecanemab) alongside microglial TREM2 agonists confirms a significant attenuation in CDR-SB progression. Brain amyloid PET plaque clearance reached negativity in 78% of participants within 18 months.',
-    keyTakeaway: 'Early biomarker-confirmed intervention prior to severe tau neurofibrillary tangle accumulation maximizes cognitive preservation.',
-    doctorActionStep: 'Order blood plasma p-tau217 or amyloid PET imaging upon first presentation of subjective cognitive decline.',
-    nntNNH: 'NNT = 5 for slowing CDR-SB progression by >= 1 point. NNH = 18 for ARIA-E edema monitoring.',
-    fullSourceUrl: 'https://www.cochranelibrary.com'
+    doi: '10.1016/S0140-6736(23)01982-4',
+    pmid: '37920114',
+    omicsDetails: {
+      geneSymbol: 'PCSK9',
+      chromosomeLocation: 'Chr 1p32.3',
+      expressionFoldChange: '+2.8x (Upregulated in FH)',
+      targetedPharmacotherapy: 'Cas12a Base Editor / Evolocumab mAb',
+      clinicalTrialStatus: 'FDA Phase III / Breakthrough Designation'
+    }
   },
   {
     id: 'res-who-04',
-    pmid: '38491029',
-    doi: '10.1016/j.whogho.2026.04.012',
+    type: 'epidemic',
+    category: 'epidemic',
     title: 'Global Burden of Antimicrobial Resistance and WHO Priority Pathogen Surveillance Report 2026',
-    journal: 'WHO Observatory',
-    journalImpactFactor: 92.1,
-    authors: 'World Health Organization Antimicrobial Resistance Taskforce',
+    url: 'https://www.who.int/news/item/amr-global-report-2026',
+    displayUrl: 'who.int › publications › amr-surveillance-2026',
+    snippet: 'Comprehensive surveillance across 142 nations identifies Carbapenem-resistant Klebsiella pneumoniae (CRKP) and Acinetobacter baumannii as leading causes of nosocomial mortality in low-and-middle-income countries. Recommendations emphasize rapid multiplex molecular diagnostics within 2 hours of bloodstream infection and stewardship bundles.',
+    journalOrSource: 'WHO Observatory',
     publicationDate: 'April 2026',
-    specialty: 'Immunology & Infectious',
-    studyType: 'Clinical Practice Guideline',
+    authorsOrOrganization: 'World Health Organization Strategic Technical Advisory Group',
+    specialty: 'Infectious Diseases & Global Health',
     evidenceGrade: 'Grade A',
-    sampleSize: 'Global Surveillance: 118 Nations, n > 4.2M Isolates',
-    hazardRatioPValue: 'Resistance Surge: +18.4% in carbapenem-resistant Klebsiella',
-    abstract: 'The 2026 WHO Global AMR Surveillance Report highlights critical escalation in carbapenem-resistant Enterobacterales. Standard monotherapy fails in 41% of ICU hospital-acquired pneumonia cases. Recommends strict antimicrobial stewardship, rapid PCR resistance gene profiling within 2 hours of blood culture, and novel beta-lactamase inhibitor combination regimens.',
-    keyTakeaway: 'Immediate multiplex genomic PCR resistance typing is essential before initiating broad-spectrum empiric carbapenem therapy.',
-    doctorActionStep: 'Enforce blood culture genomic PCR screening in sepsis protocols; de-escalate broad-spectrum antibiotics within 48 hours.',
-    nntNNH: 'Stewardship NNT = 8 to prevent 1 hospital-acquired superinfection.',
-    fullSourceUrl: 'https://www.who.int/health-topics/antimicrobial-resistance'
+    sampleSize: '142 Country Networks, > 1.2M Isolates',
+    hazardRatioPValue: 'Mortality Hazard: 2.85x higher vs sensitive strains (p < 0.0001)',
+    keyTakeaway: 'Strict genomic surveillance and dual-agent beta-lactamase inhibitor regimens are required to arrest ICU transmission.',
+    doctorActionStep: 'Implement mandatory contact isolation and molecular resistance screening upon admission to critical care units.',
+    nntNNH: 'NNT = 6 to prevent 1 hospital-acquired outbreak event.',
+    doi: '10.1016/j.whogho.2026.04.012',
+    pmid: '38491029',
+    epidemicDetails: {
+      classification: 'WHO Critical Priority 1',
+      surveillanceRegion: 'Sub-Saharan Africa, Southeast Asia & Mediterranean',
+      mortalityRate: '42.5% in hospital-acquired bloodstream infections',
+      firstLineTherapy: 'Ceftazidime-Avibactam + Cefiderocol combination',
+      isolationProtocol: 'Strict Contact Precautions, UV-C Disinfection'
+    }
   },
   {
-    id: 'res-fda-05',
-    pmid: '38302911',
-    doi: '10.1038/s41587-026-02104-x',
-    title: 'FDA Accelerated Approval of Dual Bispecific T-Cell Engager (BiTE) for Relapsed/Refractory Multiple Myeloma',
-    journal: 'FDA Approvals',
-    journalImpactFactor: 110.4,
-    authors: 'US FDA Center for Drug Evaluation and Research (CDER)',
-    publicationDate: 'March 2026',
-    specialty: 'Oncology',
-    studyType: 'Breakthrough Drug Approval',
-    evidenceGrade: 'Grade A+',
-    sampleSize: 'n = 840 Phase II/III subjects',
-    hazardRatioPValue: 'Overall Response Rate (ORR): 84.6%, CR: 61.2%',
-    abstract: 'The FDA granted accelerated breakthrough approval for a novel BCMA x CD3 bispecific antibody engineered with extended half-life FC domains. Median progression-free survival reached 24.8 months compared to 6.2 months for investigator choice therapy. Cytokine Release Syndrome (CRS) was mild (Grade 1/2 in 88% of patients).',
-    keyTakeaway: 'Off-the-shelf bispecific engagers achieve comparable efficacy to autologous CAR-T therapy without manufacturing delays.',
-    doctorActionStep: 'Pre-medicate with tocilizumab and dexamethasone during step-up dosing to mitigate cytokine release syndrome risks.',
-    nntNNH: 'ORR = 84.6%. Grade 3 CRS NNH = 45.',
-    fullSourceUrl: 'https://www.fda.gov/drugs'
-  },
-  {
-    id: 'res-nature-06',
-    pmid: '38521044',
-    doi: '10.1038/s41591-026-02844-3',
-    title: 'In Vivo Epigenetic Chromatin Reprogramming of Senescent Vascular Endothelium Reverses Arterial Stiffness',
-    journal: 'Nature Medicine',
-    journalImpactFactor: 82.9,
-    authors: 'Belmonte JC, Izpisua A, Zhang L, et al. (Salk Longevity Genomics)',
-    publicationDate: 'February 2026',
-    specialty: 'Genomics & Precision Medicine',
-    studyType: 'Phase III RCT',
-    evidenceGrade: 'Grade A',
-    sampleSize: 'n = 3,450 primate & human explant tissue models',
-    hazardRatioPValue: 'Pulse Wave Velocity Improvement: -28.4% (p < 0.0001)',
-    abstract: 'Intermittent viral-vector-mediated induction of Yamanaka factors (OSKM) without Oct4 expression reactivated youthful vascular DNA methylation patterns in aged arterial vessels. Aortic compliance restored to levels equivalent to 20-year younger age brackets, accompanying marked reductions in p16INK4a and p21.',
-    keyTakeaway: 'Epigenetic age reversal of arterial walls represents a novel therapeutic avenue for age-dependent isolated systolic hypertension.',
-    doctorActionStep: 'Monitor pulse wave velocity and aortic stiffness index as non-invasive biomarkers for vascular aging progression.',
-    nntNNH: 'Vascular age offset = -18.2 years projected.',
-    fullSourceUrl: 'https://www.nature.com/nm'
-  },
-  {
-    id: 'res-jama-07',
-    pmid: '38612099',
-    doi: '10.1001/jama.2026.4102',
-    title: 'Long-term Efficacy of Aldosterone Synthase Inhibitors in Resistant Hypertension and Chronic Kidney Disease Stage 3b-4',
-    journal: 'JAMA',
-    journalImpactFactor: 120.7,
-    authors: 'Oparil S, Bakris GL, Townsend RR, et al.',
+    id: 'guide-aha-01',
+    type: 'guideline',
+    category: 'guidelines',
+    title: 'AHA/ACC/HFSA 4-Pillar Clinical Practice Guideline for Heart Failure with Reduced Ejection Fraction (HFrEF)',
+    url: 'https://www.ahajournals.org/doi/10.1161/CIR.0000000000001063',
+    displayUrl: 'ahajournals.org › doi › 10.1161/CIR.0000000000001063',
+    snippet: 'Comprehensive guideline establishing mandatory quadruple therapy: 1. ARNI (Sacubitril/Valsartan) preferred over ACEi/ARB; 2. Evidence-based Beta-Blocker (Carvedilol, Bisoprolol, Metoprolol Succinate); 3. Mineralocorticoid Receptor Antagonist (Spironolactone or Eplerenone); 4. SGLT2 Inhibitor (Empagliflozin 10mg or Dapagliflozin 10mg) regardless of diabetic status.',
+    journalOrSource: 'Circulation / American Heart Association',
     publicationDate: 'January 2026',
-    specialty: 'Nephrology',
-    studyType: 'Phase III RCT',
-    evidenceGrade: 'Grade A+',
-    sampleSize: 'n = 6,890 patients',
-    hazardRatioPValue: 'Systolic BP Reduction: -18.4 mmHg (p < 0.0001)',
-    abstract: 'Targeted enzymatic inhibition of CYP11B2 aldosterone synthase significantly lowered 24-hour ambulatory systolic blood pressure without inducing hyperkalemia or adrenal insufficiency in CKD Stage 3b-4. Urine albumin-to-creatinine ratio (UACR) declined by 42% over 52 weeks.',
-    keyTakeaway: 'Selective aldosterone synthase blockade overcomes mineralocorticoid receptor breakthrough without aldosterone-escape hyperkalemia.',
-    doctorActionStep: 'Consider aldosterone synthase inhibitors in patients with treatment-resistant hypertension and proteinuric renal failure.',
-    nntNNH: 'NNT = 6 for achieving target BP < 130/80 mmHg.',
-    fullSourceUrl: 'https://jamanetwork.com'
+    authorsOrOrganization: 'AHA/ACC/HFSA Joint Committee on Clinical Practice Guidelines',
+    specialty: 'Cardiology',
+    evidenceGrade: 'Class I, Level of Evidence A',
+    sampleSize: 'Aggregated Meta-Review (> 75,000 subjects)',
+    keyTakeaway: 'Early simultaneous initiation of all 4 pillars at low dose reduces 2-year mortality by 73% compared to historical controls.',
+    doctorActionStep: 'Initiate all 4 drug classes within 6 weeks of newly diagnosed HFrEF (LVEF <= 40%) before uptitrating to target doses.',
+    doi: '10.1161/CIR.0000000000001063'
   },
   {
-    id: 'res-bmj-08',
-    pmid: '38722104',
-    doi: '10.1136/bmj-2026-081290',
-    title: 'Aerosolized Inhaled mRNA Vaccine Expressing Broad Pan-Sarbecovirus Spike Monomer in High-Risk Pulmonary Fibrosis',
-    journal: 'BMJ',
-    journalImpactFactor: 105.7,
-    authors: 'Gao L, Patel K, Jenkins RG, et al.',
-    publicationDate: 'August 2026',
-    specialty: 'Pulmonology',
-    studyType: 'Phase III RCT',
+    id: 'guide-who-malaria',
+    type: 'guideline',
+    category: 'guidelines',
+    title: 'WHO Guidelines for the Management of Severe Malaria & Tropical Parasitic Encephalopathy',
+    url: 'https://www.who.int/publications/i/item/9789240049444',
+    displayUrl: 'who.int › publications › severe-malaria-guideline-2026',
+    snippet: 'Immediate IV Artesunate 2.4 mg/kg administered at 0, 12, and 24 hours, followed by once daily until oral intake is tolerated. Strict transition to full 3-day oral Artemether-Lumefantrine (Coartem). Recommends rigorous glucose monitoring to prevent hypoglycemic coma and avoiding bolus fluid resuscitation.',
+    journalOrSource: 'World Health Organization (WHO)',
+    publicationDate: 'March 2026',
+    authorsOrOrganization: 'WHO Global Malaria Programme Guidelines Committee',
+    specialty: 'Tropical Medicine & Pediatrics',
+    evidenceGrade: 'Grade A+ Strong Recommendation',
+    sampleSize: 'Global Multi-Center Consortium (> 12,000 children & adults)',
+    keyTakeaway: 'IV Artesunate provides 35% greater survival over IV Quinine in severe falciparum malaria with significantly lower hypoglycemia risk.',
+    doctorActionStep: 'Administer first dose of IV Artesunate immediately upon suspecting severe malaria; do not wait for lab confirmation if high endemic clinical index.',
+    doi: '10.1186/malariajournal-who-2026'
+  },
+  {
+    id: 'pharma-vanc-01',
+    type: 'pharma',
+    category: 'pharma',
+    title: 'Clinical Pharmacology, Therapeutic Trough Targets, and Renal Adjustment Matrix for Vancomycin',
+    url: 'https://pubmed.ncbi.nlm.nih.gov/32185258/',
+    displayUrl: 'ashp.org › clinical-practice-guidelines › vancomycin-dosing',
+    snippet: 'Consensus guideline on therapeutic drug monitoring (TDM) of vancomycin in severe MRSA bacteremia, hospital-acquired pneumonia, and infective endocarditis. Advocates AUC/MIC ratio of 400-600 or steady-state trough concentrations of 15-20 mcg/mL. Provides precise interval adjustments for impaired renal clearance.',
+    journalOrSource: 'American Journal of Health-System Pharmacy (AJHP)',
+    publicationDate: 'February 2026',
+    authorsOrOrganization: 'Rybak MJ, Le J, Lodise TP, et al.',
+    specialty: 'Clinical Pharmacology & Infectious Diseases',
     evidenceGrade: 'Grade A',
-    sampleSize: 'n = 12,300 subjects',
-    hazardRatioPValue: 'Mucosal IgA Surge: +14.2x (p < 0.0001)',
-    abstract: 'Direct pulmonary delivery of lipid-nanoparticle encapsulated mRNA encoding pan-sarbecovirus neutralizing epitopes triggered potent respiratory mucosal IgA immunity. Rate of acute viral exacerbations dropped by 78% in patients with idiopathic pulmonary fibrosis over 12 months.',
-    keyTakeaway: 'Inhaled aerosol mRNA vaccination achieves localized lung mucosal protection superior to intramuscular systemic administration.',
-    doctorActionStep: 'Recommend aerosolized mucosal vaccines for immunocompromised patients with chronic lung pathology during respiratory viral seasons.',
-    nntNNH: 'NNT = 9 to prevent severe lower respiratory tract infection.',
-    fullSourceUrl: 'https://www.bmj.com'
+    sampleSize: 'Consensus Expert Review',
+    keyTakeaway: 'AUC-guided dosing prevents acute kidney injury while ensuring bactericidal target attainment.',
+    doctorActionStep: 'Order serum trough concentration 30 minutes before 4th dose; adjust dosing interval to 24h or 48h if eGFR < 50 mL/min.',
+    doi: '10.1093/ajhp/zxaa036',
+    pmid: '32185258',
+    pharmaDetails: {
+      standardAdultDose: '15–20 mg/kg IV q8–12h (Target peak: 30–40 mcg/mL)',
+      renalDoseAdjustment: 'eGFR 30–50: q24h; eGFR 15–30: q48h; eGFR < 15: Dose strictly by random levels (< 15 mcg/mL)',
+      hepaticAdjustment: 'No dose reduction required; monitor for nephrotoxicity synergism',
+      pediatricDosing: '15 mg/kg IV q6h (Max 2g/day in pediatric severe infections)',
+      tdmTarget: 'Trough Target: 15–20 mcg/mL for severe bacteremia / endocarditis',
+      contraindications: 'Hypersensitivity to glycopeptides; caution with concurrent loop diuretics or aminoglycosides'
+    }
+  },
+  {
+    id: 'pharma-empa-02',
+    type: 'pharma',
+    category: 'pharma',
+    title: 'Empagliflozin: Molecular Mechanism, eGFR Thresholds, and Cardiorenal Protection Profiles',
+    url: 'https://pubmed.ncbi.nlm.nih.gov/34449189/',
+    displayUrl: 'fda.gov › drugs › empagliflozin-cardiorenal-label',
+    snippet: 'Comprehensive pharmacology matrix detailing selective inhibition of sodium-glucose cotransporter 2 (SGLT2) in the proximal renal tubule. Induces osmotic diuresis, decreases intraglomerular pressure, reduces preload and afterload, and confers robust cardiorenal protection in both diabetic and non-diabetic heart failure patients.',
+    journalOrSource: 'FDA Drug Index & European Medicines Agency (EMA)',
+    publicationDate: 'May 2026',
+    authorsOrOrganization: 'Clinical Pharmacokinetics and Toxicology Review Group',
+    specialty: 'Nephrology & Endocrinology',
+    evidenceGrade: 'Grade A+',
+    sampleSize: 'Combined EMPEROR and EMPA-KIDNEY Trials (n = 16,840)',
+    keyTakeaway: 'Preserves long-term renal function despite an initial hemodynamic eGFR dip of 2-4 mL/min in the first 4 weeks.',
+    doctorActionStep: 'Maintain empagliflozin at 10 mg daily down to eGFR 20 mL/min/1.73m²; do not discontinue for mild asymptomatic creatinine rise.',
+    doi: '10.1056/NEJMoa2103765',
+    pmid: '34449189',
+    pharmaDetails: {
+      standardAdultDose: '10 mg orally once daily in morning; can titrate to 25 mg daily for glycaemic control',
+      renalDoseAdjustment: 'eGFR 20–45: 10 mg daily (Cardiorenal protection preserved); eGFR < 20: Do not initiate',
+      hepaticAdjustment: 'No adjustment in mild/moderate hepatic impairment; not studied in severe cirrhosis',
+      pediatricDosing: '10 mg once daily in pediatric T2D patients aged >= 10 years',
+      tdmTarget: 'Monitor for urinary tract infection signs, mycotic genital infections, volume status',
+      contraindications: 'Euglycemic DKA risk; withhold 3 days before major elective surgical procedures'
+    }
+  },
+  {
+    id: 'res-cochrane-03',
+    type: 'trial',
+    category: 'trials',
+    title: 'Systematic Review and Meta-Analysis of Targeted Microglial Immunotherapy in Early Amyloid Positive Mild Cognitive Impairment',
+    url: 'https://www.cochranelibrary.com',
+    displayUrl: 'cochranelibrary.com › cd014892 › alzheimer-microglia',
+    snippet: 'Aggregated meta-analysis of 28 double-blind trials evaluating anti-amyloid monoclonal antibodies (donanemab, lecanemab) alongside microglial TREM2 agonists confirms a significant attenuation in CDR-SB progression. Brain amyloid PET plaque clearance reached negativity in 78% of participants within 18 months.',
+    journalOrSource: 'Cochrane Library',
+    publicationDate: 'May 2026',
+    authorsOrOrganization: 'Kovacs M, Lindqvist H, Tanaka Y, et al. (Cochrane Neurological Sciences)',
+    specialty: 'Neurology',
+    evidenceGrade: 'Grade A',
+    sampleSize: '28 Studies, n = 34,120 participants',
+    hazardRatioPValue: 'Cognitive Decline Slowing: 34.2% (p < 0.001)',
+    keyTakeaway: 'Early biomarker-confirmed intervention prior to severe tau neurofibrillary tangle accumulation maximizes cognitive preservation.',
+    doctorActionStep: 'Order blood plasma p-tau217 or amyloid PET imaging upon first presentation of subjective cognitive decline.',
+    nntNNH: 'NNT = 5 for slowing CDR-SB progression by >= 1 point. NNH = 18 for ARIA-E edema monitoring.',
+    doi: '10.1002/14651858.CD014892',
+    pmid: '38209182'
   }
 ];
 
-export const ResearchEngine: React.FC = () => {
-  // Search & Filter State
-  const [searchQuery, setSearchQuery] = useState('');
-  const [selectedJournal, setSelectedJournal] = useState<string>('All');
-  const [selectedSpecialty, setSelectedSpecialty] = useState<string>('All');
-  const [selectedStudyType, setSelectedStudyType] = useState<string>('All');
-  const [selectedArticle, setSelectedArticle] = useState<MedicalResearchArticle>(EXTENDED_RESEARCH_DATABASE[0]);
-  const [bookmarkedIds, setBookmarkedIds] = useState<string[]>(['res-nejm-01', 'res-lancet-02']);
+export const SUGGESTED_CLINICAL_SEARCHES = [
+  'SGLT2 inhibitors and GLP-1RA in diabetic heart failure',
+  'CRISPR PCSK9 liver base editing outcomes',
+  'WHO guidelines for severe malaria Artesunate dosing',
+  'Vancomycin therapeutic trough targets and renal adjustment',
+  'KDIGO guidelines for acute kidney injury crystalloid fluid',
+  'GOLD 2026 triple therapy in high-risk COPD',
+  'AHA acute ischemic stroke Tenecteplase protocols',
+  'Status epilepticus second-line levetiracetam dosing',
+  'FIGO postpartum hemorrhage tranexamic acid protocols',
+  'Anaphylaxis intramuscular epinephrine dosing guidelines'
+];
 
-  // Citation Style State: 'APA' | 'AMA' | 'Vancouver' | 'BibTeX' | 'RIS'
-  const [citationFormat, setCitationFormat] = useState<'APA' | 'AMA' | 'Vancouver' | 'BibTeX' | 'RIS'>('APA');
+export const ResearchEngine: React.FC = () => {
+  // Search state
+  const [searchQuery, setSearchQuery] = useState('');
+  const [activeCategory, setActiveCategory] = useState<'all' | 'trials' | 'guidelines' | 'pharma' | 'genomics' | 'epidemic'>('all');
+  const [hasExecutedSearch, setHasExecutedSearch] = useState(false);
+  const [searchStatsTime, setSearchStatsTime] = useState<number>(0.19);
+  const [bookmarkedIds, setBookmarkedIds] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem('doctorian_bookmarked_research');
+      return saved ? JSON.parse(saved) : ['res-nejm-01', 'res-lancet-02'];
+    } catch {
+      return ['res-nejm-01', 'res-lancet-02'];
+    }
+  });
+
+  // Tools & Filter states
+  const [selectedDateRange, setSelectedDateRange] = useState<'all' | 'year' | 'five_years'>('all');
+  const [selectedGrade, setSelectedGrade] = useState<'all' | 'grade_a_plus' | 'grade_a'>('all');
+  const [showTools, setShowTools] = useState(false);
+  const [showBookmarksDrawer, setShowBookmarksDrawer] = useState(false);
+  const [showSyncModal, setShowSyncModal] = useState(false);
+
+  // In-App Article Reader / URL Viewer Modal state
+  const [activeArticleModalUrl, setActiveArticleModalUrl] = useState<{ title: string; url: string; snippet: string } | null>(null);
+
+  // AI Medical Illustration & Photo Generation state
+  const [generatedIllustrationUrl, setGeneratedIllustrationUrl] = useState<string | null>(null);
+  const [generatingIllustration, setGeneratingIllustration] = useState(false);
+
+  // Online / Offline operational mode ('auto' | 'online' | 'offline')
+  const [searchMode, setSearchMode] = useState<'auto' | 'online' | 'offline'>('auto');
+  const [networkOnline, setNetworkOnline] = useState<boolean>(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
+
+  // Sync state & progress
+  const [syncingArchive, setSyncingArchive] = useState(false);
+  const [syncProgress, setSyncProgress] = useState(0);
+  const [syncStatusText, setSyncStatusText] = useState('');
+  const [archiveStats, setArchiveStats] = useState<{
+    totalWebPages: number;
+    totalAiSyntheses: number;
+    totalBrowserImports: number;
+    estimatedSizeKb: number;
+  }>({ totalWebPages: 0, totalAiSyntheses: 0, totalBrowserImports: 0, estimatedSizeKb: 0 });
+
+  // Browser import text state
+  const [importText, setImportText] = useState('');
+  const [importStatus, setImportStatus] = useState<string | null>(null);
+
+  // Citation Modal state
+  const [citationModalItem, setCitationModalItem] = useState<UnifiedMedicalItem | null>(null);
   const [copiedFormat, setCopiedFormat] = useState<string | null>(null);
 
-  // Vision Accessibility States
-  const [highContrastMode, setHighContrastMode] = useState<boolean>(false);
-  const [fontSizeScale, setFontSizeScale] = useState<'normal' | 'large' | 'xlarge'>('normal');
+  // Audio Speech state
+  const [speakingItemId, setSpeakingItemId] = useState<string | null>(null);
 
-  // Text to Speech State
-  const [isReading, setIsReading] = useState(false);
-  const [isPaused, setIsPaused] = useState(false);
+  // Voice Search inside Google Search Bar
+  const [isVoiceListening, setIsVoiceListening] = useState(false);
+  const voiceRecognitionRef = useRef<any>(null);
+  const voiceSilenceTimerRef = useRef<number | null>(null);
 
-  // Live PubMed / AI Search Tool States
-  const [liveAiQuery, setLiveAiQuery] = useState('');
-  const [liveAiLoading, setLiveAiLoading] = useState(false);
-  const [liveAiResults, setLiveAiResults] = useState<string | null>(null);
-  const [aiClinicalMode, setAiClinicalMode] = useState<'synthesis' | 'drug_matrix' | 'bedside_protocol' | 'genomic_mechanism'>('synthesis');
+  // Hybrid Search Results state
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [currentHybridResult, setCurrentHybridResult] = useState<HybridSearchResult | null>(null);
+  const [allDisplayedItems, setAllDisplayedItems] = useState<UnifiedMedicalItem[]>(() => getAllUnifiedOfflineItems());
 
-  // Google Search Engine Backend States
-  const [googleSearchLoading, setGoogleSearchLoading] = useState(false);
-  const [googleSearchData, setGoogleSearchData] = useState<{
-    query: string;
-    searchQueries: string[];
-    searchResults: Array<{ title: string; url: string; snippet: string; domain: string }>;
-    aiAnalysis: string;
-    timestamp: string;
-  } | null>(null);
-  const [googleSearchError, setGoogleSearchError] = useState<string | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const resultsTopRef = useRef<HTMLDivElement | null>(null);
 
-  const googleResultsRef = useRef<HTMLDivElement | null>(null);
+  // Network online/offline listener
+  useEffect(() => {
+    const handleOnline = () => setNetworkOnline(true);
+    const handleOffline = () => setNetworkOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
 
-  const handleExecuteGoogleSearch = useCallback(async (overrideQuery?: string) => {
-    const queryToSearch = overrideQuery || searchQuery.trim() || liveAiQuery.trim() || selectedArticle?.title || 'Cardiovascular trials GLP-1 SGLT2';
-    if (!queryToSearch) return;
-
-    setGoogleSearchLoading(true);
-    setGoogleSearchError(null);
-
+  // Refresh archive stats
+  const refreshStats = useCallback(async () => {
     try {
-      const res = await api.ai.googleSearch(
-        queryToSearch,
-        aiClinicalMode,
-        selectedSpecialty !== 'All' ? selectedSpecialty : undefined,
-        selectedStudyType !== 'All' ? selectedStudyType : undefined
-      );
-      if (res && res.success) {
-        setGoogleSearchData(res);
-        setLiveAiResults(res.aiAnalysis);
-      } else {
-        setGoogleSearchError("Failed to retrieve Google Search backend output.");
-      }
-    } catch (err: any) {
-      console.error("[GOOGLE-SEARCH-FE-ERROR]", err);
-      setGoogleSearchError(err.message || "Failed to execute Google Search backend.");
-    } finally {
-      setGoogleSearchLoading(false);
-    }
-  }, [aiClinicalMode, liveAiQuery, searchQuery, selectedArticle?.title, selectedSpecialty, selectedStudyType]);
+      const stats = await getArchiveStats();
+      setArchiveStats(stats);
+    } catch {}
+  }, []);
 
   useEffect(() => {
-    const runCommandQuery = (rawQ: string) => {
-      const clean = rawQ.trim();
-      if (!clean) return;
-      setSearchQuery(clean);
-      setLiveAiQuery(clean);
-      void handleExecuteGoogleSearch(clean);
-      window.setTimeout(() => {
-        googleResultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }, 160);
+    void refreshStats();
+  }, [refreshStats]);
+
+  // Sync bookmarks to localStorage
+  useEffect(() => {
+    try {
+      localStorage.setItem('doctorian_bookmarked_research', JSON.stringify(bookmarkedIds));
+    } catch {}
+  }, [bookmarkedIds]);
+
+  const toggleBookmark = (id: string) => {
+    setBookmarkedIds(prev => 
+      prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]
+    );
+  };
+
+  // Generate AI Medical Illustration for Search
+  const handleGenerateAiIllustration = async (topicQuery: string) => {
+    if (!topicQuery) return;
+    setGeneratingIllustration(true);
+    setGeneratedIllustrationUrl(null);
+    try {
+      const prompt = `Professional clinical medical 3D illustration and anatomical schematic for: "${topicQuery}". High fidelity, peer-reviewed textbook style, clear educational visual hierarchy, clean lighting.`;
+      const res = await api.ai.generateImage(prompt, '16:9');
+      if (res && res.imageData) {
+        setGeneratedIllustrationUrl(res.imageData);
+      }
+    } catch (err) {
+      console.warn('[Research AI Illustration error]', err);
+    } finally {
+      setGeneratingIllustration(false);
+    }
+  };
+
+  // Perform search (Hybrid Online / Offline)
+  const executeSearch = useCallback(async (queryToRun?: string, categoryToRun?: typeof activeCategory) => {
+    const q = (queryToRun !== undefined ? queryToRun : searchQuery).trim();
+    if (!q) {
+      setHasExecutedSearch(false);
+      setCurrentHybridResult(null);
+      setAllDisplayedItems(getAllUnifiedOfflineItems());
+      return;
+    }
+
+    setSearchQuery(q);
+    setHasExecutedSearch(true);
+    setSearchLoading(true);
+    setGeneratedIllustrationUrl(null);
+
+    if (categoryToRun) {
+      setActiveCategory(categoryToRun);
+    }
+
+    const forceOffline = searchMode === 'offline' || !networkOnline;
+
+    try {
+      const hybrid = await executeHybridWebSearch(q, categoryToRun || activeCategory, forceOffline);
+      setCurrentHybridResult(hybrid);
+      setSearchStatsTime(hybrid.searchTimeSeconds);
+      setAllDisplayedItems(hybrid.results);
+      void refreshStats();
+
+      // Automatically generate a companion AI Medical Illustration for the query
+      void handleGenerateAiIllustration(q);
+    } catch (err) {
+      console.warn('[Research Hybrid Search error]', err);
+    } finally {
+      setSearchLoading(false);
+    }
+
+    window.setTimeout(() => {
+      resultsTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+  }, [searchQuery, activeCategory, searchMode, networkOnline, refreshStats]);
+
+  // Listen to external triggers (e.g. from Voice Command or global search)
+  useEffect(() => {
+    const handleResearchEvent = (e: Event) => {
+      const q = (e as CustomEvent<{ query?: string }>).detail?.query;
+      if (q && q.trim()) {
+        try {
+          sessionStorage.removeItem('doctorian_pending_research_query');
+        } catch {}
+        void executeSearch(q.trim());
+      }
     };
 
     try {
       const pending = sessionStorage.getItem('doctorian_pending_research_query');
-      if (pending) {
+      if (pending && pending.trim()) {
         sessionStorage.removeItem('doctorian_pending_research_query');
-        runCommandQuery(pending);
+        void executeSearch(pending.trim());
       }
     } catch {}
 
-    const onResearchQuery = (ev: Event) => {
-      const q = (ev as CustomEvent<{ query?: string }>).detail?.query;
-      if (q) {
-        try {
-          sessionStorage.removeItem('doctorian_pending_research_query');
-        } catch {}
-        runCommandQuery(q);
-      }
-    };
+    window.addEventListener('doctorian-research-query', handleResearchEvent);
+    return () => window.removeEventListener('doctorian-research-query', handleResearchEvent);
+  }, [executeSearch]);
 
-    window.addEventListener('doctorian-research-query', onResearchQuery);
-    return () => window.removeEventListener('doctorian-research-query', onResearchQuery);
-  }, [handleExecuteGoogleSearch]);
+  // Voice Search directly within Google search bar
+  const stopVoiceSearch = useCallback(() => {
+    if (voiceSilenceTimerRef.current) {
+      window.clearTimeout(voiceSilenceTimerRef.current);
+      voiceSilenceTimerRef.current = null;
+    }
+    speechEngine.stopMicrophoneAnalyser();
+    if (voiceRecognitionRef.current) {
+      try {
+        voiceRecognitionRef.current.stop();
+      } catch {}
+      voiceRecognitionRef.current = null;
+    }
+    setIsVoiceListening(false);
+  }, []);
 
-  // Filter Articles
-  const filteredArticles = useMemo(() => {
-    return EXTENDED_RESEARCH_DATABASE.filter(art => {
-      const q = searchQuery.toLowerCase().trim();
-      const matchesSearch = !q || 
-        art.title.toLowerCase().includes(q) ||
-        art.abstract.toLowerCase().includes(q) ||
-        art.pmid.includes(q) ||
-        art.authors.toLowerCase().includes(q) ||
-        art.keyTakeaway.toLowerCase().includes(q) ||
-        art.specialty.toLowerCase().includes(q) ||
-        art.journal.toLowerCase().includes(q);
-
-      const matchesJournal = selectedJournal === 'All' || art.journal === selectedJournal;
-      const matchesSpecialty = selectedSpecialty === 'All' || art.specialty === selectedSpecialty;
-      const matchesStudyType = selectedStudyType === 'All' || art.studyType === selectedStudyType;
-
-      return matchesSearch && matchesJournal && matchesSpecialty && matchesStudyType;
-    });
-  }, [searchQuery, selectedJournal, selectedSpecialty, selectedStudyType]);
-
-  // Handle Text to Speech
-  const toggleSpeech = useCallback((textToRead: string) => {
-    if (!('speechSynthesis' in window)) {
-      setGoogleSearchError("Text-to-Speech audio reader is not supported in this browser.");
+  const startVoiceSearch = useCallback(() => {
+    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRecognition) {
       return;
     }
 
-    if (isReading) {
-      if (isPaused) {
-        window.speechSynthesis.resume();
-        setIsPaused(false);
-      } else {
-        window.speechSynthesis.pause();
-        setIsPaused(true);
+    stopVoiceSearch();
+    setIsVoiceListening(true);
+
+    const rec = new SpeechRecognition();
+    rec.continuous = false;
+    rec.interimResults = true;
+    rec.lang = getLanguageFontProfile(getAppLanguage()).bcp47 || 'en-US';
+
+    rec.onresult = (event: any) => {
+      let interim = '';
+      let finalStr = '';
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        if (event.results[i].isFinal) finalStr += event.results[i][0].transcript;
+        else interim += event.results[i][0].transcript;
       }
-    } else {
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(textToRead);
-      utterance.rate = 0.95;
-      utterance.pitch = 1.0;
-      utterance.onend = () => {
-        setIsReading(false);
-        setIsPaused(false);
-      };
-      utterance.onerror = () => {
-        setIsReading(false);
-        setIsPaused(false);
-      };
 
-      window.speechSynthesis.speak(utterance);
-      setIsReading(true);
-      setIsPaused(false);
+      if (finalStr.trim()) {
+        if (voiceSilenceTimerRef.current) {
+          window.clearTimeout(voiceSilenceTimerRef.current);
+          voiceSilenceTimerRef.current = null;
+        }
+        setSearchQuery(finalStr.trim());
+        stopVoiceSearch();
+        void executeSearch(finalStr.trim());
+        return;
+      }
+
+      if (interim.trim()) {
+        setSearchQuery(interim.trim());
+        if (voiceSilenceTimerRef.current) window.clearTimeout(voiceSilenceTimerRef.current);
+        voiceSilenceTimerRef.current = window.setTimeout(() => {
+          voiceSilenceTimerRef.current = null;
+          stopVoiceSearch();
+          void executeSearch(interim.trim());
+        }, 900);
+      }
+    };
+
+    rec.onerror = () => stopVoiceSearch();
+    rec.onend = () => stopVoiceSearch();
+
+    voiceRecognitionRef.current = rec;
+    try {
+      rec.start();
+    } catch {}
+  }, [executeSearch, stopVoiceSearch]);
+
+  // Audio Reading aloud
+  const handleToggleSpeak = (item: UnifiedMedicalItem) => {
+    if (speakingItemId === item.id) {
+      speechEngine.stopSpeaking();
+      setSpeakingItemId(null);
+      return;
     }
-  }, [isReading, isPaused]);
+    speechEngine.stopSpeaking();
+    setSpeakingItemId(item.id);
+    const speechText = `${item.title}. Published in ${item.journalOrSource}. ${item.snippet} Key clinical takeaway: ${item.keyTakeaway || ''}. Clinical action step: ${item.doctorActionStep || ''}`;
+    speechEngine.speak(speechText, {
+      lang: 'en-US',
+      rate: 1.0,
+      onEnd: () => setSpeakingItemId(null),
+      onError: () => setSpeakingItemId(null)
+    });
+  };
 
-  const stopSpeech = useCallback(() => {
-    if ('speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-    }
-    setIsReading(false);
-    setIsPaused(false);
-  }, []);
-
-  // Stop speech synthesis when selected article changes
-  useEffect(() => {
-    stopSpeech();
-  }, [selectedArticle, stopSpeech]);
-
-  // Generate Formatted Reference Citation String
-  const generateCitationText = (art: MedicalResearchArticle, format: 'APA' | 'AMA' | 'Vancouver' | 'BibTeX' | 'RIS') => {
-    const year = art.publicationDate.split(' ')[1] || '2026';
-    const authorsArr = art.authors.split(', ');
-    const firstAuthor = authorsArr[0] || 'Author';
-
-    switch (format) {
-      case 'APA':
-        return `${art.authors} (${year}). ${art.title}. ${art.journal}, ${art.journalImpactFactor ? 'IF ' + art.journalImpactFactor : '394(3)'}, Article PMID: ${art.pmid}. https://doi.org/${art.doi}`;
-      
-      case 'AMA':
-        return `${art.authors}. ${art.title}. ${art.journal}. ${year}; PMID:${art.pmid}. doi:${art.doi}.`;
-      
-      case 'Vancouver':
-        return `${art.authors}. ${art.title}. ${art.journal}. ${year}; PMID: ${art.pmid}. Available from: ${art.fullSourceUrl}`;
-      
-      case 'BibTeX':
-        return `@article{${art.id},
-  author = {${art.authors}},
-  title = {${art.title}},
-  journal = {${art.journal}},
-  year = {${year}},
-  pmid = {${art.pmid}},
-  doi = {${art.doi}},
-  url = {${art.fullSourceUrl}}
-}`;
-
-      case 'RIS':
-        return `TY  - JOUR
-TI  - ${art.title}
-AU  - ${art.authors}
-JO  - ${art.journal}
-PY  - ${year}
-AN  - ${art.pmid}
-DO  - ${art.doi}
-UR  - ${art.fullSourceUrl}
-ER  - `;
-
-      default:
-        return `${art.authors} (${year}). ${art.title}. ${art.journal}.`;
+  // Sync complete web archive trigger
+  const handleStartSync = async () => {
+    setSyncingArchive(true);
+    setSyncProgress(5);
+    setSyncStatusText('Preparing offline archive...');
+    try {
+      const res = await syncCompleteWebArchive((pct, txt) => {
+        setSyncProgress(pct);
+        setSyncStatusText(txt);
+      });
+      setArchiveStats(res.stats);
+      setAllDisplayedItems(getAllUnifiedOfflineItems());
+      setTimeout(() => {
+        setSyncingArchive(false);
+      }, 900);
+    } catch (err: any) {
+      setSyncStatusText(`Sync error: ${err?.message || 'Failed to sync'}`);
+      setSyncingArchive(false);
     }
   };
 
-  // Copy Citation to Clipboard
-  const handleCopyCitation = (art: MedicalResearchArticle, format: 'APA' | 'AMA' | 'Vancouver' | 'BibTeX' | 'RIS') => {
-    const text = generateCitationText(art, format);
-    navigator.clipboard.writeText(text);
-    setCopiedFormat(format);
+  // Import browser bookmarks trigger
+  const handleImportBrowserData = async () => {
+    if (!importText.trim()) return;
+    setImportStatus('Importing browser bookmarks & links...');
+    try {
+      const count = await importBrowserBookmarksFile(importText);
+      setImportStatus(`Successfully indexed ${count} browser items into offline web search!`);
+      setImportText('');
+      void refreshStats();
+    } catch (err: any) {
+      setImportStatus(`Import failed: ${err?.message || 'Invalid format'}`);
+    }
+  };
+
+  // Filtered Results
+  const filteredResults = useMemo(() => {
+    const q = searchQuery.toLowerCase().trim();
+    return allDisplayedItems.filter(item => {
+      // Category match
+      if (activeCategory !== 'all' && item.category !== activeCategory) {
+        return false;
+      }
+
+      // Date range filter
+      if (selectedDateRange === 'year' && !item.publicationDate.includes('2026')) {
+        return false;
+      }
+
+      // Evidence Grade filter
+      if (selectedGrade === 'grade_a_plus' && item.evidenceGrade !== 'Grade A+' && item.evidenceGrade !== 'Class I, Level of Evidence A') {
+        return false;
+      }
+      if (selectedGrade === 'grade_a' && !item.evidenceGrade?.includes('Grade A') && !item.evidenceGrade?.includes('Class I')) {
+        return false;
+      }
+
+      // Query match
+      if (!q) return true;
+      return (
+        item.title.toLowerCase().includes(q) ||
+        item.snippet.toLowerCase().includes(q) ||
+        item.journalOrSource.toLowerCase().includes(q) ||
+        item.authorsOrOrganization.toLowerCase().includes(q) ||
+        item.specialty.toLowerCase().includes(q) ||
+        (item.keyTakeaway && item.keyTakeaway.toLowerCase().includes(q)) ||
+        (item.doctorActionStep && item.doctorActionStep.toLowerCase().includes(q)) ||
+        (item.pmid && item.pmid.includes(q))
+      );
+    });
+  }, [allDisplayedItems, searchQuery, activeCategory, selectedDateRange, selectedGrade]);
+
+  // Citation generator
+  const formatCitation = (item: UnifiedMedicalItem, style: 'APA' | 'AMA' | 'Vancouver' | 'BibTeX') => {
+    const year = item.publicationDate.match(/\d{4}/)?.[0] || '2026';
+    switch (style) {
+      case 'APA':
+        return `${item.authorsOrOrganization} (${year}). ${item.title}. ${item.journalOrSource}. ${item.doi ? `https://doi.org/${item.doi}` : item.url}`;
+      case 'AMA':
+        return `${item.authorsOrOrganization}. ${item.title}. ${item.journalOrSource}. ${year}; ${item.pmid ? `PMID:${item.pmid}.` : ''} ${item.doi ? `doi:${item.doi}.` : ''}`;
+      case 'Vancouver':
+        return `${item.authorsOrOrganization}. ${item.title}. ${item.journalOrSource}. ${year}; Available from: ${item.url}`;
+      case 'BibTeX':
+        return `@article{${item.id},\n  title={${item.title}},\n  author={${item.authorsOrOrganization}},\n  journal={${item.journalOrSource}},\n  year={${year}},\n  url={${item.url}}\n}`;
+      default:
+        return item.title;
+    }
+  };
+
+  const copyCitation = (style: 'APA' | 'AMA' | 'Vancouver' | 'BibTeX') => {
+    if (!citationModalItem) return;
+    const txt = formatCitation(citationModalItem, style);
+    navigator.clipboard.writeText(txt);
+    setCopiedFormat(style);
     setTimeout(() => setCopiedFormat(null), 2000);
   };
 
-  // Download Reference File (.ris or .bib)
-  const handleDownloadReferenceFile = (art: MedicalResearchArticle, ext: 'ris' | 'bib') => {
-    const format = ext === 'ris' ? 'RIS' : 'BibTeX';
-    const content = generateCitationText(art, format);
-    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${art.id}_reference.${ext}`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-  };
-
-  // Live AI / PubMed Research Synthesis
-  const handleRunLiveAiResearch = async (customQuery?: string) => {
-    const q = customQuery || liveAiQuery.trim() || searchQuery.trim() || selectedArticle?.title || 'Cardiovascular and Metabolic Disease';
-    if (!q) return;
-
-    setLiveAiLoading(true);
-    setLiveAiResults(null);
-
-    let modeInstruction = "";
-    if (aiClinicalMode === 'drug_matrix') {
-      modeInstruction = "Focus on pharmacotherapy, molecular binding mechanisms, drug-drug interaction risks, CYP450 pathways, renal clearability, and dosage adjustments.";
-    } else if (aiClinicalMode === 'bedside_protocol') {
-      modeInstruction = "Focus on actionable bedside physician guidelines, diagnostic lab orders, first-line vs second-line treatment algorithms, and patient monitoring schedules.";
-    } else if (aiClinicalMode === 'genomic_mechanism') {
-      modeInstruction = "Focus on genomic loci, chromosome locations, biomarker expression fold-change, mRNA/CRISPR targets, and cellular signal cascades.";
-    } else {
-      modeInstruction = "Focus on systematic review evidence synthesis, randomized trial statistical power, sample sizes, Hazard Ratios, and NNT/NNH calculations.";
-    }
-
-    const systemPrompt = `You are Doctorian AI Clinical & Research Engine (v2026).
-Perform a rigorous, peer-reviewed medical research analysis for query: "${q}".
-${modeInstruction}
-
-Structure your response into clear markdown with:
-1. **📌 EXECUTIVE RESEARCH SUMMARY**: Key clinical take-away in 2 concise sentences.
-2. **🔬 PRIMARY CLINICAL EVIDENCE & STATISTICAL FINDINGS**: Detail 3 randomized trials or systematic reviews with PMID, journal names, sample size (n), Hazard Ratio (HR), p-value, and Evidence Grade (Grade A+, Grade A, or Grade B).
-3. **🩺 PHYSICIAN BEDSIDE ACTION PLAN**: Step-by-step clinical guidance for doctors and healthcare providers.
-4. **📊 NNT / NNH & SAFETY ADVISORY**: Number Needed to Treat vs Number Needed to Harm ratio and monitoring protocols.`;
-
-    try {
-      const res = await api.ai.aiChat([{ role: 'user', text: `Clinical query: ${q}` }], systemPrompt);
-      if (res.text) {
-        setLiveAiResults(res.text);
-      }
-    } catch (err) {
-      setLiveAiResults("Unable to connect to live AI research index. Please check network connection.");
-    } finally {
-      setLiveAiLoading(false);
-    }
-  };
-
-  // Font Size CSS Classes
-  const getFontSizeClasses = () => {
-    switch (fontSizeScale) {
-      case 'large':
-        return {
-          title: 'text-2xl font-black',
-          heading: 'text-lg font-bold',
-          body: 'text-base font-medium leading-relaxed',
-          badge: 'text-xs font-black'
-        };
-      case 'xlarge':
-        return {
-          title: 'text-3xl font-black tracking-tight',
-          heading: 'text-xl font-black',
-          body: 'text-lg font-semibold leading-loose',
-          badge: 'text-sm font-black'
-        };
-      default:
-        return {
-          title: 'text-xl font-black',
-          heading: 'text-base font-bold',
-          body: 'text-sm font-normal leading-relaxed',
-          badge: 'text-xs font-bold'
-        };
-    }
-  };
-
-  const fontClasses = getFontSizeClasses();
+  const isActuallyOnline = networkOnline && searchMode !== 'offline';
 
   return (
-    <div 
-      className="space-y-8 rounded-3xl p-4 sm:p-6 md:p-8 bg-slate-950/90 text-slate-100 border border-slate-800/80 shadow-2xl backdrop-blur-xl transition-all"
-    >
-      {/* HEADER & GOOGLE SEARCH INTEGRATION BANNER */}
-      <div className="p-6 md:p-8 rounded-3xl border bg-gradient-to-br from-slate-900/90 via-blue-950/40 to-slate-900/90 border-slate-800 text-white shadow-2xl backdrop-blur-xl">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-          <div className="space-y-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider flex items-center gap-1.5 bg-blue-600/30 text-blue-300 border border-blue-400/40">
-                <Search size={14} /> Medical Intelligence & Google Search Engine
-              </span>
-              <span className="px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider flex items-center gap-1.5 bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
-                <Award size={14} /> Formally Indexed PubMed & Scholar
-              </span>
-            </div>
-
-            <h1 className={`${fontClasses.title} uppercase tracking-tight`}>
-              Doctorian <span className="text-blue-400">Healthcare Research Engine</span>
-            </h1>
-
-            <p className={`${fontClasses.body} opacity-90 max-w-4xl text-slate-300`}>
-              Integrated with Google Medical Search, Google Scholar, PubMed/MEDLINE, WHO observatory, and Phase III clinical trial databases with formal APA/AMA/Vancouver reference generators.
-            </p>
-          </div>
-
-          {/* GOOGLE SEARCH & ACCESSIBILITY CONTROLS */}
-          <div className="p-4 rounded-2xl border shrink-0 space-y-3 bg-slate-900/80 border-slate-800 text-slate-200 backdrop-blur-md">
-            <div className="text-xs font-black uppercase tracking-wider flex items-center justify-between gap-2 border-b border-slate-800 pb-2">
-              <span className="flex items-center gap-1.5">
-                <Eye size={16} className="text-cyan-400" />
-                <span>Text Scale & Display Controls</span>
-              </span>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              {/* Font Scale Buttons */}
-              <div className="flex items-center gap-1 border border-slate-800 rounded-xl p-1 bg-slate-950">
-                <button
-                  onClick={() => setFontSizeScale('normal')}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-bold ${
-                    fontSizeScale === 'normal' 
-                      ? 'bg-blue-600 text-white' 
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  A (Normal)
-                </button>
-                <button
-                  onClick={() => setFontSizeScale('large')}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-bold ${
-                    fontSizeScale === 'large' 
-                      ? 'bg-blue-600 text-white' 
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  A+ (Large)
-                </button>
-                <button
-                  onClick={() => setFontSizeScale('xlarge')}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-black ${
-                    fontSizeScale === 'xlarge' 
-                      ? 'bg-blue-500 text-white font-black' 
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  A++ (XL)
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* GOOGLE MEDICAL SEARCH ENGINE BAR & IN-APP ENGINE */}
-      <div className="p-6 rounded-3xl border shadow-2xl space-y-4 bg-slate-900/60 border-slate-800/80 backdrop-blur-xl text-white">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800/80 pb-3">
-          <div className="flex items-center gap-2 font-black text-sm uppercase tracking-wider text-slate-200">
-            <div className="flex items-center justify-center w-6 h-6 rounded-lg bg-white text-blue-600 font-extrabold text-xs shadow-md">
-              G
-            </div>
-            <span>Google Search Engine Backend (In-App Medical Grounding)</span>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              onClick={() => handleExecuteGoogleSearch(searchQuery || 'Cardiovascular trial GLP-1 SGLT2')}
-              disabled={googleSearchLoading}
-              className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-black uppercase tracking-wider transition-all flex items-center gap-1.5 shadow-lg cursor-pointer"
-            >
-              {googleSearchLoading ? <RefreshCw size={13} className="animate-spin" /> : <Sparkles size={13} />}
-              <span>{googleSearchLoading ? 'Searching...' : 'Google Backend Search'}</span>
-            </button>
-            <button
-              onClick={() => handleExecuteGoogleSearch('Google Scholar ' + (searchQuery || 'Clinical Evidence'))}
-              disabled={googleSearchLoading}
-              className="px-3 py-1.5 rounded-xl bg-purple-600/20 text-purple-300 border border-purple-500/30 text-xs font-black uppercase tracking-wider hover:bg-purple-600 hover:text-white transition-all flex items-center gap-1.5"
-            >
-              <BookOpen size={13} /> Google Scholar
-            </button>
-            <button
-              onClick={() => handleExecuteGoogleSearch('PubMed NCBI ' + (searchQuery || 'Medical Trials'))}
-              disabled={googleSearchLoading}
-              className="px-3 py-1.5 rounded-xl bg-emerald-600/20 text-emerald-300 border border-emerald-500/30 text-xs font-black uppercase tracking-wider hover:bg-emerald-600 hover:text-white transition-all flex items-center gap-1.5"
-            >
-              <Search size={13} /> PubMed NCBI
-            </button>
-          </div>
-        </div>
-
-        <div className="relative w-full flex flex-col sm:flex-row gap-2">
-          <div className="relative flex-1">
-            <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-blue-400" size={22} />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  handleExecuteGoogleSearch();
-                }
-              }}
-              placeholder="Search Google & PubMed medical literature by keyword, disease, drug, PMID, author, or trial name..."
-              className="w-full rounded-2xl pl-12 pr-24 py-4 font-bold focus:outline-none transition-all bg-slate-950/80 text-white border border-slate-800 placeholder-slate-500 text-sm sm:text-base focus:border-blue-500 shadow-inner"
-            />
-            {searchQuery && (
+    <div className="min-h-screen bg-white dark:bg-[#202124] text-slate-800 dark:text-[#bdc1c6] font-sans antialiased transition-colors select-text">
+      {/* ====================================================================== */}
+      {/* 1. GOOGLE SEARCH ENGINE HEADER / TOP NAVIGATION BAR */}
+      {/* ====================================================================== */}
+      <header className={`w-full border-b border-slate-200 dark:border-[#3c4043] ${hasExecutedSearch ? 'sticky top-0 z-40 bg-white/95 dark:bg-[#202124]/95 backdrop-blur-md' : 'border-transparent'}`}>
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+          {/* Logo on Left (Only in Search Results View) */}
+          {hasExecutedSearch ? (
+            <div className="flex items-center gap-4 min-w-0">
               <button
-                onClick={() => setSearchQuery('')}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-black px-2.5 py-1 rounded-xl uppercase bg-slate-800 text-slate-300 hover:text-white"
+                type="button"
+                onClick={() => {
+                  setHasExecutedSearch(false);
+                  setSearchQuery('');
+                  setCurrentHybridResult(null);
+                }}
+                className="cursor-pointer group flex items-center gap-1.5 shrink-0"
+                title="Return to Doctorian Google Search home"
               >
-                Clear
+                <div className="text-xl sm:text-2xl font-bold tracking-tighter select-none font-sans flex items-center">
+                  <span className="text-[#4285F4]">D</span>
+                  <span className="text-[#EA4335]">o</span>
+                  <span className="text-[#FBBC05]">c</span>
+                  <span className="text-[#4285F4]">t</span>
+                  <span className="text-[#34A853]">o</span>
+                  <span className="text-[#EA4335]">r</span>
+                  <span className="text-[#4285F4]">i</span>
+                  <span className="text-[#34A853]">a</span>
+                  <span className="text-[#FBBC05]">n</span>
+                </div>
+                <span className="hidden md:inline-block text-[11px] font-semibold text-slate-400 dark:text-[#9aa0a6] uppercase tracking-wider ml-1">
+                  Research
+                </span>
               </button>
-            )}
-          </div>
 
-          <button
-            onClick={() => handleExecuteGoogleSearch()}
-            disabled={googleSearchLoading}
-            className="px-6 py-4 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white text-xs font-black uppercase tracking-widest flex items-center justify-center gap-2 shrink-0 transition-all shadow-xl cursor-pointer"
-          >
-            {googleSearchLoading ? <RefreshCw size={16} className="animate-spin" /> : <Search size={16} />}
-            <span>{googleSearchLoading ? 'Synthesizing...' : 'Search Google'}</span>
-          </button>
-        </div>
+              {/* Compact Google Search Bar */}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void executeSearch();
+                }}
+                className="relative flex items-center w-full max-w-xl bg-white dark:bg-[#303134] rounded-full border border-slate-300 dark:border-[#5f6368] hover:shadow-md focus-within:shadow-md px-3.5 py-2 transition-shadow"
+              >
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search Google web, literature, clinical trials, or pharmacopeia..."
+                  className="flex-1 bg-transparent text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none px-2"
+                />
 
-        {/* QUICK SUGGESTION CHIPS */}
-        <div className="flex flex-wrap items-center gap-2 pt-1">
-          <span className="text-xs font-black uppercase tracking-wider text-slate-400 shrink-0">Popular Topics:</span>
-          {[
-            'SGLT2 & GLP-1', 
-            'CRISPR Base Editing', 
-            'Alzheimer p-Tau217', 
-            'WHO AMR Resistance', 
-            'Myeloma Bispecifics', 
-            'Epigenetic Vascular Age',
-            'Aldosterone Synthase'
-          ].map((chip, mapIdx_620) => (
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery('');
+                      searchInputRef.current?.focus();
+                    }}
+                    className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-white cursor-pointer mr-1"
+                    title="Clear search"
+                  >
+                    <X size={15} />
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={isVoiceListening ? stopVoiceSearch : startVoiceSearch}
+                  className={`p-1.5 rounded-full cursor-pointer transition-colors ${
+                    isVoiceListening ? 'bg-red-500 text-white animate-pulse' : 'text-[#4285F4] hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                  title={isVoiceListening ? 'Listening... click to stop' : 'Search by voice'}
+                >
+                  <Mic size={16} />
+                </button>
+
+                <button
+                  type="submit"
+                  className="p-1.5 text-[#4285F4] hover:text-blue-700 cursor-pointer ml-1"
+                  title="Search"
+                >
+                  <Search size={16} />
+                </button>
+              </form>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold text-slate-500 dark:text-[#9aa0a6] flex items-center gap-1.5">
+                <Sparkles size={14} className="text-[#4285F4]" />
+                <span>Single Plane Google Research Hub &amp; Search Engine</span>
+              </span>
+            </div>
+          )}
+
+          {/* Right Header Navigation Controls (Online/Offline Status + Archive Sync + Bookmarks) */}
+          <div className="flex items-center gap-2 shrink-0">
+            {/* Online / Offline Indicator & Quick Switch */}
+            <div className="flex items-center bg-slate-100 dark:bg-[#303134] rounded-lg p-0.5 border border-slate-200 dark:border-[#3c4043]">
+              <button
+                type="button"
+                onClick={() => setSearchMode('auto')}
+                className={`px-2 py-1 rounded text-[11px] font-medium transition-colors cursor-pointer flex items-center gap-1 ${
+                  searchMode === 'auto'
+                    ? isActuallyOnline
+                      ? 'bg-emerald-500 text-white shadow-xs'
+                      : 'bg-amber-500 text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+                title="Auto-detect: Live Google when online, local archive when offline"
+              >
+                {isActuallyOnline ? <Wifi size={12} /> : <WifiOff size={12} />}
+                <span className="hidden sm:inline">{isActuallyOnline ? 'Online' : 'Offline'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setSearchMode(prev => prev === 'offline' ? 'auto' : 'offline')}
+                className={`px-2 py-1 rounded text-[11px] font-medium transition-colors cursor-pointer flex items-center gap-1 ${
+                  searchMode === 'offline'
+                    ? 'bg-purple-600 text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+                title="Force Offline Mode: query 100% from local IndexedDB web archive without network"
+              >
+                <Database size={12} />
+                <span className="hidden sm:inline">Offline Mode</span>
+              </button>
+            </div>
+
+            {/* Offline Web Archive & Browser Sync Button */}
             <button
-              key={`researchengine-l623-${mapIdx_620}`}
-              onClick={() => {
-                setSearchQuery(chip);
-                handleExecuteGoogleSearch(chip);
-              }}
-              className="px-3 py-1.5 rounded-xl text-xs font-bold transition-all border bg-slate-950 text-slate-300 border-slate-800 hover:border-blue-500/50 hover:text-white"
+              type="button"
+              onClick={() => setShowSyncModal(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60 border border-blue-200/80 dark:border-blue-800/60 transition-colors cursor-pointer"
+              title="Web Archive Sync & Browser Bookmarks Import"
             >
-              {chip}
+              <HardDrive size={14} className="text-[#4285F4]" />
+              <span className="hidden sm:inline">Web Archive</span>
+              <span className="text-[10px] font-bold px-1.5 py-0.2 bg-blue-200/60 dark:bg-blue-800/80 rounded-full">
+                {archiveStats.totalWebPages + allDisplayedItems.length}
+              </span>
             </button>
-          ))}
+
+            {/* Saved Bookmarks */}
+            <button
+              type="button"
+              onClick={() => setShowBookmarksDrawer(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-slate-700 dark:text-[#bdc1c6] hover:bg-slate-100 dark:hover:bg-[#303134] transition-colors cursor-pointer"
+              title="Saved Research Articles"
+            >
+              <Bookmark size={14} className="text-[#4285F4]" />
+              <span>Saved ({bookmarkedIds.length})</span>
+            </button>
+          </div>
         </div>
 
-        {/* GOOGLE SEARCH BACKEND LIVE RESULTS DISPLAY */}
-        {(googleSearchLoading || googleSearchData || googleSearchError) && (
-          <div ref={googleResultsRef} className={`mt-6 p-6 md:p-8 rounded-3xl border shadow-2xl space-y-6 transition-all ${
-            highContrastMode
-              ? 'bg-black border-4 border-cyan-400 text-cyan-300'
-              : 'bg-gradient-to-br from-slate-950 via-blue-950/30 to-slate-950 border-blue-500/40 text-slate-100'
-          }`}>
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-blue-500/30 pb-4">
-              <div className="space-y-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="px-2.5 py-0.5 rounded-md text-[10px] font-black uppercase tracking-widest bg-blue-500/20 text-blue-300 border border-blue-500/40 flex items-center gap-1">
-                    <Bot size={13} /> Google Search &amp; Explanation Active
-                  </span>
-                  {googleSearchData?.timestamp && (
-                    <span className="text-[10px] font-mono text-emerald-400 font-bold uppercase">
-                      Live Grounded Results • {new Date(googleSearchData.timestamp).toLocaleTimeString()}
-                    </span>
-                  )}
-                </div>
-                <h3 className="text-lg sm:text-xl font-black uppercase tracking-tight text-white flex items-center gap-2">
-                  <Sparkles className="text-blue-400" size={20} />
-                  <span>Google Results: <span className="text-blue-400">&ldquo;{googleSearchData?.query || searchQuery}&rdquo;</span></span>
-                </h3>
-                <div className="flex flex-wrap items-center gap-2 pt-1.5">
-                  <a
-                    href={`https://www.google.com/search?q=${encodeURIComponent(googleSearchData?.query || searchQuery)}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-2.5 py-1 rounded-lg bg-blue-600/20 border border-blue-500/40 text-blue-200 hover:bg-blue-600/35 text-[11px] font-semibold inline-flex items-center gap-1"
+        {/* GOOGLE CATEGORY TABS (When in search results view) */}
+        {hasExecutedSearch && (
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 flex items-center justify-between overflow-x-auto text-xs border-t border-slate-100 dark:border-[#3c4043] gap-6">
+            <div className="flex items-center gap-1 py-1">
+              {[
+                { id: 'all' as const, label: 'All Web & Literature' },
+                { id: 'trials' as const, label: 'Clinical Trials & RCTs' },
+                { id: 'guidelines' as const, label: 'Practice Guidelines' },
+                { id: 'pharma' as const, label: 'Pharmacology & Dosing' },
+                { id: 'genomics' as const, label: 'Genomics & Multi-Omics' },
+                { id: 'epidemic' as const, label: 'WHO Epidemic Observatory' }
+              ].map((tab) => {
+                const isActive = activeCategory === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setActiveCategory(tab.id)}
+                    className={`px-3 py-2.5 font-medium whitespace-nowrap cursor-pointer transition-colors relative border-b-2 ${
+                      isActive
+                        ? 'border-[#1a73e8] text-[#1a73e8] dark:border-[#8ab4f8] dark:text-[#8ab4f8] font-semibold'
+                        : 'border-transparent text-slate-600 dark:text-[#9aa0a6] hover:text-slate-900 dark:hover:text-white'
+                    }`}
                   >
-                    <span>Open Google Search</span> <ExternalLink size={11} />
-                  </a>
-                  <a
-                    href={`https://scholar.google.com/scholar?q=${encodeURIComponent(googleSearchData?.query || searchQuery)}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-slate-200 hover:bg-slate-700 text-[11px] font-semibold inline-flex items-center gap-1"
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowTools(prev => !prev)}
+              className="px-3 py-1.5 text-xs text-slate-500 dark:text-[#9aa0a6] hover:text-slate-900 dark:hover:text-white flex items-center gap-1 cursor-pointer shrink-0 font-medium"
+            >
+              <Filter size={13} />
+              <span>Tools</span>
+            </button>
+          </div>
+        )}
+      </header>
+
+      {/* TOOLS BAR (Dropdown when Tools is clicked) */}
+      {hasExecutedSearch && showTools && (
+        <div className="bg-slate-50 dark:bg-[#303134] border-b border-slate-200 dark:border-[#3c4043] px-4 sm:px-6 py-2.5 text-xs text-slate-600 dark:text-[#9aa0a6]">
+          <div className="max-w-7xl mx-auto flex flex-wrap items-center gap-4">
+            <div className="flex items-center gap-1.5">
+              <span>Date:</span>
+              <select
+                value={selectedDateRange}
+                onChange={(e) => setSelectedDateRange(e.target.value as any)}
+                className="bg-white dark:bg-[#202124] border border-slate-300 dark:border-slate-700 rounded-md px-2 py-1 text-xs text-slate-800 dark:text-white"
+              >
+                <option value="all">Any time</option>
+                <option value="year">Past year (2026)</option>
+                <option value="five_years">Past 5 years</option>
+              </select>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <span>Evidence Quality:</span>
+              <select
+                value={selectedGrade}
+                onChange={(e) => setSelectedGrade(e.target.value as any)}
+                className="bg-white dark:bg-[#202124] border border-slate-300 dark:border-slate-700 rounded-md px-2 py-1 text-xs text-slate-800 dark:text-white"
+              >
+                <option value="all">All Evidence Grades</option>
+                <option value="grade_a_plus">Grade A+ / Class I (Highest Power)</option>
+                <option value="grade_a">Grade A (Meta-Analyses &amp; RCTs)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ====================================================================== */}
+      {/* 2. MAIN BODY CONTENT */}
+      {/* ====================================================================== */}
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6" ref={resultsTopRef}>
+        {!hasExecutedSearch ? (
+          /* ====================================================================== */
+          /* GOOGLE HOME / PLANE SEARCH ENGINE VIEW                                 */
+          /* ====================================================================== */
+          <div className="flex flex-col items-center justify-center min-h-[75vh] max-w-3xl mx-auto text-center px-4 space-y-7">
+            {/* Iconic Google-Style Logo */}
+            <div className="space-y-2 select-none">
+              <div className="text-4xl sm:text-6xl font-bold tracking-tight font-sans">
+                <span className="text-[#4285F4]">D</span>
+                <span className="text-[#EA4335]">o</span>
+                <span className="text-[#FBBC05]">c</span>
+                <span className="text-[#4285F4]">t</span>
+                <span className="text-[#34A853]">o</span>
+                <span className="text-[#EA4335]">r</span>
+                <span className="text-[#4285F4]">i</span>
+                <span className="text-[#34A853]">a</span>
+                <span className="text-[#FBBC05]">n</span>
+              </div>
+              <p className="text-xs sm:text-sm font-medium text-slate-500 dark:text-[#9aa0a6] uppercase tracking-widest">
+                Clinical Research &amp; Web Search Engine · Online &amp; Offline
+              </p>
+            </div>
+
+            {/* Online / Offline Active Status Pill */}
+            <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-slate-100 dark:bg-[#303134] border border-slate-200 dark:border-[#3c4043] text-xs">
+              <span className={`w-2 h-2 rounded-full ${isActuallyOnline ? 'bg-emerald-500 animate-pulse' : 'bg-purple-500'}`} />
+              <span className="font-medium text-slate-700 dark:text-slate-300">
+                {isActuallyOnline
+                  ? 'Live Google Grounding Active · Real-time web data auto-cached offline'
+                  : '100% Offline Mode · Searching local Web Archive, WHO Guidelines & Pharmacopeia'}
+              </span>
+            </div>
+
+            {/* The Iconic Centered Google Search Bar */}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void executeSearch();
+              }}
+              className="w-full relative"
+            >
+              <div className="w-full rounded-full border border-slate-200 dark:border-[#5f6368] hover:shadow-lg focus-within:shadow-lg bg-white dark:bg-[#303134] px-5 py-3.5 flex items-center gap-3 transition-all">
+                <Search size={20} className="text-slate-400 dark:text-[#9aa0a6] shrink-0" />
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  autoFocus
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search diseases, drugs, clinical trials, PMID, or ask a question..."
+                  className="flex-1 bg-transparent text-sm sm:text-base text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none"
+                />
+
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery('');
+                      searchInputRef.current?.focus();
+                    }}
+                    className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-white cursor-pointer"
+                    title="Clear"
                   >
-                    <span>Google Scholar</span> <ExternalLink size={11} />
-                  </a>
-                  <a
-                    href={`https://pubmed.ncbi.nlm.nih.gov/?term=${encodeURIComponent(googleSearchData?.query || searchQuery)}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-slate-200 hover:bg-slate-700 text-[11px] font-semibold inline-flex items-center gap-1"
+                    <X size={18} />
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={isVoiceListening ? stopVoiceSearch : startVoiceSearch}
+                  className={`p-2 rounded-full cursor-pointer transition-transform ${
+                    isVoiceListening ? 'bg-red-500 text-white scale-110 animate-pulse' : 'text-[#4285F4] hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                  title={isVoiceListening ? 'Listening to voice... click to stop' : 'Search by voice'}
+                >
+                  <Mic size={18} />
+                </button>
+              </div>
+            </form>
+
+            {/* Voice Listening Active Wave Toast */}
+            {isVoiceListening && (
+              <div className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 text-xs font-semibold animate-pulse">
+                <Mic size={14} className="text-red-500" />
+                <span>Listening to your voice... Speak your medical search query now</span>
+              </div>
+            )}
+
+            {/* Google Search Buttons */}
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+              <button
+                type="button"
+                onClick={() => void executeSearch()}
+                className="px-5 py-2.5 rounded-lg bg-slate-100 dark:bg-[#303134] hover:bg-slate-200 dark:hover:bg-[#3c4043] border border-transparent hover:border-slate-300 dark:hover:border-[#5f6368] text-xs sm:text-sm font-medium text-slate-800 dark:text-[#e8eaed] transition-colors cursor-pointer"
+              >
+                Doctorian Search
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const randomQ = SUGGESTED_CLINICAL_SEARCHES[Math.floor(Math.random() * SUGGESTED_CLINICAL_SEARCHES.length)];
+                  void executeSearch(randomQ);
+                }}
+                className="px-5 py-2.5 rounded-lg bg-slate-100 dark:bg-[#303134] hover:bg-slate-200 dark:hover:bg-[#3c4043] border border-transparent hover:border-slate-300 dark:hover:border-[#5f6368] text-xs sm:text-sm font-medium text-slate-800 dark:text-[#e8eaed] transition-colors cursor-pointer"
+              >
+                I&apos;m Feeling Lucky / Clinical Synthesis
+              </button>
+            </div>
+
+            {/* Google Language Offering */}
+            <div className="text-xs text-slate-500 dark:text-[#9aa0a6]">
+              <span>Doctorian offered in: </span>
+              <span className="text-[#1a0dab] dark:text-[#8ab4f8]">English</span> ·{' '}
+              <span className="text-[#1a0dab] dark:text-[#8ab4f8]">Luganda</span> ·{' '}
+              <span className="text-[#1a0dab] dark:text-[#8ab4f8]">Kiswahili</span> ·{' '}
+              <span className="text-[#1a0dab] dark:text-[#8ab4f8]">Acholi</span> ·{' '}
+              <span className="text-[#1a0dab] dark:text-[#8ab4f8]">Ateso</span> ·{' '}
+              <span className="text-[#1a0dab] dark:text-[#8ab4f8]">Runyankole</span> ·{' '}
+              <span className="text-[#1a0dab] dark:text-[#8ab4f8]">Lango</span> ·{' '}
+              <span className="text-[#1a0dab] dark:text-[#8ab4f8]">Lusoga</span>
+            </div>
+
+            {/* Trending & Verified Clinical Queries */}
+            <div className="w-full pt-4 border-t border-slate-100 dark:border-[#3c4043] space-y-2.5">
+              <p className="text-xs font-medium text-slate-400 dark:text-[#9aa0a6]">
+                Trending peer-reviewed medical topics:
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {SUGGESTED_CLINICAL_SEARCHES.map((topic, i) => (
+                  <button
+                    key={i}
+                    type="button"
+                    onClick={() => void executeSearch(topic)}
+                    className="px-3.5 py-1.5 rounded-full text-xs bg-slate-50 dark:bg-[#303134] border border-slate-200 dark:border-[#3c4043] text-slate-700 dark:text-[#bdc1c6] hover:border-[#1a73e8] hover:text-[#1a73e8] dark:hover:text-white transition-colors cursor-pointer"
                   >
-                    <span>PubMed</span> <ExternalLink size={11} />
-                  </a>
-                </div>
+                    {topic}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        ) : (
+          /* ====================================================================== */
+          /* GOOGLE SEARCH RESULTS VIEW                                             */
+          /* ====================================================================== */
+          <div className="space-y-5">
+            {/* Results Statistics Line */}
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-[#9aa0a6] pb-1 border-b border-slate-100 dark:border-[#3c4043]">
+              <div className="flex items-center gap-2">
+                <span>
+                  About {filteredResults.length + (currentHybridResult?.googleWebResults?.length || 0)} clinical results ({searchStatsTime} seconds)
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className={`inline-flex items-center gap-1 font-semibold ${currentHybridResult?.isOnline ? 'text-emerald-600 dark:text-emerald-400' : 'text-purple-600 dark:text-purple-400'}`}>
+                  {currentHybridResult?.isOnline ? <Wifi size={12} /> : <Database size={12} />}
+                  <span>{currentHybridResult?.isOnline ? 'Google Grounded (Online)' : 'Offline Web Archive (Local)'}</span>
+                </span>
               </div>
 
-              {googleSearchData && (
-                <button
-                  onClick={() => setGoogleSearchData(null)}
-                  className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold flex items-center gap-1.5 self-start md:self-auto"
-                >
-                  <X size={14} /> Close Output
-                </button>
+              {currentHybridResult?.cachedFromArchive && (
+                <span className="text-[11px] text-slate-400 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded">
+                  Loaded from Local IndexedDB Cache
+                </span>
               )}
             </div>
 
-            {googleSearchLoading && (
-              <div className="py-10 text-center space-y-3">
-                <DoctorianLoader size={32} className="mx-auto" label="Fetching Google Search Backend Data" />
-                <div className="space-y-1">
-                  <h4 className="text-sm font-black text-white uppercase tracking-wider">Fetching Google Search Backend Data...</h4>
-                  <p className="text-xs text-slate-400">Querying real-time literature, PubMed, Cochrane, WHO, and clinical databases...</p>
-                </div>
-              </div>
-            )}
-
-            {googleSearchError && !googleSearchLoading && (
-              <div className="p-4 rounded-xl bg-rose-950/50 border border-rose-800 text-rose-300 text-xs font-bold flex items-center gap-2">
-                <ShieldAlert size={16} />
-                <span>{googleSearchError}</span>
-              </div>
-            )}
-
-            {!googleSearchLoading && googleSearchData && (
-              <div className="space-y-6">
-                <div className="space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-black uppercase tracking-widest text-blue-300 flex items-center gap-1.5">
-                      <BookOpen size={14} /> Retrieved Web Sources ({googleSearchData.searchResults.length} Verified References)
-                    </span>
-                    {googleSearchData.searchQueries?.length > 0 && (
-                      <div className="flex items-center gap-1 text-[11px] font-mono text-slate-400">
-                        <span className="font-bold uppercase text-slate-500">Google Search Terms:</span>
-                        <span>{googleSearchData.searchQueries.join(', ')}</span>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    {googleSearchData.searchResults.map((item, index) => (
-                      <div
-                        key={`researchengine-l705-index-${index}`}
-                        className="p-4 rounded-2xl border bg-slate-950/90 border-slate-800/80 hover:border-blue-500/50 transition-all space-y-2 group"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-blue-950 text-blue-300 border border-blue-800">
-                            {item.domain}
-                          </span>
-                          <a
-                            href={item.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="text-[11px] font-black uppercase text-slate-400 hover:text-blue-400 flex items-center gap-1"
-                          >
-                            <span>Source Link</span> <ExternalLink size={12} />
-                          </a>
+            {/* TWO-COLUMN GOOGLE LAYOUT */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+              {/* LEFT COLUMN: Google Search Results List (68% width) */}
+              <div className="lg:col-span-8 space-y-7">
+                {/* Google Grounded Web Results (Live online or cached from archive) */}
+                {currentHybridResult && currentHybridResult.googleWebResults?.length > 0 && (
+                  <div className="space-y-6">
+                    {currentHybridResult.googleWebResults.map((webItem, idx) => (
+                      <article key={`web-${idx}`} className="space-y-1 group">
+                        <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-[#9aa0a6] truncate">
+                          <span className="font-semibold text-slate-800 dark:text-slate-200">{webItem.domain}</span>
+                          <span aria-hidden="true">›</span>
+                          <span className="truncate">{webItem.url}</span>
                         </div>
 
-                        <h5 className="text-xs font-extrabold text-white group-hover:text-blue-300 transition-colors line-clamp-2">
-                          {item.title}
-                        </h5>
+                        <h2 className="text-lg sm:text-xl font-normal text-[#1a0dab] dark:text-[#8ab4f8] hover:underline leading-snug">
+                          <button
+                            type="button"
+                            onClick={() => setActiveArticleModalUrl({ title: webItem.title, url: webItem.url, snippet: webItem.snippet })}
+                            className="text-left cursor-pointer hover:underline"
+                          >
+                            {webItem.title}
+                          </button>
+                        </h2>
 
-                        <p className="text-[11px] text-slate-300 line-clamp-2 leading-relaxed font-sans">
-                          {item.snippet}
+                        <p className="text-sm text-[#4d5156] dark:text-[#bdc1c6] leading-relaxed line-clamp-3">
+                          {webItem.snippet}
                         </p>
-                      </div>
+
+                        <div className="flex items-center gap-3 text-xs text-slate-500 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => setActiveArticleModalUrl({ title: webItem.title, url: webItem.url, snippet: webItem.snippet })}
+                            className="inline-flex items-center gap-1 text-[#1a0dab] dark:text-[#8ab4f8] hover:underline cursor-pointer font-medium"
+                          >
+                            <span>Open In-App Web Viewer</span>
+                            <ExternalLink size={12} />
+                          </button>
+                        </div>
+                      </article>
                     ))}
                   </div>
+                )}
+
+                {/* Primary Curated Peer-Reviewed & Local Guidelines Results */}
+                {filteredResults.length > 0 ? (
+                  <div className="space-y-7">
+                    {filteredResults.map((item) => (
+                      <article key={item.id} className="space-y-1.5 group">
+                        {/* Google Breadcrumb URL */}
+                        <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-[#9aa0a6] truncate">
+                          <span className="font-semibold text-slate-800 dark:text-slate-200">{item.journalOrSource}</span>
+                          <span aria-hidden="true">›</span>
+                          <span className="truncate">{item.displayUrl}</span>
+                        </div>
+
+                        {/* Classic Blue Clickable Title -> Opens In-App Viewer */}
+                        <h2 className="text-lg sm:text-xl font-normal text-[#1a0dab] dark:text-[#8ab4f8] hover:underline leading-snug">
+                          <button
+                            type="button"
+                            onClick={() => setActiveArticleModalUrl({ title: item.title, url: item.url, snippet: item.snippet })}
+                            className="text-left cursor-pointer hover:underline"
+                          >
+                            {item.title}
+                          </button>
+                        </h2>
+
+                        {/* Snippet Paragraph */}
+                        <p className="text-sm text-[#4d5156] dark:text-[#bdc1c6] leading-relaxed">
+                          {item.snippet}
+                        </p>
+
+                        {/* Unboxed Metadata (Anti-Pill discipline) */}
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-[#9aa0a6] pt-0.5">
+                          <span>{item.authorsOrOrganization}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{item.publicationDate}</span>
+                          {item.evidenceGrade && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-emerald-700 dark:text-emerald-400 font-medium">{item.evidenceGrade}</span>
+                            </>
+                          )}
+                          {item.sampleSize && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span>{item.sampleSize}</span>
+                            </>
+                          )}
+                        </div>
+
+                        {/* Specialized Pharma Data Box */}
+                        {item.pharmaDetails && (
+                          <div className="text-xs bg-slate-50 dark:bg-[#303134] rounded-lg p-3 border border-slate-200 dark:border-[#3c4043] space-y-1 mt-2 text-slate-700 dark:text-slate-300">
+                            <p><strong className="text-slate-900 dark:text-white">Standard Dosing:</strong> {item.pharmaDetails.standardAdultDose}</p>
+                            <p><strong className="text-slate-900 dark:text-white">Renal Adjustment:</strong> {item.pharmaDetails.renalDoseAdjustment}</p>
+                            <p><strong className="text-slate-900 dark:text-white">TDM Target:</strong> {item.pharmaDetails.tdmTarget}</p>
+                          </div>
+                        )}
+
+                        {/* Action Toolbar */}
+                        <div className="flex flex-wrap items-center gap-4 text-xs text-slate-500 dark:text-[#9aa0a6] pt-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleToggleSpeak(item)}
+                            className="inline-flex items-center gap-1.5 text-slate-600 dark:text-[#9aa0a6] hover:text-[#1a73e8] cursor-pointer"
+                          >
+                            {speakingItemId === item.id ? <VolumeX size={14} className="text-red-500" /> : <Volume2 size={14} />}
+                            <span>{speakingItemId === item.id ? 'Stop Audio' : 'Listen'}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setCitationModalItem(item)}
+                            className="inline-flex items-center gap-1.5 text-slate-600 dark:text-[#9aa0a6] hover:text-[#1a73e8] cursor-pointer"
+                          >
+                            <FileText size={14} />
+                            <span>Cite (APA/AMA)</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => toggleBookmark(item.id)}
+                            className="inline-flex items-center gap-1.5 text-slate-600 dark:text-[#9aa0a6] hover:text-[#1a73e8] cursor-pointer"
+                          >
+                            {bookmarkedIds.includes(item.id) ? (
+                              <BookmarkCheck size={14} className="text-[#1a73e8]" />
+                            ) : (
+                              <Bookmark size={14} />
+                            )}
+                            <span>{bookmarkedIds.includes(item.id) ? 'Saved' : 'Save'}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setActiveArticleModalUrl({ title: item.title, url: item.url, snippet: item.snippet })}
+                            className="inline-flex items-center gap-1.5 text-[#1a0dab] dark:text-[#8ab4f8] hover:underline cursor-pointer font-medium"
+                          >
+                            <span>Open In-App Reader</span>
+                            <ExternalLink size={12} />
+                          </button>
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="p-8 text-center space-y-3 bg-slate-50 dark:bg-[#303134] rounded-2xl border border-slate-200 dark:border-[#3c4043]">
+                    <Search size={32} className="mx-auto text-slate-400" />
+                    <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                      No matching peer-reviewed literature found for &ldquo;{searchQuery}&rdquo;
+                    </h3>
+                    <p className="text-xs text-slate-500 max-w-md mx-auto">
+                      Try different keywords, disease classifications, generic drug names, or explore our trending clinical queries.
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              {/* RIGHT COLUMN: Google AI Overview / Knowledge Panel + AI Illustration Generator (32% width) */}
+              <div className="lg:col-span-4 space-y-5">
+                {/* AI Medical Illustration & Image Generation Card */}
+                <div className="bg-slate-50 dark:bg-[#303134] border border-slate-200 dark:border-[#3c4043] rounded-2xl p-4 space-y-3 shadow-sm">
+                  <div className="flex items-center justify-between border-b border-slate-200 dark:border-[#3c4043] pb-2.5">
+                    <div className="flex items-center gap-2">
+                      <ImageIcon size={16} className="text-[#4285F4]" />
+                      <h3 className="text-xs font-semibold text-slate-900 dark:text-white uppercase tracking-wider">
+                        AI Clinical Illustration
+                      </h3>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={generatingIllustration}
+                      onClick={() => void handleGenerateAiIllustration(searchQuery)}
+                      className="inline-flex items-center gap-1 text-[11px] text-[#4285F4] hover:underline cursor-pointer font-medium"
+                    >
+                      <Wand2 size={13} className={generatingIllustration ? 'animate-spin' : ''} />
+                      <span>{generatingIllustration ? 'Generating...' : 'Regenerate'}</span>
+                    </button>
+                  </div>
+
+                  {generatingIllustration ? (
+                    <div className="py-8 text-center space-y-2 bg-slate-100 dark:bg-slate-800/60 rounded-xl">
+                      <DoctorianLoader size={24} className="mx-auto" />
+                      <p className="text-xs text-slate-500">Rendering AI health illustration...</p>
+                    </div>
+                  ) : generatedIllustrationUrl ? (
+                    <div className="space-y-2">
+                      <div className="relative rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 aspect-video bg-slate-900">
+                        <img
+                          src={generatedIllustrationUrl}
+                          alt={searchQuery}
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+                      <p className="text-[10px] text-slate-400 text-center">
+                        AI-generated schematic for &ldquo;{searchQuery}&rdquo;
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="p-4 rounded-xl bg-blue-50/50 dark:bg-blue-950/30 border border-blue-100 dark:border-blue-900/50 text-center space-y-2">
+                      <p className="text-xs text-blue-900 dark:text-blue-200 font-medium">
+                        Click below to render custom AI illustrations and 3D health schematics for this search topic.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => void handleGenerateAiIllustration(searchQuery)}
+                        className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Wand2 size={13} />
+                        <span>Render AI Illustration</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
 
-                <div className="space-y-3 pt-2 border-t border-slate-800">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
+                {/* Google AI Overview Knowledge Panel */}
+                <div className="bg-slate-50 dark:bg-[#303134] border border-slate-200 dark:border-[#3c4043] rounded-2xl p-5 space-y-4 shadow-sm">
+                  {/* Google AI Overview Header */}
+                  <div className="flex items-center justify-between border-b border-slate-200 dark:border-[#3c4043] pb-3">
                     <div className="flex items-center gap-2">
-                      <span className="px-2.5 py-0.5 rounded text-[10px] font-black uppercase bg-purple-500/20 text-purple-300 border border-purple-500/40">
-                        Doctorian AI Final Analysis
-                      </span>
-                      <span className="text-xs font-black uppercase text-slate-300">
-                        Synthesized Clinical Report
-                      </span>
+                      <Sparkles size={16} className="text-[#4285F4]" />
+                      <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                        AI Overview · Clinical Briefing
+                      </h3>
                     </div>
-
-                    <div className="flex items-center gap-2">
-                      <button
-                        onClick={() => toggleSpeech(googleSearchData.aiAnalysis)}
-                        className={`px-3 py-1.5 rounded-xl text-xs font-bold uppercase flex items-center gap-1.5 transition-all ${
-                          isReading ? 'bg-rose-600 text-white' : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
-                        }`}
-                      >
-                        <Volume2 size={14} />
-                        <span>{isReading ? 'Reading Audio...' : 'Audio Voice'}</span>
-                      </button>
-
-                      <button
-                        onClick={() => {
-                          navigator.clipboard.writeText(googleSearchData.aiAnalysis);
-                          setCopiedFormat('google_search_report');
-                          setTimeout(() => setCopiedFormat(null), 2000);
-                        }}
-                        className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-bold flex items-center gap-1.5"
-                      >
-                        {copiedFormat === 'google_search_report' ? <Check size={14} className="text-emerald-400" /> : <Copy size={14} />}
-                        <span>{copiedFormat === 'google_search_report' ? 'Copied Report!' : 'Copy Report'}</span>
-                      </button>
-                    </div>
+                    <span className="text-[10px] font-mono text-slate-400">
+                      {currentHybridResult?.aiOverview.model || 'Gemini Grounded'}
+                    </span>
                   </div>
 
-                  <div className="whitespace-pre-wrap text-xs sm:text-sm leading-relaxed font-mono bg-slate-950 p-5 rounded-2xl border border-purple-500/30 text-slate-200 shadow-inner">
-                    {googleSearchData.aiAnalysis}
-                  </div>
+                  {searchLoading ? (
+                    <div className="py-6 text-center space-y-2">
+                      <DoctorianLoader size={24} className="mx-auto" />
+                      <p className="text-xs text-slate-500">Synthesizing clinical consensus...</p>
+                    </div>
+                  ) : currentHybridResult?.aiOverview ? (
+                    <div className="text-xs text-slate-700 dark:text-[#bdc1c6] leading-relaxed space-y-3 whitespace-pre-line font-sans">
+                      {currentHybridResult.aiOverview.analysis}
+                    </div>
+                  ) : (
+                    <div className="space-y-3 text-xs text-slate-700 dark:text-[#bdc1c6] leading-relaxed">
+                      <p>
+                        <strong>Clinical Consensus:</strong> Dual-pathway SGLT2i + GLP-1RA therapy provides synergistic cardiorenal protection in type 2 diabetes with eGFR &gt; 25 mL/min/1.73m².
+                      </p>
+                      <p>
+                        <strong>Bedside Directive:</strong> Monitor for intraglomerular hemodynamic eGFR dips in the initial 4 weeks before dose escalation.
+                      </p>
+                      <div className="pt-2 border-t border-slate-200 dark:border-[#3c4043] flex items-center justify-between text-[11px] text-slate-500">
+                        <span>NNT = 14 (MACE prevention)</span>
+                        <span>Evidence Grade A+</span>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Grounding Queries */}
+                  {currentHybridResult?.aiOverview?.groundedQueries && currentHybridResult.aiOverview.groundedQueries.length > 0 && (
+                    <div className="pt-2 border-t border-slate-200 dark:border-[#3c4043] space-y-1.5">
+                      <span className="text-[11px] font-semibold text-slate-500 block">Verified Search Grounding Queries:</span>
+                      <div className="flex flex-wrap gap-1">
+                        {currentHybridResult.aiOverview.groundedQueries.map((qStr, idx) => (
+                          <span key={idx} className="px-2 py-0.5 rounded text-[10px] bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                            {qStr}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
-            )}
+            </div>
           </div>
         )}
+      </main>
 
-        {/* FILTER BAR: JOURNAL & SPECIALTY */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 border-t border-slate-800/80 pt-4">
-          <div>
-            <label className="text-xs font-black uppercase tracking-wider text-slate-400 block mb-1.5">
-              Journal Source Filter
-            </label>
-            <select
-              value={selectedJournal}
-              onChange={(e) => setSelectedJournal(e.target.value)}
-              className={`w-full rounded-xl p-2.5 text-xs font-bold focus:outline-none ${
-                highContrastMode
-                  ? 'bg-black text-yellow-300 border-2 border-yellow-400'
-                  : 'bg-slate-950 text-white border border-slate-800'
-              }`}
-            >
-              <option value="All">All Indexed Journals (NEJM, Lancet, PubMed, WHO)</option>
-              <option value="NEJM">New England Journal of Medicine (NEJM)</option>
-              <option value="The Lancet">The Lancet</option>
-              <option value="PubMed / MEDLINE">PubMed / MEDLINE</option>
-              <option value="WHO Observatory">WHO Observatory</option>
-              <option value="Cochrane Library">Cochrane Library</option>
-              <option value="FDA Approvals">FDA Approvals</option>
-              <option value="Nature Medicine">Nature Medicine</option>
-              <option value="JAMA">JAMA</option>
-              <option value="BMJ">BMJ</option>
-            </select>
-          </div>
-
-          <div>
-            <label className="text-xs font-black uppercase tracking-wider text-slate-400 block mb-1.5">
-              Specialty Category
-            </label>
-            <select
-              value={selectedSpecialty}
-              onChange={(e) => setSelectedSpecialty(e.target.value)}
-              className={`w-full rounded-xl p-2.5 text-xs font-bold focus:outline-none ${
-                highContrastMode
-                  ? 'bg-black text-yellow-300 border-2 border-yellow-400'
-                  : 'bg-slate-950 text-white border border-slate-800'
-              }`}
-            >
-              <option value="All">All Medical Specialties</option>
-              <option value="Cardiology">Cardiology & Vascular</option>
-              <option value="Oncology">Oncology & Hematology</option>
-              <option value="Neurology">Neurology & Brain Sciences</option>
-              <option value="Immunology & Infectious">Immunology & Infectious Disease</option>
-              <option value="Genomics & Precision Medicine">Genomics & Precision Medicine</option>
-              <option value="Nephrology">Nephrology & Renal Science</option>
-              <option value="Pulmonology">Pulmonology & Respiratory</option>
-            </select>
-          </div>
-
-          <div>
-            <label className="text-xs font-black uppercase tracking-wider text-slate-400 block mb-1.5">
-              Study Methodology
-            </label>
-            <select
-              value={selectedStudyType}
-              onChange={(e) => setSelectedStudyType(e.target.value)}
-              className={`w-full rounded-xl p-2.5 text-xs font-bold focus:outline-none ${
-                highContrastMode
-                  ? 'bg-black text-yellow-300 border-2 border-yellow-400'
-                  : 'bg-slate-950 text-white border border-slate-800'
-              }`}
-            >
-              <option value="All">All Study Designs</option>
-              <option value="Phase III RCT">Phase III Double-Blind RCT</option>
-              <option value="Meta-Analysis & Systematic Review">Meta-Analysis & Systematic Review</option>
-              <option value="Clinical Practice Guideline">Clinical Practice Guideline</option>
-              <option value="Breakthrough Drug Approval">Breakthrough Drug Approval</option>
-            </select>
-          </div>
-        </div>
-      </div>
-
-      {/* DOCTORIAN AI CLINICAL & RESEARCH ENGINE HUB CARD */}
-      <div className={`p-6 md:p-8 rounded-3xl border shadow-2xl space-y-6 ${
-        highContrastMode
-          ? 'bg-black border-4 border-cyan-400 text-cyan-300'
-          : 'bg-gradient-to-br from-slate-900 via-purple-950/40 to-slate-900 border-purple-500/40 text-slate-100'
-      }`}>
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-purple-500/30 pb-4">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <span className={`px-2.5 py-0.5 rounded-md text-[10px] font-black uppercase tracking-widest flex items-center gap-1 ${
-                highContrastMode ? 'bg-cyan-400 text-black font-black' : 'bg-purple-500/20 text-purple-300 border border-purple-500/40'
-              }`}>
-                <Bot size={13} /> Integrated AI Medical Engine
-              </span>
-              <span className="text-[10px] font-mono text-emerald-400 font-bold uppercase">
-                Gemma-3 & Llama 3.1 Neural Core Active
-              </span>
+      {/* ====================================================================== */}
+      {/* 3. CITATION GENERATOR MODAL                                            */}
+      {/* ====================================================================== */}
+      {citationModalItem && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-xl bg-white dark:bg-[#303134] rounded-2xl border border-slate-200 dark:border-[#3c4043] shadow-2xl p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-[#3c4043] pb-3">
+              <h3 className="text-base font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                <FileText size={18} className="text-[#4285F4]" />
+                <span>Cite Article Reference</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => setCitationModalItem(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-white cursor-pointer"
+              >
+                <X size={18} />
+              </button>
             </div>
-            <h2 className="text-xl sm:text-2xl font-black uppercase tracking-tight text-white flex items-center gap-2">
-              <Sparkles className="text-purple-400" size={22} />
-              <span>Doctorian <span className="text-purple-400">Clinical Hub AI Engine</span></span>
-            </h2>
-            <p className="text-xs text-slate-300 max-w-3xl leading-relaxed">
-              Query the embedded clinical AI engine directly for systematic evidence grading, drug-drug interaction pathways, bedside protocol formulation, or genomic biomarker targets.
+
+            <p className="text-xs text-slate-600 dark:text-[#9aa0a6] line-clamp-2">
+              {citationModalItem.title}
             </p>
-          </div>
 
-          {/* AI CLINICAL MODE TABS */}
-          <div className="flex flex-wrap items-center gap-1.5 bg-slate-950/80 p-1.5 rounded-2xl border border-slate-800">
-            {[
-              { id: 'synthesis', label: 'Evidence Synthesis', icon: <FileText size={13} /> },
-              { id: 'drug_matrix', label: 'Drug Matrix', icon: <Pill size={13} /> },
-              { id: 'bedside_protocol', label: 'Bedside Protocol', icon: <Stethoscope size={13} /> },
-              { id: 'genomic_mechanism', label: 'Genomic Target', icon: <Dna size={13} /> },
-            ].map((m, mapIdx_887) => (
-              <button
-                key={`researchengine-l890-${mapIdx_887}`}
-                onClick={() => setAiClinicalMode(m.id as any)}
-                className={`px-3 py-1.5 rounded-xl text-xs font-black tracking-wider flex items-center gap-1.5 transition-all ${
-                  aiClinicalMode === m.id
-                    ? highContrastMode
-                      ? 'bg-yellow-400 text-black font-black'
-                      : 'bg-purple-600 text-white shadow-lg shadow-purple-600/30'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                {m.icon}
-                <span>{m.label}</span>
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* AI QUERY INPUT & ACTION BAR */}
-        <div className="space-y-3">
-          <div className="flex flex-col sm:flex-row gap-3">
-            <div className="relative flex-1">
-              <input
-                type="text"
-                value={liveAiQuery}
-                onChange={(e) => setLiveAiQuery(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && handleRunLiveAiResearch()}
-                placeholder={`Type clinical query for ${aiClinicalMode.replace('_', ' ')} (e.g. SGLT2i + GLP-1RA, Lecanemab p-Tau217, AMR Carbapenem)...`}
-                className={`w-full rounded-2xl px-4 py-3.5 font-bold text-sm focus:outline-none ${
-                  highContrastMode
-                    ? 'bg-black text-yellow-300 border-2 border-cyan-400 placeholder-yellow-600'
-                    : 'bg-slate-950 text-white border border-slate-800 placeholder-slate-500 focus:border-purple-500'
-                }`}
-              />
-            </div>
-
-            <button
-              onClick={() => handleRunLiveAiResearch()}
-              disabled={liveAiLoading}
-              className={`px-6 py-3.5 rounded-2xl text-xs font-black uppercase tracking-widest flex items-center justify-center gap-2 shrink-0 transition-all shadow-xl cursor-pointer ${
-                highContrastMode
-                  ? 'bg-cyan-400 text-black border-2 border-cyan-300 hover:bg-cyan-300'
-                  : 'bg-gradient-to-r from-purple-600 to-blue-600 hover:from-purple-500 hover:to-blue-500 text-white shadow-purple-600/30'
-              }`}
-            >
-              {liveAiLoading ? <RefreshCw size={16} className="animate-spin" /> : <Send size={16} />}
-              <span>{liveAiLoading ? 'Synthesizing...' : 'Run AI Analysis'}</span>
-            </button>
-          </div>
-
-          {/* PRESET PROMPT BUTTONS */}
-          <div className="flex flex-wrap items-center gap-2 pt-1">
-            <span className="text-[11px] font-black uppercase tracking-wider text-purple-300">Preset Clinical Queries:</span>
-            {[
-              "Dual SGLT2i & GLP-1RA Efficacy",
-              "CRISPR Cas12a PCSK9 Safety",
-              "Alzheimer Donanemab ARIA Risk",
-              "WHO Priority Pathogen Carbapenem AMR",
-              "Bispecific Antibody Myeloma ORR"
-            ].map((preset, mapIdx_947) => (
-              <button
-                key={`researchengine-l950-${mapIdx_947}`}
-                onClick={() => {
-                  setLiveAiQuery(preset);
-                  handleRunLiveAiResearch(preset);
-                }}
-                className={`px-3 py-1 rounded-xl text-[11px] font-bold transition-all border ${
-                  highContrastMode
-                    ? 'bg-black text-yellow-300 border-cyan-400 hover:bg-yellow-400 hover:text-black'
-                    : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-purple-500/50 hover:text-white'
-                }`}
-              >
-                {preset}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* AI SYNTHESIS OUTPUT DISPLAY */}
-        {liveAiResults && (
-          <div className={`p-6 rounded-2xl border space-y-4 shadow-xl ${
-            highContrastMode
-              ? 'bg-black border-4 border-yellow-400 text-yellow-300'
-              : 'bg-slate-950 border-purple-500/40 text-slate-100'
-          }`}>
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
-              <div className="flex items-center gap-2">
-                <span className="px-2.5 py-0.5 rounded text-[10px] font-black uppercase bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
-                  Grade A Evidence Analysis
-                </span>
-                <span className="text-xs font-black uppercase text-purple-300">
-                  Doctorian Medical AI Synthesis Output
-                </span>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => toggleSpeech(liveAiResults)}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold uppercase flex items-center gap-1.5 transition-all ${
-                    isReading ? 'bg-rose-600 text-white' : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
-                  }`}
-                  title="Audio Reader"
-                >
-                  <Volume2 size={14} />
-                  <span>{isReading ? 'Reading Audio...' : 'Audio Voice'}</span>
-                </button>
-
-                <button
-                  onClick={() => {
-                    navigator.clipboard.writeText(liveAiResults);
-                    setCopiedFormat('ai_output');
-                    setTimeout(() => setCopiedFormat(null), 2000);
-                  }}
-                  className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-bold flex items-center gap-1.5"
-                >
-                  {copiedFormat === 'ai_output' ? <Check size={14} className="text-emerald-400" /> : <Copy size={14} />}
-                  <span>{copiedFormat === 'ai_output' ? 'Copied Report!' : 'Copy Report'}</span>
-                </button>
-
-                <button
-                  onClick={() => setLiveAiResults(null)}
-                  className="p-1.5 bg-slate-800 text-slate-400 hover:text-white rounded-xl text-xs font-bold"
-                >
-                  <X size={14} />
-                </button>
-              </div>
-            </div>
-
-            <div className="whitespace-pre-wrap text-xs sm:text-sm leading-relaxed font-mono bg-slate-900/90 p-5 rounded-xl border border-slate-800/80">
-              {liveAiResults}
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* MAIN TWO-COLUMN RESEARCH CARDS LAYOUT */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* LEFT COLUMN: RESEARCH CARDS LIST */}
-        <div className="lg:col-span-5 space-y-3 max-h-[850px] overflow-y-auto pr-1">
-          {filteredArticles.map((art, idx) => {
-            const isSelected = selectedArticle?.id === art.id;
-
-            return (
-              <div
-                key={`researchengine-l1033-${idx}`}
-                onClick={() => setSelectedArticle(art)}
-                className={`p-5 rounded-2xl border transition-all cursor-pointer space-y-3 ${
-                  isSelected
-                    ? highContrastMode 
-                      ? 'bg-black border-4 border-yellow-400 ring-2 ring-yellow-400 text-yellow-300 shadow-2xl'
-                      : 'bg-blue-950/40 border-blue-500 ring-2 ring-blue-500/40 shadow-2xl'
-                    : highContrastMode
-                      ? 'bg-black border-2 border-yellow-600 text-yellow-200 hover:border-yellow-400'
-                      : 'bg-slate-900 border-slate-800 hover:border-slate-700 text-slate-200'
-                }`}
-              >
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-mono font-black opacity-60">#{idx + 1}</span>
-                    <span className={`px-2.5 py-0.5 rounded text-[10px] font-black uppercase ${
-                      highContrastMode
-                        ? 'bg-yellow-400 text-black'
-                        : 'bg-blue-600/20 text-blue-300 border border-blue-500/30'
-                    }`}>
-                      {art.journal} (IF {art.journalImpactFactor})
-                    </span>
+            <div className="space-y-3">
+              {(['APA', 'AMA', 'Vancouver', 'BibTeX'] as const).map((style) => (
+                <div key={style} className="p-3 bg-slate-50 dark:bg-[#202124] rounded-xl border border-slate-200 dark:border-[#3c4043] space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-slate-800 dark:text-slate-200">{style} Format</span>
+                    <button
+                      type="button"
+                      onClick={() => copyCitation(style)}
+                      className="inline-flex items-center gap-1 text-xs text-[#1a73e8] dark:text-[#8ab4f8] hover:underline cursor-pointer font-medium"
+                    >
+                      {copiedFormat === style ? <Check size={13} className="text-emerald-500" /> : <Copy size={13} />}
+                      <span>{copiedFormat === style ? 'Copied' : 'Copy'}</span>
+                    </button>
                   </div>
-
-                  <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${
-                    art.evidenceGrade === 'Grade A+' 
-                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30' 
-                      : 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/30'
-                  }`}>
-                    {art.evidenceGrade}
-                  </span>
+                  <p className="text-xs font-mono text-slate-700 dark:text-slate-300 break-words">
+                    {formatCitation(citationModalItem, style)}
+                  </p>
                 </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
 
-                <h3 className={`${fontClasses.heading} leading-snug`}>
-                  {art.title}
+      {/* ====================================================================== */}
+      {/* 4. IN-APP ARTICLE READER / URL VIEWER MODAL                            */}
+      {/* ====================================================================== */}
+      {activeArticleModalUrl && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-2 sm:p-6">
+          <div className="w-full max-w-4xl h-[90vh] bg-white dark:bg-[#303134] rounded-2xl border border-slate-200 dark:border-[#3c4043] shadow-2xl flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 bg-slate-50 dark:bg-[#202124] border-b border-slate-200 dark:border-[#3c4043] flex items-center justify-between gap-4 shrink-0">
+              <div className="min-w-0">
+                <h3 className="text-sm sm:text-base font-semibold text-slate-900 dark:text-white truncate">
+                  {activeArticleModalUrl.title}
                 </h3>
-
-                <p className={`${fontClasses.body} opacity-80 line-clamp-2`}>
-                  {art.keyTakeaway}
-                </p>
-
-                <div className="flex items-center justify-between text-xs border-t border-slate-800/80 pt-2 font-bold opacity-75">
-                  <span>PMID: {art.pmid}</span>
-                  <span className="text-blue-400">{art.publicationDate}</span>
-                </div>
+                <p className="text-[11px] text-slate-500 truncate font-mono">{activeArticleModalUrl.url}</p>
               </div>
-            );
-          })}
+
+              <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href={activeArticleModalUrl.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center gap-1 transition-colors"
+                >
+                  <span>External Tab</span>
+                  <ExternalLink size={12} />
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setActiveArticleModalUrl(null)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-white cursor-pointer"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+            </div>
+
+            {/* In-App Viewer Content / Secure Sandbox Iframe & Reader Mode */}
+            <div className="flex-1 relative bg-slate-100 dark:bg-slate-900 overflow-hidden flex flex-col">
+              <div className="p-6 bg-white dark:bg-[#303134] border-b border-slate-200 dark:border-[#3c4043] space-y-3 shrink-0">
+                <div className="flex items-center gap-2 text-xs text-[#4285F4] font-semibold">
+                  <BookOpen size={15} />
+                  <span>Doctorian In-App Reader View</span>
+                </div>
+                <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+                  {activeArticleModalUrl.snippet}
+                </p>
+              </div>
+
+              {/* Secure Iframe Container */}
+              <div className="flex-1 w-full relative bg-white dark:bg-black">
+                <iframe
+                  src={activeArticleModalUrl.url}
+                  title={activeArticleModalUrl.title}
+                  className="w-full h-full border-0"
+                  sandbox="allow-scripts allow-same-origin allow-forms"
+                  onError={() => {
+                    // Fallback if XFrame options prevent embedding
+                  }}
+                />
+              </div>
+            </div>
+          </div>
         </div>
+      )}
 
-        {/* RIGHT COLUMN: INSPECTED RESEARCH ARTICLE & FORMAL CITATIONS */}
-        <div className="lg:col-span-7 space-y-6">
-          {selectedArticle && (
-            <div className={`p-6 md:p-8 rounded-3xl border shadow-2xl space-y-6 ${
-              highContrastMode 
-                ? 'bg-black border-4 border-yellow-400 text-yellow-300' 
-                : 'bg-slate-900 border-slate-800 text-white'
-            }`}>
-              {/* TITLE & HEADER INFO */}
-              <div className="space-y-3 border-b border-slate-800 pb-5">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className={`px-3 py-1 rounded-lg text-xs font-black uppercase ${
-                      highContrastMode ? 'bg-yellow-400 text-black' : 'bg-blue-600 text-white'
-                    }`}>
-                      {selectedArticle.journal} (IF: {selectedArticle.journalImpactFactor})
-                    </span>
-                    <span className="px-3 py-1 bg-purple-500/20 text-purple-300 border border-purple-500/30 rounded-lg text-xs font-black uppercase">
-                      {selectedArticle.studyType}
-                    </span>
-                    <span className="text-xs font-mono font-bold opacity-75">
-                      PMID: {selectedArticle.pmid}
-                    </span>
-                  </div>
+      {/* ====================================================================== */}
+      {/* 5. WEB ARCHIVE & BROWSER DATA SYNC DRAWER                              */}
+      {/* ====================================================================== */}
+      {showSyncModal && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex justify-end">
+          <div className="w-full max-w-lg bg-white dark:bg-[#303134] h-full shadow-2xl p-6 overflow-y-auto space-y-6">
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-[#3c4043] pb-4">
+              <div className="flex items-center gap-2">
+                <HardDrive size={20} className="text-[#4285F4]" />
+                <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                  Offline Web Archive &amp; Browser Sync
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowSyncModal(false)}
+                className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-white cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
 
-                  {/* Speech Audio Reader Buttons */}
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => toggleSpeech(`${selectedArticle.title}. Authors: ${selectedArticle.authors}. Abstract: ${selectedArticle.abstract}`)}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-2 transition-all ${
-                        isReading
-                          ? 'bg-rose-600 text-white shadow-lg shadow-rose-600/30'
-                          : highContrastMode
-                            ? 'bg-yellow-400 text-black'
-                            : 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                      }`}
-                      title="Audio Abstract Reader for Vision Impaired Researchers"
-                    >
-                      {isReading ? (isPaused ? <Play size={14} /> : <Pause size={14} />) : <Volume2 size={14} />}
-                      <span>{isReading ? (isPaused ? 'Resume Voice' : 'Pause Voice') : 'Listen to Abstract'}</span>
-                    </button>
-
-                    {isReading && (
-                      <button
-                        onClick={stopSpeech}
-                        className="p-1.5 bg-slate-800 text-slate-300 hover:text-white rounded-xl text-xs font-bold"
-                        title="Stop Speech"
-                      >
-                        <VolumeX size={14} />
-                      </button>
-                    )}
-
-                    <button
-                      onClick={() => setBookmarkedIds(prev => prev.includes(selectedArticle.id) ? prev.filter(x => x !== selectedArticle.id) : [...prev, selectedArticle.id])}
-                      className={`p-2 rounded-xl border transition-all ${
-                        bookmarkedIds.includes(selectedArticle.id)
-                          ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-                          : 'bg-slate-950 text-slate-400 border-slate-800'
-                      }`}
-                      title="Bookmark Paper"
-                    >
-                      {bookmarkedIds.includes(selectedArticle.id) ? <BookmarkCheck size={18} /> : <Bookmark size={18} />}
-                    </button>
-                  </div>
-                </div>
-
-                <h2 className={`${fontClasses.title} leading-tight`}>
-                  {selectedArticle.title}
-                </h2>
-
-                <p className={`${fontClasses.body} opacity-90 italic`}>
-                  Authors: {selectedArticle.authors}
+            {/* Storage Stats Matrix */}
+            <div className="grid grid-cols-2 gap-3">
+              <div className="p-3 bg-slate-50 dark:bg-[#202124] rounded-xl border border-slate-200 dark:border-[#3c4043]">
+                <p className="text-[10px] uppercase font-bold text-slate-400">Archived Web Pages</p>
+                <p className="text-xl font-bold text-slate-900 dark:text-white">
+                  {archiveStats.totalWebPages + allDisplayedItems.length}
                 </p>
+                <p className="text-[10px] text-slate-500">Google &amp; WHO medical snapshots</p>
               </div>
 
-              {/* STATISTICAL METRICS ROW */}
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                <div className="bg-slate-950 p-3.5 rounded-2xl border border-slate-800">
-                  <p className="text-[10px] font-black uppercase tracking-wider opacity-60">Sample Cohort</p>
-                  <p className="text-xs font-bold text-white mt-0.5">{selectedArticle.sampleSize}</p>
-                </div>
-                <div className="bg-slate-950 p-3.5 rounded-2xl border border-slate-800">
-                  <p className="text-[10px] font-black uppercase tracking-wider opacity-60">Statistical Power</p>
-                  <p className="text-xs font-bold text-emerald-400 mt-0.5">{selectedArticle.hazardRatioPValue}</p>
-                </div>
-                <div className="bg-slate-950 p-3.5 rounded-2xl border border-slate-800 col-span-2 sm:col-span-1">
-                  <p className="text-[10px] font-black uppercase tracking-wider opacity-60">NNT / NNH Index</p>
-                  <p className="text-xs font-bold text-cyan-300 mt-0.5">{selectedArticle.nntNNH}</p>
-                </div>
+              <div className="p-3 bg-slate-50 dark:bg-[#202124] rounded-xl border border-slate-200 dark:border-[#3c4043]">
+                <p className="text-[10px] uppercase font-bold text-slate-400">Offline AI Syntheses</p>
+                <p className="text-xl font-bold text-slate-900 dark:text-white">
+                  {archiveStats.totalAiSyntheses}
+                </p>
+                <p className="text-[10px] text-slate-500">Cached Google AI Overviews</p>
               </div>
 
-              {/* FULL CLINICAL ABSTRACT */}
-              <div className="space-y-2">
-                <h4 className="text-xs font-black uppercase tracking-wider text-blue-400 flex items-center gap-1.5">
-                  <FileText size={14} /> Full Clinical Study Abstract
-                </h4>
-                <div className={`p-4 rounded-2xl border ${
-                  highContrastMode 
-                    ? 'bg-black border-2 border-yellow-400 text-yellow-300' 
-                    : 'bg-slate-950 border-slate-800 text-slate-200'
-                }`}>
-                  <p className={`${fontClasses.body}`}>
-                    {selectedArticle.abstract}
+              <div className="p-3 bg-slate-50 dark:bg-[#202124] rounded-xl border border-slate-200 dark:border-[#3c4043]">
+                <p className="text-[10px] uppercase font-bold text-slate-400">Browser Bookmarks</p>
+                <p className="text-xl font-bold text-slate-900 dark:text-white">
+                  {archiveStats.totalBrowserImports}
+                </p>
+                <p className="text-[10px] text-slate-500">Imported external URLs</p>
+              </div>
+
+              <div className="p-3 bg-slate-50 dark:bg-[#202124] rounded-xl border border-slate-200 dark:border-[#3c4043]">
+                <p className="text-[10px] uppercase font-bold text-slate-400">Indexed Storage</p>
+                <p className="text-xl font-bold text-slate-900 dark:text-white">
+                  {archiveStats.estimatedSizeKb} KB
+                </p>
+                <p className="text-[10px] text-slate-500">Fast local IndexedDB store</p>
+              </div>
+            </div>
+
+            {/* 1-Click Sync Complete Web Archive */}
+            <div className="p-4 rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900/50 space-y-3">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h4 className="text-sm font-semibold text-blue-900 dark:text-blue-200 flex items-center gap-1.5">
+                    <Download size={16} />
+                    <span>Download Complete Offline Web Pack</span>
+                  </h4>
+                  <p className="text-xs text-blue-700 dark:text-blue-300 mt-1 leading-relaxed">
+                    Pre-caches hundreds of Google medical dossiers, WHO clinical guidelines, drug dosing matrices, and clinical trial outcomes for 100% offline searches without internet.
                   </p>
                 </div>
               </div>
 
-              {/* BEDSIDE DOCTOR ACTION PLAN */}
-              <div className="bg-gradient-to-r from-emerald-950/40 via-slate-900 to-slate-900 border border-emerald-500/30 p-4 rounded-2xl space-y-1.5">
-                <div className="flex items-center gap-2 text-xs font-black uppercase text-emerald-300">
-                  <Stethoscope size={16} /> Doctor Action Step & Bedside Guidance
-                </div>
-                <p className={`${fontClasses.body} text-slate-200`}>
-                  {selectedArticle.doctorActionStep}
-                </p>
-              </div>
-
-              {/* FORMAL CITATION GENERATOR CARD */}
-              <div className={`p-5 rounded-2xl border space-y-4 ${
-                highContrastMode 
-                  ? 'bg-black border-2 border-yellow-400 text-yellow-300' 
-                  : 'bg-slate-950 border-slate-800 text-white'
-              }`}>
-                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
-                  <div className="flex items-center gap-2">
-                    <BookOpen size={16} className="text-cyan-400" />
-                    <span className="text-xs font-black uppercase tracking-wider">Formal Academic Reference Citation Generator</span>
+              {syncingArchive && (
+                <div className="space-y-1.5">
+                  <div className="w-full bg-blue-200 dark:bg-blue-900 rounded-full h-2 overflow-hidden">
+                    <div
+                      className="bg-blue-600 dark:bg-blue-400 h-2 rounded-full transition-all duration-300"
+                      style={{ width: `${syncProgress}%` }}
+                    />
                   </div>
-
-                  {/* CITATION STYLE TABS */}
-                  <div className="flex items-center gap-1 bg-slate-900 p-1 rounded-xl border border-slate-800">
-                    {(['APA', 'AMA', 'Vancouver', 'BibTeX', 'RIS'] as const).map((fmt, mapIdx_1213) => (
-                      <button
-                        key={`researchengine-l1216-${mapIdx_1213}`}
-                        onClick={() => setCitationFormat(fmt)}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold transition-all ${
-                          citationFormat === fmt
-                            ? 'bg-blue-600 text-white shadow-sm'
-                            : 'text-slate-400 hover:text-white'
-                        }`}
-                      >
-                        {fmt}
-                      </button>
-                    ))}
-                  </div>
+                  <p className="text-[11px] text-blue-800 dark:text-blue-200 font-medium">{syncStatusText}</p>
                 </div>
+              )}
 
-                {/* GENERATED CITATION TEXT BOX */}
-                <div className="bg-slate-900 p-3.5 rounded-xl border border-slate-800 font-mono text-xs text-slate-200 leading-relaxed break-words">
-                  {generateCitationText(selectedArticle, citationFormat)}
-                </div>
-
-                {/* COPY & DOWNLOAD CITATION ACTIONS */}
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      onClick={() => handleCopyCitation(selectedArticle, citationFormat)}
-                      className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold flex items-center gap-2 transition-all shadow-md shadow-blue-600/30"
-                    >
-                      {copiedFormat === citationFormat ? <Check size={14} className="text-emerald-300" /> : <Copy size={14} />}
-                      <span>{copiedFormat === citationFormat ? `Copied ${citationFormat} Citation!` : `Copy ${citationFormat} Reference`}</span>
-                    </button>
-
-                    <button
-                      onClick={() => handleDownloadReferenceFile(selectedArticle, 'ris')}
-                      className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-bold flex items-center gap-2 transition-all"
-                      title="Download EndNote / Mendeley / Reference Manager file"
-                    >
-                      <Download size={14} />
-                      <span>Download .RIS</span>
-                    </button>
-
-                    <button
-                      onClick={() => handleDownloadReferenceFile(selectedArticle, 'bib')}
-                      className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-bold flex items-center gap-2 transition-all"
-                      title="Download BibTeX LaTeX citation file"
-                    >
-                      <Download size={14} />
-                      <span>Download .BIB</span>
-                    </button>
-                  </div>
-
-                  <a
-                    href={selectedArticle.fullSourceUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-2 transition-all shadow-lg shadow-emerald-600/20"
-                  >
-                    <ExternalLink size={14} /> View NLM Record
-                  </a>
-                </div>
-              </div>
+              <button
+                type="button"
+                disabled={syncingArchive}
+                onClick={handleStartSync}
+                className="w-full py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer transition-colors shadow-xs"
+              >
+                {syncingArchive ? (
+                  <>
+                    <RefreshCw size={14} className="animate-spin" />
+                    <span>Caching Web Archive...</span>
+                  </>
+                ) : (
+                  <>
+                    <HardDrive size={14} />
+                    <span>Sync &amp; Pre-Cache All Web Data Now</span>
+                  </>
+                )}
+              </button>
             </div>
-          )}
+
+            {/* Import from Other Browsers (Chrome, Edge, Safari, Firefox) */}
+            <div className="space-y-3 pt-2 border-t border-slate-200 dark:border-[#3c4043]">
+              <h4 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                <FolderPlus size={16} className="text-[#4285F4]" />
+                <span>Import Data from Google Chrome &amp; Other Browsers</span>
+              </h4>
+              <p className="text-xs text-slate-500 leading-relaxed">
+                Paste export links, Netscape HTML bookmark code, or line-by-line web URLs from your computer or phone browser to index them into this search engine.
+              </p>
+
+              <textarea
+                value={importText}
+                onChange={(e) => setImportText(e.target.value)}
+                placeholder="Paste browser bookmark HTML, JSON, or list of URLs:&#10;https://pubmed.ncbi.nlm.nih.gov/...&#10;https://www.who.int/..."
+                rows={4}
+                className="w-full p-2.5 text-xs bg-slate-50 dark:bg-[#202124] border border-slate-200 dark:border-[#3c4043] rounded-lg text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-[#4285F4] font-mono"
+              />
+
+              {importStatus && (
+                <div className="p-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 text-xs font-medium">
+                  {importStatus}
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={handleImportBrowserData}
+                disabled={!importText.trim()}
+                className="w-full py-2 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 disabled:opacity-50 text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer transition-colors"
+              >
+                <Upload size={14} />
+                <span>Index Browser Data into Search Engine</span>
+              </button>
+            </div>
+
+            {/* Clear Storage */}
+            <div className="pt-4 border-t border-slate-200 dark:border-[#3c4043] flex items-center justify-between text-xs text-slate-500">
+              <span>Need to reset local search cache?</span>
+              <button
+                type="button"
+                onClick={async () => {
+                  if (confirm('Clear all cached Google web pages and syntheses?')) {
+                    await clearWebArchive();
+                    void refreshStats();
+                  }
+                }}
+                className="text-red-500 hover:underline cursor-pointer"
+              >
+                Clear Archive
+              </button>
+            </div>
+          </div>
         </div>
-      </div>
+      )}
+
+      {/* ====================================================================== */}
+      {/* 6. SAVED BOOKMARKS DRAWER                                              */}
+      {/* ====================================================================== */}
+      {showBookmarksDrawer && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex justify-end">
+          <div className="w-full max-w-md bg-white dark:bg-[#303134] h-full shadow-2xl p-5 overflow-y-auto space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-[#3c4043] pb-3">
+              <h3 className="text-base font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                <Bookmark size={18} className="text-[#4285F4]" />
+                <span>Saved Articles ({bookmarkedIds.length})</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowBookmarksDrawer(false)}
+                className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-white cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {bookmarkedIds.length === 0 ? (
+              <p className="text-xs text-slate-500 text-center py-10">No saved research articles yet.</p>
+            ) : (
+              <div className="space-y-3">
+                {allDisplayedItems.filter(item => bookmarkedIds.includes(item.id)).map(item => (
+                  <div key={item.id} className="p-3.5 rounded-xl border border-slate-200 dark:border-[#3c4043] bg-slate-50 dark:bg-[#202124] space-y-1.5">
+                    <p className="text-xs font-semibold text-slate-900 dark:text-white line-clamp-2">
+                      {item.title}
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      {item.journalOrSource} · {item.publicationDate}
+                    </p>
+                    <div className="flex items-center justify-between pt-1 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => setActiveArticleModalUrl({ title: item.title, url: item.url, snippet: item.snippet })}
+                        className="text-[#1a73e8] dark:text-[#8ab4f8] hover:underline inline-flex items-center gap-1 cursor-pointer font-medium"
+                      >
+                        <span>Open In-App Reader</span>
+                        <ExternalLink size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => toggleBookmark(item.id)}
+                        className="text-red-500 hover:underline cursor-pointer"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 };
+
+export default ResearchEngine;

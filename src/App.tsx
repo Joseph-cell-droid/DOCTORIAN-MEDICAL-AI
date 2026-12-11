@@ -190,7 +190,6 @@ function safeLazy<P extends object = any>(
 const MedicalIllustrator = safeLazy(() => import("./components/MedicalIllustrator"), "MedicalIllustrator");
 const GenomicLongevityCore = safeLazy(() => import("./components/GenomicLongevityCore"), "GenomicLongevityCore");
 const ImageGenerator = safeLazy(() => import("./components/ImageGenerator"), "ImageGenerator");
-const CognisHub = safeLazy(() => import("./components/CognisHub"), "CognisHub");
 const BioSimulation = safeLazy(() => import("./components/BioSimulation"));
 const Features = safeLazy(() => import("./components/Features"), "Features");
 const About = safeLazy(() => import("./components/About"), "About");
@@ -219,7 +218,7 @@ const Dashboard = safeLazy(() => import("./components/Dashboard"), "Dashboard");
 const MedicalAI = safeLazy(() => import("./components/MedicalAI"), "MedicalAI");
 const PatientsDashboard = safeLazy(() => import("./components/PatientsDashboard"), "PatientsDashboard");
 const VitalityMatrix = safeLazy(() => import("./components/VitalityMatrix"));
-const BiomaticSandbox = safeLazy(() => import("./components/BiomaticSandbox"), "BiomaticSandbox");
+const ResearchEngine = safeLazy(() => import("./components/ResearchEngine"), "ResearchEngine");
 const BMICalculator = safeLazy(() => import("./components/BMICalculator"), "BMICalculator");
 const LocalBackupModal = safeLazy(() => import("./components/LocalBackupModal"), "LocalBackupModal");
 const WindowsSystemsHubModal = safeLazy(() => import("./components/WindowsSystemsHubModal"), "WindowsSystemsHubModal");
@@ -3609,44 +3608,20 @@ export default function App() {
               />
             </Suspense>
           </motion.div>
-        ) : currentView === 'neuro' ? (
+        ) : currentView === 'biomatic' || currentView === 'neuro' ? (
           <motion.div
-            key="neuro"
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -20 }}
-            className="w-full max-w-[1640px] mx-auto py-8 sm:py-10"
-          >
-            <div className="mb-8 flex items-center justify-between">
-              <div>
-                <h1 className="text-3xl font-black text-slate-900 dark:text-white uppercase tracking-tighter">Cognis Pathway Laboratory</h1>
-                <p className="text-slate-500 dark:text-slate-400 font-medium">Deep-layer cognitive synthesis and biological activity modeling.</p>
-              </div>
-              <button 
-                onClick={() => setCurrentView('home')}
-                className="p-3 bg-slate-100 dark:bg-slate-800 rounded-2xl text-slate-600 dark:text-slate-400 hover:bg-slate-200 transition-colors"
-              >
-                <ArrowLeft size={20} />
-              </button>
-            </div>
-            <div className="bg-white dark:bg-slate-950 rounded-[4rem] shadow-3xl border border-slate-200 dark:border-slate-800 overflow-hidden">
-              <CognisHub />
-            </div>
-          </motion.div>
-        ) : currentView === 'biomatic' ? (
-          <motion.div
-            key="biomatic"
-            initial={{ opacity: 0, scale: 0.95 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 1.05 }}
-            className="w-full max-w-[1640px] mx-auto py-6 sm:py-10 text-left"
+            key="research"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="w-full"
           >
             <Suspense fallback={
               <div className="flex h-64 items-center justify-center">
                 <DoctorianLoader size={32} />
               </div>
             }>
-              <BiomaticSandbox />
+              <ResearchEngine />
             </Suspense>
           </motion.div>
         ) : currentView === 'app_medics' ? (

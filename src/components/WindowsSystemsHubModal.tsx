@@ -331,10 +331,9 @@ export const WindowsSystemsHubModal: React.FC<WindowsSystemsHubModalProps> = ({
   const specializedNodes: LauncherNode[] = [
     { id: 'doctors_dashboard', title: 'PHYSICIANS', subtitle: 'WORKSTATION', icon: <UserCheck size={20} />, color: 'text-indigo-500' },
     { id: 'specialist', title: 'SPECIALISTS', subtitle: 'DIRECTORY & REFERRAL', icon: <UserPlus size={20} />, color: 'text-blue-500' },
-    { id: 'neuro', title: 'COGNISHUB', subtitle: 'NEURAL & COGNITIVE LAB', icon: <Brain size={20} />, color: 'text-violet-500' },
+    { id: 'biomatic', title: 'RESEARCH HUB', subtitle: 'GOOGLE SEARCH & TRIALS', icon: <Search size={20} />, color: 'text-blue-500' },
     { id: 'genomic_longevity', title: 'GENOMICS', subtitle: 'DNA & LONGEVITY', icon: <Dna size={20} />, color: 'text-rose-500' },
     { id: 'fitness', title: 'LONGEVITY PROTOCOLS', subtitle: 'PHYSIOLOGICAL REGIMEN', icon: <Activity size={20} />, color: 'text-green-500' },
-    { id: 'biomatic', title: 'KNOWLEDGE HUB', subtitle: 'TRIALS & DATA', icon: <Cpu size={20} />, color: 'text-cyan-500' },
   ];
 
   // Group Definitions matching real app button style & categorized navigation

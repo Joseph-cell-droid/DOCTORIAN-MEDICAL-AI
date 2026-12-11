@@ -31,7 +31,7 @@ export function FloatingAI({ user, currentView, onNavigate }: FloatingAIProps) {
     { label: 'Bio-Monitor', icon: <Activity size={18} />, view: 'monitor', color: 'text-rose-500', bg: 'bg-rose-50 dark:bg-rose-900/20' },
     { label: 'Clinical Vault', icon: <FileText size={18} />, view: 'records', color: 'text-emerald-500', bg: 'bg-emerald-50 dark:bg-emerald-900/20' },
     { label: 'Specialists', icon: <UserPlus size={18} />, view: 'specialist', color: 'text-purple-500', bg: 'bg-purple-50 dark:bg-purple-900/20' },
-    { label: 'CognisHub', icon: <Brain size={18} />, view: 'neuro', color: 'text-orange-500', bg: 'bg-orange-50 dark:bg-orange-900/20' },
+    { label: 'Research Hub', icon: <Search size={18} />, view: 'biomatic', color: 'text-blue-500', bg: 'bg-blue-50 dark:bg-blue-900/20' },
     { label: 'Global Search', icon: <Search size={18} />, view: 'home', color: 'text-slate-500', bg: 'bg-slate-50 dark:bg-slate-800' },
   ];
 

@@ -497,12 +497,12 @@ export const VOICE_INTENTS: SmartVoiceIntent[] = [
   },
   {
     id: 'neuro',
-    label: 'Cognis Neural Lab',
-    subtitle: 'Brain fitness & cognitive analytics',
+    label: 'Neural & Cognitive Research',
+    subtitle: 'Brain research & cognitive literature in Research Hub',
     actionType: 'view',
-    target: 'neuro',
+    target: 'biomatic',
     category: 'diagnostics',
-    keywords: ['neuro', 'neural lab', 'brain', 'cognitive', 'memory', 'cognis'],
+    keywords: ['neuro', 'neural lab', 'brain', 'cognitive', 'memory', 'cognis', 'brain research'],
     defaultWeight: 5
   },
   {

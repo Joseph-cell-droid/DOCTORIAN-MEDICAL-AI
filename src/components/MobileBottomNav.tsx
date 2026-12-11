@@ -171,11 +171,11 @@ export const ALL_APP_PAGES: PageItem[] = [
     icon: <Activity size={20} className="text-teal-600" />,
   },
   {
-    id: 'neuro',
-    label: 'Neural Synthesis',
-    subtitle: 'Cognitive neuro-mapping',
+    id: 'biomatic',
+    label: 'Research Hub',
+    subtitle: 'Google medical search & trials',
     category: 'diag',
-    icon: <Monitor size={20} className="text-indigo-600" />,
+    icon: <Search size={20} className="text-blue-600" />,
   },
   {
     id: 'profile',

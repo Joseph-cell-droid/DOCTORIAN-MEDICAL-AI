@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import { Mic, MicOff, ArrowUp, Check, X, Volume2, VolumeX, Globe, Search, Compass, ExternalLink } from 'lucide-react';
+import { Mic, MicOff, ArrowUp, Check, X, Volume2, VolumeX, Globe, Search, Compass, ExternalLink, Radio } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { api } from '../api';
 import {
@@ -39,6 +39,13 @@ const WAVE_HEIGHTS = [0.45, 0.85, 0.65, 0.95];
 export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNavigate }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [isListening, setIsListening] = useState(false);
+  const [isAlwaysOnActive, setIsAlwaysOnActive] = useState(() => {
+    try {
+      return localStorage.getItem('doctorian_always_on_voice') === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [isRecordingClip, setIsRecordingClip] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
@@ -51,11 +58,14 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
   const [voiceLevel, setVoiceLevel] = useState(0);
 
   const recognitionRef = useRef<any>(null);
+  const alwaysOnRecRef = useRef<any>(null);
   const clipRecorderRef = useRef<RecorderSessionHandle | null>(null);
   const keepListeningRef = useRef(false);
+  const alwaysOnActiveRef = useRef(false);
   const isOpenRef = useRef(false);
   const resetTimerRef = useRef<number | null>(null);
   const micRafRef = useRef<number | null>(null);
+  const silenceTimerRef = useRef<number | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
@@ -63,8 +73,19 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
     isOpenRef.current = isOpen;
   }, [isOpen]);
 
+  useEffect(() => {
+    alwaysOnActiveRef.current = isAlwaysOnActive;
+    try {
+      localStorage.setItem('doctorian_always_on_voice', String(isAlwaysOnActive));
+    } catch {}
+  }, [isAlwaysOnActive]);
+
   const stopMicStream = useCallback(() => {
     keepListeningRef.current = false;
+    if (silenceTimerRef.current) {
+      window.clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
     if (micRafRef.current) {
       cancelAnimationFrame(micRafRef.current);
       micRafRef.current = null;
@@ -74,9 +95,7 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
     if (recognitionRef.current) {
       try {
         recognitionRef.current.stop();
-      } catch {
-        // ignore
-      }
+      } catch {}
     }
     if (clipRecorderRef.current) {
       clipRecorderRef.current.cancel();
@@ -231,31 +250,44 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
         return true;
       }
 
-      // 2. Cloud NLU / Gemini voice interpreter when online
+      // Check if query is a search, research, question, or external lookup phrase
+      const isSearchOrQuestion =
+        /^(search|find|google|look up|research|what|how|why|who|can|is|does|tell me|explain|causes of|treatment for|guidelines for)\b/i.test(clean) ||
+        clean.includes('?') ||
+        clean.split(/\s+/).length >= 3;
+
+      if (isSearchOrQuestion) {
+        launchGoogleResearchOutput(clean);
+        return true;
+      }
+
+      // 2. Cloud NLU / Gemini voice interpreter when online with fast 2.5s timeout
       if (!forcedOffline && (typeof navigator === 'undefined' || navigator.onLine)) {
         setIsProcessing(true);
         try {
-          const remote = await api.voice.interpret({
+          const remotePromise = api.voice.interpret({
             transcript: clean,
             language: activeLang,
             userInterests: getTopUserInterestIds(5)
           });
+          const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500));
+          const remote = await Promise.race([remotePromise, timeoutPromise]);
           setIsProcessing(false);
 
-          if (remote.openResearchGoogle || remote.interpretedIntentId === 'google_research') {
+          if (remote && (remote.openResearchGoogle || remote.interpretedIntentId === 'google_research')) {
             launchGoogleResearchOutput(remote.searchQuery || clean);
             return true;
           }
 
           const matchedIntent =
-            remote.interpretedIntentId && remote.interpretedIntentId !== 'none'
+            remote?.interpretedIntentId && remote.interpretedIntentId !== 'none'
               ? getVoiceIntentById(remote.interpretedIntentId)
               : undefined;
-          if (matchedIntent && remote.confidence >= 0.45) {
+          if (matchedIntent && remote && remote.confidence >= 0.45) {
             executeResolvedIntent(matchedIntent, clean, remote.searchQuery);
             return true;
           }
-          if (remote.spokenReply) {
+          if (remote?.spokenReply) {
             const reply = remote.spokenReply.trim().slice(0, 260);
             setStatus('answer');
             setResultText(reply);
@@ -272,17 +304,9 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
         return true;
       }
 
-      if (localRes.offlineAnswer) {
-        const answer = localRes.offlineAnswer.slice(0, 260);
-        setStatus('answer');
-        setResultText(answer);
-        speakResponse(answer, activeLang, 1.0, 0.78);
-        return true;
-      }
-
-      setStatus('error');
-      setResultText('No direct page match — tap "Search Google & Explain" below.');
-      return false;
+      // Universal fallback: Launch Google Research & Explanation in Research Hub for any unmatched query!
+      launchGoogleResearchOutput(clean);
+      return true;
     },
     [closeSpotlight, executeResolvedIntent, launchGoogleResearchOutput, speakResponse]
   );
@@ -310,7 +334,6 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
   const startRecognition = useCallback(() => {
     const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SpeechRecognition) {
-      // Fallback: MediaRecorder push-to-record + server Gemini transcription
       setIsRecordingClip(true);
       setIsListening(true);
       setStatus('listening');
@@ -344,7 +367,6 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
           keepListeningRef.current = false;
           setIsListening(false);
           setStatus('error');
-          setResultText('Mic muted — type your search or command above.');
         }
       };
 
@@ -368,16 +390,34 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
           if (r.isFinal) finalStr += r[0].transcript;
           else interim += r[0].transcript;
         }
-        if (interim.trim()) {
-          const calibrated = applyVoiceCalibration(interim).calibrated;
-          setInterimText(calibrated);
-          setQueryText(calibrated);
-        }
+
         if (finalStr.trim()) {
+          if (silenceTimerRef.current) {
+            window.clearTimeout(silenceTimerRef.current);
+            silenceTimerRef.current = null;
+          }
           const calibrated = applyVoiceCalibration(finalStr).calibrated;
           setInterimText('');
           setQueryText(calibrated);
           void processCommand(calibrated);
+          return;
+        }
+
+        if (interim.trim()) {
+          const calibrated = applyVoiceCalibration(interim).calibrated;
+          setInterimText(calibrated);
+          setQueryText(calibrated);
+
+          if (silenceTimerRef.current) {
+            window.clearTimeout(silenceTimerRef.current);
+          }
+          silenceTimerRef.current = window.setTimeout(() => {
+            silenceTimerRef.current = null;
+            if (calibrated.trim()) {
+              setInterimText('');
+              void processCommand(calibrated.trim());
+            }
+          }, 850);
         }
       };
 
@@ -393,6 +433,76 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
       recognitionRef.current.start();
     } catch {}
   }, [processCommand, startVoiceLevelMeter]);
+
+  // ======================================================================
+  // ALWAYS-ON BACKGROUND AMBIENT VOICE INTELLIGENCE (NON-DISRUPTIVE)
+  // ======================================================================
+  useEffect(() => {
+    if (!isAlwaysOnActive || !speechAvailable) {
+      if (alwaysOnRecRef.current) {
+        try {
+          alwaysOnRecRef.current.stop();
+        } catch {}
+        alwaysOnRecRef.current = null;
+      }
+      return;
+    }
+
+    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRecognition) return;
+
+    const bgRec = new SpeechRecognition();
+    bgRec.continuous = true;
+    bgRec.interimResults = true;
+    bgRec.lang = getLanguageFontProfile(getAppLanguage()).bcp47 || 'en-US';
+
+    bgRec.onresult = (event: any) => {
+      // Background always-on mode: only process if user is not already actively typing or interacting,
+      // and filter out noise or short filler utterances.
+      let finalStr = '';
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        if (event.results[i].isFinal) finalStr += event.results[i][0].transcript;
+      }
+
+      const clean = finalStr.trim();
+      if (clean && clean.length >= 4 && !isOpenRef.current) {
+        // Smart ambient voice intent execution in background without disorganizing the app layout
+        const activeLang = getAppLanguage();
+        const localRes = resolveSmartVoiceCommand(clean, activeLang);
+        if (localRes.matched && localRes.intent && localRes.confidence >= 0.75) {
+          executeResolvedIntent(localRes.intent, clean, localRes.searchQuery);
+        } else if (/^(search|google|what|how|why|research)\b/i.test(clean) || clean.includes('?')) {
+          launchGoogleResearchOutput(clean);
+        }
+      }
+    };
+
+    bgRec.onerror = () => {};
+    bgRec.onend = () => {
+      if (alwaysOnActiveRef.current) {
+        window.setTimeout(() => {
+          if (!alwaysOnActiveRef.current) return;
+          try {
+            bgRec.start();
+          } catch {}
+        }, 1000);
+      }
+    };
+
+    alwaysOnRecRef.current = bgRec;
+    try {
+      bgRec.start();
+    } catch {}
+
+    return () => {
+      if (alwaysOnRecRef.current) {
+        try {
+          alwaysOnRecRef.current.stop();
+        } catch {}
+        alwaysOnRecRef.current = null;
+      }
+    };
+  }, [isAlwaysOnActive, speechAvailable, executeResolvedIntent, launchGoogleResearchOutput]);
 
   const stopClipAndTranscribe = useCallback(async () => {
     const handle = clipRecorderRef.current;
@@ -511,7 +621,22 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
   const cleanGoogleQuery = useMemo(() => extractGoogleSearchQuery(activeText), [activeText]);
 
   return (
-    <div ref={containerRef} className="relative flex items-center">
+    <div ref={containerRef} className="relative flex items-center gap-2">
+      {/* Always-On Ambient Voice Intelligence Toggle Badge */}
+      <button
+        type="button"
+        onClick={() => setIsAlwaysOnActive(prev => !prev)}
+        className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[11px] font-semibold transition-all cursor-pointer ${
+          isAlwaysOnActive
+            ? 'bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 shadow-xs'
+            : 'bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+        }`}
+        title={isAlwaysOnActive ? 'Always-On Ambient Voice AI is Active (Click to pause)' : 'Enable Always-On Background Voice AI'}
+      >
+        <Radio size={13} className={isAlwaysOnActive ? 'text-emerald-500 animate-pulse' : 'text-slate-400'} />
+        <span>{isAlwaysOnActive ? 'Ambient AI On' : 'Ambient AI Off'}</span>
+      </button>
+
       {/* Upper-Bar Command & Search Trigger */}
       <button
         type="button"

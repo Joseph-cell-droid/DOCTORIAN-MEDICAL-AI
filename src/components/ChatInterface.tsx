@@ -26,7 +26,7 @@ import {
 const SUGGESTIONS = [
   "What are the benefits of cold exposure?",
   "Explain the Vitality Matrix metrics",
-  "How to use the CognisHub?",
+  "How to use the Research Hub?",
   "Initiate Bio-Simulation for metabolic stress",
   "Analyze my heart rate variability trends",
   "Explain the Cognis Nexus operational mode",

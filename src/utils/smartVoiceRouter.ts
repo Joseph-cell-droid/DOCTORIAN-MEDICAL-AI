@@ -980,24 +980,22 @@ export function resolveSmartVoiceCommand(rawInput: string, activeLanguage = 'Eng
     }
   }
 
-  // If query is clearly a clinical/medical question (longer sentence or question mark)
-  // AND confidence for simple screen navigation is low, answer directly offline via Medbot!
-  const isQuestionPhrase =
-    trimmed.includes('?') ||
-    /^(what|how|why|when|where|can|should|is|does|njagala okumanya|nina|ninaki|niambie)\b/i.test(trimmed);
-
-  if (bestIntent && bestScore >= 36 && (!isQuestionPhrase || bestScore >= 70)) {
+  if (bestIntent && bestScore >= 18) {
     recordUserInterest(bestIntent.id);
     return {
       matched: true,
       intent: bestIntent,
-      confidence: Math.min(1, bestScore / 100),
+      confidence: Math.min(1, bestScore / 70),
       interpretedSummary: `Open ${bestIntent.label} (${bestIntent.subtitle})`,
       suggestions: getSmartVoiceSuggestions(trimmed, 4)
     };
   }
 
   // Offline / Always-On Clinical Question Resolution right inside Voice Command!
+  const isQuestionPhrase =
+    trimmed.includes('?') ||
+    /^(what|how|why|when|where|can|should|is|does|njagala okumanya|nina|ninaki|niambie)\b/i.test(trimmed);
+
   if (isQuestionPhrase || tokens.length >= 3) {
     const canonicalLang = normalizeLanguageCode(activeLanguage);
     const offlineAnswer = runAutonomousOfflineMedicalAI(trimmed, canonicalLang)
@@ -1012,12 +1010,12 @@ export function resolveSmartVoiceCommand(rawInput: string, activeLanguage = 'Eng
     };
   }
 
-  if (bestIntent && bestScore >= 20) {
+  if (bestIntent && bestScore >= 12) {
     recordUserInterest(bestIntent.id);
     return {
       matched: true,
       intent: bestIntent,
-      confidence: Math.min(0.85, bestScore / 100),
+      confidence: Math.min(0.85, bestScore / 60),
       interpretedSummary: `Launch ${bestIntent.label} based on your frequent interest`,
       suggestions: getSmartVoiceSuggestions(trimmed, 4)
     };

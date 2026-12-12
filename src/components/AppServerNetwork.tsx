@@ -229,7 +229,16 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
   }>({ open: false, loading: false });
 
   const { vitals: liveVitals, connection: sensorConnection } = useArduinoContext();
-  const [rooms, setRooms] = useState<CommRoomSummary[]>(() => loadCachedRoomList());
+  const [rooms, setRooms] = useState<CommRoomSummary[]>(() => {
+    try {
+      const saved = localStorage.getItem('doctorian_user_created_rooms');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {}
+    return []; // Plane by default until user creates a group
+  });
   const [onlineUserIds, setOnlineUserIds] = useState<string[]>(() => getLiveOnlineUserIds());
   const [isNetworkOnline, setIsNetworkOnline] = useState<boolean>(
     typeof navigator !== 'undefined'
@@ -719,7 +728,11 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
       defaultAddress: newGroupForm.defaultAddress.trim() || undefined,
       defaultInterests: newGroupForm.defaultInterests.length > 0 ? newGroupForm.defaultInterests : undefined
     });
-    setRooms(loadCachedRoomList());
+    const nextRooms = [created, ...rooms.filter((r) => r.id !== created.id)];
+    setRooms(nextRooms);
+    try {
+      localStorage.setItem('doctorian_user_created_rooms', JSON.stringify(nextRooms));
+    } catch {}
     setSelectedPeerId(created.id);
     if (created.defaultAddress) setTargetAddress(created.defaultAddress);
     if (created.defaultInterests?.length) setTargetInterests(created.defaultInterests);
@@ -736,7 +749,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
           : ['General Medicine']
     });
     setIsNewGroupOpen(false);
-    onShowToast?.(`Group "${created.name}" created.`, 'success');
+    onShowToast?.(`Group "${created.name}" created successfully.`, 'success');
   };
 
   const handleSendFriendRequest = async (targetUserId: string) => {

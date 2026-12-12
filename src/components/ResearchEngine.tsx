@@ -8,7 +8,7 @@ import {
   ChevronDown, ChevronUp, Maximize2, Globe, Heart, Shield,
   Zap, Paperclip, Bell, ArrowRight, ArrowUpRight, CheckCircle2,
   AlertTriangle, HelpCircle, Layers, Sliders, Share2, Compass,
-  Lightbulb, Printer, CheckCircle
+  Lightbulb, Printer, CheckCircle, ScanLine
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { DoctorianLoader } from './DoctorianLoader';
@@ -528,36 +528,32 @@ export const ResearchEngine: React.FC = () => {
       {/* Main Container */}
       <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
 
-        {/* PRISTINE GOOGLE-LIKE PLANE LANDING VIEW (WHEN NO SEARCH YET) */}
+        {/* EXACT PHOTO-MATCHING LANDING VIEW */}
         {!hasExecutedSearch ? (
-          <div className="py-12 sm:py-20 flex flex-col items-center text-center max-w-3xl mx-auto space-y-8 animate-fadeIn">
-            {/* Branding Header */}
-            <div className="space-y-3">
-              <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-blue-500/10 border border-blue-500/20 text-blue-600 dark:text-cyan-400 text-xs font-bold uppercase tracking-wider">
-                <Sparkles size={14} className="animate-spin" style={{ animationDuration: '5s' }} />
-                <span>Doctorian Search Intelligence v3.5</span>
-              </div>
-              <h1 className="text-3xl sm:text-5xl font-[1000] text-slate-900 dark:text-white tracking-tight">
-                Universal AI Research & Knowledge
+          <div className="py-8 sm:py-14 flex flex-col items-center max-w-4xl mx-auto space-y-8 animate-fadeIn">
+            {/* Greeting Header */}
+            <div className="text-center space-y-2">
+              <h1 className="text-4xl sm:text-6xl font-[1000] text-slate-900 dark:text-white tracking-tight">
+                Good afternoon!
               </h1>
-              <p className="text-sm sm:text-base text-slate-500 dark:text-slate-400 max-w-xl mx-auto">
-                Ask any question across medical guidelines, WHO protocols, clinical trials, academic papers, and multi-source intelligence.
+              <p className="text-base sm:text-lg font-semibold text-slate-600 dark:text-slate-300">
+                Search smarter. Live healthier. Explore more.
               </p>
             </div>
 
             {/* Prominent Hero Search Bar */}
-            <section className="w-full relative">
+            <section className="w-full relative px-2 sm:px-0">
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
                   void executeSearch();
                 }}
-                className="w-full relative shadow-2xl rounded-full focus-within:ring-4 focus-within:ring-cyan-500/20 transition-all"
+                className="w-full relative shadow-2xl rounded-full focus-within:ring-4 focus-within:ring-blue-500/20 transition-all"
               >
-                <div className={`w-full rounded-full border px-5 sm:px-8 py-4 sm:py-5 flex items-center gap-3 transition-colors ${
+                <div className={`w-full rounded-full border px-4 sm:px-6 py-4 flex items-center gap-3 transition-colors ${
                   isDarkMode 
-                    ? 'bg-slate-900 border-slate-700 shadow-[0_8px_32px_rgba(0,0,0,0.5)]' 
-                    : 'bg-white border-slate-200/90 shadow-[0_8px_32px_rgba(2,12,35,0.08)]'
+                    ? 'bg-slate-900/95 border-slate-700 shadow-[0_12px_40px_rgba(0,0,0,0.6)]' 
+                    : 'bg-white border-slate-200/90 shadow-[0_12px_40px_rgba(2,12,35,0.08)]'
                 }`}>
                   <Search size={22} className="text-slate-400 dark:text-slate-500 shrink-0" />
                   
@@ -566,7 +562,7 @@ export const ResearchEngine: React.FC = () => {
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search diseases, WHO guidelines, clinical trials, or ask anything..."
+                    placeholder="Search anything... (web, health, knowledge...)"
                     className="flex-1 min-w-0 bg-transparent text-base sm:text-lg font-semibold text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none"
                   />
 
@@ -582,127 +578,186 @@ export const ResearchEngine: React.FC = () => {
                       }`}
                       title={isVoiceListening ? 'Listening...' : 'Search with voice'}
                     >
-                      <Mic size={19} />
+                      <Mic size={20} />
                     </button>
 
                     <button
                       type="button"
                       onClick={() => setIsAttachmentModalOpen(true)}
                       className="p-2.5 rounded-full text-slate-500 dark:text-slate-400 hover:text-blue-600 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                      title="Upload document or PDF"
+                      title="Scan or upload document"
                     >
-                      <Paperclip size={19} />
+                      <ScanLine size={20} />
                     </button>
 
                     <button
                       type="submit"
-                      className="px-6 sm:px-8 py-3 rounded-full bg-blue-600 hover:bg-blue-500 text-white font-black text-xs sm:text-sm tracking-wide transition-all shadow-md shadow-blue-500/25 flex items-center gap-2 cursor-pointer active:scale-95"
+                      className="w-12 h-12 rounded-full bg-blue-600 hover:bg-blue-500 text-white flex items-center justify-center transition-all shadow-lg shadow-blue-500/30 cursor-pointer active:scale-95 shrink-0"
+                      aria-label="Search"
                     >
-                      <span>Search</span>
-                      <ArrowRight size={16} />
+                      <Search size={20} />
                     </button>
                   </div>
                 </div>
               </form>
             </section>
 
-            {/* Smart Arranged Category Pills & Deep Research */}
-            <div className="flex flex-wrap items-center justify-center gap-2.5 max-w-2xl">
+            {/* 7 Category Feature Icons Grid (Matching Photo) */}
+            <section className="grid grid-cols-4 sm:grid-cols-7 gap-3 sm:gap-4 w-full px-2 sm:px-0">
               {[
-                { id: 'all', label: '🌐 All Sources' },
-                { id: 'medical', label: '🩺 Medical & WHO' },
-                { id: 'science', label: '⚗️ Science' },
-                { id: 'academic', label: '🎓 Academic' },
-                { id: 'technology', label: '💻 Technology' },
-                { id: 'news', label: '📰 News' },
-              ].map((cat) => (
+                { label: 'Web', icon: <Globe size={22} className="text-blue-500" />, cat: 'all', q: 'global web search' },
+                { label: 'Health', icon: <Heart size={22} className="text-rose-500" />, cat: 'medical', q: 'Malaria prevention Uganda WHO UCG' },
+                { label: 'Education', icon: <BookOpen size={22} className="text-blue-600" />, cat: 'academic', q: 'Medical education and study guides' },
+                { label: 'Videos', icon: <Sparkles size={22} className="text-amber-500" />, cat: 'technology', q: 'Surgical video tutorials and clinical webinars' },
+                { label: 'Images', icon: <ImageIcon size={22} className="text-emerald-500" />, cat: 'all', q: 'Medical illustrations and diagnostic scans' },
+                { label: 'News', icon: <FileText size={22} className="text-blue-400" />, cat: 'news', q: 'Global health news and research breakthroughs' },
+                { label: 'Maps', icon: <Compass size={22} className="text-rose-600" />, cat: 'all', q: 'Hospitals and health clinics near me' }
+              ].map((item, idx) => (
                 <button
-                  key={cat.id}
+                  key={idx}
                   type="button"
                   onClick={() => {
-                    setActiveCategory(cat.id);
-                    void executeSearch(undefined, cat.id);
+                    setActiveCategory(item.cat);
+                    setSearchQuery(item.q);
+                    void executeSearch(item.q, item.cat);
                   }}
-                  className={`px-4 py-2 rounded-full text-xs font-bold transition-all cursor-pointer ${
-                    activeCategory === cat.id
-                      ? 'bg-blue-600 text-white shadow-md shadow-blue-500/20'
-                      : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:border-blue-400'
-                  }`}
+                  className="p-3.5 sm:p-4 rounded-3xl bg-white/90 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-800 shadow-sm hover:shadow-md hover:border-blue-400 transition-all flex flex-col items-center gap-2 cursor-pointer group"
                 >
-                  {cat.label}
+                  <div className="w-12 h-12 rounded-2xl bg-slate-50 dark:bg-slate-800 flex items-center justify-center group-hover:scale-110 transition-transform shadow-inner">
+                    {item.icon}
+                  </div>
+                  <span className="text-xs font-black text-slate-800 dark:text-slate-200 truncate">
+                    {item.label}
+                  </span>
                 </button>
               ))}
+            </section>
 
-              <button
-                type="button"
+            {/* 4 Large Glassmorphic Feature Cards (2x2 Grid) */}
+            <section className="grid grid-cols-1 sm:grid-cols-2 gap-4 w-full px-2 sm:px-0">
+              {/* 1. Health Assistant */}
+              <div
                 onClick={() => {
-                  setIsDeepResearchActive(true);
-                  setIsDeepResearchModalOpen(true);
-                  void runDeepResearchInvestigation(searchQuery, activeCategory);
+                  setActiveCategory('medical');
+                  setSearchQuery('Trusted health advice and triage');
+                  void executeSearch('Trusted health advice and triage', 'medical');
                 }}
-                className="px-4 py-2 rounded-full bg-gradient-to-r from-teal-600 to-cyan-600 text-white font-black text-xs uppercase tracking-wider flex items-center gap-1.5 shadow-md shadow-teal-500/20 cursor-pointer active:scale-95"
+                className="p-5 sm:p-6 rounded-[2.5rem] bg-gradient-to-r from-blue-100/80 via-blue-50/50 to-cyan-50/60 dark:from-blue-950/40 dark:via-slate-900 dark:to-cyan-950/30 border border-blue-200/60 dark:border-blue-900/40 shadow-sm hover:shadow-md transition-all cursor-pointer flex items-center justify-between group"
               >
-                <Sparkles size={14} className="animate-spin text-teal-200" />
-                <span>Deep Research</span>
-              </button>
-            </div>
+                <div className="flex items-center gap-4 text-left">
+                  <div className="w-14 h-14 rounded-2xl bg-blue-600 text-white flex items-center justify-center shadow-lg shadow-blue-500/30 group-hover:scale-105 transition-transform shrink-0">
+                    <Activity size={28} />
+                  </div>
+                  <div>
+                    <h3 className="text-base sm:text-lg font-black text-slate-900 dark:text-white">Health Assistant</h3>
+                    <p className="text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-400">Get trusted health advice</p>
+                  </div>
+                </div>
+                <div className="w-10 h-10 rounded-full bg-white dark:bg-slate-800 text-slate-700 dark:text-white flex items-center justify-center shadow-sm group-hover:translate-x-1 transition-transform shrink-0">
+                  <ArrowRight size={18} />
+                </div>
+              </div>
 
-            {/* Trending Research Suggestions Chips */}
-            <div className="w-full pt-4 space-y-3">
-              <span className="text-[11px] font-black uppercase tracking-widest text-slate-400 block">
-                Suggested Research Queries
-              </span>
-              <div className="flex flex-wrap items-center justify-center gap-2">
-                {[
-                  'Malaria prevention Uganda WHO UCG',
-                  'CRISPR gene therapy trials',
-                  'SGLT2 inhibitors cardiovascular outcomes',
-                  'Antibiotic resistance guidelines',
-                  'AI precision oncology diagnostics'
-                ].map((suggestion, idx) => (
-                  <button
-                    key={idx}
-                    type="button"
-                    onClick={() => {
-                      setSearchQuery(suggestion);
-                      void executeSearch(suggestion);
-                    }}
-                    className="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-900 hover:bg-blue-50 dark:hover:bg-blue-950/40 text-slate-600 dark:text-slate-300 border border-slate-200/80 dark:border-slate-800 text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5"
-                  >
-                    <Search size={12} className="text-blue-500" />
-                    <span>{suggestion}</span>
-                  </button>
-                ))}
+              {/* 2. AI Assistant */}
+              <div
+                onClick={() => {
+                  setSearchQuery('Ask anything with AI intelligence');
+                  void executeSearch('Ask anything with AI intelligence');
+                }}
+                className="p-5 sm:p-6 rounded-[2.5rem] bg-gradient-to-r from-indigo-100/80 via-purple-50/50 to-blue-50/60 dark:from-indigo-950/40 dark:via-slate-900 dark:to-purple-950/30 border border-indigo-200/60 dark:border-indigo-900/40 shadow-sm hover:shadow-md transition-all cursor-pointer flex items-center justify-between group"
+              >
+                <div className="flex items-center gap-4 text-left">
+                  <div className="w-14 h-14 rounded-2xl bg-indigo-600 text-white flex items-center justify-center shadow-lg shadow-indigo-500/30 group-hover:scale-105 transition-transform shrink-0">
+                    <Sparkles size={28} />
+                  </div>
+                  <div>
+                    <h3 className="text-base sm:text-lg font-black text-slate-900 dark:text-white">AI Assistant</h3>
+                    <p className="text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-400">Ask anything with AI</p>
+                  </div>
+                </div>
+                <div className="w-10 h-10 rounded-full bg-white dark:bg-slate-800 text-slate-700 dark:text-white flex items-center justify-center shadow-sm group-hover:translate-x-1 transition-transform shrink-0">
+                  <ArrowRight size={18} />
+                </div>
               </div>
-            </div>
 
-            {/* Compact Organized Feature Shortcuts */}
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 w-full pt-4">
-              <div onClick={() => setIsFactCheckingModalOpen(true)} className="p-3 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-500/50 cursor-pointer text-left transition-all">
-                <CheckCircle2 size={16} className="text-emerald-500 mb-1" />
-                <h5 className="text-xs font-black text-slate-900 dark:text-white">Fact-Checking</h5>
-                <p className="text-[10px] text-slate-400">Verified evidence</p>
+              {/* 3. Study & Learn */}
+              <div
+                onClick={() => {
+                  setActiveCategory('academic');
+                  setSearchQuery('Medical textbooks and clinical curriculum');
+                  void executeSearch('Medical textbooks and clinical curriculum', 'academic');
+                }}
+                className="p-5 sm:p-6 rounded-[2.5rem] bg-gradient-to-r from-purple-100/80 via-indigo-50/50 to-pink-50/60 dark:from-purple-950/40 dark:via-slate-900 dark:to-pink-950/30 border border-purple-200/60 dark:border-purple-900/40 shadow-sm hover:shadow-md transition-all cursor-pointer flex items-center justify-between group"
+              >
+                <div className="flex items-center gap-4 text-left">
+                  <div className="w-14 h-14 rounded-2xl bg-purple-600 text-white flex items-center justify-center shadow-lg shadow-purple-500/30 group-hover:scale-105 transition-transform shrink-0">
+                    <BookOpen size={28} />
+                  </div>
+                  <div>
+                    <h3 className="text-base sm:text-lg font-black text-slate-900 dark:text-white">Study & Learn</h3>
+                    <p className="text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-400">Explore knowledge</p>
+                  </div>
+                </div>
+                <div className="w-10 h-10 rounded-full bg-white dark:bg-slate-800 text-slate-700 dark:text-white flex items-center justify-center shadow-sm group-hover:translate-x-1 transition-transform shrink-0">
+                  <ArrowRight size={18} />
+                </div>
               </div>
-              <div onClick={() => { setActiveCategory('medical'); void executeSearch('Malaria prevention Uganda WHO UCG', 'medical'); }} className="p-3 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-500/50 cursor-pointer text-left transition-all">
-                <Heart size={16} className="text-emerald-500 mb-1" />
-                <h5 className="text-xs font-black text-slate-900 dark:text-white">Medical Intel</h5>
-                <p className="text-[10px] text-slate-400">WHO • MoH • UCG</p>
+
+              {/* 4. Weather */}
+              <div
+                onClick={() => {
+                  setSearchQuery('Current weather and epidemiological climate alerts');
+                  void executeSearch('Current weather and epidemiological climate alerts');
+                }}
+                className="p-5 sm:p-6 rounded-[2.5rem] bg-gradient-to-r from-amber-100/80 via-yellow-50/50 to-blue-50/60 dark:from-amber-950/40 dark:via-slate-900 dark:to-blue-950/30 border border-amber-200/60 dark:border-amber-900/40 shadow-sm hover:shadow-md transition-all cursor-pointer flex items-center justify-between group"
+              >
+                <div className="flex items-center gap-4 text-left">
+                  <div className="w-14 h-14 rounded-2xl bg-amber-500 text-white flex items-center justify-center shadow-lg shadow-amber-500/30 group-hover:scale-105 transition-transform shrink-0">
+                    <Compass size={28} />
+                  </div>
+                  <div>
+                    <h3 className="text-base sm:text-lg font-black text-slate-900 dark:text-white">Weather</h3>
+                    <p className="text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-400">Check the latest weather</p>
+                  </div>
+                </div>
+                <div className="w-10 h-10 rounded-full bg-white dark:bg-slate-800 text-slate-700 dark:text-white flex items-center justify-center shadow-sm group-hover:translate-x-1 transition-transform shrink-0">
+                  <ArrowRight size={18} />
+                </div>
               </div>
-              <div onClick={() => setIsDeepResearchModalOpen(true)} className="p-3 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-amber-500/50 cursor-pointer text-left transition-all">
-                <Zap size={16} className="text-amber-500 mb-1" />
-                <h5 className="text-xs font-black text-slate-900 dark:text-white">Deep Research</h5>
-                <p className="text-[10px] text-slate-400">Pro reports</p>
+            </section>
+
+            {/* Discover More Wide Banner Card */}
+            <section className="w-full px-2 sm:px-0">
+              <div
+                onClick={() => {
+                  setIsDeepResearchModalOpen(true);
+                  void runDeepResearchInvestigation('Comprehensive global health and research report', 'all');
+                }}
+                className="p-6 sm:p-7 rounded-[2.5rem] bg-gradient-to-r from-blue-600 via-indigo-600 to-cyan-600 text-white shadow-xl hover:shadow-2xl transition-all cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-4 group"
+              >
+                <div className="flex items-center gap-4 text-left">
+                  <div className="w-14 h-14 rounded-2xl bg-white/20 backdrop-blur-md flex items-center justify-center text-white shrink-0 group-hover:scale-110 transition-transform">
+                    <Zap size={28} />
+                  </div>
+                  <div>
+                    <h3 className="text-lg sm:text-xl font-black">Discover More</h3>
+                    <p className="text-xs sm:text-sm font-medium text-blue-100">Faster. Easier. Smarter.</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="px-6 py-3 rounded-full bg-white text-blue-600 hover:bg-blue-50 font-black text-xs uppercase tracking-wider shadow-md transition-all cursor-pointer"
+                >
+                  Explore Now →
+                </button>
               </div>
-              <div onClick={() => setIsMultilingualModalOpen(true)} className="p-3 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-blue-500/50 cursor-pointer text-left transition-all">
-                <Globe size={16} className="text-blue-500 mb-1" />
-                <h5 className="text-xs font-black text-slate-900 dark:text-white">Multilingual</h5>
-                <p className="text-[10px] text-slate-400">10+ languages</p>
-              </div>
-              <div onClick={() => setIsOfflineLibraryModalOpen(true)} className="p-3 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-cyan-500/50 cursor-pointer text-left transition-all col-span-2 sm:col-span-1">
-                <Download size={16} className="text-cyan-500 mb-1" />
-                <h5 className="text-xs font-black text-slate-900 dark:text-white">Offline Library</h5>
-                <p className="text-[10px] text-slate-400">Always accessible</p>
-              </div>
+            </section>
+
+            {/* Pagination Dots */}
+            <div className="flex items-center justify-center gap-2 pt-2">
+              <span className="w-3 h-3 rounded-full bg-blue-600" />
+              <span className="w-2 h-2 rounded-full bg-slate-300 dark:bg-slate-700" />
+              <span className="w-2 h-2 rounded-full bg-slate-300 dark:bg-slate-700" />
             </div>
           </div>
         ) : (
@@ -714,7 +769,7 @@ export const ResearchEngine: React.FC = () => {
                 onClick={() => setHasExecutedSearch(false)}
                 className="px-3.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-black text-slate-700 dark:text-slate-300 transition-colors cursor-pointer flex items-center gap-1.5"
               >
-                <span>← New Search / Home</span>
+                <span>← Back to Home</span>
               </button>
               <div className="text-xs text-slate-400 font-mono">
                 Showing results for: <strong className="text-slate-900 dark:text-white">{searchQuery}</strong>

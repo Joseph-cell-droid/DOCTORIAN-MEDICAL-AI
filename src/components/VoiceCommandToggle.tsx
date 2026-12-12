@@ -417,7 +417,7 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
               setInterimText('');
               void processCommand(calibrated.trim());
             }
-          }, 850);
+          }, 1600);
         }
       };
 

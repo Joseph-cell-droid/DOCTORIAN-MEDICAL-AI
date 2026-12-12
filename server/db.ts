@@ -499,8 +499,16 @@ export function initDatabase() {
     "ALTER TABLE users ADD COLUMN last_login_at TEXT",
     "ALTER TABLE users ADD COLUMN last_login_ip TEXT",
     "ALTER TABLE users ADD COLUMN password_updated_at TEXT",
+    "ALTER TABLE users ADD COLUMN on_duty INTEGER NOT NULL DEFAULT 1",
+    "ALTER TABLE users ADD COLUMN mentor_name TEXT",
+    "ALTER TABLE users ADD COLUMN mentor_phone TEXT",
+    "ALTER TABLE users ADD COLUMN mentor_user_id TEXT",
+    "ALTER TABLE users ADD COLUMN last_duty_ping TEXT",
     "ALTER TABLE patients ADD COLUMN phone TEXT",
     "ALTER TABLE patients ADD COLUMN user_id TEXT",
+    "ALTER TABLE patients ADD COLUMN mentor_name TEXT",
+    "ALTER TABLE patients ADD COLUMN mentor_phone TEXT",
+    "ALTER TABLE patients ADD COLUMN mentor_user_id TEXT",
     "ALTER TABLE sms_dispatches ADD COLUMN segments INTEGER NOT NULL DEFAULT 1",
     "ALTER TABLE sms_dispatches ADD COLUMN cost_ugx INTEGER NOT NULL DEFAULT 60",
     "ALTER TABLE sms_dispatches ADD COLUMN price_ugx INTEGER NOT NULL DEFAULT 150",
@@ -838,9 +846,11 @@ function seedInitialClinicalData() {
 
     insertUser.run('usr-patient-01', 'patient@doctorian.org', defaultHash, 'Grace Namukasa', 'patient', null, 'Mulago Outpatient Clinic', '+256 772 410 220', null, 0);
     insertUser.run('usr-doctor-01', 'doctor@doctorian.org', defaultHash, 'Dr. Sarah M. Nakitto', 'doctor', 'Internal Medicine & Infectious Diseases', 'Mulago National Referral Hospital', '+256 772 881 104', 'UMDPC-UG-4821', 1);
+    insertUser.run('usr-doctor-02', 'doctor.kato@doctorian.org', defaultHash, 'Dr. Emmanuel Kato', 'doctor', 'Emergency & Critical Care', 'Mulago National Referral Hospital', '+256 772 904 312', 'UMDPC-UG-5190', 1);
+    insertUser.run('usr-doctor-03', 'doctor.namazzi@doctorian.org', defaultHash, 'Dr. Lydia Namazzi', 'doctor', 'Cardiopulmonary & Telemetry', 'Mbarara Regional Referral Hospital', '+256 752 612 884', 'UMDPC-UG-6034', 1);
     insertUser.run('usr-nurse-01', 'nurse@doctorian.org', defaultHash, 'Sr. Beatrice Achieng', 'nurse', 'Triage & Community Nursing', 'Mbale Regional Referral Hospital', '+256 752 309 411', 'UNMC-UG-9104', 1);
     insertUser.run('usr-admin-01', 'admin@doctorian.org', defaultHash, 'Samuel K. Mugisha', 'admin', 'Hospital Operations Director', 'Doctorian East Africa Network', '+256 701 640 990', 'ADMIN-UG-001', 1);
-    db.exec("UPDATE users SET license_verified = 1 WHERE id IN ('usr-doctor-01', 'usr-nurse-01', 'usr-admin-01') AND license_verified = 0");
+    db.exec("UPDATE users SET license_verified = 1, on_duty = 1 WHERE id IN ('usr-doctor-01', 'usr-doctor-02', 'usr-doctor-03', 'usr-nurse-01', 'usr-admin-01')");
   } catch {}
 
   // Idempotent seed for additional enterprise EHR roles (laboratory, pharmacist, hospital_admin)
@@ -860,6 +870,8 @@ function seedInitialClinicalData() {
     const seedProfileDefaults: Array<[string, string, string]> = [
       ['usr-patient-01', 'Kampala (Kawempe)', JSON.stringify(['General Medicine', 'Respiratory Care', 'Maternal & Family'])],
       ['usr-doctor-01', 'Kampala', JSON.stringify(['Internal Medicine', 'Infectious Diseases', 'General Medicine', 'Maternal & Family'])],
+      ['usr-doctor-02', 'Kampala', JSON.stringify(['Emergency Dispatch', 'General Medicine', 'Respiratory Care'])],
+      ['usr-doctor-03', 'Mbarara', JSON.stringify(['Internal Medicine', 'Respiratory Care', 'Maternal & Family'])],
       ['usr-nurse-01', 'Mbale', JSON.stringify(['Community Health', 'Triage', 'Maternal & Family', 'Pediatrics'])],
       ['usr-admin-01', 'Kampala', JSON.stringify(['Hospital Operations', 'Emergency Dispatch', 'Community Health'])],
       ['usr-admin-joseph', 'Kampala', JSON.stringify(['General Medicine', 'Emergency Dispatch', 'Digital Health', 'Community Health'])],
@@ -876,25 +888,33 @@ function seedInitialClinicalData() {
     for (const [uid, addr, ints] of seedProfileDefaults) {
       updateDefaults.run(addr, ints, uid);
     }
+    // Bind default registered Patient Mentor on seeded patient account
+    db.prepare(`
+      UPDATE users
+      SET mentor_name = COALESCE(NULLIF(TRIM(mentor_name), ''), 'Sr. Beatrice Achieng'),
+          mentor_phone = COALESCE(NULLIF(TRIM(mentor_phone), ''), '+256 752 309 411'),
+          mentor_user_id = COALESCE(NULLIF(TRIM(mentor_user_id), ''), 'usr-nurse-01')
+      WHERE id = 'usr-patient-01'
+    `).run();
   } catch {}
 
   const patientCount = (db.prepare('SELECT COUNT(*) as cnt FROM patients').get() as { cnt: number }).cnt;
   if (patientCount === 0) {
     const insertPatient = db.prepare(`
-      INSERT INTO patients (id, mrn, user_id, full_name, age, gender, district, phone, blood_group, allergies, chronic_conditions, risk_tier, assigned_clinician_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO patients (id, mrn, user_id, full_name, age, gender, district, phone, blood_group, allergies, chronic_conditions, risk_tier, assigned_clinician_id, mentor_name, mentor_phone, mentor_user_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
-    insertPatient.run('pat-001', 'DAI-2026-1187', 'usr-patient-01', 'Grace Namukasa', 29, 'Female', 'Kampala (Kawempe)', '+256 772 410 220', 'O+', 'None documented', 'Mild intermittent asthma', 'Stable', 'usr-doctor-01');
-    insertPatient.run('pat-002', 'DAI-2026-1204', null, 'Robert Okello', 47, 'Male', 'Gulu', '+256 772 518 390', 'A+', 'Sulfonamides', 'Essential Hypertension', 'Attention', 'usr-doctor-01');
-    insertPatient.run('pat-003', 'DAI-2026-1219', null, 'Miriam Tumusiime', 34, 'Female', 'Mbarara', '+256 782 641 205', 'B+', 'None documented', 'Gestational hypertension (32 wks)', 'Critical', 'usr-doctor-01');
-    insertPatient.run('pat-004', 'DAI-2026-1240', null, 'Isaac Wanyama', 6, 'Male', 'Mbale', '+256 752 890 114', 'O+', 'None documented', 'Acute febrile illness monitoring', 'Attention', 'usr-nurse-01');
+    insertPatient.run('pat-001', 'DAI-2026-1187', 'usr-patient-01', 'Grace Namukasa', 29, 'Female', 'Kampala (Kawempe)', '+256 772 410 220', 'O+', 'None documented', 'Mild intermittent asthma', 'Stable', 'usr-doctor-01', 'Sr. Beatrice Achieng', '+256 752 309 411', 'usr-nurse-01');
+    insertPatient.run('pat-002', 'DAI-2026-1204', null, 'Robert Okello', 47, 'Male', 'Gulu', '+256 772 518 390', 'A+', 'Sulfonamides', 'Essential Hypertension', 'Attention', 'usr-doctor-01', 'Grace Okello (Family Mentor)', '+256 772 518 399', null);
+    insertPatient.run('pat-003', 'DAI-2026-1219', null, 'Miriam Tumusiime', 34, 'Female', 'Mbarara', '+256 782 641 205', 'B+', 'None documented', 'Gestational hypertension (32 wks)', 'Critical', 'usr-doctor-01', 'Sr. Beatrice Achieng', '+256 752 309 411', 'usr-nurse-01');
+    insertPatient.run('pat-004', 'DAI-2026-1240', null, 'Isaac Wanyama', 6, 'Male', 'Mbale', '+256 752 890 114', 'O+', 'None documented', 'Acute febrile illness monitoring', 'Attention', 'usr-nurse-01', 'Peter Wanyama (Parent Mentor)', '+256 752 890 115', null);
   } else {
-    // Backfill registered phone numbers and patient user binding on existing seeded patients if null
+    // Backfill registered phone numbers, user binding, and patient mentor on existing seeded patients if null
     try {
-      db.prepare("UPDATE patients SET phone = COALESCE(phone, '+256 772 410 220'), user_id = COALESCE(user_id, 'usr-patient-01') WHERE id = 'pat-001'").run();
-      db.prepare("UPDATE patients SET phone = COALESCE(phone, '+256 772 518 390') WHERE id = 'pat-002'").run();
-      db.prepare("UPDATE patients SET phone = COALESCE(phone, '+256 782 641 205') WHERE id = 'pat-003'").run();
-      db.prepare("UPDATE patients SET phone = COALESCE(phone, '+256 752 890 114') WHERE id = 'pat-004'").run();
+      db.prepare("UPDATE patients SET phone = COALESCE(phone, '+256 772 410 220'), user_id = COALESCE(user_id, 'usr-patient-01'), mentor_name = COALESCE(mentor_name, 'Sr. Beatrice Achieng'), mentor_phone = COALESCE(mentor_phone, '+256 752 309 411'), mentor_user_id = COALESCE(mentor_user_id, 'usr-nurse-01') WHERE id = 'pat-001'").run();
+      db.prepare("UPDATE patients SET phone = COALESCE(phone, '+256 772 518 390'), mentor_name = COALESCE(mentor_name, 'Grace Okello (Family Mentor)'), mentor_phone = COALESCE(mentor_phone, '+256 772 518 399') WHERE id = 'pat-002'").run();
+      db.prepare("UPDATE patients SET phone = COALESCE(phone, '+256 782 641 205'), mentor_name = COALESCE(mentor_name, 'Sr. Beatrice Achieng'), mentor_phone = COALESCE(mentor_phone, '+256 752 309 411'), mentor_user_id = COALESCE(mentor_user_id, 'usr-nurse-01') WHERE id = 'pat-003'").run();
+      db.prepare("UPDATE patients SET phone = COALESCE(phone, '+256 752 890 114'), mentor_name = COALESCE(mentor_name, 'Peter Wanyama (Parent Mentor)'), mentor_phone = COALESCE(mentor_phone, '+256 752 890 115') WHERE id = 'pat-004'").run();
     } catch {}
   }
   try {

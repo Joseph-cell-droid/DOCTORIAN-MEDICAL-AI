@@ -53,18 +53,25 @@ function getExtendedClinicalDatabase(): UnifiedMedicalItem[] {
       id: `cond-${cond.id}`,
       type: 'guideline',
       category: 'guidelines',
-      title: `${cond.title} (${cond.icd10}) — Clinical Protocol & Triage`,
+      title: `${cond.title} (${cond.icd10}) — Complete Clinical Protocol & Triage`,
       url: `https://www.who.int/health-topics/${cond.id}`,
       displayUrl: `who.int › clinical-guidelines › ${cond.id}`,
-      snippet: `${cond.overview} Common symptoms: ${cond.symptoms.slice(0, 4).join(', ')}. First-line treatment: ${cond.firstLineTreatment.slice(0, 2).join(' ')}`,
+      snippet: `${cond.overview} Presentation: ${cond.symptoms.join(', ')}. Diagnostics: ${cond.diagnostics.join(', ')}. First-line treatment: ${cond.firstLineTreatment.join(' ')}`,
       journalOrSource: 'WHO & Uganda Clinical Guidelines (UCG)',
       publicationDate: '2026 Edition',
       authorsOrOrganization: 'Ministry of Health & WHO Guidelines Task Force',
       specialty: cond.category,
       evidenceGrade: 'Grade A',
-      keyTakeaway: cond.firstLineTreatment[0] || cond.overview,
-      doctorActionStep: cond.dangerSigns[0] || 'Confirm diagnosis via clinical laboratory testing.',
-      sampleSize: 'National Public Health Standard'
+      keyTakeaway: cond.firstLineTreatment.join(' · ') || cond.overview,
+      doctorActionStep: `${cond.diagnostics.join('; ')} | Danger Signs: ${cond.dangerSigns.join('; ')}`,
+      sampleSize: `ICD-10 ${cond.icd10} · National Standard`,
+      clinicalProtocol: {
+        symptoms: cond.symptoms,
+        diagnostics: cond.diagnostics,
+        firstLineTreatment: cond.firstLineTreatment,
+        supportiveCare: cond.supportiveCare,
+        redFlags: cond.dangerSigns
+      }
     });
   }
 
@@ -74,23 +81,24 @@ function getExtendedClinicalDatabase(): UnifiedMedicalItem[] {
       id: `drug-${drug.name.toLowerCase().replace(/[^a-z0-9]/g, '-')}`,
       type: 'pharma',
       category: 'pharma',
-      title: `${drug.name} (${drug.class}) — Dosing, Indications & Precautions`,
+      title: `${drug.name} (${drug.class}) — Complete Dosing, Indications & Precautions`,
       url: `https://reference.medscape.com/drug/${drug.name.toLowerCase().replace(/\s+/g, '-')}`,
       displayUrl: `who.int › essential-medicines › ${drug.name.toLowerCase()}`,
-      snippet: `Indications: ${drug.indications}. Adult standard dosage: ${drug.adultDose}. Pediatric dosing: ${drug.pediatricDose}. Precautions: ${drug.cautions}`,
+      snippet: `Indications: ${drug.indications}. Standard adult dosage: ${drug.adultDose}. Pediatric dosage: ${drug.pediatricDose}. Clinical precautions & contraindications: ${drug.cautions}`,
       journalOrSource: 'WHO Model List of Essential Medicines & UCG',
       publicationDate: '2026',
       authorsOrOrganization: 'Expert Committee on Selection and Use of Essential Medicines',
       specialty: 'Clinical Pharmacology',
       evidenceGrade: 'Grade A Essential Medicine',
-      keyTakeaway: `Standard dosage: ${drug.adultDose}`,
+      keyTakeaway: `Adult: ${drug.adultDose} · Pediatric: ${drug.pediatricDose}`,
       doctorActionStep: drug.cautions,
+      sampleSize: `Class: ${drug.class}`,
       pharmaDetails: {
         standardAdultDose: drug.adultDose,
-        renalDoseAdjustment: 'Check creatinine clearance / eGFR before high-dose administration',
-        hepaticAdjustment: 'Monitor LFTs if hepatic insufficiency present',
+        renalDoseAdjustment: 'Check creatinine clearance / eGFR before high-dose or prolonged administration',
+        hepaticAdjustment: 'Monitor LFTs if hepatic insufficiency is present',
         pediatricDosing: drug.pediatricDose,
-        tdmTarget: drug.cautions,
+        tdmTarget: drug.indications,
         contraindications: drug.cautions
       }
     });
@@ -102,17 +110,24 @@ function getExtendedClinicalDatabase(): UnifiedMedicalItem[] {
       id: `ucg-${ucg.id}`,
       type: 'guideline',
       category: 'guidelines',
-      title: `${ucg.condition} — Clinical Practice Management Protocol`,
+      title: `${ucg.condition} (${ucg.section}) — Full Management Protocol`,
       url: `https://health.go.ug/guidelines/${ucg.id}`,
       displayUrl: `health.go.ug › clinical-guidelines › ${ucg.id}`,
-      snippet: `${ucg.summary} Investigations: ${ucg.investigations.slice(0, 3).join(', ')}. First-line care: ${ucg.firstLineCare.slice(0, 2).join(' ')}`,
+      snippet: `${ucg.summary} Investigations: ${ucg.investigations.join(', ')}. First-line care: ${ucg.firstLineCare.join(' ')} Supportive care: ${ucg.supportiveCare.join(' ')}`,
       journalOrSource: ucg.source,
       publicationDate: `${ucg.year}`,
       authorsOrOrganization: 'National Guidelines Technical Advisory Committee',
       specialty: ucg.category,
       evidenceGrade: 'Class I, Level A',
-      keyTakeaway: ucg.firstLineCare[0] || ucg.summary,
-      doctorActionStep: ucg.redFlags[0] || 'Monitor response to initial stabilization.'
+      keyTakeaway: ucg.firstLineCare.join(' · ') || ucg.summary,
+      doctorActionStep: `Red Flags: ${ucg.redFlags.join('; ')}`,
+      sampleSize: ucg.section,
+      clinicalProtocol: {
+        diagnostics: ucg.investigations,
+        firstLineTreatment: ucg.firstLineCare,
+        supportiveCare: ucg.supportiveCare,
+        redFlags: ucg.redFlags
+      }
     });
   }
 
@@ -196,7 +211,8 @@ export function searchOfflineLibrary(
 export async function executeHybridWebSearch(
   query: string,
   category: string = 'all',
-  forceOffline: boolean = false
+  forceOffline: boolean = false,
+  onInitialLocalResults?: (initial: HybridSearchResult) => void
 ): Promise<HybridSearchResult> {
   const startTime = performance.now();
   const cleanQ = query.trim();
@@ -237,6 +253,33 @@ export async function executeHybridWebSearch(
     if (!combinedOfflineMap.has(it.id)) combinedOfflineMap.set(it.id, it);
   }
   const combinedOfflineList = Array.from(combinedOfflineMap.values());
+
+  // Progressive Instant Delivery: Provide local matched evidence immediately (< 50ms)
+  let initialLocalSynth: CachedAiSynthesis | null = null;
+  try {
+    initialLocalSynth = await getCachedAiSynthesis(cleanQ);
+  } catch {}
+
+  const initialLocalElapsed = Math.max(0.01, Math.round((performance.now() - startTime) / 10) / 100);
+  const initialLocalResult: HybridSearchResult = {
+    isOnline: shouldTryOnline,
+    query: cleanQ,
+    searchTimeSeconds: initialLocalElapsed,
+    totalFound: combinedOfflineList.length + (initialLocalSynth?.searchResults?.length || 0),
+    results: combinedOfflineList,
+    googleWebResults: initialLocalSynth?.searchResults || [],
+    aiOverview: {
+      analysis: initialLocalSynth?.aiAnalysis || 'Synthesizing evidence-based clinical intelligence and live medical research...',
+      model: initialLocalSynth?.model || 'Doctorian Clinical Index Engine',
+      groundedQueries: initialLocalSynth?.searchQueries || [cleanQ],
+      isOfflineGenerated: !initialLocalSynth
+    },
+    cachedFromArchive: Boolean(initialLocalSynth)
+  };
+
+  if (onInitialLocalResults) {
+    onInitialLocalResults(initialLocalResult);
+  }
 
   // 3. If online, fetch live Google search with Gemini
   if (shouldTryOnline) {
@@ -284,7 +327,7 @@ export async function executeHybridWebSearch(
           googleWebResults: liveWebResults,
           aiOverview: {
             analysis: aiText,
-            model: (res as any).model || 'Gemini 2.5 Google Search',
+            model: (res as any).model || 'Gemini Research Engine (Grounded)',
             groundedQueries: searchQueries,
             isOfflineGenerated: false
           },

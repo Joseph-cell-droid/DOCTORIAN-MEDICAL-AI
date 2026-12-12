@@ -89,6 +89,8 @@ export interface User {
   status?: 'active' | 'suspended' | 'blocked' | 'locked' | 'pending_verification';
   licenseVerified?: boolean;
   licenseNumber?: string;
+  onDuty?: boolean;
+  mentorUserId?: string | null;
   mfaEnabled?: boolean;
   lastActive?: string;
   isOnline?: boolean;
@@ -1266,6 +1268,10 @@ export const api = {
         licenseNumber?: string;
         facility?: string;
         specialty?: string;
+        address?: string;
+        interests?: string[];
+        mentorName?: string;
+        mentorPhone?: string;
         securityPin?: string;
         adminMasterKey?: string;
         challengeId?: string;
@@ -1292,6 +1298,10 @@ export const api = {
           licenseNumber: extra?.licenseNumber,
           facility: extra?.facility,
           specialty: extra?.specialty,
+          address: extra?.address,
+          interests: extra?.interests,
+          mentorName: extra?.mentorName,
+          mentorPhone: extra?.mentorPhone,
           securityPin: extra?.securityPin,
           adminMasterKey: extra?.adminMasterKey,
           challengeId: extra?.challengeId,
@@ -1620,6 +1630,8 @@ export const api = {
       mentorPhone?: string;
       mentorEmail?: string;
       mentorName?: string;
+      mentorUserId?: string | null;
+      onDuty?: boolean;
       doctorId?: string;
       mentorId?: string;
       allergies?: string;
@@ -3485,6 +3497,40 @@ export const api = {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "Failed to update call alarm status");
       return data as { success: boolean; alarm?: any };
+    },
+    async listOnDutyDoctors() {
+      if (isOffline()) return { success: true, doctors: [], onDutyCount: 0, registeredMentor: null };
+      const res = await fetchWithRetry(`${API_BASE}/alerts/on-duty-doctors`, {
+        method: "GET",
+        credentials: "include"
+      });
+      if (!res.ok) return { success: true, doctors: [], onDutyCount: 0, registeredMentor: null };
+      return (await res.json()) as {
+        success: boolean;
+        doctors: Array<{
+          id: string;
+          displayName: string;
+          role: string;
+          specialty?: string | null;
+          facility?: string | null;
+          phone?: string | null;
+          onDuty: boolean;
+          isOnline: boolean;
+        }>;
+        onDutyCount: number;
+        registeredMentor?: { id?: string | null; name: string; phone?: string | null; source?: string } | null;
+      };
+    },
+    async setDutyStatus(onDuty: boolean) {
+      const res = await fetchWithRetry(`${API_BASE}/alerts/duty-status`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ onDuty }),
+        credentials: "include"
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Failed to update on-duty shift status");
+      return data as { success: boolean; onDuty: boolean };
     }
   },
   ai: {
@@ -4586,7 +4632,7 @@ export const api = {
     },
     async generateImage(prompt: string, aspectRatio: string = "1:1") {
       if (isOffline()) {
-        throw new Error("Photonic image synthesis demands high-voltage cloud connectivity.");
+        throw new Error("Cloud illustration synthesis requires online connectivity; offline animated schematics remain active.");
       }
       const res = await fetch(`${API_BASE}/ai/generate-image`, {
         method: "POST",
@@ -4596,7 +4642,71 @@ export const api = {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Image generation failed");
-      return data as { imageData: string; success: boolean; error?: string };
+      return data as { imageData: string; svgMarkup?: string; model?: string; success: boolean; error?: string };
+    },
+    async fetchResearchDossier(options: {
+      title: string;
+      url?: string;
+      snippet?: string;
+      query?: string;
+    }) {
+      if (isOffline()) {
+        const offlineSummary = generateOfflineMedicalResponse(
+          `Provide a comprehensive clinical research dossier for: ${options.title || options.query || ""}`
+        );
+        return {
+          success: true,
+          isFallback: true,
+          title: options.title,
+          url: options.url || "",
+          fetchedLive: false,
+          pageExcerpt: options.snippet || "",
+          model: "Doctorian Offline Clinical Archive",
+          dossier: {
+            executiveSummary: [options.snippet, offlineSummary].filter(Boolean).join("\n\n"),
+            methodologyAndPopulation: "Synthesized offline from Doctorian's indexed clinical trials, WHO monographs, and UCG guidelines.",
+            detailedFindings: [
+              options.snippet || `Indexed clinical evidence summary for ${options.title}.`,
+              "Cross-verify renal clearance, weight-based pediatric dosing, and hemodynamic red flags before initiating therapy."
+            ],
+            clinicalProtocolAndDosing: offlineSummary.slice(0, 600),
+            safetyAndContraindications: "Monitor vital signs, allergies, and organ function prior to prescribing.",
+            evidenceGradeAndLimitations: "Offline clinical archive dossier — switch Online to fetch full live web excerpts.",
+            relatedQuestions: [
+              `Dosing protocol for ${options.query || options.title}`,
+              `Safety warnings for ${options.query || options.title}`,
+              `Alternative therapies for ${options.query || options.title}`
+            ]
+          }
+        };
+      }
+
+      const res = await fetch(`${API_BASE}/ai/research-dossier`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(options),
+        credentials: "include",
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to load research dossier");
+      return data as {
+        success: boolean;
+        isFallback?: boolean;
+        title: string;
+        url: string;
+        fetchedLive: boolean;
+        pageExcerpt: string;
+        model: string;
+        dossier: {
+          executiveSummary: string;
+          methodologyAndPopulation: string;
+          detailedFindings: string[];
+          clinicalProtocolAndDosing: string;
+          safetyAndContraindications: string;
+          evidenceGradeAndLimitations: string;
+          relatedQuestions: string[];
+        };
+      };
     },
     async generateVideo(options: {
       prompt: string;
@@ -4680,7 +4790,63 @@ export const api = {
         searchQueries: string[];
         searchResults: Array<{ title: string; url: string; snippet: string; domain: string }>;
         aiAnalysis: string;
+        model?: string;
+        groundedCount?: number;
         timestamp: string;
+      };
+    },
+    async deepResearch(query: string, category = "all", language = "en", depth = "comprehensive") {
+      const res = await fetch(`${API_BASE}/ai/deep-research`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query, category, language, depth }),
+        credentials: "include",
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Deep research failed");
+      return data as {
+        success: boolean;
+        isFallback?: boolean;
+        query: string;
+        category: string;
+        language: string;
+        model: string;
+        report: {
+          executiveSummary: string;
+          methodology: string;
+          keyFindings: string[];
+          evidenceMatrix: Array<{ claim: string; source: string; confidence: string; date: string; url: string }>;
+          contradictions: Array<{ claim: string; explanation: string; status: string }>;
+          recommendations: string[];
+          knowledgeGaps: string[];
+          citations: Array<{ title: string; url: string; domain: string; snippet: string; date: string; badge: string }>;
+          relatedQuestions: string[];
+        };
+        generatedAt: string;
+      };
+    },
+    async analyzeDocument(text: string, filename = "document.txt", mimeType = "text/plain", query = "") {
+      const res = await fetch(`${API_BASE}/ai/analyze-document`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text, filename, mimeType, query }),
+        credentials: "include",
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Document analysis failed");
+      return data as {
+        success: boolean;
+        isFallback?: boolean;
+        filename: string;
+        model: string;
+        analysis: {
+          summary: string;
+          keyFindings: string[];
+          entities: string[];
+          safetyAlerts: string[];
+          recommendedActions: string[];
+          suggestedQueries: string[];
+        };
       };
     },
     async transcribeAudio(audioBase64: string, mimeType = "audio/webm", language?: string) {
@@ -5788,6 +5954,9 @@ export const api = {
       bloodGroup?: string;
       allergies?: string;
       chronicConditions?: string;
+      mentorName?: string;
+      mentorPhone?: string;
+      mentorUserId?: string;
     }) {
       const res = await fetch(`${API_BASE}/patient-memory/me`, {
         method: "PUT",

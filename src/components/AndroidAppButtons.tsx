@@ -305,6 +305,34 @@ export const CLINICAL_MODULES_REGISTRY: IntelligentAppButtonItem[] = [
     },
   },
 
+  // 8b. Search Hub & Clinical Research - Royal Blue / Cyan
+  {
+    id: 'biomatic',
+    label: 'Search Hub',
+    subtitle: 'Research & medical search',
+    category: 'diagnostics',
+    categoryLabel: 'Research',
+    icon: Compass,
+    badge: 'GOOGLE AI',
+    intelligenceTag: 'PubMed & Evidence Search Engine',
+    guidelineCompliance: 'WHO & Clinical Trial Grounding',
+    clinicalCapabilities: ['Sub-50ms Local Evidence', 'Live Google Grounding', 'Bespoke Mechanism Atlas'],
+    priorityLevel: 'high',
+    theme: {
+      borderColor: 'border-blue-200/80',
+      darkBorderColor: 'dark:border-blue-900/50',
+      hoverBorderColor: 'hover:border-blue-500/80 dark:hover:border-blue-400',
+      hoverBg: 'hover:bg-blue-500/[0.05] dark:hover:bg-blue-400/[0.06]',
+      iconGradient: 'from-blue-600 to-cyan-500',
+      iconShadow: 'shadow-blue-500/25',
+      accentColor: 'blue',
+      badgeColor: 'bg-blue-500/10 text-blue-700 dark:text-blue-300 border-blue-300/80 dark:border-blue-800/60',
+      activeBg: 'bg-blue-600/[0.12] dark:bg-blue-500/[0.18]',
+      activeBorder: 'border-blue-500 dark:border-blue-400',
+      activeRing: 'ring-1 ring-blue-500/30',
+    },
+  },
+
   // 9. Laboratory Analyser - Deep Iris / Indigo
   {
     id: 'diagnostic_lab',

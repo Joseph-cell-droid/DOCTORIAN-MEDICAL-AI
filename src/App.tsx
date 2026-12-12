@@ -305,43 +305,77 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
   render() {
     if (this.state.hasError) {
       return (
-        <div className="h-screen w-screen bg-slate-100 dark:bg-slate-950 flex flex-col items-center justify-center p-6 text-center overflow-auto font-sans relative">
-          <div className="max-w-xl w-full bg-white dark:bg-slate-900 shadow-2xl rounded-[3rem] border border-slate-200/60 dark:border-slate-800 p-8 md:p-12 relative overflow-hidden flex flex-col items-center">
-            
-            {/* Ambient Background Glow Decors */}
-            <div className="absolute -top-12 -left-12 w-48 h-48 bg-rose-500/10 rounded-full blur-3xl pointer-events-none" />
-            <div className="absolute -bottom-12 -right-12 w-48 h-48 bg-blue-500/10 rounded-full blur-3xl pointer-events-none" />
+        <div className="h-screen w-screen bg-slate-950 flex flex-col items-center justify-center p-6 text-center overflow-auto font-sans relative selection:bg-cyan-500 selection:text-white">
+          {/* Animated Neural Background Gradients */}
+          <div className="absolute top-1/4 left-1/4 w-96 h-96 bg-cyan-500/10 rounded-full blur-[120px] pointer-events-none animate-pulse" />
+          <div className="absolute bottom-1/4 right-1/4 w-96 h-96 bg-indigo-500/10 rounded-full blur-[120px] pointer-events-none" />
 
-            {/* Diagnostics Pulse Sign */}
-            <div className="w-16 h-16 rounded-full bg-rose-50 dark:bg-rose-950/40 flex items-center justify-center text-rose-600 dark:text-rose-400 mb-6 relative z-10 border border-rose-100 dark:border-rose-900/30">
-              <ShieldAlert size={28} className="animate-pulse" />
+          <div className="max-w-2xl w-full bg-slate-900/90 backdrop-blur-2xl shadow-2xl rounded-[3rem] border border-cyan-500/20 p-8 md:p-12 relative overflow-hidden flex flex-col items-center">
+            
+            {/* Top Badge */}
+            <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-cyan-500/10 border border-cyan-500/30 text-cyan-400 text-xs font-mono font-bold uppercase tracking-widest mb-6">
+              <span className="w-2 h-2 rounded-full bg-cyan-400 animate-ping" />
+              Doctorian Neural OS v3.5.0 • Smart Recovery
             </div>
 
-            <h1 className="text-2xl font-black text-slate-900 dark:text-white mb-2 relative z-10 tracking-tight">
-              Workspace Issue Intercepted
+            {/* Icon header */}
+            <div className="w-20 h-20 rounded-3xl bg-gradient-to-br from-cyan-500/20 to-blue-500/20 flex items-center justify-center text-cyan-400 mb-6 relative z-10 border border-cyan-500/40 shadow-inner">
+              <ShieldAlert size={36} className="animate-bounce" />
+            </div>
+
+            <h1 className="text-3xl font-black text-white mb-3 relative z-10 tracking-tight">
+              Neural Sync Interrupted
             </h1>
             
-            <p className="text-slate-500 dark:text-slate-400 text-sm leading-relaxed mb-6 relative z-10 max-w-md">
-              Doctorian has safely isolated an interface rendering discrepancy in this specific layout. No active biometric records, connected peripherals, or credentials are compromised.
+            <p className="text-slate-300 text-sm leading-relaxed mb-6 relative z-10 max-w-lg">
+              Doctorian AI has safely isolated a rendering or connectivity anomaly. Your secure patient records, local biometric cache, and active neural streams are fully intact and protected.
             </p>
 
+            {/* Interactive Mini-Widget to Keep User Engaged */}
+            <div className="w-full bg-slate-950/80 border border-slate-800 rounded-2xl p-5 mb-6 text-left relative z-10">
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-[11px] font-black text-cyan-400 uppercase tracking-widest font-mono flex items-center gap-1.5">
+                  <span className="w-1.5 h-1.5 rounded-full bg-cyan-400" />
+                  Smart Diagnostics & Health Trivia Sandbox
+                </span>
+                <span className="text-[10px] text-slate-400 font-mono">Interactive Shield</span>
+              </div>
+              <p className="text-xs text-slate-300 mb-3 font-medium">
+                While our neural node reboots, test your clinical knowledge: <strong className="text-white">What is the primary cofactor required by phenylalanine hydroxylase?</strong>
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                <button 
+                  onClick={() => alert("Correct! Tetrahydrobiopterin (BH4) is the essential cofactor.")}
+                  className="p-2.5 rounded-xl bg-slate-900 hover:bg-cyan-950/50 border border-slate-800 hover:border-cyan-500/50 text-slate-300 hover:text-cyan-300 transition-all text-left font-medium cursor-pointer"
+                >
+                  A) Tetrahydrobiopterin (BH4)
+                </button>
+                <button 
+                  onClick={() => alert("Incorrect. Try Tetrahydrobiopterin!")}
+                  className="p-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white transition-all text-left font-medium cursor-pointer"
+                >
+                  B) Ascorbic Acid (Vitamin C)
+                </button>
+              </div>
+            </div>
+
             {this.state.error && (
-              <div className="w-full text-left bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 mb-6 relative z-10">
+              <div className="w-full text-left bg-slate-950/60 border border-slate-800/80 rounded-2xl p-4 mb-6 relative z-10">
                 <div className="flex items-center justify-between mb-2">
-                  <span className="text-[10px] font-black text-slate-500 uppercase tracking-widest font-mono">Isolated Diagnostic:</span>
+                  <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest font-mono">Error Trace:</span>
                   <button 
                     onClick={() => this.setState(prev => ({ showDetails: !prev.showDetails }))}
-                    className="text-[9px] font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                    className="text-[10px] font-bold text-cyan-400 hover:underline cursor-pointer"
                   >
-                    {this.state.showDetails ? "Hide Stack" : "Show Full Diagnostic"}
+                    {this.state.showDetails ? "Hide Stack Trace" : "View Stack Trace"}
                   </button>
                 </div>
-                <div className="font-mono text-xs text-rose-600 dark:text-rose-400 break-words font-semibold">
+                <div className="font-mono text-xs text-rose-400 break-words font-semibold">
                   {this.state.error.message}
                 </div>
                 
                 {this.state.showDetails && this.state.error.stack && (
-                  <pre className="mt-3 text-[9px] font-mono whitespace-pre-wrap opacity-70 break-all border-t border-slate-200 dark:border-slate-800 pt-3 text-slate-600 dark:text-slate-400 max-h-40 overflow-y-auto">
+                  <pre className="mt-3 text-[9px] font-mono whitespace-pre-wrap opacity-70 break-all border-t border-slate-800 pt-3 text-slate-400 max-h-40 overflow-y-auto">
                     {this.state.error.stack}
                   </pre>
                 )}
@@ -358,9 +392,9 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
                   } catch (e) {}
                   window.location.reload();
                 }} 
-                className="w-full sm:w-auto px-6 py-3 bg-blue-600 hover:bg-blue-700 active:transform active:scale-[0.98] text-white rounded-2xl font-bold transition-all duration-200 cursor-pointer shadow-lg shadow-blue-500/20 text-xs sm:text-sm tracking-wide"
+                className="w-full sm:w-auto px-7 py-3.5 bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 active:scale-[0.98] text-white rounded-2xl font-bold transition-all duration-200 cursor-pointer shadow-xl shadow-cyan-500/20 text-xs sm:text-sm tracking-wide"
               >
-                Reload Interface
+                Reload Neural Interface
               </button>
               <button 
                 onClick={() => {
@@ -368,40 +402,40 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
                   window.location.hash = "";
                   window.location.href = "/";
                 }} 
-                className="w-full sm:w-auto px-6 py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-2xl font-bold transition-all duration-200 cursor-pointer text-xs sm:text-sm shadow-md shadow-emerald-600/20"
+                className="w-full sm:w-auto px-7 py-3.5 bg-slate-800 hover:bg-slate-700 active:scale-[0.98] text-white rounded-2xl font-bold transition-all duration-200 cursor-pointer text-xs sm:text-sm border border-slate-700"
               >
-                Return to Dashboard
+                Return to Command Hub
               </button>
               <button 
                 onClick={() => this.setState({ showConfirmReset: true })} 
-                className="w-full sm:w-auto px-6 py-3 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 active:transform active:scale-[0.98] text-slate-700 dark:text-slate-300 rounded-2xl font-bold transition-all duration-200 cursor-pointer text-xs sm:text-sm"
+                className="w-full sm:w-auto px-7 py-3.5 bg-rose-500/10 hover:bg-rose-500/20 active:scale-[0.98] text-rose-400 rounded-2xl font-bold transition-all duration-200 cursor-pointer text-xs sm:text-sm border border-rose-500/20"
               >
-                Full Reset
+                System Purge & Reset
               </button>
             </div>
             
-            <span className="text-[10px] font-mono uppercase tracking-widest text-slate-400 dark:text-slate-500 mt-8 relative z-10 block">
-              Workspace Isolation Layer V1.2
+            <span className="text-[10px] font-mono uppercase tracking-widest text-slate-500 mt-8 relative z-10 block">
+              Doctorian Intelligence Architecture • Secure Runtime v3.5.0
             </span>
           </div>
 
           {/* Confirmation Dialog Overlay for Full Hard Reset */}
           {this.state.showConfirmReset && (
-            <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md animate-fadeIn">
-              <div className="max-w-md w-full bg-white dark:bg-slate-900 border border-rose-500/30 dark:border-rose-500/30 rounded-3xl p-6 sm:p-8 shadow-2xl text-left relative overflow-hidden">
-                <div className="w-12 h-12 rounded-2xl bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 flex items-center justify-center mb-4 border border-rose-200 dark:border-rose-900/40">
+            <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/90 backdrop-blur-md animate-fadeIn">
+              <div className="max-w-md w-full bg-slate-900 border border-rose-500/30 rounded-3xl p-6 sm:p-8 shadow-2xl text-left relative overflow-hidden">
+                <div className="w-12 h-12 rounded-2xl bg-rose-500/10 text-rose-400 flex items-center justify-center mb-4 border border-rose-500/30">
                   <ShieldAlert size={24} />
                 </div>
-                <h3 className="text-lg font-black text-slate-900 dark:text-white mb-2">
-                  Confirm Full Hard Reset?
+                <h3 className="text-lg font-black text-white mb-2">
+                  Confirm System Purge & Reset?
                 </h3>
-                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed mb-6">
-                  Warning: A full hard reset will permanently erase all locally stored biometric records, cached clinical logs, offline patient session data, and personal settings on this browser device.
+                <p className="text-xs text-slate-300 leading-relaxed mb-6">
+                  Warning: Purging local session storage will reset cached offline patient records and temporary neural preferences on this device.
                 </p>
                 <div className="flex items-center justify-end gap-3">
                   <button
                     onClick={() => this.setState({ showConfirmReset: false })}
-                    className="px-5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                    className="px-5 py-2.5 rounded-xl border border-slate-800 text-slate-300 text-xs font-bold hover:bg-slate-800 transition-colors cursor-pointer"
                   >
                     Cancel
                   </button>
@@ -409,7 +443,7 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
                     onClick={this.handleHardReset}
                     className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 active:scale-95 text-white text-xs font-bold transition-all shadow-lg shadow-rose-600/20 cursor-pointer"
                   >
-                    Erase Data & Reset
+                    Confirm Purge
                   </button>
                 </div>
               </div>
@@ -479,7 +513,7 @@ const viewNamesMap: Record<string, string> = {
   gsm_sms_gateway: 'Clinical SMS & Telemetry Relay',
   billing: 'Healthcare Insurance & Billing Ledger',
   health_trace: 'Longitudinal Clinical Timeline',
-  biomatic: 'Clinical Knowledge Hub & Literature',
+  biomatic: 'Search Hub & Clinical Research Engine',
   genomic_longevity: 'Genomic & Longevity Research Core',
   systems_hub: 'Systems Intelligence Hub',
   doctors_dashboard: 'Physician Clinical Workstation',
@@ -517,6 +551,11 @@ export default function App() {
   const [isEhrExportOpen, setIsEhrExportOpen] = useState(false);
   const [isTelehealthOpen, setIsTelehealthOpen] = useState(false);
   const [telehealthRoomId, setTelehealthRoomId] = useState<string | undefined>(undefined);
+  const [telehealthPeerInfo, setTelehealthPeerInfo] = useState<{
+    name?: string;
+    subtitle?: string;
+    avatar?: string;
+  } | null>(null);
   const [incomingCallInvite, setIncomingCallInvite] = useState<{
     roomId: string;
     mode: 'video' | 'voice';
@@ -696,13 +735,21 @@ export default function App() {
 
   useEffect(() => {
     const onOpenVideo = (e: Event) => {
-      const rid = (e as CustomEvent)?.detail?.roomId;
+      const d = (e as CustomEvent)?.detail;
+      const rid = d?.roomId;
       setTelehealthRoomId(typeof rid === 'string' && rid.trim() ? rid : undefined);
+      setTelehealthPeerInfo(
+        d?.peerName ? { name: d.peerName, subtitle: d.peerSubtitle, avatar: d.peerAvatar } : null
+      );
       setIsTelehealthOpen(true);
     };
     const onOpenVoice = (e: Event) => {
-      const rid = (e as CustomEvent)?.detail?.roomId;
+      const d = (e as CustomEvent)?.detail;
+      const rid = d?.roomId;
       setTelehealthRoomId(typeof rid === 'string' && rid.trim() ? rid : undefined);
+      setTelehealthPeerInfo(
+        d?.peerName ? { name: d.peerName, subtitle: d.peerSubtitle, avatar: d.peerAvatar } : null
+      );
       setIsVoiceCallOpen(true);
     };
     const onOpenInstall = () => setIsDownloadAppOpen(true);
@@ -719,13 +766,12 @@ export default function App() {
       }
       void triggerDoctorMentorCallAlarm({
         targetRole: 'doctor',
-        doctorName: 'Attending Doctor',
-        doctorPhone: storedUser?.doctorPhone || '+256787674140',
-        mentorName: 'Patient Mentor',
-        mentorPhone: storedUser?.mentorPhone || '+256700000112',
+        mentorName: storedUser?.mentorName || undefined,
+        mentorPhone: storedUser?.mentorPhone || undefined,
+        mentorUserId: storedUser?.mentorUserId || undefined,
         senderName: storedUser?.displayName || 'Voice Command Station',
         priority: 'stat_emergency',
-        reason: 'Doctor Call Alarm triggered via Voice Command',
+        reason: 'On-Duty Doctor Call Alarm triggered via Voice Command',
         autoEscalateSeconds: 30
       });
     };
@@ -738,13 +784,12 @@ export default function App() {
       }
       void triggerDoctorMentorCallAlarm({
         targetRole: 'patient_mentor',
-        doctorName: 'Attending Doctor',
-        doctorPhone: storedUser?.doctorPhone || '+256787674140',
-        mentorName: 'Patient Mentor',
-        mentorPhone: storedUser?.mentorPhone || '+256700000112',
+        mentorName: storedUser?.mentorName || undefined,
+        mentorPhone: storedUser?.mentorPhone || undefined,
+        mentorUserId: storedUser?.mentorUserId || undefined,
         senderName: storedUser?.displayName || 'Voice Command Station',
         priority: 'stat_emergency',
-        reason: 'Patient Mentor Call Alarm triggered via Voice Command',
+        reason: 'Registered Patient Mentor Call Alarm triggered via Voice Command',
         autoEscalateSeconds: 0
       });
     };
@@ -2701,7 +2746,7 @@ export default function App() {
         { id: 'neuro', label: 'Cognis Neural Lab', icon: <Brain size={18} /> },
         { id: 'genomic_longevity', label: 'Genomics & Longevity', icon: <Dna size={18} /> },
         { id: 'fitness', label: 'Longevity Protocols', icon: <Activity size={18} /> },
-        { id: 'biomatic', label: 'Knowledge Hub', icon: <Cpu size={18} /> },
+        { id: 'biomatic', label: 'Search Hub', icon: <Compass size={18} /> },
       ]
     },
     {
@@ -2757,7 +2802,7 @@ export default function App() {
         { id: 'neuro', label: 'Cognis Neural & Cognitive Lab', icon: <Brain size={14} />, color: 'text-violet-500 hover:bg-violet-500/10' },
         { id: 'genomic_longevity', label: 'Genomic & Longevity Core', icon: <Dna size={14} />, color: 'text-cyan-500 hover:bg-cyan-500/10' },
         { id: 'fitness', label: 'Physiological Longevity Protocols', icon: <Activity size={14} />, color: 'text-green-500 hover:bg-green-500/10' },
-        { id: 'biomatic', label: 'Clinical Knowledge Hub', icon: <Cpu size={14} />, color: 'text-rose-500 hover:bg-rose-500/10' },
+        { id: 'biomatic', label: 'Search Hub', icon: <Compass size={14} />, color: 'text-blue-500 hover:bg-blue-500/10' },
         ...(isAdmin ? [{ id: 'admin', label: 'Administrator Command Console', icon: <Shield size={14} />, color: 'text-red-500 hover:bg-red-500/10', action: handleAdminAccess }] : [])
       ]
     }
@@ -2839,9 +2884,9 @@ export default function App() {
         ]
       },
       research: {
-        title: "Clinical Research & Genomics",
+        title: "Clinical Research & Search Hub",
         tabs: [
-          { id: 'biomatic', label: 'Knowledge Hub', icon: <Cpu size={13} /> },
+          { id: 'biomatic', label: 'Search Hub', icon: <Compass size={13} /> },
           { id: 'genomic_longevity', label: 'Genomics & Longevity', icon: <Dna size={13} /> },
           { id: 'neuro', label: 'Neural Cognitive Lab', icon: <Brain size={13} /> }
         ]
@@ -3172,7 +3217,7 @@ export default function App() {
           <div className={`flex-1 flex flex-col items-stretch relative w-full ${
             currentView === 'ai_nexus'
               ? 'py-0 px-0 max-w-full h-full min-h-0 space-y-0' 
-              : ['home', 'doctors_dashboard', 'vitality', 'settings', 'smart_watch', 'server_network'].includes(currentView)
+              : ['home', 'doctors_dashboard', 'vitality', 'settings', 'smart_watch', 'server_network', 'biomatic', 'neuro'].includes(currentView)
               ? 'py-0 px-0 max-w-full space-y-0'
               : 'py-2.5 sm:py-5 px-2.5 sm:px-6 lg:px-8 xl:px-10 max-w-[1640px] mx-auto w-full box-border space-y-4 sm:space-y-6 overflow-x-hidden'
           }`}>
@@ -3909,7 +3954,7 @@ export default function App() {
                   { id: 'genomic_longevity', title: 'GENOMICS', subtitle: 'DNA CORE', icon: <Dna size={20} />, color: 'text-rose-500 dark:text-rose-400' },
                   { id: 'illustrator', title: 'ILLUSTRATOR', subtitle: 'VISUALS', icon: <Palette size={20} />, color: 'text-amber-500 dark:text-amber-400' },
                   { id: 'neuro', title: 'COGNISHUB', subtitle: 'BRAIN AI', icon: <Brain size={20} />, color: 'text-violet-600 dark:text-violet-400' },
-                  { id: 'biomatic', title: 'CLINICAL HUB', subtitle: 'RESEARCH', icon: <Cpu size={20} />, color: 'text-cyan-500 dark:text-cyan-400' },
+                  { id: 'biomatic', title: 'SEARCH HUB', subtitle: 'RESEARCH', icon: <Compass size={20} />, color: 'text-blue-500 dark:text-blue-400' },
                   { id: 'diagnostic_lab', title: 'LABS NODE', subtitle: 'CLINICAL', icon: <Stethoscope size={20} />, color: 'text-emerald-600 dark:text-emerald-400' },
                   { id: 'monitor', title: 'BIO-MONITOR', subtitle: 'REAL-TIME', icon: <Monitor size={20} />, color: 'text-indigo-600 dark:text-indigo-400' },
                   { id: 'health_trace', title: 'TRACE NODE', subtitle: 'LOGBOOKS', icon: <TrendingUp size={20} />, color: 'text-blue-500 dark:text-blue-400' },
@@ -4587,9 +4632,13 @@ export default function App() {
                   key="modal-doctorian-voice-call"
                   isOpen={isVoiceCallOpen}
                   initialRoomId={telehealthRoomId}
+                  initialPeerName={telehealthPeerInfo?.name}
+                  initialPeerSubtitle={telehealthPeerInfo?.subtitle}
+                  initialPeerAvatar={telehealthPeerInfo?.avatar}
                   onClose={() => {
                     setIsVoiceCallOpen(false);
                     setTelehealthRoomId(undefined);
+                    setTelehealthPeerInfo(null);
                   }}
                   onSwitchToVideo={() => {
                     setIsVoiceCallOpen(false);
@@ -4603,9 +4652,13 @@ export default function App() {
                   key="modal-doctorian-video-consultation"
                   isOpen={isTelehealthOpen}
                   initialRoomId={telehealthRoomId}
+                  initialPeerName={telehealthPeerInfo?.name}
+                  initialPeerSubtitle={telehealthPeerInfo?.subtitle}
+                  initialPeerAvatar={telehealthPeerInfo?.avatar}
                   onClose={() => {
                     setIsTelehealthOpen(false);
                     setTelehealthRoomId(undefined);
+                    setTelehealthPeerInfo(null);
                   }}
                   onSwitchToVoice={() => {
                     setIsTelehealthOpen(false);
@@ -4780,20 +4833,20 @@ export default function App() {
           initial={{ opacity: 0, y: -24, scale: 0.96 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: -24, scale: 0.96 }}
-          className="fixed top-[calc(env(safe-area-inset-top,0px)+12px)] left-3 right-3 sm:left-1/2 sm:-translate-x-1/2 sm:w-full sm:max-w-md z-[260] rounded-2xl bg-[#0b1424]/96 backdrop-blur-2xl border border-emerald-500/45 shadow-2xl p-3.5 flex items-center justify-between gap-3 text-white"
+          className="fixed top-[calc(env(safe-area-inset-top,0px)+12px)] left-3 right-3 sm:left-1/2 sm:-translate-x-1/2 sm:w-full sm:max-w-md z-[260] rounded-3xl bg-[#111b21]/96 backdrop-blur-2xl border border-[#2a3942] shadow-2xl p-3.5 flex items-center justify-between gap-3 text-white"
         >
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-11 h-11 rounded-full bg-emerald-500/20 border border-emerald-400/50 flex items-center justify-center shrink-0 animate-pulse">
+            <div className="w-12 h-12 rounded-full bg-[#00a884]/20 border border-[#00a884]/45 flex items-center justify-center shrink-0 text-sm font-bold text-[#25d366]">
               {incomingCallInvite.mode === 'video' ? (
-                <Video size={20} className="text-emerald-400" />
+                <Video size={20} className="text-[#25d366]" />
               ) : (
-                <PhoneCall size={20} className="text-emerald-400" />
+                <PhoneCall size={20} className="text-[#25d366]" />
               )}
             </div>
             <div className="min-w-0">
-              <p className="text-sm font-bold truncate">{incomingCallInvite.fromName}</p>
-              <p className="text-xs text-emerald-300 font-medium truncate">
-                Incoming {incomingCallInvite.mode === 'video' ? 'Video' : 'Voice'} Call · Room {incomingCallInvite.roomId}
+              <p className="text-sm font-semibold truncate text-white">{incomingCallInvite.fromName}</p>
+              <p className="text-xs text-[#8696a0] truncate">
+                WhatsApp-style {incomingCallInvite.mode === 'video' ? 'video' : 'voice'} call · {incomingCallInvite.roomId}
               </p>
             </div>
           </div>
@@ -4809,21 +4862,22 @@ export default function App() {
                 setIncomingCallInvite(null);
               }}
               aria-label="Decline call"
-              className="px-3.5 py-2 rounded-full bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer"
+              className="min-h-[44px] px-3.5 rounded-full bg-[#ea4335] hover:bg-[#d93025] text-white text-xs font-semibold cursor-pointer transition-colors"
             >
               Decline
             </button>
             <button
               type="button"
               onClick={() => {
-                const { roomId, mode } = incomingCallInvite;
+                const { roomId, mode, fromName } = incomingCallInvite;
                 setTelehealthRoomId(roomId);
+                setTelehealthPeerInfo({ name: fromName, subtitle: 'Incoming Call' });
                 setIncomingCallInvite(null);
                 if (mode === 'voice') setIsVoiceCallOpen(true);
                 else setIsTelehealthOpen(true);
               }}
               aria-label="Accept call"
-              className="px-4 py-2 rounded-full bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold cursor-pointer"
+              className="min-h-[44px] px-4 rounded-full bg-[#00a884] hover:bg-[#02b58e] text-white text-xs font-semibold cursor-pointer transition-colors"
             >
               Accept
             </button>

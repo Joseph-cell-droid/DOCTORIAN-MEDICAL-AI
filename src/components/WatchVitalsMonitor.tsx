@@ -2,12 +2,13 @@ import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Watch, Heart, Droplets, Thermometer, Activity, ShieldAlert, ShieldCheck,
-  Zap, Radio, Wifi, WifiOff, Bell, BellOff, Lock, Unlock, Database, RefreshCw,
+  Zap, Radio, WifiOff, Bell, BellOff, Lock, Unlock, RefreshCw,
   Send, AlertTriangle, CheckCircle2, Globe, Volume2, VolumeX, Sparkles, AlertCircle
 } from 'lucide-react';
 import { AnimatedVitalNumber } from './AnimatedVitalNumber';
 import { useArduinoContext } from '../ArduinoContext';
 import { broadcastVitalsOverMesh } from '../utils/offlineCommServer';
+import { api } from '../api';
 
 const WATCH_OUTBOX_KEY = 'doctorian_watch_outbox_v1';
 
@@ -80,10 +81,17 @@ export const WatchVitalsMonitor: React.FC<WatchVitalsMonitorProps> = ({
 }) => {
   const { vitals: globalVitals, updateVitals: updateGlobalVitals } = useArduinoContext();
   const [deviceId, setDeviceId] = useState(initialDeviceId);
-  const [patientName, setPatientName] = useState('Sarah Namukasa');
+  const [patientId, setPatientId] = useState('pat-001');
+  const [patientName, setPatientName] = useState('Patient Sensor Monitor');
+  const [registeredConditions, setRegisteredConditions] = useState<string[]>([]);
+  const [mentorName, setMentorName] = useState('Registered Patient Mentor');
+  const [dispatchedAlarmNotice, setDispatchedAlarmNotice] = useState<{
+    doctorName?: string;
+    mentorName?: string;
+    summary?: string;
+  } | null>(null);
   const [activeLang, setActiveLang] = useState<'en' | 'lg' | 'sw'>('en');
   const [isEncrypted, setIsEncrypted] = useState(true);
-  const [showEncryptedPayload, setShowEncryptedPayload] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [pushPermission, setPushPermission] = useState<NotificationPermission>('default');
   const [isConnected, setIsConnected] = useState(false);
@@ -94,6 +102,9 @@ export const WatchVitalsMonitor: React.FC<WatchVitalsMonitorProps> = ({
   const [heartRate, setHeartRate] = useState(() => globalVitals?.heartRate ? Math.round(globalVitals.heartRate) : 74);
   const [spo2, setSpo2] = useState(() => globalVitals?.spo2 ? Math.round(globalVitals.spo2) : 98);
   const [temperature, setTemperature] = useState(() => globalVitals?.temperature ? Number(globalVitals.temperature.toFixed(1)) : 36.6);
+  const [systolicBP, setSystolicBP] = useState(() => globalVitals?.systolicBP ? Math.round(globalVitals.systolicBP) : 120);
+  const [diastolicBP, setDiastolicBP] = useState(() => globalVitals?.diastolicBP ? Math.round(globalVitals.diastolicBP) : 80);
+  const [respiratoryRate, setRespiratoryRate] = useState(() => globalVitals?.respiratoryRate ? Math.round(globalVitals.respiratoryRate) : 16);
   const [ecgData, setEcgData] = useState<number[]>([0.1, 0.2, 0.15, 0.85, -0.35, 0.1, 0.2, 0.15]);
   const [triageStatus, setTriageStatus] = useState<'STABLE' | 'WATCH' | 'URGENT'>('STABLE');
   const [triageExplanations, setTriageExplanations] = useState<{ en: string; lg: string; sw: string }>({
@@ -108,10 +119,56 @@ export const WatchVitalsMonitor: React.FC<WatchVitalsMonitorProps> = ({
   const [simHr, setSimHr] = useState(74);
   const [simSpo2, setSimSpo2] = useState(98);
   const [simTemp, setSimTemp] = useState(36.6);
+  const [simSbp, setSimSbp] = useState(120);
+  const [simRr, setSimRr] = useState(16);
   const [simEcgType, setSimEcgType] = useState<'normal' | 'tachycardia' | 'arrhythmia'>('normal');
 
   const wsRef = useRef<WebSocket | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([
+      api.auth.me().catch(() => null),
+      api.patientMemory.getMe().catch(() => null)
+    ]).then(([me, memRes]) => {
+      if (!active) return;
+      const pm = memRes?.patientMemory;
+      if (pm) {
+        if (pm.id) setPatientId(pm.id);
+        if (pm.full_name) setPatientName(pm.full_name);
+        if (pm.mentor_name) setMentorName(pm.mentor_name);
+        if (pm.chronic_conditions) {
+          try {
+            const parsed = JSON.parse(pm.chronic_conditions);
+            if (Array.isArray(parsed)) setRegisteredConditions(parsed.map(String));
+          } catch {
+            setRegisteredConditions(
+              String(pm.chronic_conditions)
+                .split(/[,;|]+/)
+                .map((s) => s.trim())
+                .filter(Boolean)
+            );
+          }
+        }
+      } else if (me) {
+        if (me.linkedPatientId) setPatientId(me.linkedPatientId);
+        if (me.displayName) setPatientName(me.displayName);
+        if (me.mentorName) setMentorName(me.mentorName);
+        if (me.conditions) {
+          setRegisteredConditions(
+            String(me.conditions)
+              .split(/[,;|]+/)
+              .map((s) => s.trim())
+              .filter(Boolean)
+          );
+        }
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Mirror incoming BLE/Hardware vitals from global ArduinoContext when connected
   useEffect(() => {
@@ -185,7 +242,7 @@ export const WatchVitalsMonitor: React.FC<WatchVitalsMonitorProps> = ({
   useEffect(() => {
     const cacheData: WatchVitalsData = {
       deviceId,
-      patientId: 'p-101',
+      patientId,
       patientName,
       heartRate,
       spo2,
@@ -198,7 +255,7 @@ export const WatchVitalsMonitor: React.FC<WatchVitalsMonitorProps> = ({
       isCachedOffline: !isConnected
     };
     localStorage.setItem('doctorian_watch_vitals_cache', JSON.stringify(cacheData));
-  }, [heartRate, spo2, temperature, triageStatus, triageExplanations, deviceId, patientName, isConnected]);
+  }, [heartRate, spo2, temperature, triageStatus, triageExplanations, deviceId, patientId, patientName, isConnected]);
 
   // Connect to WebSocket `/api/device/vitals` with resilient auto-reconnect
   useEffect(() => {
@@ -353,10 +410,15 @@ export const WatchVitalsMonitor: React.FC<WatchVitalsMonitorProps> = ({
 
     const payload = {
       deviceId,
+      patientId,
       patientName,
+      chronicConditions: registeredConditions,
       heartRate: simHr,
       spo2: simSpo2,
       temperature: simTemp,
+      systolicBP: simSbp,
+      diastolicBP: Math.max(55, Math.round(simSbp * 0.65)),
+      respiratoryRate: simRr,
       ecg: ecgPattern,
       timestamp: Date.now()
     };
@@ -365,9 +427,9 @@ export const WatchVitalsMonitor: React.FC<WatchVitalsMonitorProps> = ({
       heartRate: simHr,
       spo2: simSpo2,
       temperature: simTemp,
-      systolicBP: 120,
-      diastolicBP: 80,
-      respiratoryRate: 16,
+      systolicBP: simSbp,
+      diastolicBP: Math.max(55, Math.round(simSbp * 0.65)),
+      respiratoryRate: simRr,
       timestamp: payload.timestamp
     };
 
@@ -387,6 +449,7 @@ export const WatchVitalsMonitor: React.FC<WatchVitalsMonitorProps> = ({
       const res = await fetch('/api/device/vitals', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify(payload)
       });
 
@@ -395,7 +458,19 @@ export const WatchVitalsMonitor: React.FC<WatchVitalsMonitorProps> = ({
         setHeartRate(data.payload.heartRate);
         setSpo2(data.payload.spo2);
         setTemperature(data.payload.temperature);
+        if (data.payload.systolicBP) setSystolicBP(data.payload.systolicBP);
+        if (data.payload.diastolicBP) setDiastolicBP(data.payload.diastolicBP);
+        if (data.payload.respiratoryRate) setRespiratoryRate(data.payload.respiratoryRate);
         setEcgData(data.payload.ecg || ecgPattern);
+        if (data.dispatchedAlarm) {
+          setDispatchedAlarmNotice({
+            doctorName: data.dispatchedAlarm.doctorName,
+            mentorName: data.dispatchedAlarm.mentorName,
+            summary: data.worseningReport?.summary
+          });
+        } else if (!data.worseningReport?.isWorsening) {
+          setDispatchedAlarmNotice(null);
+        }
         if (data.payload.triage) {
           setTriageStatus(data.payload.triage.status);
           setTriageExplanations(data.payload.triage.explanations);
@@ -486,23 +561,16 @@ export const WatchVitalsMonitor: React.FC<WatchVitalsMonitorProps> = ({
             </div>
 
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-xl font-black uppercase tracking-tight">{patientName}</h2>
-                <span className="text-xs px-2.5 py-0.5 rounded-full bg-slate-800 font-bold border border-slate-700 text-slate-300">
-                  {deviceId}
+                <span className="text-xs font-semibold text-slate-400">
+                  {deviceId} · {isConnected ? 'Live Stream' : 'Offline Cached'}
+                  {registeredConditions.length > 0 ? ` · Monitoring: ${registeredConditions.join(', ')}` : ''}
+                  {mentorName ? ` · Mentor: ${mentorName}` : ''}
                 </span>
-                {isConnected ? (
-                  <span className="flex items-center gap-1 text-[10px] font-black uppercase px-2 py-0.5 bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 rounded-full">
-                    <Wifi size={10} /> Live Stream
-                  </span>
-                ) : (
-                  <span className="flex items-center gap-1 text-[10px] font-black uppercase px-2 py-0.5 bg-amber-500/20 text-amber-400 border border-amber-500/30 rounded-full">
-                    <Database size={10} /> Offline Cached
-                  </span>
-                )}
               </div>
-              <p className="text-xs text-slate-400 font-medium mt-1">
-                Last Telemetry Update: {new Date(lastUpdated).toLocaleTimeString()}
+              <p className="text-xs text-slate-400 font-medium mt-1 tabular-nums">
+                Last Telemetry: {new Date(lastUpdated).toLocaleTimeString()} · BP {systolicBP}/{diastolicBP} mmHg · RR {respiratoryRate}/min
               </p>
             </div>
           </div>
@@ -748,9 +816,9 @@ export const WatchVitalsMonitor: React.FC<WatchVitalsMonitorProps> = ({
           </button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-4 gap-6">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
           <div>
-            <label className="block text-xs font-bold text-slate-400 mb-2">Simulate Heart Rate ({simHr} bpm)</label>
+            <label className="block text-xs font-bold text-slate-400 mb-2">Heart Rate ({simHr} bpm)</label>
             <input
               type="range"
               min={40}
@@ -762,7 +830,7 @@ export const WatchVitalsMonitor: React.FC<WatchVitalsMonitorProps> = ({
           </div>
 
           <div>
-            <label className="block text-xs font-bold text-slate-400 mb-2">Simulate SpO2 ({simSpo2}%)</label>
+            <label className="block text-xs font-bold text-slate-400 mb-2">SpO2 ({simSpo2}%)</label>
             <input
               type="range"
               min={70}
@@ -774,7 +842,7 @@ export const WatchVitalsMonitor: React.FC<WatchVitalsMonitorProps> = ({
           </div>
 
           <div>
-            <label className="block text-xs font-bold text-slate-400 mb-2">Simulate Temp ({simTemp}°C)</label>
+            <label className="block text-xs font-bold text-slate-400 mb-2">Temp ({simTemp}°C)</label>
             <input
               type="range"
               min={34}
@@ -787,7 +855,31 @@ export const WatchVitalsMonitor: React.FC<WatchVitalsMonitorProps> = ({
           </div>
 
           <div>
-            <label className="block text-xs font-bold text-slate-400 mb-2">Simulate Rhythm Pattern</label>
+            <label className="block text-xs font-bold text-slate-400 mb-2">Systolic BP ({simSbp} mmHg)</label>
+            <input
+              type="range"
+              min={85}
+              max={210}
+              value={simSbp}
+              onChange={(e) => setSimSbp(Number(e.target.value))}
+              className="w-full accent-purple-500 cursor-pointer"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-slate-400 mb-2">Resp Rate ({simRr}/min)</label>
+            <input
+              type="range"
+              min={8}
+              max={38}
+              value={simRr}
+              onChange={(e) => setSimRr(Number(e.target.value))}
+              className="w-full accent-emerald-500 cursor-pointer"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-slate-400 mb-2">Rhythm Pattern</label>
             <select
               value={simEcgType}
               onChange={(e) => setSimEcgType(e.target.value as any)}
@@ -799,6 +891,15 @@ export const WatchVitalsMonitor: React.FC<WatchVitalsMonitorProps> = ({
             </select>
           </div>
         </div>
+
+        {dispatchedAlarmNotice && (
+          <div className="mt-4 rounded-2xl bg-rose-950/70 border border-rose-500/50 px-4 py-3 text-xs text-rose-100">
+            <strong>Private Alarm Dispatched:</strong> Random On-Duty Doctor{' '}
+            <strong>{dispatchedAlarmNotice.doctorName || 'On-Duty Doctor'}</strong> &amp; Registered Mentor{' '}
+            <strong>{dispatchedAlarmNotice.mentorName || mentorName}</strong> only
+            {dispatchedAlarmNotice.summary ? ` — ${dispatchedAlarmNotice.summary}` : ''}.
+          </div>
+        )}
       </div>
     </div>
   );

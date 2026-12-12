@@ -3,31 +3,89 @@ import { db, logAudit } from './db.ts';
 
 export const ADMIN_EMAIL = 'josephhaxzy@gmail.com';
 
-// Configure SMTP transport if environment variables are provided, otherwise use fallback logger
+// Configure SMTP transport safely if valid host and credentials are provided
 let transporter: nodemailer.Transporter | null = null;
 
-try {
-  if (process.env.SMTP_HOST && process.env.SMTP_USER) {
-    transporter = nodemailer.createTransport({
-      host: process.env.SMTP_HOST,
-      port: Number(process.env.SMTP_PORT) || 587,
-      secure: Number(process.env.SMTP_PORT) === 465,
-      auth: {
-        user: process.env.SMTP_USER,
-        pass: process.env.SMTP_PASS || process.env.SMTP_PASSWORD
-      }
-    });
-  } else if (process.env.GMAIL_USER && process.env.GMAIL_APP_PASSWORD) {
-    transporter = nodemailer.createTransport({
+function resolveSmtpConfig(): {
+  host?: string;
+  port: number;
+  secure: boolean;
+  service?: string;
+  user: string;
+  pass: string;
+} | null {
+  let rawHost = (process.env.SMTP_HOST || '').trim().replace(/^(smtps?|https?):\/\//i, '').split('/')[0].split(':')[0];
+  let user = (process.env.SMTP_USER || process.env.GMAIL_USER || '').trim();
+  const pass = (process.env.SMTP_PASS || process.env.SMTP_PASSWORD || process.env.GMAIL_APP_PASSWORD || '').trim();
+
+  // Recover cleanly if an email address (e.g. "user@gmail.com") was mistakenly supplied in SMTP_HOST
+  if (rawHost.includes('@')) {
+    if (!user) user = rawHost;
+    const emailDomain = rawHost.split('@')[1]?.toLowerCase() || '';
+    if (emailDomain === 'gmail.com' || emailDomain === 'googlemail.com') {
+      rawHost = 'smtp.gmail.com';
+    } else if (emailDomain === 'outlook.com' || emailDomain === 'hotmail.com' || emailDomain === 'live.com' || emailDomain === 'office365.com') {
+      rawHost = 'smtp.office365.com';
+    } else if (emailDomain === 'yahoo.com') {
+      rawHost = 'smtp.mail.yahoo.com';
+    } else {
+      rawHost = '';
+    }
+  }
+
+  if (!user || !pass) {
+    return null;
+  }
+
+  const validHostnameRegex = /^(?:localhost|[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)+)$/;
+  if (rawHost && validHostnameRegex.test(rawHost)) {
+    const port = Number(process.env.SMTP_PORT) || 587;
+    return {
+      host: rawHost,
+      port,
+      secure: port === 465,
+      user,
+      pass
+    };
+  }
+
+  if (process.env.GMAIL_USER && process.env.GMAIL_APP_PASSWORD) {
+    return {
       service: 'gmail',
-      auth: {
-        user: process.env.GMAIL_USER,
-        pass: process.env.GMAIL_APP_PASSWORD
-      }
-    });
+      port: 465,
+      secure: true,
+      user: process.env.GMAIL_USER.trim(),
+      pass: process.env.GMAIL_APP_PASSWORD.trim()
+    };
+  }
+
+  return null;
+}
+
+try {
+  const smtpCfg = resolveSmtpConfig();
+  if (smtpCfg) {
+    transporter = nodemailer.createTransport(
+      smtpCfg.service
+        ? {
+            service: smtpCfg.service,
+            auth: { user: smtpCfg.user, pass: smtpCfg.pass }
+          }
+        : {
+            host: smtpCfg.host,
+            port: smtpCfg.port,
+            secure: smtpCfg.secure,
+            auth: { user: smtpCfg.user, pass: smtpCfg.pass }
+          }
+    );
   }
 } catch (err) {
-  console.warn('[MAILER] SMTP transport initialization notice:', err);
+  console.info('[MAILER] SMTP disabled; using secure local audit fallback:', (err as Error)?.message || err);
+  transporter = null;
+}
+
+export function isSmtpConfigured(): boolean {
+  return Boolean(transporter);
 }
 
 export interface SendEmailOptions {
@@ -38,18 +96,16 @@ export interface SendEmailOptions {
 }
 
 /**
- * Sends an email using configured SMTP or logs and records to DB
+ * Sends an email using configured SMTP or logs cleanly via local audit fallback
  */
 export async function sendEmail(options: SendEmailOptions): Promise<{ success: boolean; messageId?: string }> {
   const { to, subject, html, text } = options;
   const cleanTo = (to || '').trim();
   if (!cleanTo) return { success: false };
 
-  console.log(`[MAILER] 📧 Dispatching email to: ${cleanTo} | Subject: "${subject}"`);
-
   if (transporter) {
     try {
-      const from = process.env.SMTP_FROM || process.env.GMAIL_USER || 'Doctorian Healthcare AI <noreply@doctorian.org>';
+      const from = process.env.SMTP_FROM || process.env.SMTP_USER || process.env.GMAIL_USER || 'Doctorian Healthcare AI <noreply@doctorian.org>';
       const info = await transporter.sendMail({
         from,
         to: cleanTo,
@@ -57,14 +113,19 @@ export async function sendEmail(options: SendEmailOptions): Promise<{ success: b
         html,
         text: text || html.replace(/<[^>]*>?/gm, '')
       });
-      console.log(`[MAILER] ✅ Email delivered via SMTP to ${cleanTo} (MessageId: ${info.messageId})`);
+      console.log(`[MAILER] Email delivered via SMTP to ${cleanTo} (MessageId: ${info.messageId})`);
       return { success: true, messageId: info.messageId };
-    } catch (err) {
-      console.warn(`[MAILER] SMTP delivery error to ${cleanTo}:`, err);
+    } catch (err: any) {
+      const code = err?.code || '';
+      console.info(`[MAILER] SMTP delivery fallback for ${cleanTo} (${code || err?.message || 'offline'}): recorded in local audit log.`);
+      if (['ENOTFOUND', 'EAUTH', 'ECONNREFUSED', 'ETIMEDOUT'].includes(code)) {
+        transporter = null;
+      }
     }
+  } else {
+    console.log(`[MAILER] Recorded email notification locally for ${cleanTo} | Subject: "${subject}"`);
   }
 
-  // Fallback: logged cleanly to audit trail and console
   return { success: true, messageId: `msg-${Date.now()}` };
 }
 

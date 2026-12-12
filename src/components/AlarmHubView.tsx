@@ -68,24 +68,51 @@ export const AlarmHubView: React.FC<AlarmHubViewProps> = ({
   acknowledgeAlarm,
 }) => {
   const [filter, setFilter] = useState<'all' | 'high' | 'medium' | 'info'>('all');
-  const [doctorName, setDoctorName] = useState<string>('Dr. Sarah Nakalema');
-  const [doctorPhone, setDoctorPhone] = useState<string>(() => user?.doctorPhone || '+256787674140');
-  const [mentorName, setMentorName] = useState<string>('Patient Mentor');
-  const [mentorPhone, setMentorPhone] = useState<string>(() => user?.mentorPhone || '+256700000112');
-  const [alarmReason, setAlarmReason] = useState<string>('Urgent physician & patient mentor review requested');
+  const [doctorMode, setDoctorMode] = useState<'random' | 'specific'>('random');
+  const [selectedDoctorId, setSelectedDoctorId] = useState<string>('');
+  const [onDutyDoctors, setOnDutyDoctors] = useState<Array<{
+    id: string;
+    displayName: string;
+    role: string;
+    specialty?: string | null;
+    phone?: string | null;
+    onDuty: boolean;
+    isOnline: boolean;
+  }>>([]);
+  const [onDutyCount, setOnDutyCount] = useState<number>(0);
+  const [myOnDuty, setMyOnDuty] = useState<boolean>(() => user?.onDuty !== false);
+  const [isTogglingDuty, setIsTogglingDuty] = useState<boolean>(false);
+  const [mentorName, setMentorName] = useState<string>(() => user?.mentorName || '');
+  const [mentorPhone, setMentorPhone] = useState<string>(() => user?.mentorPhone || '');
+  const [mentorUserId, setMentorUserId] = useState<string | null>(() => user?.mentorUserId || null);
+  const [alarmReason, setAlarmReason] = useState<string>('Worsening condition · Urgent random on-duty physician & registered mentor review');
   const [isRingingAlarm, setIsRingingAlarm] = useState<boolean>(false);
   const [callAlarmLogs, setCallAlarmLogs] = useState<any[]>([]);
   const [realSmsLogs, setRealSmsLogs] = useState<any[]>([]);
   const [alarmDispatchNotice, setAlarmDispatchNotice] = useState<string | null>(null);
 
+  const isClinicianUser = Boolean(user?.role && ['doctor', 'nurse', 'hospital_admin', 'admin'].includes(user.role));
+
   const loadLiveAlarmFeeds = async () => {
     try {
-      const [alarms, logs] = await Promise.all([
+      const [alarms, logs, roster] = await Promise.all([
         api.alerts.listDoctorMentorAlarms(),
-        api.telephony.getLogs().catch(() => [])
+        api.telephony.getLogs().catch(() => []),
+        api.alerts.listOnDutyDoctors().catch(() => null)
       ]);
       setCallAlarmLogs(Array.isArray(alarms) ? alarms.slice(0, 10) : []);
       setRealSmsLogs(Array.isArray(logs) ? logs.slice(0, 12) : []);
+      if (roster) {
+        setOnDutyDoctors(roster.doctors || []);
+        setOnDutyCount(roster.onDutyCount || 0);
+        if (roster.registeredMentor) {
+          if (roster.registeredMentor.name && !mentorName) setMentorName(roster.registeredMentor.name);
+          if (roster.registeredMentor.phone && !mentorPhone) setMentorPhone(roster.registeredMentor.phone);
+          if (roster.registeredMentor.id && !mentorUserId) setMentorUserId(roster.registeredMentor.id);
+        }
+        const meInRoster = (roster.doctors || []).find((d) => d.id === user?.id);
+        if (meInRoster) setMyOnDuty(meInRoster.onDuty);
+      }
     } catch {
       // ignore if offline
     }
@@ -93,19 +120,42 @@ export const AlarmHubView: React.FC<AlarmHubViewProps> = ({
 
   useEffect(() => {
     void loadLiveAlarmFeeds();
-  }, []);
+  }, [user?.id]);
+
+  const handleToggleMyDuty = async () => {
+    if (isTogglingDuty) return;
+    setIsTogglingDuty(true);
+    try {
+      const next = !myOnDuty;
+      const res = await api.alerts.setDutyStatus(next);
+      setMyOnDuty(res.onDuty);
+      setAlarmDispatchNotice(
+        res.onDuty
+          ? 'Your account is now ON DUTY and eligible for random worsening-patient call alarms.'
+          : 'Your account is now OFF DUTY and excluded from incoming random call alarms.'
+      );
+      void loadLiveAlarmFeeds();
+    } catch (err: any) {
+      setAlarmDispatchNotice(err?.message || 'Could not update shift duty status.');
+    } finally {
+      setIsTogglingDuty(false);
+    }
+  };
 
   const handleTriggerCallAlarm = async (role: CallAlarmTargetRole) => {
     if (isRingingAlarm) return;
     setIsRingingAlarm(true);
     setAlarmDispatchNotice(null);
     try {
+      const chosenSpecific = doctorMode === 'specific' ? onDutyDoctors.find((d) => d.id === selectedDoctorId) : undefined;
       const res = await triggerDoctorMentorCallAlarm({
         targetRole: role,
-        doctorName,
-        doctorPhone,
-        mentorName,
-        mentorPhone,
+        doctorUserId: chosenSpecific?.id || null,
+        doctorName: chosenSpecific?.displayName || undefined,
+        doctorPhone: chosenSpecific?.phone || undefined,
+        mentorUserId: mentorUserId || undefined,
+        mentorName: mentorName.trim() || undefined,
+        mentorPhone: mentorPhone.trim() || undefined,
         senderName: user?.displayName || 'Patient Monitor',
         priority: 'stat_emergency',
         reason: alarmReason,
@@ -120,12 +170,16 @@ export const AlarmHubView: React.FC<AlarmHubViewProps> = ({
         autoEscalateSeconds: role === 'doctor' ? 30 : 0
       });
       const targetLabel =
-        role === 'doctor' ? doctorName : role === 'patient_mentor' ? mentorName : `${doctorName} & ${mentorName}`;
-      addAlarmLog('high', 'Doctor/Mentor Call Alarm', `Room ${res.alarm.roomId}`, `${targetLabel}: ${alarmReason}`);
+        role === 'doctor'
+          ? res.alarm.doctorName
+          : role === 'patient_mentor'
+          ? res.alarm.mentorName
+          : `${res.alarm.doctorName} & ${res.alarm.mentorName}`;
+      addAlarmLog('high', 'Private Doctor/Mentor Call Alarm', `Room ${res.alarm.roomId}`, `${targetLabel}: ${alarmReason}`);
       setAlarmDispatchNotice(
         res.offline
           ? `Offline Call Alarm ringing locally (Room ${res.alarm.roomId}). Queued for GSM sync.`
-          : `Live Call Alarm ringing + ${res.smsCount} SMS dispatched (Room ${res.alarm.roomId}).`
+          : `Private Call Alarm ringing ONLY for ${targetLabel} + ${res.smsCount} targeted SMS (Room ${res.alarm.roomId}).`
       );
       void loadLiveAlarmFeeds();
     } finally {
@@ -252,7 +306,7 @@ export const AlarmHubView: React.FC<AlarmHubViewProps> = ({
 
   return (
     <div className="space-y-8 animate-fade-in text-slate-900 dark:text-slate-100">
-      {/* Live Doctor & Patient Mentor Call Alarm Dispatch Console */}
+      {/* Live Private On-Duty Doctor & Registered Patient Mentor Call Alarm Console */}
       <div className="bg-white dark:bg-slate-900 rounded-[2.5rem] p-6 sm:p-8 border-2 border-rose-500/20 dark:border-rose-500/30 shadow-xl space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-center gap-3">
@@ -260,46 +314,79 @@ export const AlarmHubView: React.FC<AlarmHubViewProps> = ({
               <PhoneCall size={22} />
             </div>
             <div>
-              <h3 className="text-lg font-black uppercase tracking-tight">Doctor &amp; Patient Mentor Call Alarm</h3>
+              <h3 className="text-lg font-black uppercase tracking-tight">Private On-Duty Doctor &amp; Patient Mentor Alarm</h3>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 font-semibold">
-                Real multi-channel ring + WebSocket alert + GSM SMS + 30s Doctor-to-Mentor escalation (works online &amp; offline)
+                Targets ONLY 1 random on-duty doctor ({onDutyCount} active) and this patient&apos;s registered mentor — never broadcast to everyone
               </p>
             </div>
           </div>
-          <span className={`px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest self-start sm:self-auto ${
-            checkAppOffline()
-              ? 'bg-amber-100 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300'
-              : 'bg-emerald-100 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
-          }`}>
-            {checkAppOffline() ? 'Offline Tel / Local Ring Ready' : 'Neural Bus + GSM Active'}
-          </span>
+          <div className="flex items-center gap-2 self-start sm:self-auto">
+            {isClinicianUser && (
+              <button
+                type="button"
+                disabled={isTogglingDuty}
+                onClick={() => void handleToggleMyDuty()}
+                className={`px-3 py-1.5 rounded-lg text-[11px] font-bold uppercase tracking-wider cursor-pointer transition-colors ${
+                  myOnDuty
+                    ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                    : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-300'
+                }`}
+              >
+                {myOnDuty ? 'Shift: On Duty' : 'Shift: Off Duty'}
+              </button>
+            )}
+            <span className={`text-[11px] font-bold uppercase tracking-wider ${
+              checkAppOffline()
+                ? 'text-amber-600 dark:text-amber-400'
+                : 'text-emerald-600 dark:text-emerald-400'
+            }`}>
+              {checkAppOffline() ? 'Offline Tel Ready' : 'Private Routing Active'}
+            </span>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
           <label className="space-y-1 text-xs">
-            <span className="text-[10px] font-black uppercase text-slate-400">Attending Doctor</span>
-            <input
-              type="text"
-              value={doctorName}
-              onChange={(e) => setDoctorName(e.target.value)}
+            <span className="text-[10px] font-black uppercase text-slate-400">On-Duty Doctor Dispatch</span>
+            <select
+              value={doctorMode}
+              onChange={(e) => setDoctorMode(e.target.value as 'random' | 'specific')}
               className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold outline-none focus:border-blue-500"
-            />
+            >
+              <option value="random">Random On-Duty Doctor ({onDutyCount} available)</option>
+              <option value="specific">Choose Specific On-Duty Clinician</option>
+            </select>
           </label>
           <label className="space-y-1 text-xs">
-            <span className="text-[10px] font-black uppercase text-slate-400">Doctor Phone</span>
-            <input
-              type="tel"
-              value={doctorPhone}
-              onChange={(e) => setDoctorPhone(e.target.value)}
-              className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-mono font-bold outline-none focus:border-blue-500"
-            />
+            <span className="text-[10px] font-black uppercase text-slate-400">
+              {doctorMode === 'random' ? 'Active On-Duty Pool' : 'Select On-Duty Clinician'}
+            </span>
+            {doctorMode === 'random' ? (
+              <div className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-600 dark:text-slate-300 truncate">
+                Auto-picked randomly from {onDutyCount} on-duty doctor{onDutyCount === 1 ? '' : 's'}
+              </div>
+            ) : (
+              <select
+                value={selectedDoctorId}
+                onChange={(e) => setSelectedDoctorId(e.target.value)}
+                className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold outline-none focus:border-blue-500"
+              >
+                <option value="">-- Pick On-Duty Doctor --</option>
+                {onDutyDoctors.filter((d) => d.onDuty).map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.displayName} ({d.specialty || d.role}) {d.isOnline ? '· Online' : ''}
+                  </option>
+                ))}
+              </select>
+            )}
           </label>
           <label className="space-y-1 text-xs">
-            <span className="text-[10px] font-black uppercase text-slate-400">Patient Mentor</span>
+            <span className="text-[10px] font-black uppercase text-slate-400">Registered Patient Mentor</span>
             <input
               type="text"
               value={mentorName}
               onChange={(e) => setMentorName(e.target.value)}
+              placeholder="Auto-resolved from patient record"
               className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold outline-none focus:border-purple-500"
             />
           </label>
@@ -309,6 +396,7 @@ export const AlarmHubView: React.FC<AlarmHubViewProps> = ({
               type="tel"
               value={mentorPhone}
               onChange={(e) => setMentorPhone(e.target.value)}
+              placeholder="+256 7XX XXX XXX"
               className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-mono font-bold outline-none focus:border-purple-500"
             />
           </label>
@@ -319,7 +407,7 @@ export const AlarmHubView: React.FC<AlarmHubViewProps> = ({
             type="text"
             value={alarmReason}
             onChange={(e) => setAlarmReason(e.target.value)}
-            placeholder="Reason for doctor / patient mentor call alarm..."
+            placeholder="Reason for random on-duty doctor & registered patient mentor call alarm..."
             className="flex-1 px-4 py-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-semibold outline-none focus:border-rose-500"
           />
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 shrink-0">
@@ -327,16 +415,16 @@ export const AlarmHubView: React.FC<AlarmHubViewProps> = ({
               type="button"
               disabled={isRingingAlarm}
               onClick={() => void handleTriggerCallAlarm('doctor')}
-              className="px-4 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-black uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer shadow-md"
+              className="px-4 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-black uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer shadow-md whitespace-nowrap"
             >
               <Stethoscope size={15} />
-              <span>Ring Doctor</span>
+              <span>Ring On-Duty Doctor</span>
             </button>
             <button
               type="button"
               disabled={isRingingAlarm}
               onClick={() => void handleTriggerCallAlarm('patient_mentor')}
-              className="px-4 py-3 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white text-xs font-black uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer shadow-md"
+              className="px-4 py-3 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white text-xs font-black uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer shadow-md whitespace-nowrap"
             >
               <Users size={15} />
               <span>Ring Patient Mentor</span>
@@ -345,10 +433,10 @@ export const AlarmHubView: React.FC<AlarmHubViewProps> = ({
               type="button"
               disabled={isRingingAlarm}
               onClick={() => void handleTriggerCallAlarm('both')}
-              className="px-4 py-3 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-black uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer shadow-md"
+              className="px-4 py-3 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-black uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer shadow-md whitespace-nowrap"
             >
               <BellRing size={15} />
-              <span>Dual Call Alarm</span>
+              <span>Ring Doctor &amp; Mentor</span>
             </button>
           </div>
         </div>

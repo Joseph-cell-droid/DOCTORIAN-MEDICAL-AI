@@ -104,6 +104,9 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
     Array.isArray(user?.interests) ? user.interests : []
   );
   const [customInterest, setCustomInterest] = useState('');
+  const [mentorName, setMentorName] = useState(user?.mentorName || '');
+  const [mentorPhone, setMentorPhone] = useState(user?.mentorPhone || '');
+  const [onDuty, setOnDuty] = useState<boolean>(user?.onDuty !== false);
   const [selectedLanguage, setSelectedLanguage] = useState(
     user?.preferredLanguage || currentLanguage || 'English (US)'
   );
@@ -150,6 +153,9 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
     setFacility(user.facility || (user as any).hospitalAffiliation || '');
     setSpecialty(user.specialty || (user as any).doctorDetails?.specialty || '');
     setInterests(Array.isArray(user.interests) ? user.interests : []);
+    setMentorName(user.mentorName || '');
+    setMentorPhone(user.mentorPhone || '');
+    setOnDuty(user.onDuty !== false);
     if (user.preferredLanguage) {
       setSelectedLanguage(user.preferredLanguage);
     }
@@ -276,6 +282,7 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
     }
     setIsSavingProfile(true);
     try {
+      const isClinician = Boolean(user?.role && ['doctor', 'nurse', 'hospital_admin', 'admin'].includes(user.role));
       const updated = await api.auth.updateProfile({
         displayName: displayName.trim(),
         photoURL: photoURL || undefined,
@@ -284,6 +291,9 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
         facility: facility.trim(),
         specialty: specialty.trim(),
         interests,
+        mentorName: mentorName.trim(),
+        mentorPhone: mentorPhone.trim(),
+        ...(isClinician ? { onDuty } : {}),
         preferredLanguage: selectedLanguage
       });
 
@@ -300,11 +310,14 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
         address: updated.address ?? address.trim(),
         facility: updated.facility ?? facility.trim(),
         specialty: updated.specialty ?? specialty.trim(),
+        mentorName: updated.mentorName ?? mentorName.trim(),
+        mentorPhone: updated.mentorPhone ?? mentorPhone.trim(),
+        onDuty: typeof updated.onDuty === 'boolean' ? updated.onDuty : onDuty,
         interests: Array.isArray(updated.interests) ? updated.interests : interests,
         preferredLanguage: updated.preferredLanguage || selectedLanguage
       });
 
-      notify('Account profile and group routing preferences synchronized successfully!', 'success');
+      notify('Account profile, mentor & routing preferences synchronized successfully!', 'success');
     } catch (err: any) {
       notify(err?.message || 'Unable to save account profile.', 'error');
     } finally {
@@ -634,6 +647,60 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
                   />
                 </div>
               </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                  Registered Patient Mentor Name
+                </label>
+                <div className="relative">
+                  <User size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={mentorName}
+                    onChange={(e) => setMentorName(e.target.value)}
+                    placeholder="e.g. Sr. Beatrice Achieng"
+                    className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0b1320] text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                  Patient Mentor Phone (Private Sensor Alarms)
+                </label>
+                <div className="relative">
+                  <Phone size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="tel"
+                    value={mentorPhone}
+                    onChange={(e) => setMentorPhone(e.target.value)}
+                    placeholder="+256 752 309411"
+                    className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0b1320] text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                  />
+                </div>
+              </div>
+
+              {user?.role && ['doctor', 'nurse', 'hospital_admin', 'admin'].includes(user.role) && (
+                <div className="sm:col-span-2 flex items-center justify-between gap-3 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0b1320]">
+                  <div>
+                    <p className="text-xs font-bold text-slate-900 dark:text-white">Clinician Duty Roster Status</p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      When On Duty, worsening sensor alerts from patients may randomly route private call alarms to you.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setOnDuty((prev) => !prev)}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap cursor-pointer transition-colors ${
+                      onDuty
+                        ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                        : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    {onDuty ? 'On Duty (Active)' : 'Off Duty'}
+                  </button>
+                </div>
+              )}
 
               <div className="sm:col-span-2">
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">

@@ -19,7 +19,8 @@ import {
   Bluetooth,
   Radio,
   MessageSquare,
-  Sparkles
+  Sparkles,
+  Waves
 } from 'lucide-react';
 import type { NextGenTechTab } from './NextGenTechSuiteModal';
 import { VoiceCommandToggle } from './VoiceCommandToggle';
@@ -67,11 +68,12 @@ const VIEW_TITLES: Record<string, string> = {
   diagnostic_lab: 'Lab Analyser',
   records: 'Medical Records',
   health_trace: 'Genomic Timeline',
-  neuro: 'Neural Lab',
+  biomatic: 'Search Hub',
+  neuro: 'Research Hub',
   server_network: 'Group Messenger',
   settings: 'Account',
   profile: 'Account',
-  features: 'Clinical Hub',
+  features: 'Clinical Station Hub',
   admin: 'Hospital Admin',
   smart_watch: 'Smart Watch',
   billing: 'Plans & Billing',
@@ -507,6 +509,27 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = ({
             aria-label="Upper Bar Quick Actions"
             className="flex items-center gap-0.5 sm:gap-1 p-1 rounded-2xl bg-slate-100/80 dark:bg-white/[0.05] border border-slate-200/75 dark:border-white/[0.08] shrink-0"
           >
+            {/* Reactive Wi-Fi / Signal Wave Button */}
+            <button
+              type="button"
+              onClick={() => {
+                if (navigator.vibrate) navigator.vibrate([30, 20, 30]);
+                void handleRunEdgeSyncProbe();
+              }}
+              aria-label="Network Signal & Latency Test"
+              title={isOffline ? "Offline Mode (Click to test connectivity)" : `Cloud Linked (${edgeLatencyMs !== null ? edgeLatencyMs + 'ms' : 'Live'})`}
+              className={`hidden sm:flex h-8 sm:h-9 px-2.5 rounded-xl items-center gap-1.5 text-xs font-mono font-bold transition-all cursor-pointer ${
+                isOffline 
+                  ? 'bg-amber-500/10 text-amber-500 border border-amber-500/30 hover:bg-amber-500/20' 
+                  : 'bg-emerald-500/10 text-emerald-500 border border-emerald-500/30 hover:bg-emerald-500/20'
+              }`}
+            >
+              <Waves size={15} className={`animate-pulse ${isOffline ? 'text-amber-500' : 'text-emerald-500'}`} />
+              <span className="text-[10px] tracking-tight">
+                {isOffline ? 'OFFLINE' : edgeLatencyMs !== null ? `${edgeLatencyMs}ms` : '5G/WIFI'}
+              </span>
+            </button>
+
             <VoiceCommandToggle onNavigate={onNavigate} />
 
             <button

@@ -25,6 +25,7 @@ export interface ActiveCallAlarmState {
     systolicBP?: number;
   } | null;
   status: CallAlarmStatus;
+  selectionMode?: 'random_on_duty_doctor' | 'assigned_doctor';
   voiceProvider?: string;
   offline?: boolean;
   muted?: boolean;
@@ -252,17 +253,18 @@ export async function triggerDoctorMentorCallAlarm(params: {
     roomId,
     direction: 'outgoing',
     targetRole: params.targetRole,
-    doctorName: params.doctorName || 'Attending Doctor',
+    doctorName: params.doctorName || 'Selecting Random On-Duty Doctor...',
     doctorPhone: params.doctorPhone || null,
     doctorUserId: params.doctorUserId || null,
-    mentorName: params.mentorName || 'Patient Mentor',
+    mentorName: params.mentorName || 'Registered Patient Mentor',
     mentorPhone: params.mentorPhone || null,
     mentorUserId: params.mentorUserId || null,
     senderName: params.senderName || 'Patient Station',
     priority: params.priority || 'stat_emergency',
-    reason: params.reason.trim() || 'Urgent Doctor & Patient Mentor Call Alarm',
+    reason: params.reason.trim() || 'Urgent Random On-Duty Doctor & Patient Mentor Call Alarm',
     vitals: params.vitals || null,
     status: 'ringing',
+    selectionMode: params.doctorUserId ? 'assigned_doctor' : 'random_on_duty_doctor',
     autoEscalateSeconds: params.autoEscalateSeconds ?? (params.targetRole === 'doctor' ? 30 : 0),
     startedAtMs: Date.now()
   };
@@ -272,12 +274,12 @@ export async function triggerDoctorMentorCallAlarm(params: {
 
   const res = await api.alerts.triggerDoctorMentorAlarm({
     targetRole: params.targetRole,
-    doctorName: optimistic.doctorName,
-    doctorPhone: optimistic.doctorPhone || undefined,
-    doctorUserId: optimistic.doctorUserId,
-    mentorName: optimistic.mentorName,
-    mentorPhone: optimistic.mentorPhone || undefined,
-    mentorUserId: optimistic.mentorUserId,
+    doctorName: params.doctorName || undefined,
+    doctorPhone: params.doctorPhone || undefined,
+    doctorUserId: params.doctorUserId || undefined,
+    mentorName: params.mentorName || undefined,
+    mentorPhone: params.mentorPhone || undefined,
+    mentorUserId: params.mentorUserId || undefined,
     priority: optimistic.priority,
     reason: optimistic.reason,
     vitals: optimistic.vitals,
@@ -288,7 +290,14 @@ export async function triggerDoctorMentorCallAlarm(params: {
     ...optimistic,
     id: res.alarm?.id || optimistic.id,
     roomId: res.alarm?.roomId || roomId,
-    voiceProvider: res.voiceProvider || res.alarm?.voiceCallProvider || 'Doctorian Neural Bus',
+    doctorName: res.alarm?.doctorName || optimistic.doctorName,
+    doctorPhone: res.alarm?.doctorPhone ?? optimistic.doctorPhone,
+    doctorUserId: res.alarm?.doctorUserId ?? optimistic.doctorUserId,
+    mentorName: res.alarm?.mentorName || optimistic.mentorName,
+    mentorPhone: res.alarm?.mentorPhone ?? optimistic.mentorPhone,
+    mentorUserId: res.alarm?.mentorUserId ?? optimistic.mentorUserId,
+    selectionMode: (res as any).selectionMode || optimistic.selectionMode,
+    voiceProvider: res.voiceProvider || res.alarm?.voiceCallProvider || 'Doctorian Targeted Neural Bus',
     offline: Boolean(res.offline)
   };
 
@@ -397,6 +406,22 @@ export function handleIncomingNeuralCallAlarm(sig: NeuralSignalPacket, currentUs
   if (currentUserId && sig.senderId === currentUserId) return;
 
   const p = sig.payload || {};
+  // Strict participant check: NEVER ring on devices of unrelated doctors or community members
+  const targetedList: string[] = [
+    ...(Array.isArray(p.targetedUserIds) ? p.targetedUserIds : []),
+    p.doctorUserId || '',
+    p.mentorUserId || '',
+    sig.recipientId && sig.recipientId !== 'all' && !sig.recipientId.startsWith('role:') ? sig.recipientId : ''
+  ]
+    .map((v) => String(v || '').trim())
+    .filter(Boolean);
+
+  if (currentUserId && (p.targetedOnly || targetedList.length > 0)) {
+    if (!targetedList.includes(currentUserId)) {
+      return;
+    }
+  }
+
   const existing = getActiveCallAlarm();
   if (existing && (existing.id === p.alarmId || existing.roomId === p.roomId)) return;
 
@@ -405,15 +430,18 @@ export function handleIncomingNeuralCallAlarm(sig: NeuralSignalPacket, currentUs
     roomId: String(p.roomId || `ROOM-${sig.id.slice(-5).toUpperCase()}`),
     direction: 'incoming',
     targetRole: (p.targetRole === 'patient_mentor' || p.targetRole === 'doctor' ? p.targetRole : 'both'),
-    doctorName: String(p.doctorName || (sig as any).recipientName || 'Attending Doctor'),
+    doctorName: String(p.doctorName || (sig as any).recipientName || 'On-Duty Doctor'),
     doctorPhone: p.doctorPhone || null,
-    mentorName: String(p.mentorName || 'Patient Mentor'),
+    doctorUserId: p.doctorUserId || null,
+    mentorName: String(p.mentorName || 'Registered Patient Mentor'),
     mentorPhone: p.mentorPhone || null,
+    mentorUserId: p.mentorUserId || null,
     senderName: sig.senderName || 'Patient Station',
     priority: sig.priority === 'urgent' ? 'high' : 'stat_emergency',
     reason: sig.content || 'Urgent incoming clinical call alarm',
     vitals: p.vitals || null,
     status: 'ringing',
+    selectionMode: p.selectionMode || 'random_on_duty_doctor',
     autoEscalateSeconds: 0,
     startedAtMs: Date.now()
   };
@@ -527,27 +555,44 @@ export function startAutoBackgroundAlarmEngine(): () => void {
       }
     }
 
-    // Check remote ringing alarms if online
+    // Check remote ringing alarms scoped strictly to the signed-in participant
     if (navigator.onLine && (!cur || cur.status === 'dismissed' || cur.status === 'answered')) {
       try {
+        let activeUserId: string | null = null;
+        try {
+          const u = JSON.parse(localStorage.getItem('medical_user') || 'null');
+          activeUserId = u?.id || null;
+        } catch {}
+        if (!activeUserId) return;
+
         const list = await api.alerts.listDoctorMentorAlarms();
         if (Array.isArray(list)) {
-          const ringing = list.find((a: any) => a.status === 'ringing' || a.status === 'escalated');
+          const ringing = list.find((a: any) => {
+            if (a.status !== 'ringing' && a.status !== 'escalated') return false;
+            return (
+              a.doctorUserId === activeUserId ||
+              a.mentorUserId === activeUserId ||
+              a.senderId === activeUserId
+            );
+          });
           if (ringing && (!cur || cur.id !== ringing.id)) {
             const remoteAlarm: ActiveCallAlarmState = {
               id: String(ringing.id),
               roomId: String(ringing.roomId || `ROOM-${ringing.id.slice(-5).toUpperCase()}`),
-              direction: 'incoming',
+              direction: ringing.senderId === activeUserId ? 'outgoing' : 'incoming',
               targetRole: ringing.targetRole || 'both',
-              doctorName: ringing.doctorName || 'Attending Doctor',
+              doctorName: ringing.doctorName || 'On-Duty Doctor',
               doctorPhone: ringing.doctorPhone || null,
-              mentorName: ringing.mentorName || 'Patient Mentor',
+              doctorUserId: ringing.doctorUserId || null,
+              mentorName: ringing.mentorName || 'Registered Patient Mentor',
               mentorPhone: ringing.mentorPhone || null,
+              mentorUserId: ringing.mentorUserId || null,
               senderName: ringing.senderName || 'Clinical Telemetry Station',
               priority: ringing.priority === 'high' ? 'high' : 'stat_emergency',
               reason: ringing.reason || 'Urgent automatic clinical call alarm',
               vitals: ringing.vitals || null,
               status: ringing.status || 'ringing',
+              selectionMode: 'random_on_duty_doctor',
               autoEscalateSeconds: 0,
               startedAtMs: Date.now()
             };
@@ -570,6 +615,8 @@ export function startAutoBackgroundAlarmEngine(): () => void {
   };
 }
 
+let lastAutoBaseline: { heartRate?: number; spo2?: number; temperature?: number; systolicBP?: number } | null = null;
+
 export async function evaluateVitalsForAutomaticAlarm(params: {
   vitals?: {
     heartRate?: number;
@@ -582,7 +629,10 @@ export async function evaluateVitalsForAutomaticAlarm(params: {
     displayName?: string;
     email?: string;
     doctorPhone?: string | null;
+    mentorName?: string | null;
     mentorPhone?: string | null;
+    mentorUserId?: string | null;
+    conditions?: string | null;
   } | null;
 }): Promise<ActiveCallAlarmState | null> {
   const v = params.vitals;
@@ -590,12 +640,29 @@ export async function evaluateVitalsForAutomaticAlarm(params: {
   const hr = v.heartRate;
   const spo2 = v.spo2;
   const temp = v.temperature;
+  const sbp = v.systolicBP;
 
-  const hrCritical = typeof hr === 'number' && (hr > 0 && (hr < 42 || hr > 155));
-  const spo2Critical = typeof spo2 === 'number' && (spo2 > 0 && spo2 < 83);
-  const tempCritical = typeof temp === 'number' && temp >= 40.2;
+  const condText = String(params.user?.conditions || '').toLowerCase();
+  const hasAsthma = /asthma|copd|respiratory/.test(condText);
+  const hasHtn = /hypertens|cardiac|heart/.test(condText);
 
-  if (!hrCritical && !spo2Critical && !tempCritical) {
+  const hrCritical = typeof hr === 'number' && hr > 0 && (hr < 44 || hr > 135);
+  const spo2Critical = typeof spo2 === 'number' && spo2 > 0 && (spo2 < 90 || (hasAsthma && spo2 <= 92));
+  const tempCritical = typeof temp === 'number' && temp >= 39.0;
+  const bpCritical = typeof sbp === 'number' && (sbp >= 168 || (hasHtn && sbp >= 155));
+
+  // Detect abrupt worsening delta compared to previous reading
+  let trendReason = '';
+  if (lastAutoBaseline) {
+    if (typeof spo2 === 'number' && typeof lastAutoBaseline.spo2 === 'number' && spo2 - lastAutoBaseline.spo2 <= -5 && spo2 <= 94) {
+      trendReason = `Rapid SpO2 drop (${lastAutoBaseline.spo2}% -> ${spo2}%)`;
+    } else if (typeof hr === 'number' && typeof lastAutoBaseline.heartRate === 'number' && hr - lastAutoBaseline.heartRate >= 28 && hr >= 115) {
+      trendReason = `Sudden HR surge (${lastAutoBaseline.heartRate} -> ${hr} bpm)`;
+    }
+  }
+  lastAutoBaseline = { heartRate: hr, spo2, temperature: temp, systolicBP: sbp };
+
+  if (!hrCritical && !spo2Critical && !tempCritical && !bpCritical && !trendReason) {
     return null;
   }
 
@@ -607,21 +674,23 @@ export async function evaluateVitalsForAutomaticAlarm(params: {
   }
 
   const reasons: string[] = [];
-  if (hrCritical) reasons.push(`Severe cardiac rhythm threshold breach (HR: ${Math.round(hr)} bpm)`);
-  if (spo2Critical) reasons.push(`Critical hypoxemia (SpO2: ${Math.round(spo2)}%)`);
-  if (tempCritical) reasons.push(`High hyperpyrexia (Temp: ${temp.toFixed(1)}°C)`);
-  const finalReason = `Automated Physiological Guardian: ${reasons.join(', ')}`;
+  if (hrCritical && typeof hr === 'number') reasons.push(`Cardiac threshold breach (HR: ${Math.round(hr)} bpm)`);
+  if (spo2Critical && typeof spo2 === 'number') reasons.push(`Hypoxemia threshold breach (SpO2: ${Math.round(spo2)}%)`);
+  if (tempCritical && typeof temp === 'number') reasons.push(`High fever threshold breach (Temp: ${temp.toFixed(1)}°C)`);
+  if (bpCritical && typeof sbp === 'number') reasons.push(`Severe blood pressure surge (${Math.round(sbp)} mmHg)`);
+  if (trendReason) reasons.push(trendReason);
+  const finalReason = `Worsening Sensor Guardian: ${reasons.join(', ')}`;
 
   localStorage.setItem('doctorian_last_auto_call_alarm_ms', String(Date.now()));
 
+  // Server selects 1 Random On-Duty Doctor + that Registered Patient's Mentor privately
   const res = await triggerDoctorMentorCallAlarm({
     targetRole: 'both',
     priority: 'stat_emergency',
     reason: finalReason,
-    doctorName: 'Attending Doctor',
-    doctorPhone: params.user?.doctorPhone || '+256787674140',
-    mentorName: 'Patient Mentor',
-    mentorPhone: params.user?.mentorPhone || '+256700000112',
+    mentorName: params.user?.mentorName || undefined,
+    mentorPhone: params.user?.mentorPhone || undefined,
+    mentorUserId: params.user?.mentorUserId || undefined,
     senderName: params.user?.displayName || 'Automated Clinical Sensor Unit',
     vitals: v,
     autoEscalateSeconds: 0

@@ -293,15 +293,19 @@ export function resolveOrRememberPatientProfile(user: any) {
     db.prepare(`
       INSERT INTO patients (
         id, mrn, user_id, full_name, age, gender, district, phone, blood_group,
-        allergies, chronic_conditions, risk_tier, assigned_clinician_id
-      ) VALUES (?, ?, ?, ?, 28, 'Unspecified', ?, ?, 'Unknown', 'None documented', 'None documented', 'Stable', 'usr-doctor-01')
+        allergies, chronic_conditions, risk_tier, assigned_clinician_id,
+        mentor_name, mentor_phone, mentor_user_id
+      ) VALUES (?, ?, ?, ?, 28, 'Unspecified', ?, ?, 'Unknown', 'None documented', 'None documented', 'Stable', 'usr-doctor-01', ?, ?, ?)
     `).run(
       patId,
       mrn,
       user.id,
       user.displayName,
-      user.facility || 'Kampala',
-      user.phone || null
+      user.address || user.facility || 'Kampala',
+      user.phone || null,
+      user.mentorName || null,
+      user.mentorPhone || null,
+      user.mentorUserId || null
     );
     db.prepare('UPDATE users SET linked_patient_id = ? WHERE id = ?').run(patId, user.id);
     patient = db.prepare('SELECT * FROM patients WHERE id = ?').get(patId);
@@ -347,7 +351,7 @@ export function setupConnectionsRoutes(
     const users = db
       .prepare(`
         SELECT u.id, u.email, u.display_name, u.role, u.specialty, u.facility, u.phone, u.license_verified,
-               u.address, u.interests, u.photo_url,
+               u.address, u.interests, u.photo_url, u.on_duty,
                p.id as patient_id, p.mrn as patient_mrn, p.district as patient_district, p.risk_tier as patient_risk_tier
         FROM users u
         LEFT JOIN patients p ON p.user_id = u.id
@@ -391,6 +395,7 @@ export function setupConnectionsRoutes(
         address: resolvedAddress,
         interests: resolvedInterests,
         licenseVerified: Boolean(u.license_verified),
+        onDuty: Boolean(u.on_duty ?? 1),
         isOnline: onlineSet.has(u.id),
         // Restrict phone & patient details unless accepted friend/care connection or admin
         phone: isConnected || req.user.role === 'admin' ? u.phone : undefined,
@@ -677,16 +682,31 @@ export function setupConnectionsRoutes(
     if (!req.user || req.user.role === 'guest') {
       return res.status(401).json({ error: 'Sign in with a registered account to update your remembered medical profile.' });
     }
-    const { district, phone, bloodGroup, allergies, chronicConditions, age, gender } = req.body || {};
+    const {
+      district,
+      phone,
+      bloodGroup,
+      allergies,
+      chronicConditions,
+      age,
+      gender,
+      mentorName,
+      mentorPhone,
+      mentorUserId
+    } = req.body || {};
     const dossier = resolveOrRememberPatientProfile(req.user);
     if (!dossier?.patient) {
       return res.status(404).json({ error: 'No editable patient profile bound to this clinician/admin account.' });
     }
     const p = dossier.patient;
+    const nextMentorName = mentorName !== undefined ? (String(mentorName).trim().slice(0, 100) || null) : p.mentor_name;
+    const nextMentorPhone = mentorPhone !== undefined ? (String(mentorPhone).trim().slice(0, 32) || null) : p.mentor_phone;
+    const nextMentorUserId = mentorUserId !== undefined ? (String(mentorUserId).trim().slice(0, 64) || null) : p.mentor_user_id;
+
     db.prepare(`
       UPDATE patients
       SET district = ?, phone = ?, blood_group = ?, allergies = ?, chronic_conditions = ?,
-          age = ?, gender = ?, updated_at = CURRENT_TIMESTAMP
+          age = ?, gender = ?, mentor_name = ?, mentor_phone = ?, mentor_user_id = ?, updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
     `).run(
       district !== undefined ? String(district).trim().slice(0, 80) : p.district,
@@ -696,10 +716,21 @@ export function setupConnectionsRoutes(
       chronicConditions !== undefined ? String(chronicConditions).trim().slice(0, 240) : p.chronic_conditions,
       age !== undefined && Number(age) > 0 ? Math.min(130, Number(age)) : p.age,
       gender !== undefined ? String(gender).trim().slice(0, 24) : p.gender,
+      nextMentorName,
+      nextMentorPhone,
+      nextMentorUserId,
       p.id
     );
     if (phone !== undefined) {
       db.prepare('UPDATE users SET phone = ? WHERE id = ?').run(String(phone).trim().slice(0, 30), req.user.id);
+    }
+    if (mentorName !== undefined || mentorPhone !== undefined || mentorUserId !== undefined) {
+      db.prepare('UPDATE users SET mentor_name = ?, mentor_phone = ?, mentor_user_id = ? WHERE id = ?').run(
+        nextMentorName,
+        nextMentorPhone,
+        nextMentorUserId,
+        req.user.id
+      );
     }
     logAudit(req.user.id, req.user.email, req.user.role, 'PATIENT_MEMORY_UPDATED', p.id, 'Updated remembered patient medical details');
     const updatedDossier = resolveOrRememberPatientProfile(req.user);

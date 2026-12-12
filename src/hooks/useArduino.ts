@@ -16,10 +16,39 @@ export interface Vitals {
   timestamp: number;
 }
 
+export type WatchHealthState = 'CRITICAL' | 'WORSENING' | 'ATTENTION' | 'IMPROVING' | 'STABLE';
+
+export interface PatientLiveTelemetrySummary {
+  patientId: string;
+  patientName: string;
+  deviceId: string;
+  healthStatus: WatchHealthState;
+  vitals: Vitals;
+  deltas: {
+    hrDelta: number;
+    spo2Delta: number;
+    tempDelta: number;
+    sbpDelta: number;
+    rrDelta: number;
+  };
+  registeredConditions: string[];
+  transmissionLatencyMs?: number;
+  summary?: string;
+  updatedAt: number;
+}
+
 export interface HealthStatus {
   overall: 'excellent' | 'normal' | 'warning' | 'critical';
   score: number;
   alerts: string[];
+  watchStatus?: WatchHealthState;
+  deltas?: {
+    hrDelta: number;
+    spo2Delta: number;
+    tempDelta: number;
+    sbpDelta: number;
+    rrDelta: number;
+  };
 }
 
 export interface ConnectionState {
@@ -78,6 +107,14 @@ export const useArduino = () => {
   const [error, setError] = useState<string | null>(null);
   const [watchMetadata, setWatchMetadata] = useState<{ battery?: number; manufacturer?: string } | null>(null);
   const [connectionLogs, setConnectionLogs] = useState<string[]>([]);
+  const [livePatientTelemetry, setLivePatientTelemetry] = useState<Record<string, PatientLiveTelemetrySummary>>({});
+  const activeWatchPatientRef = useRef<{
+    patientId: string;
+    patientName: string;
+    deviceId: string;
+    chronicConditions: string[];
+  } | null>(null);
+  const watchTelemetryWsRef = useRef<WebSocket | null>(null);
 
   const addConnectionLog = useCallback((msg: string, type: 'info' | 'success' | 'warn' | 'error' = 'info') => {
     const timestamp = new Date().toLocaleTimeString();
@@ -103,6 +140,103 @@ export const useArduino = () => {
   useEffect(() => {
     connectionRef.current = connection;
   }, [connection]);
+
+  // Persistent lightweight WebSocket channel on /api/device/vitals for sub-second per-patient watch telemetry sync
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let unmounted = false;
+    let reconnectTimer: number | null = null;
+    let ws: WebSocket | null = null;
+
+    const connectWatchStream = () => {
+      if (unmounted) return;
+      if (!navigator.onLine || localStorage.getItem('medical_forced_offline') === 'true') return;
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const url = `${protocol}//${window.location.host}/api/device/vitals`;
+      try {
+        ws = new WebSocket(url);
+        watchTelemetryWsRef.current = ws;
+
+        ws.onmessage = (event) => {
+          try {
+            const msg = JSON.parse(event.data);
+            if (msg?.type === 'vitals_snapshot' && Array.isArray(msg.patients)) {
+              setLivePatientTelemetry((prev) => {
+                const next = { ...prev };
+                for (const p of msg.patients) {
+                  if (!p?.patientId) continue;
+                  next[p.patientId] = {
+                    patientId: p.patientId,
+                    patientName: p.patientName || 'Monitored Patient',
+                    deviceId: p.deviceId || 'WATCH-01',
+                    healthStatus: p.worseningReport?.healthStatus || p.healthStatus || 'STABLE',
+                    vitals: {
+                      heartRate: Number(p.heartRate || 74),
+                      spo2: Number(p.spo2 || 98),
+                      temperature: Number(p.temperature || 36.6),
+                      systolicBP: Number(p.systolicBP || 120),
+                      diastolicBP: Number(p.diastolicBP || 80),
+                      respiratoryRate: Number(p.respiratoryRate || 16),
+                      timestamp: Number(p.timestamp || Date.now())
+                    },
+                    deltas: p.worseningReport?.deltas || p.deltas || { hrDelta: 0, spo2Delta: 0, tempDelta: 0, sbpDelta: 0, rrDelta: 0 },
+                    registeredConditions: Array.isArray(p.registeredConditions) ? p.registeredConditions : [],
+                    summary: p.worseningReport?.summary,
+                    updatedAt: Number(p.timestamp || Date.now())
+                  };
+                }
+                return next;
+              });
+            } else if (msg?.type === 'vitals_update' && msg.patientId) {
+              setLivePatientTelemetry((prev) => ({
+                ...prev,
+                [msg.patientId]: {
+                  patientId: msg.patientId,
+                  patientName: msg.patientName || prev[msg.patientId]?.patientName || 'Monitored Patient',
+                  deviceId: msg.deviceId || 'WATCH-01',
+                  healthStatus: msg.worseningReport?.healthStatus || msg.healthStatus || 'STABLE',
+                  vitals: {
+                    heartRate: Number(msg.heartRate || 74),
+                    spo2: Number(msg.spo2 || 98),
+                    temperature: Number(msg.temperature || 36.6),
+                    systolicBP: Number(msg.systolicBP || 120),
+                    diastolicBP: Number(msg.diastolicBP || 80),
+                    respiratoryRate: Number(msg.respiratoryRate || 16),
+                    timestamp: Number(msg.timestamp || Date.now())
+                  },
+                  deltas: msg.worseningReport?.deltas || msg.deltas || { hrDelta: 0, spo2Delta: 0, tempDelta: 0, sbpDelta: 0, rrDelta: 0 },
+                  registeredConditions: Array.isArray(msg.registeredConditions) ? msg.registeredConditions : [],
+                  transmissionLatencyMs: msg.transmissionLatencyMs,
+                  summary: msg.worseningReport?.summary,
+                  updatedAt: Number(msg.timestamp || Date.now())
+                }
+              }));
+            }
+          } catch {}
+        };
+
+        ws.onclose = () => {
+          if (watchTelemetryWsRef.current === ws) watchTelemetryWsRef.current = null;
+          if (!unmounted && !reconnectTimer) {
+            reconnectTimer = window.setTimeout(() => {
+              reconnectTimer = null;
+              connectWatchStream();
+            }, 3500);
+          }
+        };
+      } catch {}
+    };
+
+    connectWatchStream();
+    return () => {
+      unmounted = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (ws) {
+        ws.onclose = null;
+        ws.close();
+      }
+    };
+  }, []);
 
   const calculateHealthStatus = useCallback((v: Vitals): HealthStatus => {
     const alerts: string[] = [];
@@ -201,8 +335,63 @@ export const useArduino = () => {
     return { overall, score, alerts };
   }, []);
 
-  const updateVitals = useCallback((newVitals: Vitals, opts?: { fromMesh?: boolean }) => {
+  const updateVitals = useCallback((
+    newVitals: Vitals,
+    opts?: {
+      fromMesh?: boolean;
+      patientId?: string;
+      patientName?: string;
+      deviceId?: string;
+      chronicConditions?: string[];
+      streamToServer?: boolean;
+    }
+  ) => {
     setVitals(newVitals);
+
+    if (opts?.patientId || opts?.patientName) {
+      activeWatchPatientRef.current = {
+        patientId: opts.patientId || activeWatchPatientRef.current?.patientId || 'pat-001',
+        patientName: opts.patientName || activeWatchPatientRef.current?.patientName || 'Monitored Patient',
+        deviceId: opts.deviceId || activeWatchPatientRef.current?.deviceId || 'DRI-WATCH-OS',
+        chronicConditions: opts.chronicConditions || activeWatchPatientRef.current?.chronicConditions || []
+      };
+    }
+
+    // Fast real-time WebSocket stream to /api/device/vitals for sub-second status & delta evaluation
+    const activeTarget = opts?.patientId
+      ? {
+          patientId: opts.patientId,
+          patientName: opts.patientName || 'Monitored Patient',
+          deviceId: opts.deviceId || 'DRI-WATCH-OS',
+          chronicConditions: opts.chronicConditions || []
+        }
+      : activeWatchPatientRef.current;
+
+    if (
+      !opts?.fromMesh &&
+      (opts?.streamToServer || connectionRef.current.type === 'watch' || Boolean(activeTarget)) &&
+      watchTelemetryWsRef.current &&
+      watchTelemetryWsRef.current.readyState === WebSocket.OPEN
+    ) {
+      try {
+        watchTelemetryWsRef.current.send(JSON.stringify({
+          type: 'vitals_stream',
+          deviceId: activeTarget?.deviceId || 'DRI-WATCH-OS',
+          patientId: activeTarget?.patientId || 'pat-001',
+          patientName: activeTarget?.patientName || 'Monitored Patient',
+          chronicConditions: activeTarget?.chronicConditions || [],
+          heartRate: newVitals.heartRate,
+          spo2: newVitals.spo2,
+          temperature: newVitals.temperature,
+          systolicBP: newVitals.systolicBP,
+          diastolicBP: newVitals.diastolicBP,
+          respiratoryRate: newVitals.respiratoryRate,
+          clientSentAt: Date.now(),
+          timestamp: newVitals.timestamp || Date.now(),
+          source: connectionRef.current.type || 'watch_ws'
+        }));
+      } catch {}
+    }
 
     // Outbound real-time WebSocket stream broadcast - ONLY if this client is the designated broadcaster/cast owner
     if (!opts?.fromMesh && isBroadcasterRef.current && webSocketRef.current && webSocketRef.current.readyState === WebSocket.OPEN) {
@@ -222,6 +411,7 @@ export const useArduino = () => {
     }
 
     setHistory(prev => {
+      const baselineSlice = prev.slice(-4);
       const newHistory = [...prev.slice(-49), newVitals];
       try {
         if (typeof localStorage !== 'undefined') {
@@ -231,6 +421,33 @@ export const useArduino = () => {
           }));
         }
       } catch {}
+
+      if (baselineSlice.length > 0) {
+        const avgHr = baselineSlice.reduce((s, r) => s + r.heartRate, 0) / baselineSlice.length;
+        const avgSpo2 = baselineSlice.reduce((s, r) => s + r.spo2, 0) / baselineSlice.length;
+        const avgTemp = baselineSlice.reduce((s, r) => s + r.temperature, 0) / baselineSlice.length;
+        const avgSbp = baselineSlice.reduce((s, r) => s + r.systolicBP, 0) / baselineSlice.length;
+        const avgRr = baselineSlice.reduce((s, r) => s + r.respiratoryRate, 0) / baselineSlice.length;
+        const quickDeltas = {
+          hrDelta: Math.round(newVitals.heartRate - avgHr),
+          spo2Delta: Math.round(newVitals.spo2 - avgSpo2),
+          tempDelta: Number((newVitals.temperature - avgTemp).toFixed(1)),
+          sbpDelta: Math.round(newVitals.systolicBP - avgSbp),
+          rrDelta: Math.round(newVitals.respiratoryRate - avgRr)
+        };
+        const quickHealth = calculateHealthStatus(newVitals);
+        const watchStatus: WatchHealthState =
+          quickHealth.overall === 'critical'
+            ? 'CRITICAL'
+            : quickHealth.overall === 'warning' || quickDeltas.spo2Delta <= -4 || quickDeltas.hrDelta >= 22
+            ? 'WORSENING'
+            : quickDeltas.spo2Delta >= 3 || quickDeltas.hrDelta <= -15
+            ? 'IMPROVING'
+            : quickHealth.overall === 'normal'
+            ? 'ATTENTION'
+            : 'STABLE';
+        setHealthStatus({ ...quickHealth, watchStatus, deltas: quickDeltas });
+      }
 
       // Neural Analysis Trigger (Throttled to every 30s)
       const now = Date.now();
@@ -247,7 +464,7 @@ export const useArduino = () => {
              Detect if patient is WORSENING or STABLE. 
              Return JSON: {"insight": "1-sentence clinician summary", "alert": true/false}`,
             "You are a specialized medical telemetry analyst (Doctorian AI).",
-            "gemini-3.7-flash"
+            "gemini-4-hydrogen"
           ).then(res => {
             try {
               const data = JSON.parse(res.text.replace(/```json|```/g, '').trim());
@@ -893,8 +1110,8 @@ export const useArduino = () => {
 
       const res = await api.ai.aiChat(
         [{ role: 'user', text: analysisPrompt }],
-        "You are Doctorian (Gemini Neural Core). You analyze high-resolution longitudinal health data to trace patient progress across all biological subsystems.",
-        "gemini-3.7-flash"
+        "You are Doctorian Neural Core. You analyze high-resolution longitudinal health data to trace patient progress across all biological subsystems.",
+        "gemini-4-hydrogen"
       );
 
       return res.text;
@@ -1139,6 +1356,17 @@ export const useArduino = () => {
     watchMetadata,
     error,
     updateVitals,
+    livePatientTelemetry,
+    setActiveWatchPatient: (target: { patientId: string; patientName: string; deviceId?: string; chronicConditions?: string[] } | null) => {
+      activeWatchPatientRef.current = target
+        ? {
+            patientId: target.patientId,
+            patientName: target.patientName,
+            deviceId: target.deviceId || 'DRI-WATCH-OS',
+            chronicConditions: target.chronicConditions || []
+          }
+        : null;
+    },
     setConnection,
     connectionLogs,
     addConnectionLog,

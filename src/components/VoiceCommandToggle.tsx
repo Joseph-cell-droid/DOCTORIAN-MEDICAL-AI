@@ -621,20 +621,20 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
   const cleanGoogleQuery = useMemo(() => extractGoogleSearchQuery(activeText), [activeText]);
 
   return (
-    <div ref={containerRef} className="relative flex items-center gap-2">
-      {/* Always-On Ambient Voice Intelligence Toggle Badge */}
+    <div ref={containerRef} className="relative flex items-center gap-0.5 sm:gap-1">
+      {/* Compact Always-On Ambient Voice Intelligence Toggle Icon */}
       <button
         type="button"
         onClick={() => setIsAlwaysOnActive(prev => !prev)}
-        className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[11px] font-semibold transition-all cursor-pointer ${
+        aria-label={isAlwaysOnActive ? 'Pause always-on ambient voice' : 'Enable always-on ambient voice'}
+        className={`relative h-8 w-8 sm:h-9 sm:w-9 rounded-xl flex items-center justify-center transition-all duration-150 cursor-pointer shrink-0 ${
           isAlwaysOnActive
-            ? 'bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 shadow-xs'
-            : 'bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+            ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-300 ring-1 ring-emerald-300/80 dark:ring-emerald-700/70'
+            : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-white/[0.12] hover:text-slate-950 dark:hover:text-white hover:shadow-xs'
         }`}
-        title={isAlwaysOnActive ? 'Always-On Ambient Voice AI is Active (Click to pause)' : 'Enable Always-On Background Voice AI'}
+        title={isAlwaysOnActive ? 'Always-On Ambient Voice AI: Active (Click to pause)' : 'Always-On Ambient Voice AI: Off (Click to enable)'}
       >
-        <Radio size={13} className={isAlwaysOnActive ? 'text-emerald-500 animate-pulse' : 'text-slate-400'} />
-        <span>{isAlwaysOnActive ? 'Ambient AI On' : 'Ambient AI Off'}</span>
+        <Radio size={15} strokeWidth={1.85} />
       </button>
 
       {/* Upper-Bar Command & Search Trigger */}
@@ -744,6 +744,27 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
                 <X size={16} />
               </button>
             </form>
+
+            {/* Hands-Free Ambient Voice Control Row */}
+            <div className="px-3.5 py-2 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2 bg-slate-50/60 dark:bg-slate-950/40">
+              <div className="flex items-center gap-2 min-w-0">
+                <Radio size={14} className={isAlwaysOnActive ? 'text-emerald-500 shrink-0' : 'text-slate-400 shrink-0'} />
+                <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300 truncate">
+                  Always-On Ambient Voice {isAlwaysOnActive ? '· Listening in background' : '· Paused'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsAlwaysOnActive(prev => !prev)}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer shrink-0 transition-colors ${
+                  isAlwaysOnActive
+                    ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                    : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-300 dark:hover:bg-slate-700'
+                }`}
+              >
+                {isAlwaysOnActive ? 'On' : 'Turn On'}
+              </button>
+            </div>
 
             {/* Feedback Banner */}
             {(isProcessing || resultText || livePrediction) && (

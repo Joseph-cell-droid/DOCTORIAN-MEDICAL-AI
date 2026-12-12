@@ -33,6 +33,8 @@ const DEFAULT_ARDUINO_FALLBACK: ArduinoContextType = {
   connectionLogs: [],
   addConnectionLog: () => {},
   injectRawTelemetry: () => {},
+  livePatientTelemetry: {},
+  setActiveWatchPatient: () => {},
 };
 
 const ArduinoContext = createContext<ArduinoContextType>(DEFAULT_ARDUINO_FALLBACK);

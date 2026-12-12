@@ -92,6 +92,9 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
   const [signupFullName, setSignupFullName] = useState('');
   const [signupEmail, setSignupEmail] = useState('');
   const [signupPhone, setSignupPhone] = useState('');
+  const [signupAddress, setSignupAddress] = useState('');
+  const [signupMentorName, setSignupMentorName] = useState('');
+  const [signupMentorPhone, setSignupMentorPhone] = useState('');
   const [signupPassword, setSignupPassword] = useState('');
   const [signupConfirmPassword, setSignupConfirmPassword] = useState('');
   const [showSignupPassword, setShowSignupPassword] = useState(false);
@@ -604,6 +607,9 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
           licenseNumber,
           facility,
           specialty,
+          address: signupAddress.trim() || undefined,
+          mentorName: portalRole === 'user' ? (signupMentorName.trim() || undefined) : undefined,
+          mentorPhone: portalRole === 'user' ? (signupMentorPhone.trim() || undefined) : undefined,
           securityPin: pin,
           adminMasterKey: masterKey,
           challengeId: regChallenge.challengeId,
@@ -1915,6 +1921,36 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                       <p className="text-[10px] text-cyan-300/80 -mt-2 pl-2">
                         Required for bedside telemetry lock & confidential medical records access.
                       </p>
+
+                      {/* Optional Address & Registered Patient Mentor for Group Chat + Emergency Alarming */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <input
+                          type="text"
+                          value={signupAddress}
+                          onChange={(e) => setSignupAddress(e.target.value)}
+                          placeholder="City / District (Group Chat)"
+                          className="w-full px-3.5 py-2.5 bg-[#061533]/80 border border-cyan-600/30 rounded-xl text-xs text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400"
+                        />
+                        <input
+                          type="text"
+                          value={signupMentorName}
+                          onChange={(e) => setSignupMentorName(e.target.value)}
+                          placeholder="Patient Mentor Name (Optional)"
+                          className="w-full px-3.5 py-2.5 bg-[#061533]/80 border border-cyan-600/30 rounded-xl text-xs text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400"
+                        />
+                      </div>
+                      <div className="relative">
+                        <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-cyan-400">
+                          <Phone size={15} />
+                        </div>
+                        <input
+                          type="tel"
+                          value={signupMentorPhone}
+                          onChange={(e) => setSignupMentorPhone(e.target.value)}
+                          placeholder="Patient Mentor Phone for Private Sensor Alarms (Optional)"
+                          className="w-full pl-10 pr-4 py-2.5 bg-[#061533]/80 border border-cyan-600/30 rounded-xl text-xs text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400"
+                        />
+                      </div>
                     </>
                   )}
 

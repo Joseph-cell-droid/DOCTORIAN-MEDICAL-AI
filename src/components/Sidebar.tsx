@@ -9,7 +9,8 @@ import {
   Bell,
   Settings,
   ShieldCheck,
-  Activity
+  Activity,
+  Compass
 } from 'lucide-react';
 import { Logo } from './Logo';
 
@@ -21,7 +22,8 @@ export type NavTab =
   | 'consult'
   | 'records'
   | 'reminders'
-  | 'settings';
+  | 'settings'
+  | 'biomatic';
 
 interface SidebarProps {
   currentView: NavTab;
@@ -38,6 +40,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }) => {
   const navItems = [
     { id: 'home' as NavTab, label: 'Home', icon: Home },
+    { id: 'biomatic' as NavTab, label: 'Search Hub', icon: Compass },
     { id: 'pharmacy' as NavTab, label: 'Pharmacy', icon: ShoppingCart, badge: cartCount > 0 ? cartCount : undefined },
     { id: 'meds' as NavTab, label: 'Medications', icon: Pill },
     { id: 'prescriptions' as NavTab, label: 'Prescriptions', icon: FileText },

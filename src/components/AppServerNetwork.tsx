@@ -41,7 +41,9 @@ import {
   MapPin,
   Tag,
   Paperclip,
-  Languages
+  Languages,
+  Sparkles,
+  PhoneCall
 } from 'lucide-react';
 import { SUPPORTED_LANGUAGES, getAppLanguage, normalizeLanguageCode } from '../utils/translations';
 import {
@@ -97,6 +99,8 @@ import {
   encodePollMessage,
   parsePollMessage,
   computeSmartReplyChips,
+  buildLocalThreadSummary,
+  formatConditionVitalsSnapshot,
   formatChatDayDivider,
   type PinnedMessageEntry
 } from '../utils/groupChatSmartFeatures';
@@ -280,6 +284,24 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
     };
   }, []);
 
+  // Registered patient conditions & quick onboarding bar for newly registered users
+  const [myConditions, setMyConditions] = useState<string[]>(() =>
+    currentUser?.conditions
+      ? String(currentUser.conditions)
+          .split(/[,;|]+/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : []
+  );
+  const [setupAddress, setSetupAddress] = useState<string>(() => currentUser?.address || currentUser?.facility || '');
+  const [setupMentorName, setSetupMentorName] = useState<string>(() => currentUser?.mentorName || '');
+  const [setupMentorPhone, setSetupMentorPhone] = useState<string>(() => currentUser?.mentorPhone || '');
+  const [isSavingSetup, setIsSavingSetup] = useState(false);
+  const [setupDismissed, setSetupDismissed] = useState(false);
+  const [threadSummaryText, setThreadSummaryText] = useState<string | null>(null);
+  const [isSummarizingThread, setIsSummarizingThread] = useState(false);
+  const prevUserIdRef = useRef<string | null>(currentUser?.id || null);
+
   // Zero-Internet Direct LAN P2P WebRTC state
   const [p2pPeers, setP2pPeers] = useState<Array<{ id: string; label: string; state: string; connectedAt?: string }>>(() => getOfflineP2PPeers());
   const [p2pHostPeerId, setP2pHostPeerId] = useState<string | null>(null);
@@ -301,16 +323,88 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
     return currentUser?.specialty ? [currentUser.specialty] : [];
   }, [currentUser?.interests, currentUser?.specialty]);
 
+  // Clean state hygiene when switching accounts or signing up a newly registered user
   useEffect(() => {
-    if (currentUser?.address || currentUser?.facility) {
-      setTargetAddress((prev) => prev || currentUser.address || currentUser.facility || '');
-      setBroadcastAddress((prev) => prev || currentUser.address || currentUser.facility || '');
+    const nextId = currentUser?.id || null;
+    const prevId = prevUserIdRef.current;
+    if (nextId !== prevId) {
+      prevUserIdRef.current = nextId;
+      setSelectedPeerId('room:general_ward');
+      setMessageText('');
+      setMessageSubject('');
+      setReplyingTo(null);
+      setThreadSearchQuery('');
+      setThreadSummaryText(null);
+      setTranslatedMessagesMap({});
+      setSetupDismissed(false);
+      setMobileThreadOpen(false);
+      setTargetAddress(currentUser?.address || currentUser?.facility || '');
+      setBroadcastAddress(currentUser?.address || currentUser?.facility || '');
+      setTargetInterests(
+        Array.isArray(currentUser?.interests) && currentUser.interests.length > 0
+          ? currentUser.interests
+          : currentUser?.specialty
+          ? [currentUser.specialty]
+          : ['General Medicine']
+      );
+      setBroadcastInterests(
+        Array.isArray(currentUser?.interests) && currentUser.interests.length > 0
+          ? currentUser.interests
+          : ['General Medicine']
+      );
+    } else {
+      if (currentUser?.address || currentUser?.facility) {
+        setTargetAddress((prev) => prev || currentUser.address || currentUser.facility || '');
+        setBroadcastAddress((prev) => prev || currentUser.address || currentUser.facility || '');
+      }
+      if (Array.isArray(currentUser?.interests) && currentUser.interests.length > 0) {
+        setTargetInterests(currentUser.interests);
+        setBroadcastInterests(currentUser.interests);
+      }
     }
-    if (Array.isArray(currentUser?.interests) && currentUser.interests.length > 0) {
-      setTargetInterests(currentUser.interests);
-      setBroadcastInterests(currentUser.interests);
+
+    setSetupAddress(currentUser?.address || currentUser?.facility || '');
+    setSetupMentorName(currentUser?.mentorName || '');
+    setSetupMentorPhone(currentUser?.mentorPhone || '');
+
+    if (currentUser && currentUser.role !== 'guest') {
+      api.patientMemory
+        .getMe()
+        .then((res) => {
+          const pm = res?.patientMemory;
+          if (!pm) return;
+          let parsedConds: string[] = [];
+          if (pm.chronic_conditions) {
+            try {
+              const p = JSON.parse(pm.chronic_conditions);
+              if (Array.isArray(p)) parsedConds = p.map(String).filter(Boolean);
+            } catch {
+              parsedConds = String(pm.chronic_conditions)
+                .split(/[,;|]+/)
+                .map((s) => s.trim())
+                .filter(Boolean);
+            }
+          }
+          if (parsedConds.length > 0) setMyConditions(parsedConds);
+          if (pm.mentor_name) setSetupMentorName((prev) => prev || pm.mentor_name);
+          if (pm.mentor_phone) setSetupMentorPhone((prev) => prev || pm.mentor_phone);
+          if (pm.district) setSetupAddress((prev) => prev || pm.district);
+        })
+        .catch(() => {});
+    } else {
+      setMyConditions([]);
     }
-  }, [currentUser?.address, currentUser?.facility, currentUser?.interests]);
+  }, [
+    currentUser?.id,
+    currentUser?.address,
+    currentUser?.facility,
+    currentUser?.interests,
+    currentUser?.specialty,
+    currentUser?.mentorName,
+    currentUser?.mentorPhone,
+    currentUser?.conditions,
+    currentUser?.role
+  ]);
 
   const refreshOfflineTelemetry = useCallback(() => {
     const netOk =
@@ -725,11 +819,107 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
     };
     const sourceLabel = sensorConnection.connected
       ? `${sensorConnection.deviceName || sensorConnection.type?.toUpperCase()} (Live)`
-      : 'Recent Check';
-    setMessageSubject('Vitals Update');
+      : 'Watch / Sensor Baseline';
+    setMessageSubject('Condition & Sensor Check-In');
     setMessageText(
-      `[VITALS · ${sourceLabel}]\nHR: ${Math.round(v.heartRate)} bpm | SpO2: ${Math.round(v.spo2)}% | Temp: ${Number(v.temperature).toFixed(1)}°C | BP: ${Math.round(v.systolicBP)}/${Math.round(v.diastolicBP)} mmHg`
+      formatConditionVitalsSnapshot({
+        patientName: currentUser?.displayName,
+        conditions: myConditions,
+        vitals: v,
+        sourceLabel
+      })
     );
+  };
+
+  const handleSaveQuickSetup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser || isGuestOrLoggedOut) return;
+    setIsSavingSetup(true);
+    try {
+      const updatedUser = await api.auth.updateProfile({
+        address: setupAddress.trim() || undefined,
+        mentorName: setupMentorName.trim() || undefined,
+        mentorPhone: setupMentorPhone.trim() || undefined
+      });
+      await api.patientMemory
+        .updateMe({
+          district: setupAddress.trim() || undefined,
+          mentorName: setupMentorName.trim() || undefined,
+          mentorPhone: setupMentorPhone.trim() || undefined
+        })
+        .catch(() => {});
+      if (onUpdateUser && updatedUser) onUpdateUser(updatedUser);
+      if (setupAddress.trim()) setTargetAddress(setupAddress.trim());
+      setSetupDismissed(true);
+      onShowToast?.('Profile district and patient mentor saved.', 'success');
+    } catch (err: any) {
+      onShowToast?.(err?.message || 'Could not save setup details.', 'error');
+    } finally {
+      setIsSavingSetup(false);
+    }
+  };
+
+  const handleSummarizeThread = async () => {
+    const roomOrPeerName = selectedRoom ? selectedRoom.name : selectedPeer?.displayName || 'Chat';
+    setIsSummarizingThread(true);
+    try {
+      const localSummary = buildLocalThreadSummary(messages, roomOrPeerName, myConditions);
+      if (messages.length < 2 || api.isOffline()) {
+        setThreadSummaryText(localSummary);
+        return;
+      }
+      const recentSnippet = messages
+        .slice(-10)
+        .map((m) => `${m.senderName}: ${m.content.slice(0, 140)}`)
+        .join('\n');
+      const res = await api.ai.aiChat(
+        `Summarize this medical chat thread cleanly in 2 plain sentences focusing on key patient updates and next steps:\n${recentSnippet}`,
+        'You are a concise medical communication summarizer. Plain text only.',
+        'gemini-3.5-flash-lite',
+        0.2,
+        false
+      );
+      setThreadSummaryText(res?.text?.trim() || localSummary);
+    } catch {
+      setThreadSummaryText(buildLocalThreadSummary(messages, roomOrPeerName, myConditions));
+    } finally {
+      setIsSummarizingThread(false);
+    }
+  };
+
+  const handlePrivateDoctorMentorEscalation = async () => {
+    if (isGuestOrLoggedOut) {
+      onShowToast?.('Sign in with a registered account to send a private clinician & mentor alarm.', 'info');
+      return;
+    }
+    try {
+      const res = await triggerDoctorMentorCallAlarm({
+        targetRole: 'both',
+        mentorName: setupMentorName || currentUser?.mentorName || undefined,
+        mentorPhone: setupMentorPhone || currentUser?.mentorPhone || undefined,
+        mentorUserId: currentUser?.mentorUserId || undefined,
+        senderName: currentUser?.displayName || 'Patient',
+        priority: 'stat_emergency',
+        reason: `Private escalation from ${selectedRoom?.name || selectedPeer?.displayName || 'Group Chat'}${
+          myConditions.length > 0 ? ` (${myConditions.join(', ')})` : ''
+        }`,
+        vitals: liveVitals
+          ? {
+              heartRate: Math.round(liveVitals.heartRate),
+              spo2: Math.round(liveVitals.spo2),
+              temperature: Number(liveVitals.temperature.toFixed(1)),
+              systolicBP: Math.round(liveVitals.systolicBP)
+            }
+          : undefined,
+        autoEscalateSeconds: 25
+      });
+      onShowToast?.(
+        `Private alarm sent ONLY to ${res.alarm.doctorName} (on-duty) & ${res.alarm.mentorName}. Not broadcast to group.`,
+        'success'
+      );
+    } catch (err: any) {
+      onShowToast?.(err?.message || 'Unable to send private alarm', 'error');
+    }
   };
 
   const emitComposerTyping = (active: boolean) => {
@@ -928,7 +1118,9 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
         if (resolvedPriority === 'stat_emergency') {
           void triggerDoctorMentorCallAlarm({
             targetRole: 'both',
-            doctorName: selectedRoom.name,
+            mentorName: setupMentorName || currentUser?.mentorName || undefined,
+            mentorPhone: setupMentorPhone || currentUser?.mentorPhone || undefined,
+            mentorUserId: currentUser?.mentorUserId || undefined,
             senderName: currentUser?.displayName || 'Group Chat',
             priority: 'stat_emergency',
             reason: `Urgent (${selectedRoom.name}): ${cleanText.slice(0, 120)}`,
@@ -1146,8 +1338,14 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
 
   const smartReplyChips = computeSmartReplyChips(
     messages[messages.length - 1]?.content,
-    Boolean(selectedRoom)
+    Boolean(selectedRoom),
+    myConditions
   );
+
+  const needsNewUserSetup =
+    !isGuestOrLoggedOut &&
+    !setupDismissed &&
+    (!(currentUser?.address || currentUser?.facility) || !(currentUser?.mentorPhone || currentUser?.mentorName));
 
   const isTypingInCurrentThread = Boolean(
     typingBanner &&
@@ -1511,33 +1709,74 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
 
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        const roomCode = `ROOM-${selectedPeerId.replace(/[^A-Z0-9]/gi, '').slice(0, 6).toUpperCase()}`;
+                        const peerName = selectedRoom ? selectedRoom.name : (selectedPeer?.displayName || 'Contact');
+                        const peerSubtitle = selectedRoom ? `${onlineUserIds.length || 1} active in group` : (selectedPeer?.role || 'Voice Call');
+                        const peerAvatar = !selectedRoom && selectedPeer?.photoURL ? selectedPeer.photoURL : undefined;
                         window.dispatchEvent(
                           new CustomEvent('doctorian-open-voice-call', {
-                            detail: { roomId: `ROOM-${selectedPeerId.replace(/[^A-Z0-9]/gi, '').slice(0, 6).toUpperCase()}` }
+                            detail: {
+                              roomId: roomCode,
+                              peerName,
+                              peerSubtitle,
+                              peerAvatar,
+                              isGroup: Boolean(selectedRoom)
+                            }
                           })
-                        )
-                      }
+                        );
+                      }}
                       title="Voice Call"
-                      className="w-9 h-9 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer"
+                      className="w-10 h-10 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-slate-700 dark:text-slate-200 flex items-center justify-center cursor-pointer transition-colors"
                     >
                       <Phone size={18} />
                     </button>
 
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        const roomCode = `ROOM-${selectedPeerId.replace(/[^A-Z0-9]/gi, '').slice(0, 6).toUpperCase()}`;
+                        const peerName = selectedRoom ? selectedRoom.name : (selectedPeer?.displayName || 'Contact');
+                        const peerSubtitle = selectedRoom ? `${onlineUserIds.length || 1} active in group` : (selectedPeer?.role || 'Video Call');
+                        const peerAvatar = !selectedRoom && selectedPeer?.photoURL ? selectedPeer.photoURL : undefined;
                         window.dispatchEvent(
                           new CustomEvent('doctorian-open-video-call', {
-                            detail: { roomId: `ROOM-${selectedPeerId.replace(/[^A-Z0-9]/gi, '').slice(0, 6).toUpperCase()}` }
+                            detail: {
+                              roomId: roomCode,
+                              peerName,
+                              peerSubtitle,
+                              peerAvatar,
+                              isGroup: Boolean(selectedRoom)
+                            }
                           })
-                        )
-                      }
+                        );
+                      }}
                       title="Video Call"
-                      className="w-9 h-9 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer"
+                      className="w-10 h-10 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-slate-700 dark:text-slate-200 flex items-center justify-center cursor-pointer transition-colors"
                     >
                       <Video size={18} />
                     </button>
+
+                    <button
+                      type="button"
+                      onClick={() => void handleSummarizeThread()}
+                      disabled={isSummarizingThread}
+                      title="Smart Thread Summary"
+                      className="w-9 h-9 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer"
+                    >
+                      <Sparkles size={17} className={isSummarizingThread ? 'animate-pulse text-[#00a884]' : ''} />
+                    </button>
+
+                    {!isGuestOrLoggedOut && (
+                      <button
+                        type="button"
+                        onClick={() => void handlePrivateDoctorMentorEscalation()}
+                        title="Privately Alert 1 Random On-Duty Doctor & Your Mentor"
+                        className="w-9 h-9 rounded-full hover:bg-rose-500/10 text-rose-600 dark:text-rose-400 flex items-center justify-center cursor-pointer"
+                      >
+                        <PhoneCall size={17} />
+                      </button>
+                    )}
 
                     <button
                       type="button"
@@ -1566,7 +1805,18 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
 
                     {/* Clean WhatsApp Dropdown Menu */}
                     {moreMenuOpen && (
-                      <div className="absolute right-0 top-11 w-52 rounded-xl bg-white dark:bg-[#233138] border border-slate-200 dark:border-slate-700 shadow-lg py-1.5 text-xs z-50">
+                      <div className="absolute right-0 top-11 w-56 rounded-xl bg-white dark:bg-[#233138] border border-slate-200 dark:border-slate-700 shadow-lg py-1.5 text-xs z-50">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            void handleSummarizeThread();
+                          }}
+                          className="w-full px-4 py-2 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#182229] flex items-center gap-2.5 cursor-pointer"
+                        >
+                          <Sparkles size={14} />
+                          <span>Summarize chat</span>
+                        </button>
                         <button
                           type="button"
                           onClick={() => {
@@ -1766,6 +2016,71 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                         <X size={14} />
                       </button>
                     )}
+                  </div>
+                )}
+
+                {/* Inline Non-Blocking Setup Bar for Newly Registered Users */}
+                {needsNewUserSetup && (
+                  <form
+                    onSubmit={handleSaveQuickSetup}
+                    className="relative z-10 px-4 py-2 bg-white dark:bg-[#182229] border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center gap-2 text-xs"
+                  >
+                    <span className="font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                      Finish setup:
+                    </span>
+                    <input
+                      type="text"
+                      value={setupAddress}
+                      onChange={(e) => setSetupAddress(e.target.value)}
+                      placeholder="District / Address"
+                      className="px-2.5 py-1 rounded-lg bg-[#f0f2f5] dark:bg-[#202c33] text-slate-900 dark:text-white focus:outline-none w-32 sm:w-36"
+                    />
+                    <input
+                      type="text"
+                      value={setupMentorName}
+                      onChange={(e) => setSetupMentorName(e.target.value)}
+                      placeholder="Mentor name"
+                      className="px-2.5 py-1 rounded-lg bg-[#f0f2f5] dark:bg-[#202c33] text-slate-900 dark:text-white focus:outline-none w-32 sm:w-36"
+                    />
+                    <input
+                      type="tel"
+                      value={setupMentorPhone}
+                      onChange={(e) => setSetupMentorPhone(e.target.value)}
+                      placeholder="Mentor phone"
+                      className="px-2.5 py-1 rounded-lg bg-[#f0f2f5] dark:bg-[#202c33] text-slate-900 dark:text-white focus:outline-none w-32 sm:w-36"
+                    />
+                    <button
+                      type="submit"
+                      disabled={isSavingSetup}
+                      className="px-3 py-1 rounded-lg bg-[#00a884] text-white font-medium cursor-pointer whitespace-nowrap disabled:opacity-50"
+                    >
+                      {isSavingSetup ? 'Saving...' : 'Save'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSetupDismissed(true)}
+                      aria-label="Dismiss setup bar"
+                      className="ml-auto p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+                    >
+                      <X size={14} />
+                    </button>
+                  </form>
+                )}
+
+                {/* Smart Thread Summary Banner */}
+                {threadSummaryText && (
+                  <div className="relative z-10 px-4 py-2 bg-white/95 dark:bg-[#182229] border-b border-slate-200 dark:border-slate-800 flex items-start justify-between gap-2 text-xs">
+                    <div className="flex items-start gap-2 min-w-0">
+                      <Sparkles size={13} className="text-[#00a884] shrink-0 mt-0.5" />
+                      <p className="text-slate-700 dark:text-slate-200 leading-snug">{threadSummaryText}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setThreadSummaryText(null)}
+                      className="text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer shrink-0"
+                    >
+                      <X size={14} />
+                    </button>
                   </div>
                 )}
 
@@ -2276,8 +2591,21 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                           className="px-3 py-1.5 rounded-lg bg-[#f0f2f5] dark:bg-[#2a3942] text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
                         >
                           <HeartPulse size={13} className="text-rose-500" />
-                          <span>Vitals</span>
+                          <span>Conditions &amp; Vitals</span>
                         </button>
+                        {!isGuestOrLoggedOut && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAttachMenuOpen(false);
+                              void handlePrivateDoctorMentorEscalation();
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <PhoneCall size={13} />
+                            <span>Alert Doctor &amp; Mentor (Private)</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => {

@@ -1812,7 +1812,7 @@ export const TelemetryCastManager: React.FC = () => {
       const response = await api.ai.aiChat(
         [{ role: 'user', text: prompt }],
         "You are Doctorian Sports Intelligence. Return only valid raw JSON.",
-        "gemini-3.7-flash"
+        "gemini-4-hydrogen"
       );
 
       const cleaned = response.text.replace(/```json|```/g, '').trim();

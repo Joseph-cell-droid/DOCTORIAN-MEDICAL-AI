@@ -683,7 +683,7 @@ Ensure the output is highly clinical, professional, well-structured, clean, and 
       const response = await apiModule.api.ai.aiChat(
         `Analyze the following continuous telemetry bundle:\n${telemetryPayload}`,
         systemPrompt,
-        "gemini-3.7-flash"
+        "gemini-4-hydrogen"
       );
       setAiReport(response.text);
       addLog("✓ Continuous sensor trend analysis successfully compiled by Doctorian AI.", "success");

@@ -28,7 +28,8 @@ import {
   Moon,
   LogOut,
   LogIn,
-  Download
+  Download,
+  Compass
 } from 'lucide-react';
 import { AndroidAppButtons, CLINICAL_MODULES_REGISTRY } from './AndroidAppButtons';
 import { useAppLanguage, SUPPORTED_LANGUAGES, normalizeLanguageCode, setAppLanguage } from '../utils/translations';
@@ -172,10 +173,10 @@ export const ALL_APP_PAGES: PageItem[] = [
   },
   {
     id: 'biomatic',
-    label: 'Research Hub',
-    subtitle: 'Google medical search & trials',
+    label: 'Search Hub',
+    subtitle: 'Research & medical search',
     category: 'diag',
-    icon: <Search size={20} className="text-blue-600" />,
+    icon: <Compass size={20} className="text-blue-600" />,
   },
   {
     id: 'profile',

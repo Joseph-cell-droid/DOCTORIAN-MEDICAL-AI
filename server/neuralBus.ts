@@ -4,6 +4,15 @@ import { WebSocketServer, WebSocket } from 'ws';
 import jwt from 'jsonwebtoken';
 import { db, logAudit } from './db.ts';
 import { SERVER_SECRETS, isTrackedSessionValid } from './security.ts';
+import {
+  evaluateConditionAndTrendWorsening,
+  getAllCachedPatientWatchStates,
+  getCachedPatientWatchState,
+  getRecentReadingsForPatient,
+  loadPatientRecordForWatch,
+  parseConditionsField,
+  recordPatientWatchState
+} from './watchEvaluator.ts';
 
 export type NeuralSignalType =
   | 'signal'
@@ -49,6 +58,8 @@ export interface NeuralSignalInput {
   clientMsgId?: string | null;
   clientCreatedAt?: string | null;
   deliveryMode?: 'online' | 'offline_sync' | 'lan_p2p';
+  targetedOnly?: boolean;
+  targetedUserIds?: string[];
 }
 
 export interface PersistedNeuralMessage {
@@ -67,6 +78,8 @@ export interface PersistedNeuralMessage {
   targetAddress?: string;
   targetInterests?: string[];
   matchedUserCount?: number;
+  targetedOnly?: boolean;
+  targetedUserIds?: string[];
   recipientId: string;
   recipientName?: string;
   targetRole: string;
@@ -551,6 +564,12 @@ function mapRowToSignal(row: any): PersistedNeuralMessage {
     targetAddress,
     targetInterests: targetInterests.length > 0 ? targetInterests : undefined,
     matchedUserCount: typeof parsedPayload?.matchedUserCount === 'number' ? parsedPayload.matchedUserCount : undefined,
+    targetedOnly: Boolean(
+      parsedPayload?.targetedOnly ||
+      row.channel === 'clinical_call_alarm' ||
+      row.channel === 'clinical_call_alarm_sync'
+    ),
+    targetedUserIds: Array.isArray(parsedPayload?.targetedUserIds) ? parsedPayload.targetedUserIds : undefined,
     recipientId: row.target_user_id || row.target_role || 'all',
     recipientName: row.recipient_name || undefined,
     targetRole: row.target_role || 'all',
@@ -576,17 +595,47 @@ function broadcastToSockets(signal: PersistedNeuralMessage) {
     signal.audienceMode !== 'channel_all' &&
     (Boolean(signal.targetAddress) || Boolean(signal.targetInterests && signal.targetInterests.length > 0));
 
+  const isDirectRecipientId =
+    Boolean(signal.recipientId) &&
+    signal.recipientId !== 'all' &&
+    !signal.recipientId.startsWith('role:') &&
+    !signal.recipientId.startsWith('room:');
+
+  const isPrivateTargeted =
+    signal.targetedOnly === true ||
+    signal.payload?.targetedOnly === true ||
+    signal.channel === 'clinical_call_alarm' ||
+    signal.channel === 'clinical_call_alarm_sync';
+
+  const explicitTargetIds = new Set<string>(
+    [
+      signal.senderId,
+      isDirectRecipientId ? signal.recipientId : '',
+      ...(Array.isArray(signal.targetedUserIds) ? signal.targetedUserIds : []),
+      ...(Array.isArray(signal.payload?.targetedUserIds) ? signal.payload.targetedUserIds : [])
+    ]
+      .map((id) => String(id || '').trim())
+      .filter(Boolean)
+  );
+
   for (const client of activeClients) {
     if (client.ws.readyState !== WebSocket.OPEN) continue;
+
+    // Strict participant-only delivery for private doctor/mentor sensor & call alarms
+    if (isPrivateTargeted) {
+      if (explicitTargetIds.has(client.userId)) {
+        try {
+          client.ws.send(frame);
+        } catch {
+          // Ignore broken pipes
+        }
+      }
+      continue;
+    }
 
     // Role & recipient routing
     const isTargetedUser = Boolean(signal.recipientId && signal.recipientId === client.userId);
     const isSender = signal.senderId === client.userId;
-    const isDirectRecipientId =
-      Boolean(signal.recipientId) &&
-      signal.recipientId !== 'all' &&
-      !signal.recipientId.startsWith('role:') &&
-      !signal.recipientId.startsWith('room:');
     const isAllBroadcast = signal.targetRole === 'all' && !isDirectRecipientId;
     const isRoleMatch = signal.targetRole === client.role || (signal.targetRole === 'doctor' && client.role === 'nurse');
     const isAdminObserver = client.role === 'admin';
@@ -678,8 +727,31 @@ export function dispatchNeuralSignal(input: NeuralSignalInput): PersistedNeuralM
     }).length;
   }
 
+  const cleanTargetedUserIds = Array.from(
+    new Set(
+      [
+        ...(Array.isArray(input.targetedUserIds) ? input.targetedUserIds : []),
+        ...(Array.isArray(input.payload?.targetedUserIds) ? input.payload.targetedUserIds : []),
+        input.targetUserId || ''
+      ]
+        .map((id) => String(id || '').trim())
+        .filter(Boolean)
+    )
+  );
+  const targetedOnly = Boolean(
+    input.targetedOnly ||
+    input.payload?.targetedOnly ||
+    channel === 'clinical_call_alarm' ||
+    channel === 'clinical_call_alarm_sync'
+  );
+
   const mergedPayload: Record<string, any> | undefined =
-    input.payload || audienceMode !== 'channel_all' || cleanTargetAddress || cleanTargetInterests.length > 0
+    input.payload ||
+    audienceMode !== 'channel_all' ||
+    cleanTargetAddress ||
+    cleanTargetInterests.length > 0 ||
+    targetedOnly ||
+    cleanTargetedUserIds.length > 0
       ? {
           ...(input.payload || {}),
           ...(audienceMode !== 'channel_all' ? { audienceMode } : {}),
@@ -687,7 +759,9 @@ export function dispatchNeuralSignal(input: NeuralSignalInput): PersistedNeuralM
           ...(cleanTargetInterests.length > 0 ? { targetInterests: cleanTargetInterests } : {}),
           ...(resolvedSenderAddress ? { senderAddress: resolvedSenderAddress } : {}),
           ...(resolvedSenderInterests.length > 0 ? { senderInterests: resolvedSenderInterests } : {}),
-          ...(typeof matchedUserCount === 'number' ? { matchedUserCount } : {})
+          ...(typeof matchedUserCount === 'number' ? { matchedUserCount } : {}),
+          ...(targetedOnly ? { targetedOnly: true } : {}),
+          ...(cleanTargetedUserIds.length > 0 ? { targetedUserIds: cleanTargetedUserIds } : {})
         }
       : undefined;
 
@@ -746,6 +820,8 @@ export function dispatchNeuralSignal(input: NeuralSignalInput): PersistedNeuralM
     targetAddress: cleanTargetAddress || undefined,
     targetInterests: cleanTargetInterests.length > 0 ? cleanTargetInterests : undefined,
     matchedUserCount,
+    targetedOnly: targetedOnly || undefined,
+    targetedUserIds: cleanTargetedUserIds.length > 0 ? cleanTargetedUserIds : undefined,
     recipientId: input.targetUserId || targetRole,
     recipientName: input.recipientName || undefined,
     targetRole,
@@ -761,8 +837,8 @@ export function dispatchNeuralSignal(input: NeuralSignalInput): PersistedNeuralM
 
   broadcastToSockets(persisted);
 
-  // Server-to-Self Autonomous Neural Reaction Loop
-  if (!input.skipSelfLoop && input.senderId !== 'neural-core-server') {
+  // Server-to-Self Autonomous Neural Reaction Loop (never leak targetedOnly alarms to global doctor broadcast)
+  if (!input.skipSelfLoop && !targetedOnly && input.senderId !== 'neural-core-server') {
     runAutonomousServerSelfLoop(persisted);
   }
 
@@ -771,6 +847,14 @@ export function dispatchNeuralSignal(input: NeuralSignalInput): PersistedNeuralM
 
 function runAutonomousServerSelfLoop(trigger: PersistedNeuralMessage) {
   try {
+    if (
+      trigger.targetedOnly ||
+      trigger.payload?.targetedOnly ||
+      trigger.channel === 'clinical_call_alarm' ||
+      trigger.channel === 'clinical_call_alarm_sync'
+    ) {
+      return;
+    }
     // 1. Critical Alarms & Biometric Sensor Spikes -> Server routes escalation alert to clinicians & admins
     if (
       trigger.eventType === 'alarm' ||
@@ -893,7 +977,21 @@ export function queryNeuralMessages(opts: {
     .prepare(`SELECT * FROM neural_messages ${whereSql} ORDER BY created_at DESC LIMIT ?`)
     .all(...params, limit) as any[];
 
-  const mapped = rows.reverse().map(mapRowToSignal);
+  const mapped = rows.reverse().map(mapRowToSignal).filter((sig) => {
+    const isPrivate =
+      sig.targetedOnly === true ||
+      sig.payload?.targetedOnly === true ||
+      sig.channel === 'clinical_call_alarm' ||
+      sig.channel === 'clinical_call_alarm_sync';
+    if (!isPrivate) return true;
+    if (!opts.userId) return false;
+    if (sig.senderId === opts.userId || sig.recipientId === opts.userId) return true;
+    const allowedIds = [
+      ...(Array.isArray(sig.targetedUserIds) ? sig.targetedUserIds : []),
+      ...(Array.isArray(sig.payload?.targetedUserIds) ? sig.payload.targetedUserIds : [])
+    ];
+    return allowedIds.includes(opts.userId);
+  });
 
   // When an authenticated user reads group/channel history, honor address & sender-interest targeting
   if (!opts.peerId && opts.userId) {
@@ -926,7 +1024,27 @@ export function queryNeuralMessages(opts: {
   return mapped;
 }
 
-export function initNeuralBus(httpServer: http.Server) {
+let onWatchWorseningHook: ((ctx: {
+  patientId: string;
+  patientName: string;
+  patientRecord: any;
+  heartRate: number;
+  spo2: number;
+  temperature: number;
+  systolicBP: number;
+  diastolicBP: number;
+  respiratoryRate: number;
+  registeredConditions: string[];
+  worseningSummary: string;
+}) => void | Promise<void>) | undefined;
+
+export function initNeuralBus(
+  httpServer: http.Server,
+  hooks?: {
+    onWatchWorseningAlarm?: typeof onWatchWorseningHook;
+  }
+) {
+  onWatchWorseningHook = hooks?.onWatchWorseningAlarm;
   if (wssInstance) return wssInstance;
 
   wssInstance = new WebSocketServer({ noServer: true });
@@ -959,15 +1077,27 @@ export function initNeuralBus(httpServer: http.Server) {
   watchWssInstance.on('connection', (ws: WebSocket) => {
     watchVitalsClients.add(ws);
     try {
+      const cachedPatients = getAllCachedPatientWatchStates();
+      if (cachedPatients.length > 0) {
+        ws.send(JSON.stringify({
+          type: 'vitals_snapshot',
+          patients: cachedPatients,
+          ts: Date.now()
+        }));
+      }
       const latest = db.prepare('SELECT * FROM watch_device_vitals ORDER BY created_at DESC LIMIT 1').get() as any;
       if (latest) {
         ws.send(JSON.stringify({
           type: 'vitals_update',
           deviceId: latest.device_id,
+          patientId: latest.patient_id,
           patientName: latest.patient_name,
           heartRate: latest.heart_rate,
           spo2: latest.spo2,
           temperature: latest.temperature,
+          systolicBP: latest.systolic_bp || 120,
+          diastolicBP: latest.diastolic_bp || 80,
+          respiratoryRate: latest.respiratory_rate || 16,
           ecg: latest.ecg_json ? JSON.parse(latest.ecg_json) : [0.1, 0.2, 0.15, 0.85, -0.35, 0.1],
           triage: latest.triage_json ? JSON.parse(latest.triage_json) : { status: latest.triage_status, score: latest.triage_score },
           timestamp: Date.parse(latest.created_at) || Date.now()
@@ -978,22 +1108,228 @@ export function initNeuralBus(httpServer: http.Server) {
     ws.on('message', (raw) => {
       try {
         const msg = JSON.parse(raw.toString());
+        if (msg?.type === 'ping') {
+          ws.send(JSON.stringify({ type: 'pong', clientTs: msg.clientTs ?? null, ts: Date.now() }));
+          return;
+        }
         if (msg?.type === 'vitals_stream' || msg?.heartRate !== undefined) {
-          const hr = Number(msg.heartRate || 74);
-          const spo2 = Number(msg.spo2 || 98);
-          const temp = Number(msg.temperature || 36.6);
-          const triage = computeWatchTriagePayload(hr, spo2, temp);
-          const payload = {
-            deviceId: String(msg.deviceId || 'WATCH-01').slice(0, 64),
-            patientName: String(msg.patientName || 'Monitored Patient').slice(0, 120),
+          const receivedAt = Date.now();
+          const deviceId = String(msg.deviceId || 'WATCH-01').slice(0, 64);
+          const rawPatientId = msg.patientId ? String(msg.patientId).slice(0, 64) : '';
+          const rawPatientName = msg.patientName ? String(msg.patientName).slice(0, 120) : '';
+          const patientRecord = loadPatientRecordForWatch(rawPatientId || undefined, rawPatientName || undefined);
+          const patientId = patientRecord?.id || rawPatientId || 'pat-001';
+          const patientName = patientRecord?.full_name || rawPatientName || 'Monitored Patient';
+
+          const hr = Math.max(25, Math.min(240, Math.round(Number(msg.heartRate || 74))));
+          const spo2 = Math.max(50, Math.min(100, Math.round(Number(msg.spo2 || 98))));
+          const temp = Math.max(30, Math.min(44, Number(Number(msg.temperature || 36.6).toFixed(1))));
+          const systolicBP = msg.systolicBP ? Math.round(Number(msg.systolicBP)) : 120;
+          const diastolicBP = msg.diastolicBP ? Math.round(Number(msg.diastolicBP)) : 80;
+          const respiratoryRate = msg.respiratoryRate ? Math.round(Number(msg.respiratoryRate)) : 16;
+          const ecg = Array.isArray(msg.ecg) ? msg.ecg.slice(0, 64) : [0.1, 0.2, 0.15, 0.85, -0.35, 0.1];
+
+          const registeredConditions = Array.from(
+            new Set([
+              ...parseConditionsField(msg.chronicConditions),
+              ...parseConditionsField(patientRecord?.chronic_conditions)
+            ])
+          );
+
+          const prevCached = getCachedPatientWatchState(patientId);
+          const previousReadings = getRecentReadingsForPatient(patientId, deviceId);
+          const worseningReport = evaluateConditionAndTrendWorsening({
             heartRate: hr,
             spo2,
             temperature: temp,
-            ecg: Array.isArray(msg.ecg) ? msg.ecg.slice(0, 64) : [0.1, 0.2, 0.15, 0.85, -0.35, 0.1],
-            triage,
-            timestamp: Number(msg.timestamp || Date.now())
+            systolicBP,
+            diastolicBP,
+            respiratoryRate,
+            conditions: registeredConditions,
+            previousReadings,
+            previousStatus: prevCached?.worseningReport?.healthStatus ?? null
+          });
+
+          const baseTriage = computeWatchTriagePayload(hr, spo2, temp);
+          const effectiveStatus: 'STABLE' | 'WATCH' | 'URGENT' =
+            worseningReport.isWorsening
+              ? 'URGENT'
+              : worseningReport.healthStatus === 'ATTENTION'
+              ? 'WATCH'
+              : baseTriage.status;
+          const effectiveScore =
+            worseningReport.severity === 'critical'
+              ? Math.min(baseTriage.score, 42)
+              : worseningReport.severity === 'worsening'
+              ? Math.min(baseTriage.score, 58)
+              : worseningReport.severity === 'attention'
+              ? Math.min(baseTriage.score, 78)
+              : baseTriage.score;
+
+          const triage = {
+            ...baseTriage,
+            status: effectiveStatus,
+            score: effectiveScore,
+            explanations: worseningReport.isWorsening || worseningReport.isImproving || worseningReport.healthStatus === 'ATTENTION'
+              ? {
+                  ...baseTriage.explanations,
+                  en: `${worseningReport.summary} (HR ${hr} bpm · SpO2 ${spo2}% · Temp ${temp}°C · BP ${systolicBP}/${diastolicBP})`
+                }
+              : baseTriage.explanations
           };
+
+          const shouldPersist =
+            !prevCached ||
+            worseningReport.statusChanged ||
+            worseningReport.isWorsening ||
+            receivedAt - prevCached.lastPersistedAt >= 5000;
+
+          const id = `wdv-${receivedAt}-${Math.random().toString(36).slice(2, 6)}`;
+          if (shouldPersist) {
+            try {
+              db.prepare(`
+                INSERT INTO watch_device_vitals (
+                  id, device_id, patient_id, patient_name, heart_rate, spo2, temperature,
+                  systolic_bp, diastolic_bp, respiratory_rate, ecg_json, triage_status, triage_score, triage_json, source
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              `).run(
+                id,
+                deviceId,
+                patientId,
+                patientName,
+                hr,
+                spo2,
+                temp,
+                systolicBP,
+                diastolicBP,
+                respiratoryRate,
+                JSON.stringify(ecg),
+                triage.status,
+                triage.score,
+                JSON.stringify(triage),
+                String(msg.source || 'watch_ws').slice(0, 32)
+              );
+            } catch {}
+          }
+
+          recordPatientWatchState(
+            patientId,
+            {
+              heartRate: hr,
+              spo2,
+              temperature: temp,
+              systolicBP,
+              diastolicBP,
+              respiratoryRate,
+              timestamp: receivedAt
+            },
+            {
+              patientId,
+              patientName,
+              deviceId,
+              heartRate: hr,
+              spo2,
+              temperature: temp,
+              systolicBP,
+              diastolicBP,
+              respiratoryRate,
+              ecg,
+              registeredConditions,
+              triage,
+              worseningReport,
+              source: String(msg.source || 'watch_ws').slice(0, 32),
+              timestamp: receivedAt,
+              lastPersistedAt: shouldPersist ? receivedAt : (prevCached?.lastPersistedAt || receivedAt)
+            }
+          );
+
+          const clientSentTs = Number(msg.clientSentAt || msg.timestamp || 0);
+          const transmissionLatencyMs =
+            clientSentTs > 0 && receivedAt >= clientSentTs && receivedAt - clientSentTs < 60000
+              ? receivedAt - clientSentTs
+              : 1;
+
+          const payload = {
+            id,
+            deviceId,
+            patientId,
+            patientName,
+            heartRate: hr,
+            spo2,
+            temperature: temp,
+            systolicBP,
+            diastolicBP,
+            respiratoryRate,
+            ecg,
+            triage,
+            worseningReport,
+            registeredConditions,
+            healthStatus: worseningReport.healthStatus,
+            deltas: worseningReport.deltas,
+            transmissionLatencyMs,
+            timestamp: receivedAt
+          };
+
           broadcastWatchVitalsUpdate(payload);
+          broadcastBiometricsPacket({
+            type: 'vitals',
+            data: {
+              patientId,
+              patientName,
+              heartRate: hr,
+              temperature: temp,
+              spo2,
+              systolicBP,
+              diastolicBP,
+              respiratoryRate,
+              healthStatus: worseningReport.healthStatus,
+              deltas: worseningReport.deltas,
+              timestamp: receivedAt
+            }
+          });
+
+          // Fast health status change propagation to clinicians/patient mesh when transitions occur
+          if (worseningReport.statusChanged || (worseningReport.isWorsening && (!prevCached || !prevCached.worseningReport.isWorsening))) {
+            dispatchNeuralSignal({
+              channel: 'clinical_alerts',
+              eventType: 'sensor',
+              senderId: patientRecord?.user_id || `sensor-${patientId}`,
+              senderName: patientName,
+              senderRole: 'patient',
+              targetRole: 'doctor',
+              subject: `Watch Status Change: ${patientName} → ${worseningReport.healthStatus}`,
+              content: `${worseningReport.summary} (HR ${hr} bpm, SpO2 ${spo2}%, Temp ${temp}°C, BP ${systolicBP}/${diastolicBP})`,
+              payload: {
+                eventSubtype: 'patient_health_status_change',
+                patientId,
+                patientName,
+                healthStatus: worseningReport.healthStatus,
+                previousStatus: worseningReport.previousStatus,
+                deltas: worseningReport.deltas,
+                registeredConditions,
+                conditionEvaluations: worseningReport.conditionEvaluations,
+                vitals: { heartRate: hr, spo2, temperature: temp, systolicBP, diastolicBP, respiratoryRate }
+              },
+              priority: worseningReport.severity === 'critical' ? 'stat_emergency' : worseningReport.isWorsening ? 'urgent' : 'normal',
+              skipSelfLoop: true
+            });
+          }
+
+          if (worseningReport.isWorsening && onWatchWorseningHook) {
+            void onWatchWorseningHook({
+              patientId,
+              patientName,
+              patientRecord,
+              heartRate: hr,
+              spo2,
+              temperature: temp,
+              systolicBP,
+              diastolicBP,
+              respiratoryRate,
+              registeredConditions,
+              worseningSummary: worseningReport.summary
+            });
+          }
         }
       } catch {}
     });

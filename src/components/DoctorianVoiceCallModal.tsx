@@ -23,7 +23,11 @@ import {
   SlidersHorizontal,
   Plus,
   Trash2,
-  Download
+  Download,
+  Lock,
+  ChevronDown,
+  UserPlus,
+  MoreHorizontal
 } from 'lucide-react';
 import { api, type TelephonyContact } from '../api';
 import { DoctorianLoader } from './DoctorianLoader';
@@ -60,6 +64,9 @@ interface DoctorianVoiceCallModalProps {
   onClose: () => void;
   onSwitchToVideo?: () => void;
   initialRoomId?: string;
+  initialPeerName?: string;
+  initialPeerSubtitle?: string;
+  initialPeerAvatar?: string;
 }
 
 const VOICE_BCP47_MAP: Record<string, { stt: string; tts: string }> = {
@@ -77,7 +84,10 @@ export const DoctorianVoiceCallModal: React.FC<DoctorianVoiceCallModalProps> = (
   isOpen,
   onClose,
   onSwitchToVideo,
-  initialRoomId
+  initialRoomId,
+  initialPeerName,
+  initialPeerSubtitle,
+  initialPeerAvatar
 }) => {
   const [selectedClinician, setSelectedClinician] = useState<ClinicianPersona>(UGANDAN_CLINICIAN_PERSONAS[0]);
   const [selectedLanguage, setSelectedLanguage] = useState<string>(() => {
@@ -99,8 +109,9 @@ export const DoctorianVoiceCallModal: React.FC<DoctorianVoiceCallModalProps> = (
   const [testPhrasePreview, setTestPhrasePreview] = useState<string>('');
 
   // Call Media & WebRTC Controls
-  const [isMicOn, setIsMicOn] = useState(false);
+  const [isMicOn, setIsMicOn] = useState<boolean>(() => Boolean(initialRoomId));
   const [isSpeakerOn, setIsSpeakerOn] = useState(true);
+  const [showCaptions, setShowCaptions] = useState(false);
   const [callSeconds, setCallSeconds] = useState(0);
   const [startedAt] = useState(() => new Date().toISOString());
   const [roomId] = useState(() => initialRoomId || createCallRoomId());
@@ -494,134 +505,200 @@ export const DoctorianVoiceCallModal: React.FC<DoctorianVoiceCallModalProps> = (
   if (!isOpen) return null;
 
   const currentContacts = directoryTab === 'doctor' ? directory.doctors : directory.patients;
+  const activeCallName = initialPeerName || selectedClinician.name;
+  const activeCallSubtitle = initialPeerSubtitle || selectedClinician.specialty;
+  const activeCallInitials = activeCallName
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((p) => p[0]?.toUpperCase() || '')
+    .join('') || 'DR';
+  const callTimerLabel =
+    callSeconds < 3 && !isClinicianSpeaking && !isMicOn
+      ? 'Calling…'
+      : isThinking
+      ? 'Connecting reply…'
+      : formatTimer(callSeconds);
 
   return (
     <div
-      className="fixed inset-0 z-[140] bg-[#040812] text-white flex flex-col justify-between overflow-hidden"
+      className="fixed inset-0 z-[140] bg-[#0b141a] text-white flex flex-col justify-between overflow-hidden select-none"
       role="dialog"
       aria-modal="true"
-      aria-label="Gemini Live Voice and Translation Studio"
+      aria-label="WhatsApp-style Voice Call"
     >
       <audio ref={remoteAudioRef} autoPlay playsInline />
-      <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_42%,rgba(6,182,212,0.16),transparent_64%)] pointer-events-none" />
 
-      {/* TOP OPEN STATUS STRIP — Zero cards, zero borders */}
-      <header className="relative z-10 flex items-center justify-between gap-4 px-5 sm:px-8 pt-5 pb-2 shrink-0">
-        <div className="flex items-center gap-3 min-w-0 text-xs sm:text-sm text-slate-300">
-          <span className="font-semibold text-white truncate">{selectedClinician.name}</span>
-          <span aria-hidden="true" className="text-slate-600">·</span>
-          <span className="hidden sm:inline text-slate-400 truncate">{selectedClinician.specialty}</span>
-          <span aria-hidden="true" className="hidden sm:inline text-slate-600">·</span>
-          <span className="font-mono tabular-nums text-cyan-300 inline-flex items-center gap-1.5 shrink-0">
-            <Clock size={13} className="text-cyan-400" />
-            {formatTimer(callSeconds)}
+      {/* Warm WhatsApp ambient radial backdrop */}
+      <div
+        className="absolute inset-0 pointer-events-none"
+        style={{
+          backgroundImage:
+            'radial-gradient(circle at 50% 34%, rgba(0, 168, 132, 0.16), rgba(11, 20, 26, 0.4) 55%, rgba(11, 20, 26, 1) 90%)'
+        }}
+      />
+
+      {/* WHATSAPP TOP HEADER BAR (Clean, Friendly, Uncluttered) */}
+      <header className="relative z-10 flex items-center justify-between gap-3 px-4 sm:px-8 pt-[calc(env(safe-area-inset-top,0px)+14px)] pb-2 shrink-0">
+        <button
+          type="button"
+          onClick={handleHangUp}
+          className="min-h-[44px] min-w-[44px] rounded-full bg-white/[0.06] hover:bg-white/[0.12] flex items-center justify-center text-white cursor-pointer transition-colors"
+          aria-label="Minimize or leave call"
+          title="Leave call"
+        >
+          <ChevronDown size={22} />
+        </button>
+
+        <div className="flex flex-col items-center text-center min-w-0">
+          <div className="flex items-center gap-1.5 text-[11px] text-[#8696a0] font-medium">
+            <Lock size={11} className="text-[#00a884] shrink-0" />
+            <span>End-to-end encrypted</span>
+            {isOfflineMode && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="inline-flex items-center gap-1 text-amber-300">
+                  <WifiOff size={11} />
+                  <span>Offline</span>
+                </span>
+              </>
+            )}
+          </div>
+          <span className="text-[11px] text-[#8696a0] font-mono tabular-nums mt-0.5">
+            {roomId}
           </span>
-          <span aria-hidden="true" className="hidden md:inline text-slate-600">·</span>
-          <span className="hidden md:inline font-mono tabular-nums text-slate-400 shrink-0">
-            HR {patientCtx.vitals.hr} bpm · SpO2 {patientCtx.vitals.spo2}%
-          </span>
-          {isOfflineMode && (
-            <span className="inline-flex items-center gap-1 text-amber-300 shrink-0">
-              <WifiOff size={13} />
-              <span className="hidden md:inline">Offline</span>
-            </span>
-          )}
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          <select
-            value={selectedLanguage}
-            onChange={(e) => {
-              const lang = e.target.value;
-              setSelectedLanguage(lang);
-              const g = getGreetingForLanguage(selectedClinician, lang);
-              setLiveSubtitle({ primary: g.primary, translated: g.translation });
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              const next = !showCaptions;
+              setShowCaptions(next);
+              if (next) setLiveVoiceTranslate(true);
             }}
-            aria-label="Target consultation language"
-            className="bg-transparent text-slate-200 text-xs font-semibold px-2 py-1.5 focus:outline-none cursor-pointer"
+            aria-label="Toggle live captions"
+            title={`Live translation (${selectedLanguage})`}
+            className={`min-h-[44px] min-w-[44px] rounded-full flex items-center justify-center cursor-pointer transition-colors ${
+              showCaptions
+                ? 'bg-[#00a884] text-white'
+                : 'bg-white/[0.06] hover:bg-white/[0.12] text-white/90'
+            }`}
           >
-            {SUPPORTED_LANGUAGES.slice(0, 14).map((l) => (
-              <option key={l.code} value={l.shortLabel} className="bg-slate-950 text-white">
-                {l.nativeLabel}
-              </option>
-            ))}
-          </select>
+            <Languages size={18} />
+          </button>
 
           <button
             type="button"
-            onClick={handleHangUp}
-            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full text-slate-400 hover:text-white cursor-pointer"
-            aria-label="Close voice call"
+            onClick={() => setActiveSheet((s) => (s === 'contacts' ? 'none' : 'contacts'))}
+            aria-label="Add or call participant"
+            title="Call & SMS Contacts"
+            className={`min-h-[44px] min-w-[44px] rounded-full flex items-center justify-center cursor-pointer transition-colors ${
+              activeSheet === 'contacts'
+                ? 'bg-[#00a884] text-white'
+                : 'bg-white/[0.06] hover:bg-white/[0.12] text-white/90'
+            }`}
           >
-            <X size={20} />
+            <UserPlus size={18} />
           </button>
         </div>
       </header>
 
-      {/* CARDLESS OPEN CENTER STAGE — Pure Orb, Open Floating Voice Text & Open Spectrum */}
-      <main className="relative z-10 flex-1 min-h-0 flex flex-col items-center justify-center px-6 sm:px-10 text-center max-w-3xl w-full mx-auto space-y-6">
-        <div className="relative flex items-center justify-center">
+      {/* FRIENDLY WHATSAPP CENTER CONTACT STAGE */}
+      <main className="relative z-10 flex-1 min-h-0 flex flex-col items-center justify-center px-6 sm:px-10 text-center max-w-2xl w-full mx-auto space-y-5">
+        {/* Caller Name & Friendly Call Status */}
+        <div className="space-y-1">
+          <h2 className="text-2xl sm:text-3xl font-semibold text-white tracking-tight truncate max-w-[90vw]">
+            {activeCallName}
+          </h2>
+          <p className="text-sm text-[#8696a0] font-medium">
+            {activeCallSubtitle}
+            <span aria-hidden="true"> · </span>
+            <span className="font-mono tabular-nums text-[#25d366]">{callTimerLabel}</span>
+          </p>
+        </div>
+
+        {/* Circular Avatar Portrait with Voice-Reactive WhatsApp Ripples */}
+        <div className="relative flex items-center justify-center my-2">
           <div
-            className="absolute w-56 h-56 sm:w-64 sm:h-64 rounded-full border border-cyan-500/20 transition-transform duration-150 pointer-events-none"
-            style={{ transform: `scale(${1 + micAmplitude * 0.28})` }}
+            className="absolute w-52 h-52 sm:w-60 sm:h-60 rounded-full border border-[#00a884]/25 transition-transform duration-150 pointer-events-none"
+            style={{
+              transform: `scale(${isClinicianSpeaking ? 1.12 : 1 + micAmplitude * 0.25})`
+            }}
           />
+          <div
+            className="absolute w-44 h-44 sm:w-52 sm:h-52 rounded-full bg-[#00a884]/10 transition-transform duration-150 pointer-events-none"
+            style={{
+              transform: `scale(${isClinicianSpeaking ? 1.08 : 1 + micAmplitude * 0.18})`
+            }}
+          />
+
           <motion.button
             type="button"
             onClick={() => setIsMicOn((v) => !v)}
             animate={{
-              scale: isClinicianSpeaking ? [1, 1.06, 1] : isMicOn ? 1 + micAmplitude * 0.14 : 1
+              scale: isClinicianSpeaking ? [1, 1.04, 1] : isMicOn ? 1 + micAmplitude * 0.08 : 1
             }}
-            transition={isClinicianSpeaking ? { repeat: Infinity, duration: 1.6 } : { duration: 0.12 }}
-            className="w-40 h-40 sm:w-48 sm:h-48 rounded-full bg-gradient-to-br from-cyan-400 via-blue-600 to-indigo-600 p-1 shadow-[0_0_70px_rgba(6,182,212,0.42)] flex items-center justify-center cursor-pointer focus-visible:outline-2 focus-visible:outline-cyan-400"
-            aria-label={isMicOn ? 'Pause microphone' : 'Tap to speak with Gemini Live'}
+            transition={isClinicianSpeaking ? { repeat: Infinity, duration: 1.5 } : { duration: 0.14 }}
+            aria-label={isMicOn ? 'Tap to mute microphone' : 'Tap to speak'}
+            className="relative w-32 h-32 sm:w-40 sm:h-40 rounded-full bg-[#202c33] border-2 border-[#00a884]/60 shadow-2xl overflow-hidden flex items-center justify-center cursor-pointer focus-visible:outline-2 focus-visible:outline-[#25d366]"
           >
-            <div className="w-full h-full rounded-full bg-[#040812] flex flex-col items-center justify-center p-4 gap-1.5">
-              <Sparkles size={30} className={isMicOn || isClinicianSpeaking ? 'text-cyan-300' : 'text-slate-400'} />
-              <span className="text-xs sm:text-sm font-bold tracking-wide text-cyan-200">
-                {isThinking ? 'Thinking' : isMicOn ? 'Listening' : isClinicianSpeaking ? 'Speaking' : 'Tap to Speak'}
+            {initialPeerAvatar ? (
+              <img
+                src={initialPeerAvatar}
+                alt={activeCallName}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover"
+              />
+            ) : (
+              <span className="text-3xl sm:text-4xl font-semibold text-[#25d366] tracking-tight">
+                {activeCallInitials}
               </span>
-              <span className="text-[11px] text-slate-400">{selectedLanguage}</span>
-            </div>
+            )}
           </motion.button>
         </div>
 
-        {/* Open Floating Captions (No card background or border) */}
-        <div className="w-full max-w-2xl space-y-2">
-          <p className="text-xs font-medium text-cyan-300/90 flex items-center justify-center gap-2">
-            <span>{statusNotice}</span>
-            {isThinking && <DoctorianLoader size={13} />}
-          </p>
-          <p className="text-base sm:text-xl font-medium text-white leading-relaxed line-clamp-3">
-            {liveSubtitle.primary}
-          </p>
-          {liveSubtitle.translated && liveVoiceTranslate && (
-            <p className="text-sm text-cyan-300 leading-snug line-clamp-2">
-              {selectedLanguage}: {liveSubtitle.translated}
-            </p>
-          )}
-          {interimSpoken && (
-            <p className="text-xs font-mono text-emerald-300">
-              “{interimSpoken}”
-            </p>
-          )}
-        </div>
-
-        {/* Open Floating Audio Spectrum Bars (Zero box/border) */}
-        <div className="flex items-end justify-center gap-1.5 h-10 w-full max-w-md" aria-hidden="true">
-          {audioBars.map((val, idx) => (
+        {/* Live Soft Soundwave Equalizer */}
+        <div className="flex items-center justify-center gap-1 h-8 w-full max-w-xs" aria-hidden="true">
+          {audioBars.slice(0, 18).map((val, idx) => (
             <div
               key={idx}
-              className={`w-1.5 rounded-full transition-all duration-75 ${
+              className={`w-1 rounded-full transition-all duration-75 ${
                 isClinicianSpeaking
-                  ? 'bg-emerald-400'
+                  ? 'bg-[#25d366]'
                   : isMicOn
-                  ? 'bg-cyan-400'
-                  : 'bg-slate-700/80'
+                  ? 'bg-[#00a884]'
+                  : 'bg-[#2a3942]'
               }`}
-              style={{ height: `${Math.max(14, val)}%` }}
+              style={{ height: `${Math.max(18, val)}%` }}
             />
           ))}
         </div>
+
+        {/* Optional Live Translation / Caption Bubble */}
+        {(showCaptions || interimSpoken || isThinking) && (
+          <div className="w-full max-w-lg rounded-2xl bg-[#1f2c34]/85 backdrop-blur-md border border-white/10 px-4 py-3 text-center space-y-1.5">
+            {isThinking ? (
+              <p className="text-xs text-[#25d366] flex items-center justify-center gap-2">
+                <DoctorianLoader size={13} />
+                <span>{statusNotice}</span>
+              </p>
+            ) : interimSpoken ? (
+              <p className="text-sm text-white leading-snug">“{interimSpoken}”</p>
+            ) : (
+              <>
+                <p className="text-xs sm:text-sm text-white leading-relaxed line-clamp-3">
+                  {liveSubtitle.primary}
+                </p>
+                {liveSubtitle.translated && liveVoiceTranslate && (
+                  <p className="text-xs text-[#25d366] leading-snug line-clamp-2">
+                    {selectedLanguage}: {liveSubtitle.translated}
+                  </p>
+                )}
+              </>
+            )}
+          </div>
+        )}
       </main>
 
       {/* ON-DEMAND SLIDE-UP SHEET (Only visible when user taps a lower tool button) */}
@@ -950,126 +1027,135 @@ export const DoctorianVoiceCallModal: React.FC<DoctorianVoiceCallModalProps> = (
         )}
       </AnimatePresence>
 
-      {/* LOWER BUTTONS ONLY — Clear Gemini Live Control Dock */}
-      <footer className="relative z-10 w-full max-w-2xl mx-auto px-4 sm:px-8 pb-6 sm:pb-8 pt-2 flex flex-col items-center gap-3 shrink-0">
-        {/* Primary Lower Buttons */}
-        <div className="flex flex-wrap items-center justify-center gap-3 sm:gap-4 w-full">
+      {/* SIGNATURE WHATSAPP FLOATING BOTTOM CONTROL BAR */}
+      <footer className="relative z-10 w-full max-w-md mx-auto px-4 pb-[calc(env(safe-area-inset-bottom,0px)+22px)] pt-2 flex flex-col items-center gap-3 shrink-0">
+        {/* Sleek Floating Pill Dock */}
+        <div className="w-full flex items-center justify-between gap-2 px-4 py-3 rounded-[2rem] bg-[#1f2c34]/95 backdrop-blur-xl border border-white/10 shadow-2xl">
+          {/* 1. More / Call Tools */}
           <button
             type="button"
-            onClick={() => setIsMicOn((v) => !v)}
-            className={`min-h-[54px] px-5 rounded-full flex items-center justify-center gap-2 text-xs sm:text-sm font-bold cursor-pointer transition-all ${
-              isMicOn
-                ? 'bg-cyan-500 hover:bg-cyan-400 text-slate-950 shadow-[0_0_28px_rgba(6,182,212,0.5)]'
-                : 'bg-slate-800/90 hover:bg-slate-700 text-white'
+            onClick={() => setActiveSheet((s) => (s === 'none' ? 'transcript' : 'none'))}
+            aria-label="More call tools, chat, and SOAP note"
+            title="Chat, SOAP & Call Tools"
+            className={`w-12 h-12 sm:w-13 sm:h-13 rounded-full flex items-center justify-center cursor-pointer transition-colors active:scale-95 ${
+              activeSheet !== 'none'
+                ? 'bg-white text-[#0b141a]'
+                : 'bg-[#2a3942] hover:bg-[#374852] text-white'
             }`}
           >
-            {isMicOn ? <Mic size={19} /> : <MicOff size={19} className="text-rose-400" />}
-            <span>{isMicOn ? 'Listening' : 'Speak'}</span>
+            <MoreHorizontal size={21} />
           </button>
 
+          {/* 2. Switch to Video Call */}
+          <button
+            type="button"
+            onClick={() => onSwitchToVideo?.()}
+            disabled={!onSwitchToVideo}
+            aria-label="Switch to video call"
+            title="Switch to Video Call"
+            className="w-12 h-12 sm:w-13 sm:h-13 rounded-full bg-[#2a3942] hover:bg-[#374852] disabled:opacity-40 text-white flex items-center justify-center cursor-pointer transition-colors active:scale-95"
+          >
+            <Video size={20} />
+          </button>
+
+          {/* 3. Speaker Toggle */}
           <button
             type="button"
             onClick={() => {
               if (isSpeakerOn) speechEngine.stopSpeaking();
               setIsSpeakerOn((v) => !v);
             }}
-            className={`min-h-[54px] px-4 rounded-full flex items-center justify-center gap-2 text-xs sm:text-sm font-semibold cursor-pointer transition-colors ${
-              isSpeakerOn ? 'bg-slate-800/90 hover:bg-slate-700 text-cyan-300' : 'bg-slate-900/90 text-slate-400'
+            aria-label={isSpeakerOn ? 'Turn speaker off' : 'Turn speaker on'}
+            title={isSpeakerOn ? 'Speaker On' : 'Speaker Muted'}
+            className={`w-12 h-12 sm:w-13 sm:h-13 rounded-full flex items-center justify-center cursor-pointer transition-colors active:scale-95 ${
+              isSpeakerOn
+                ? 'bg-white text-[#0b141a]'
+                : 'bg-[#2a3942] hover:bg-[#374852] text-white'
             }`}
           >
-            {isSpeakerOn ? <Volume2 size={19} /> : <VolumeX size={19} />}
-            <span className="hidden sm:inline">Speaker</span>
+            {isSpeakerOn ? <Volume2 size={20} /> : <VolumeX size={20} />}
           </button>
 
+          {/* 4. Microphone Mute / Unmute */}
           <button
             type="button"
-            onClick={() => setLiveVoiceTranslate((v) => !v)}
-            className={`min-h-[54px] px-4 rounded-full flex items-center justify-center gap-2 text-xs sm:text-sm font-semibold cursor-pointer transition-colors ${
-              liveVoiceTranslate ? 'bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200' : 'bg-slate-800/90 text-slate-400'
+            onClick={() => setIsMicOn((v) => !v)}
+            aria-label={isMicOn ? 'Mute microphone' : 'Unmute microphone'}
+            title={isMicOn ? 'Mic Live (Tap to mute)' : 'Muted (Tap to speak)'}
+            className={`w-12 h-12 sm:w-13 sm:h-13 rounded-full flex items-center justify-center cursor-pointer transition-colors active:scale-95 ${
+              !isMicOn
+                ? 'bg-white text-[#0b141a]'
+                : 'bg-[#00a884] hover:bg-[#02b58e] text-white'
             }`}
           >
-            <Languages size={18} />
-            <span className="hidden sm:inline">Translate</span>
+            {isMicOn ? <Mic size={20} /> : <MicOff size={20} />}
           </button>
 
-          <button
-            type="button"
-            onClick={() => onSwitchToVideo?.()}
-            disabled={!onSwitchToVideo}
-            className="min-h-[54px] px-4 rounded-full bg-slate-800/90 hover:bg-slate-700 text-slate-100 flex items-center justify-center gap-2 text-xs sm:text-sm font-semibold cursor-pointer disabled:opacity-40"
-          >
-            <Video size={18} />
-            <span className="hidden sm:inline">Video</span>
-          </button>
-
+          {/* 5. End Call */}
           <button
             type="button"
             onClick={handleHangUp}
-            className="min-h-[54px] px-6 rounded-full bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center gap-2 text-xs sm:text-sm font-bold cursor-pointer shadow-lg shadow-rose-950/50"
+            aria-label="End call"
+            title="End Call"
+            className="w-12 h-12 sm:w-13 sm:h-13 rounded-full bg-[#ea4335] hover:bg-[#d93025] text-white flex items-center justify-center cursor-pointer shadow-lg transition-colors active:scale-95"
           >
-            <PhoneOff size={19} />
-            <span>End Call</span>
+            <PhoneOff size={20} />
           </button>
         </div>
 
-        {/* Clean Lower Utility Buttons (Open on-demand tools without cluttering the screen) */}
-        <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3 text-xs">
-          <button
-            type="button"
-            onClick={() => setActiveSheet((s) => (s === 'transcript' ? 'none' : 'transcript'))}
-            className={`px-3 py-1.5 rounded-full font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
-              activeSheet === 'transcript' ? 'bg-blue-600 text-white' : 'text-slate-300 hover:text-white bg-slate-900/70'
-            }`}
-          >
-            <MessageSquare size={13} />
-            <span>Chat / Transcript</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              if (activeSheet === 'soap') setActiveSheet('none');
-              else handleGenerateSoap();
-            }}
-            className={`px-3 py-1.5 rounded-full font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
-              activeSheet === 'soap' ? 'bg-cyan-600 text-white' : 'text-slate-300 hover:text-white bg-slate-900/70'
-            }`}
-          >
-            <FileText size={13} />
-            <span>SOAP Note</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveSheet((s) => (s === 'contacts' ? 'none' : 'contacts'))}
-            className={`px-3 py-1.5 rounded-full font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
-              activeSheet === 'contacts' ? 'bg-emerald-600 text-white' : 'text-slate-300 hover:text-white bg-slate-900/70'
-            }`}
-          >
-            <PhoneCall size={13} />
-            <span>Call &amp; SMS</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveSheet((s) => (s === 'accent' ? 'none' : 'accent'))}
-            className={`px-3 py-1.5 rounded-full font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
-              activeSheet === 'accent' ? 'bg-emerald-600 text-white' : 'text-slate-300 hover:text-white bg-slate-900/70'
-            }`}
-          >
-            <SlidersHorizontal size={13} />
-            <span>Accent Tune</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleTriggerEscalationAlarm}
-            className="px-3 py-1.5 rounded-full font-semibold flex items-center gap-1.5 cursor-pointer text-amber-300 hover:text-amber-200 bg-slate-900/70"
-          >
-            <BellRing size={13} />
-            <span>Alert Team</span>
-          </button>
-        </div>
+        {/* Clean Tool Tabs Row (Only shown when drawer is open or quick switch needed) */}
+        {activeSheet !== 'none' && (
+          <div className="flex flex-wrap items-center justify-center gap-1.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setActiveSheet('transcript')}
+              className={`px-3 py-1.5 rounded-full font-medium flex items-center gap-1.5 cursor-pointer transition-colors ${
+                activeSheet === 'transcript' ? 'bg-[#00a884] text-white' : 'text-slate-300 bg-[#1f2c34]'
+              }`}
+            >
+              <MessageSquare size={12} />
+              <span>Chat</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleGenerateSoap()}
+              className={`px-3 py-1.5 rounded-full font-medium flex items-center gap-1.5 cursor-pointer transition-colors ${
+                activeSheet === 'soap' ? 'bg-[#00a884] text-white' : 'text-slate-300 bg-[#1f2c34]'
+              }`}
+            >
+              <FileText size={12} />
+              <span>SOAP</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveSheet('contacts')}
+              className={`px-3 py-1.5 rounded-full font-medium flex items-center gap-1.5 cursor-pointer transition-colors ${
+                activeSheet === 'contacts' ? 'bg-[#00a884] text-white' : 'text-slate-300 bg-[#1f2c34]'
+              }`}
+            >
+              <PhoneCall size={12} />
+              <span>Call &amp; SMS</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveSheet('accent')}
+              className={`px-3 py-1.5 rounded-full font-medium flex items-center gap-1.5 cursor-pointer transition-colors ${
+                activeSheet === 'accent' ? 'bg-[#00a884] text-white' : 'text-slate-300 bg-[#1f2c34]'
+              }`}
+            >
+              <SlidersHorizontal size={12} />
+              <span>Accent</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleTriggerEscalationAlarm}
+              className="px-3 py-1.5 rounded-full font-medium flex items-center gap-1.5 cursor-pointer text-amber-300 bg-[#1f2c34]"
+            >
+              <BellRing size={12} />
+              <span>Alert Team</span>
+            </button>
+          </div>
+        )}
       </footer>
     </div>
   );

@@ -186,7 +186,13 @@ export const LiveAlarmNotificationCenter: React.FC<LiveAlarmNotificationCenterPr
   const [activeTab, setActiveTab] = useState<'feed' | 'send'>('feed');
   const [filterMode, setFilterMode] = useState<'all' | 'urgent' | 'clinical'>('all');
   const [items, setItems] = useState<LiveAlarmNotificationItem[]>(() => {
-    const cached = getCachedNeuralSignals();
+    const cached = getCachedNeuralSignals().filter((s) => {
+      const isPriv = s.channel === 'clinical_call_alarm' || s.channel === 'clinical_call_alarm_sync' || (s as any).payload?.targetedOnly;
+      if (!isPriv) return true;
+      if (!user?.id) return false;
+      const targets: string[] = Array.isArray((s as any).payload?.targetedUserIds) ? (s as any).payload.targetedUserIds : [];
+      return s.senderId === user.id || s.recipientId === user.id || targets.includes(user.id);
+    });
     return cached.slice().reverse().map(mapNeuralToNotification);
   });
   const [readIds, setReadIds] = useState<Set<string>>(() => loadReadIds());
@@ -241,6 +247,8 @@ export const LiveAlarmNotificationCenter: React.FC<LiveAlarmNotificationCenterPr
 
   useEffect(() => {
     let mounted = true;
+    // Drop prior-user cached private alarms immediately on account change
+    setItems([]);
 
     const hydrateInitial = async () => {
       // 1. Fetch live neural events from server
@@ -286,6 +294,13 @@ export const LiveAlarmNotificationCenter: React.FC<LiveAlarmNotificationCenterPr
     const handleLiveSignal = (ev: Event) => {
       const sig = (ev as CustomEvent<NeuralSignalPacket>).detail;
       if (!sig || !sig.id) return;
+      const isPrivate = sig.channel === 'clinical_call_alarm' || sig.channel === 'clinical_call_alarm_sync' || Boolean((sig as any).payload?.targetedOnly);
+      if (isPrivate && user?.id) {
+        const targets: string[] = Array.isArray((sig as any).payload?.targetedUserIds) ? (sig as any).payload.targetedUserIds : [];
+        if (sig.senderId !== user.id && sig.recipientId !== user.id && !targets.includes(user.id)) {
+          return;
+        }
+      }
       const mapped = mapNeuralToNotification(sig);
       upsertNotifications([mapped], true);
       triggerBellRing(mapped.priority);

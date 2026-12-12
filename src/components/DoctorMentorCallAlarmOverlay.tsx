@@ -143,7 +143,7 @@ export const DoctorMentorCallAlarmOverlay: React.FC<DoctorMentorCallAlarmOverlay
                     </span>
                   </div>
                   <p className="text-[10px] font-mono tabular-nums text-slate-300 truncate">
-                    Room {alarm.roomId} · {alarm.direction === 'incoming' ? `From ${alarm.senderName}` : 'Dispatch Ringing'}
+                    Room {alarm.roomId} · {alarm.direction === 'incoming' ? `From ${alarm.senderName}` : 'Private Assigned Alert'}
                   </p>
                 </div>
               </div>
@@ -175,22 +175,24 @@ export const DoctorMentorCallAlarmOverlay: React.FC<DoctorMentorCallAlarmOverlay
                 <div className="p-2 rounded-xl bg-white/5 border border-white/10 min-w-0">
                   <span className="flex items-center gap-1 text-[10px] font-bold uppercase text-cyan-300">
                     <Stethoscope className="w-3 h-3 shrink-0" />
-                    <span className="truncate">Doctor</span>
+                    <span className="truncate">
+                      {alarm.selectionMode === 'random_on_duty_doctor' ? 'On-Duty Doctor (Random)' : 'Assigned Doctor'}
+                    </span>
                   </span>
                   <p className="font-bold truncate mt-0.5">{alarm.doctorName}</p>
                   <p className="font-mono text-[10px] text-slate-300 truncate">
-                    {alarm.doctorPhone || 'Neural Bus Room'}
+                    {alarm.doctorPhone || 'Private WS Ring'}
                   </p>
                 </div>
 
                 <div className="p-2 rounded-xl bg-white/5 border border-white/10 min-w-0">
                   <span className="flex items-center gap-1 text-[10px] font-bold uppercase text-emerald-300">
                     <Users className="w-3 h-3 shrink-0" />
-                    <span className="truncate">Patient Mentor</span>
+                    <span className="truncate">Registered Mentor</span>
                   </span>
                   <p className="font-bold truncate mt-0.5">{alarm.mentorName}</p>
                   <p className="font-mono text-[10px] text-slate-300 truncate">
-                    {alarm.mentorPhone || 'Neural Bus Room'}
+                    {alarm.mentorPhone || 'Private WS Ring'}
                   </p>
                 </div>
               </div>

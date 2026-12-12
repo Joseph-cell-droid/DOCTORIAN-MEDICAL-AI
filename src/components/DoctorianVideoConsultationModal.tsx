@@ -27,7 +27,10 @@ import {
   SwitchCamera,
   Phone,
   MoreHorizontal,
-  X
+  X,
+  Lock,
+  ChevronDown,
+  UserPlus
 } from 'lucide-react';
 import { api, type TelephonyContact, type SmsDispatchRecord } from '../api';
 import { DoctorianLoader } from './DoctorianLoader';
@@ -63,15 +66,22 @@ interface DoctorianVideoConsultationModalProps {
   onClose: () => void;
   onSwitchToVoice?: () => void;
   initialRoomId?: string;
+  initialPeerName?: string;
+  initialPeerSubtitle?: string;
+  initialPeerAvatar?: string;
 }
 
 export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultationModalProps> = ({
   isOpen,
   onClose,
   onSwitchToVoice,
-  initialRoomId
+  initialRoomId,
+  initialPeerName,
+  initialPeerSubtitle,
+  initialPeerAvatar
 }) => {
   const [selectedClinician, setSelectedClinician] = useState<ClinicianPersona>(UGANDAN_CLINICIAN_PERSONAS[0]);
+  const [avatarError, setAvatarError] = useState(false);
   const [language, setLanguage] = useState<string>(() => normalizeLanguageCode(getAppLanguage()));
   const [videoQuality, setVideoQuality] = useState<'1080p HD' | '360p Saver'>('1080p HD');
 
@@ -176,7 +186,11 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
     return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   };
 
-  // Sync incoming roomId when modal opens
+  // Sync incoming roomId & avatar error state when modal opens
+  useEffect(() => {
+    setAvatarError(false);
+  }, [initialPeerAvatar, isOpen]);
+
   useEffect(() => {
     if (isOpen && initialRoomId) {
       setRoomId(initialRoomId.trim().toUpperCase());
@@ -812,8 +826,8 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
     saveCallHistoryRecord({
       id: `call-${Date.now()}`,
       mode: 'video',
-      peerName: remotePeerName || selectedClinician.name,
-      peerSpecialty: selectedClinician.specialty,
+      peerName: remotePeerName || initialPeerName || selectedClinician.name,
+      peerSpecialty: initialPeerSubtitle || selectedClinician.specialty,
       language,
       durationSec: callSeconds,
       startedAt,
@@ -828,22 +842,31 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
   if (!isOpen) return null;
 
   const hasLiveRemoteFeed = hasRemoteStream || Boolean(remoteFallbackFrame);
-  const activePeerDisplayName = remotePeerName || selectedClinician.name;
+  const activePeerDisplayName = remotePeerName || initialPeerName || selectedClinician.name;
+  const activePeerSubtitle = initialPeerSubtitle || selectedClinician.specialty;
+  const activePeerInitials =
+    activePeerDisplayName
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((part) => part[0]?.toUpperCase() || '')
+      .join('') || 'DR';
   const callStatusLabel =
     peerState === 'connected'
-      ? `${formatTimer(callSeconds)} · Live`
+      ? formatTimer(callSeconds)
       : peerState === 'ringing'
-      ? `Ringing · ${roomId}`
+      ? 'Ringing…'
       : isOfflineMode
-      ? `${formatTimer(callSeconds)} · Room ${roomId}`
-      : `Ready · Room ${roomId}`;
+      ? `${formatTimer(callSeconds)} · Offline`
+      : formatTimer(callSeconds);
 
   const localShowsVideo = hasCameraStream || isScreenSharing;
   const showSelfMain = !hasLiveRemoteFeed || isPiPSwapped;
 
   return (
     <div
-      className="fixed inset-0 z-[250] h-screen h-[100dvh] w-screen bg-black text-white overflow-hidden select-none"
+      className="fixed inset-0 z-[250] h-screen h-[100dvh] w-screen bg-[#0b141a] text-white overflow-hidden select-none"
       role="dialog"
       aria-modal="true"
       aria-label="Doctorian Video Call"
@@ -851,13 +874,13 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
       {/* Hidden offscreen video feeding uninterrupted outbound frame relay during PiP swaps */}
       <video ref={captureVideoRef} autoPlay playsInline muted className="sr-only pointer-events-none" />
 
-      {/* PRIMARY EDGE-TO-EDGE FULLSCREEN VIDEO STAGE (100% PLAIN — ZERO CARDS) */}
+      {/* PRIMARY EDGE-TO-EDGE WHATSAPP VIDEO STAGE */}
       <div
         onClick={() => {
           if (drawerTab) setDrawerTab(null);
           else setShowChrome((v) => !v);
         }}
-        className="absolute inset-0 w-full h-full bg-black cursor-pointer"
+        className="absolute inset-0 w-full h-full bg-[#0b141a] cursor-pointer"
       >
         {showSelfMain ? (
           localShowsVideo ? (
@@ -868,18 +891,55 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
               muted
               className={`w-full h-full ${
                 isScreenSharing
-                  ? 'object-contain bg-black'
+                  ? 'object-contain bg-[#0b141a]'
                   : facingMode === 'user'
                   ? 'object-cover scale-x-[-1]'
                   : 'object-cover'
               }`}
             />
           ) : (
-            <div className="w-full h-full flex flex-col items-center justify-center bg-[#060b14] gap-3">
-              <div className="w-24 h-24 rounded-full bg-slate-800/80 flex items-center justify-center text-3xl font-bold text-white">
-                {patientCtx.name.slice(0, 2).toUpperCase()}
+            <div className="relative w-full h-full flex flex-col items-center justify-center bg-[#0b141a] px-6 text-center gap-4">
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0"
+                style={{
+                  background:
+                    'radial-gradient(circle at 50% 40%, rgba(0, 168, 132, 0.16), rgba(11, 20, 26, 0.96) 66%)'
+                }}
+              />
+              <div className="relative w-28 h-28 sm:w-36 sm:h-36 rounded-full bg-[#202c33] border-2 border-[#00a884]/55 shadow-2xl overflow-hidden flex items-center justify-center">
+                {initialPeerAvatar && !avatarError ? (
+                  <img
+                    src={initialPeerAvatar}
+                    alt={activePeerDisplayName}
+                    referrerPolicy="no-referrer"
+                    onError={() => setAvatarError(true)}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <span className="text-3xl sm:text-4xl font-semibold text-[#25d366] tracking-tight">
+                    {activePeerInitials}
+                  </span>
+                )}
               </div>
-              <p className="text-sm text-white/60">Camera is off</p>
+              <div className="relative space-y-1">
+                <p className="text-lg sm:text-xl font-semibold text-white">{activePeerDisplayName}</p>
+                <p className="text-xs sm:text-sm text-[#8696a0]">
+                  {activePeerSubtitle} · {isCameraOn ? 'Calling…' : 'Camera is off'}
+                </p>
+              </div>
+              {!isCameraOn && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setIsCameraOn(true);
+                  }}
+                  className="relative min-h-[44px] px-5 rounded-full bg-[#1f2c34] hover:bg-[#2a3942] border border-white/10 text-xs font-semibold text-white cursor-pointer transition-colors"
+                >
+                  Turn on camera
+                </button>
+              )}
             </div>
           )
         ) : hasRemoteStream ? (
@@ -898,12 +958,12 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
           />
         ) : null}
 
-        {/* Subtle gradient scrim for clean readable floating text & bottom circular icons */}
-        <div className="absolute inset-x-0 top-0 h-32 bg-gradient-to-b from-black/70 via-black/25 to-transparent pointer-events-none" />
-        <div className="absolute inset-x-0 bottom-0 h-44 bg-gradient-to-t from-black/80 via-black/35 to-transparent pointer-events-none" />
+        {/* Subtle WhatsApp top & bottom scrim for readable floating header & pill dock */}
+        <div className="absolute inset-x-0 top-0 h-36 bg-gradient-to-b from-[#0b141a]/80 via-[#0b141a]/30 to-transparent pointer-events-none" />
+        <div className="absolute inset-x-0 bottom-0 h-44 bg-gradient-to-t from-[#0b141a]/85 via-[#0b141a]/35 to-transparent pointer-events-none" />
       </div>
 
-      {/* PLAIN FLOATING TOP CALLER NAME & TIMER ONLY (ZERO BUTTONS, ZERO CARDS) */}
+      {/* FRIENDLY WHATSAPP FLOATING TOP BAR */}
       <AnimatePresence>
         {(showChrome || drawerTab !== null) && (
           <motion.header
@@ -911,22 +971,80 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -10 }}
             transition={{ duration: 0.16 }}
-            className="absolute top-0 inset-x-0 z-20 pt-[calc(env(safe-area-inset-top,0px)+14px)] px-4 pb-2 flex flex-col items-center justify-center text-center pointer-events-none"
+            className="absolute top-0 inset-x-0 z-20 pt-[calc(env(safe-area-inset-top,0px)+12px)] px-3 sm:px-6 pb-2 flex items-center justify-between gap-2 pointer-events-none"
           >
-            <div className="flex items-center justify-center gap-1.5 max-w-[85vw]">
-              {isOfflineMode ? (
-                <WifiOff size={12} className="text-amber-400 shrink-0" />
-              ) : (
-                <Shield size={12} className="text-emerald-400 shrink-0" />
-              )}
-              <h2 className="text-base sm:text-lg font-semibold text-white truncate drop-shadow-md">
+            <button
+              type="button"
+              onClick={handleHangUp}
+              aria-label="Close video call"
+              title="Leave video call"
+              className="pointer-events-auto min-h-[44px] min-w-[44px] rounded-full bg-[#1f2c34]/75 hover:bg-[#2a3942] backdrop-blur-md border border-white/10 flex items-center justify-center text-white cursor-pointer transition-colors shrink-0"
+            >
+              <ChevronDown size={22} />
+            </button>
+
+            <div className="flex flex-col items-center justify-center text-center min-w-0 px-2">
+              <h2 className="text-base sm:text-lg font-semibold text-white truncate max-w-[48vw] sm:max-w-[56vw] drop-shadow-md">
                 {activePeerDisplayName}
               </h2>
+              <div className="flex items-center justify-center gap-1.5 text-[11px] font-medium text-white/85 drop-shadow-sm mt-0.5">
+                {isOfflineMode ? (
+                  <WifiOff size={11} className="text-amber-300 shrink-0" />
+                ) : (
+                  <Lock size={11} className="text-[#25d366] shrink-0" />
+                )}
+                <span className="truncate">
+                  {isOfflineMode ? 'Offline' : 'End-to-end encrypted'}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono tabular-nums text-[#25d366] shrink-0">{callStatusLabel}</span>
+                {remoteMediaState.micOn === false && (
+                  <span className="text-amber-200 shrink-0">· Muted</span>
+                )}
+              </div>
             </div>
-            <p className="text-xs font-medium text-white/80 font-mono tabular-nums truncate drop-shadow-sm mt-0.5">
-              {callStatusLabel}
-              {remoteMediaState.micOn === false ? ' · Peer muted' : ''}
-            </p>
+
+            <div className="pointer-events-auto flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setFacingMode((m) => (m === 'user' ? 'environment' : 'user'))}
+                aria-label="Flip front or rear camera"
+                title="Flip camera"
+                className="min-h-[44px] min-w-[44px] rounded-full bg-[#1f2c34]/75 hover:bg-[#2a3942] backdrop-blur-md border border-white/10 flex items-center justify-center text-white cursor-pointer transition-colors"
+              >
+                <SwitchCamera size={18} />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !showCaptions;
+                  setShowCaptions(next);
+                  if (next) setLiveVoiceTranslate(true);
+                }}
+                aria-label="Toggle live voice translation captions"
+                title={`Captions (${language})`}
+                className={`min-h-[44px] min-w-[44px] rounded-full backdrop-blur-md border border-white/10 flex items-center justify-center cursor-pointer transition-colors ${
+                  showCaptions
+                    ? 'bg-[#00a884] text-white'
+                    : 'bg-[#1f2c34]/75 hover:bg-[#2a3942] text-white'
+                }`}
+              >
+                <Languages size={18} />
+              </button>
+              <button
+                type="button"
+                onClick={() => setDrawerTab((t) => (t === 'invite' ? null : 'invite'))}
+                aria-label="Add or call participant"
+                title="Invite or Call Peer"
+                className={`hidden sm:flex min-h-[44px] min-w-[44px] rounded-full backdrop-blur-md border border-white/10 items-center justify-center cursor-pointer transition-colors ${
+                  drawerTab === 'invite'
+                    ? 'bg-[#00a884] text-white'
+                    : 'bg-[#1f2c34]/75 hover:bg-[#2a3942] text-white'
+                }`}
+              >
+                <UserPlus size={18} />
+              </button>
+            </div>
           </motion.header>
         )}
       </AnimatePresence>
@@ -941,7 +1059,7 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
           }}
           aria-label="Swap video feeds"
           title="Tap to swap camera views"
-          className="absolute right-3.5 bottom-[calc(env(safe-area-inset-bottom,0px)+96px)] w-24 h-36 sm:w-32 sm:h-48 rounded-2xl overflow-hidden bg-slate-900/90 border border-white/25 shadow-2xl z-20 cursor-pointer active:scale-95 transition-transform"
+          className="absolute right-3.5 bottom-[calc(env(safe-area-inset-bottom,0px)+112px)] w-24 h-36 sm:w-32 sm:h-48 rounded-2xl overflow-hidden bg-[#1f2c34]/90 border border-white/25 shadow-2xl z-20 cursor-pointer active:scale-95 transition-transform"
         >
           {isPiPSwapped ? (
             hasRemoteStream ? (
@@ -988,24 +1106,24 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 10 }}
-            className={`absolute left-4 ${hasLiveRemoteFeed ? 'right-32' : 'right-4'} bottom-[calc(env(safe-area-inset-bottom,0px)+100px)] z-15 pointer-events-none flex justify-center`}
+            className={`absolute left-4 ${hasLiveRemoteFeed ? 'right-32' : 'right-4'} bottom-[calc(env(safe-area-inset-bottom,0px)+114px)] z-15 pointer-events-none flex justify-center`}
           >
             <div
-              className="inline-block max-w-lg rounded-2xl bg-black/60 backdrop-blur-md px-3.5 py-2 text-center"
+              className="inline-block max-w-lg rounded-2xl bg-[#111b21]/85 backdrop-blur-md border border-white/10 px-3.5 py-2 text-center"
               dir={getLanguageFontProfile(language).dir}
             >
               <p className="text-xs sm:text-sm text-white leading-snug">
                 {interimSpoken ? `You: ${interimSpoken}` : liveCaption}
               </p>
               {liveCaptionTranslated && language !== 'English' && !interimSpoken && (
-                <p className="text-[11px] text-cyan-200 mt-1">{liveCaptionTranslated}</p>
+                <p className="text-[11px] text-[#25d366] mt-1">{liveCaptionTranslated}</p>
               )}
             </div>
           </motion.div>
         )}
       </AnimatePresence>
 
-      {/* PLAIN MINIMAL-ICON BOTTOM DOCK (STRICTLY 5 CIRCULAR ICONS) */}
+      {/* WHATSAPP FLOATING PILL CALL DOCK */}
       <AnimatePresence>
         {(showChrome || drawerTab !== null) && (
           <motion.footer
@@ -1013,20 +1131,24 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 18 }}
             transition={{ duration: 0.16 }}
-            className="absolute bottom-0 inset-x-0 z-25 pb-[calc(env(safe-area-inset-bottom,0px)+20px)] pt-4 px-3 flex items-center justify-center pointer-events-none"
+            className="absolute bottom-0 inset-x-0 z-25 pb-[calc(env(safe-area-inset-bottom,0px)+18px)] pt-3 px-4 flex items-center justify-center pointer-events-none"
           >
-            <div className="pointer-events-auto flex items-center justify-center gap-4 sm:gap-6">
-              {/* 1. Microphone */}
+            <div className="pointer-events-auto flex items-center justify-center gap-3 sm:gap-4 rounded-[2rem] bg-[#1f2c34]/92 backdrop-blur-xl border border-white/10 shadow-2xl px-4 py-3">
+              {/* 1. More / Chat / Invite / SOAP */}
               <button
                 type="button"
-                onClick={() => setIsMicOn((v) => !v)}
-                aria-label={isMicOn ? 'Mute microphone' : 'Unmute microphone'}
-                title={isMicOn ? 'Mute' : 'Unmute'}
-                className={`w-12 h-12 sm:w-14 sm:h-14 rounded-full backdrop-blur-md flex items-center justify-center cursor-pointer transition-all active:scale-90 ${
-                  isMicOn ? 'bg-black/50 hover:bg-black/70 text-white' : 'bg-white text-slate-950'
+                onClick={() =>
+                  setDrawerTab((t) => (t ? null : hasLiveRemoteFeed ? 'dialogue' : 'invite'))
+                }
+                aria-label="Call options, chat and peer invite"
+                title="Options, Chat & Call Peer"
+                className={`w-12 h-12 sm:w-[52px] sm:h-[52px] rounded-full flex items-center justify-center cursor-pointer transition-all active:scale-90 ${
+                  drawerTab
+                    ? 'bg-white text-[#0b141a]'
+                    : 'bg-white/10 hover:bg-white/20 text-white'
                 }`}
               >
-                {isMicOn ? <Mic size={21} /> : <MicOff size={21} />}
+                <MoreHorizontal size={21} />
               </button>
 
               {/* 2. Camera On/Off */}
@@ -1035,47 +1157,46 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
                 onClick={() => setIsCameraOn((v) => !v)}
                 aria-label={isCameraOn ? 'Turn off camera' : 'Turn on camera'}
                 title={isCameraOn ? 'Camera On' : 'Camera Off'}
-                className={`w-12 h-12 sm:w-14 sm:h-14 rounded-full backdrop-blur-md flex items-center justify-center cursor-pointer transition-all active:scale-90 ${
-                  isCameraOn ? 'bg-black/50 hover:bg-black/70 text-white' : 'bg-white text-slate-950'
+                className={`w-12 h-12 sm:w-[52px] sm:h-[52px] rounded-full flex items-center justify-center cursor-pointer transition-all active:scale-90 ${
+                  isCameraOn
+                    ? 'bg-white/10 hover:bg-white/20 text-white'
+                    : 'bg-white text-[#0b141a]'
                 }`}
               >
                 {isCameraOn ? <Video size={21} /> : <VideoOff size={21} />}
               </button>
 
-              {/* 3. Voice-to-Text Translation & Captions */}
+              {/* 3. Speakerphone Toggle */}
               <button
                 type="button"
                 onClick={() => {
-                  const next = !showCaptions;
-                  setShowCaptions(next);
-                  if (next) setLiveVoiceTranslate(true);
+                  if (isSpeakerOn) speechEngine.stopSpeaking();
+                  setIsSpeakerOn((v) => !v);
                 }}
-                aria-label="Toggle live voice translation captions"
-                title={`Voice-to-Text Translation (${language})`}
-                className={`w-12 h-12 sm:w-14 sm:h-14 rounded-full backdrop-blur-md flex items-center justify-center cursor-pointer transition-all active:scale-90 ${
-                  showCaptions ? 'bg-cyan-400 text-slate-950' : 'bg-black/50 hover:bg-black/70 text-white'
+                aria-label={isSpeakerOn ? 'Mute speaker' : 'Unmute speaker'}
+                title={isSpeakerOn ? 'Speaker On' : 'Speaker Muted'}
+                className={`w-12 h-12 sm:w-[52px] sm:h-[52px] rounded-full flex items-center justify-center cursor-pointer transition-all active:scale-90 ${
+                  isSpeakerOn
+                    ? 'bg-white/10 hover:bg-white/20 text-white'
+                    : 'bg-white text-[#0b141a]'
                 }`}
               >
-                <Languages size={21} />
+                {isSpeakerOn ? <Volume2 size={21} /> : <VolumeX size={21} />}
               </button>
 
-              {/* 4. Options, Camera Flip, Speaker & Chat Drawer */}
+              {/* 4. Microphone */}
               <button
                 type="button"
-                onClick={() =>
-                  setDrawerTab((t) => (t ? null : hasLiveRemoteFeed ? 'dialogue' : 'invite'))
-                }
-                aria-label="Call options, camera flip, chat and peer invite"
-                title="Options, Chat & Call Peer"
-                className={`w-12 h-12 sm:w-14 sm:h-14 rounded-full backdrop-blur-md flex items-center justify-center cursor-pointer transition-all active:scale-90 ${
-                  drawerTab
-                    ? 'bg-white text-slate-950'
-                    : peerState === 'ringing'
-                    ? 'bg-emerald-500 text-white'
-                    : 'bg-black/50 hover:bg-black/70 text-white'
+                onClick={() => setIsMicOn((v) => !v)}
+                aria-label={isMicOn ? 'Mute microphone' : 'Unmute microphone'}
+                title={isMicOn ? 'Mute' : 'Unmute'}
+                className={`w-12 h-12 sm:w-[52px] sm:h-[52px] rounded-full flex items-center justify-center cursor-pointer transition-all active:scale-90 ${
+                  isMicOn
+                    ? 'bg-[#00a884] hover:bg-[#00b890] text-white shadow-lg shadow-emerald-950/50'
+                    : 'bg-white text-[#0b141a]'
                 }`}
               >
-                <MoreHorizontal size={21} />
+                {isMicOn ? <Mic size={21} /> : <MicOff size={21} />}
               </button>
 
               {/* 5. End Call */}
@@ -1084,7 +1205,7 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
                 onClick={handleHangUp}
                 aria-label="End call"
                 title="End Call"
-                className="w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center cursor-pointer shadow-lg shadow-rose-950/60 transition-all active:scale-90"
+                className="w-12 h-12 sm:w-[52px] sm:h-[52px] rounded-full bg-[#ea4335] hover:bg-[#dc3528] text-white flex items-center justify-center cursor-pointer shadow-lg shadow-rose-950/60 transition-all active:scale-90"
               >
                 <PhoneOff size={21} />
               </button>
@@ -1093,7 +1214,7 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
         )}
       </AnimatePresence>
 
-      {/* ON-DEMAND SLIDE-UP SHEET (ONLY VISIBLE WHEN USER TAPS MORE BUTTON) */}
+      {/* ON-DEMAND SLIDE-UP SHEET (ONLY VISIBLE WHEN USER TAPS MORE OR ADD PEER) */}
       <AnimatePresence>
         {drawerTab !== null && (
           <motion.div
@@ -1101,9 +1222,9 @@ export const DoctorianVideoConsultationModal: React.FC<DoctorianVideoConsultatio
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: '100%' }}
             transition={{ type: 'spring', damping: 28, stiffness: 300 }}
-            className="fixed inset-x-0 bottom-[calc(env(safe-area-inset-bottom,0px)+88px)] z-30 mx-auto max-w-lg px-3"
+            className="fixed inset-x-0 bottom-[calc(env(safe-area-inset-bottom,0px)+100px)] z-30 mx-auto max-w-lg px-3"
           >
-            <div className="rounded-3xl bg-[#0c1322]/95 backdrop-blur-2xl border border-white/15 shadow-2xl overflow-hidden flex flex-col max-h-[64dvh]">
+            <div className="rounded-3xl bg-[#111b21]/95 backdrop-blur-2xl border border-white/10 shadow-2xl overflow-hidden flex flex-col max-h-[62dvh]">
               {/* Sheet Header & Clean Tabs */}
               <div className="px-3.5 py-2.5 border-b border-white/10 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">

@@ -1603,7 +1603,7 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
     : messages;
 
   return (
-    <div className={`flex flex-col h-full w-full ${effectiveDarkMode ? 'bg-[#050b1a] text-slate-100' : 'bg-slate-50 text-slate-900'} overflow-hidden select-none font-sans relative`}>
+    <div className={`flex flex-col flex-1 min-h-0 h-full w-full max-w-full ${effectiveDarkMode ? 'bg-[#050b1a] text-slate-100' : 'bg-slate-50 text-slate-900'} overflow-hidden select-none font-sans relative`}>
       {/* Top Ambient Synapse Line */}
       <div className="h-[2.5px] w-full bg-gradient-to-r from-blue-600 via-cyan-400 to-indigo-500 opacity-90 shrink-0 z-30" />
 
@@ -1688,7 +1688,7 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={{ opacity: 0, y: 6, scale: 0.98 }}
                   transition={{ duration: 0.14 }}
-                  className={`absolute left-0 mt-1.5 w-72 sm:w-80 rounded-2xl border shadow-2xl z-50 p-1.5 space-y-0.5 text-left ${
+                  className={`absolute left-0 mt-1.5 w-72 sm:w-80 max-w-[calc(100vw-1.5rem)] rounded-2xl border shadow-2xl z-50 p-1.5 space-y-0.5 text-left ${
                     effectiveDarkMode
                       ? 'bg-[#0a1532] border-slate-700/90 text-slate-100'
                       : 'bg-white border-slate-200 text-slate-900'
@@ -1806,7 +1806,7 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={{ opacity: 0, y: 10, scale: 0.95 }}
                   transition={{ duration: 0.15 }}
-                  className={`absolute right-0 mt-2 w-64 ${effectiveDarkMode ? 'bg-[#0a1532] border-slate-700/80 text-white' : 'bg-white border-slate-200 shadow-xl text-slate-900'} border rounded-2xl shadow-2xl z-50 p-2 space-y-1 text-left`}
+                  className={`absolute right-0 mt-2 w-64 max-w-[calc(100vw-1.5rem)] ${effectiveDarkMode ? 'bg-[#0a1532] border-slate-700/80 text-white' : 'bg-white border-slate-200 shadow-xl text-slate-900'} border rounded-2xl shadow-2xl z-50 p-2 space-y-1 text-left`}
                 >
                   <div className={`px-3 py-2 border-b ${effectiveDarkMode ? 'border-slate-800 text-slate-400' : 'border-slate-100 text-slate-500'}`}>
                     <span className="text-[9px] font-black uppercase tracking-widest">Start Clinical Template</span>
@@ -1943,7 +1943,7 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={{ opacity: 0, y: 10, scale: 0.95 }}
                   transition={{ duration: 0.15 }}
-                  className={`absolute right-0 mt-2 w-60 ${
+                  className={`absolute right-0 mt-2 w-60 max-w-[calc(100vw-1.5rem)] ${
                     effectiveDarkMode ? 'bg-[#0a1532] border-slate-700/80 text-white' : 'bg-white border-slate-200 shadow-xl text-slate-900'
                   } border rounded-2xl shadow-2xl z-50 p-2 space-y-1 text-left`}
                 >
@@ -2248,7 +2248,7 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
       {/* ─────────────────────────────────────────────────────────── */}
       {/* 2. OPEN-CANVAS CHAT STREAM                                  */}
       {/* ─────────────────────────────────────────────────────────── */}
-      <div className="flex-1 overflow-y-auto px-3 sm:px-6 py-4 sm:py-6 custom-scrollbar flex flex-col">
+      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3 sm:px-6 py-4 sm:py-6 custom-scrollbar flex flex-col">
         {filteredMessages.length === 0 ? (
           <DoctorianWelcomeCanvas
             onSelectPrompt={(p) => handleSendMessage(p)}
@@ -2258,17 +2258,17 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
             activeModelName={activeAiModel.name}
           />
         ) : (
-          <div className="w-full max-w-3xl mx-auto space-y-6">
+          <div className="w-full max-w-3xl lg:max-w-4xl mx-auto space-y-6 min-w-0">
           {filteredMessages.map((msg) => (
             <div
               key={msg.id}
-              className={`w-full flex ${msg.sender === 'user' ? 'justify-end' : 'justify-start'}`}
+              className={`w-full min-w-0 flex ${msg.sender === 'user' ? 'justify-end' : 'justify-start'}`}
             >
               {msg.sender === 'user' ? (
                 /* User Message */
-                <div className="flex items-start gap-2.5 max-w-[88%] sm:max-w-lg">
-                  <div className="bg-blue-600 text-white px-3.5 py-2.5 sm:px-4 sm:py-3 rounded-2xl rounded-tr-xs shadow-sm">
-                    <p className="text-xs sm:text-sm font-medium leading-relaxed whitespace-pre-wrap">
+                <div className="flex items-start gap-2.5 max-w-[90%] sm:max-w-lg min-w-0">
+                  <div className="bg-blue-600 text-white px-3.5 py-2.5 sm:px-4 sm:py-3 rounded-2xl rounded-tr-xs shadow-sm min-w-0 overflow-hidden">
+                    <p className="text-xs sm:text-sm font-medium leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                       {msg.text}
                     </p>
                     <div className="flex items-center justify-end gap-1 mt-1 text-[10px] text-blue-100/80 font-mono">
@@ -2286,7 +2286,7 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
                 </div>
               ) : (
                 /* Bot Message: Full-Width Open-Canvas Clinical Response Space */
-                <div className="w-full">
+                <div className="w-full min-w-0 max-w-full">
                   <ModernBotResponseSpace
                     msg={msg}
                     onSendPrompt={(p) => handleSendMessage(p)}
@@ -2304,7 +2304,7 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
 
         {/* Open-Canvas Clinical Reasoning Progress */}
         {isLoading && (
-          <div className="flex items-start gap-3 w-full max-w-3xl mx-auto py-3 text-slate-800 dark:text-slate-200">
+          <div className="flex items-start gap-3 w-full max-w-3xl lg:max-w-4xl mx-auto py-3 text-slate-800 dark:text-slate-200 min-w-0">
             <DoctorianChainedThinkingVisual size="sm" />
 
             <div className="flex-1 min-w-0 space-y-1 pt-0.5">
@@ -2358,7 +2358,7 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
             : 'border-slate-200/80 bg-white/95'
         } backdrop-blur-xl z-30`}
       >
-        <div className="max-w-3xl mx-auto space-y-2">
+        <div className="max-w-3xl lg:max-w-4xl mx-auto space-y-2 min-w-0">
           
           {/* Temporary feedback notice toast */}
           <AnimatePresence>
@@ -2585,7 +2585,7 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={{ opacity: 0, y: 8, scale: 0.96 }}
                   transition={{ duration: 0.15 }}
-                  className={`absolute left-0 bottom-full mb-2 w-72 ${
+                  className={`absolute left-0 bottom-full mb-2 w-72 max-w-[calc(100vw-1.5rem)] ${
                     effectiveDarkMode ? 'bg-[#09142f] border-slate-700 text-slate-200' : 'bg-white border-slate-200 text-slate-800 shadow-2xl'
                   } border rounded-2xl shadow-2xl z-40 p-2 space-y-1 text-left backdrop-blur-xl`}
                 >
@@ -2694,7 +2694,7 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
                 value={inputVal}
                 onChange={(e) => setInputVal(e.target.value)}
                 placeholder={t('Ask Doctorian AI about symptoms, labs, or prescriptions...')}
-                className={`flex-1 bg-transparent text-sm font-medium px-2.5 py-1.5 focus:outline-hidden ${
+                className={`flex-1 min-w-0 w-full bg-transparent text-sm font-medium px-2.5 py-1.5 focus:outline-hidden ${
                   effectiveDarkMode ? 'text-white placeholder-slate-400' : 'text-slate-900 placeholder-slate-400'
                 }`}
               />

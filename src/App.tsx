@@ -116,6 +116,7 @@ import {
   startAutoBackgroundAlarmEngine,
   evaluateVitalsForAutomaticAlarm
 } from './utils/doctorMentorAlarmEngine';
+import { useAppUpdate } from './utils/appUpdateManager';
 
 function safeLazy<P extends object = any>(
   importFn: () => Promise<any>,
@@ -528,6 +529,8 @@ const viewNamesMap: Record<string, string> = {
 };
 
 export default function App() {
+  const appUpdate = useAppUpdate();
+  const [updateFeedbackMsg, setUpdateFeedbackMsg] = useState<string | null>(null);
   const [isAndroid, setIsAndroid] = useState(false);
   const [isTutorialOpen, setIsTutorialOpen] = useState(false);
   const [currentLanguage, setCurrentLanguage] = useState(() => getAppLanguage());
@@ -3211,12 +3214,12 @@ export default function App() {
 
       </div>
 
-      <main className={`flex-1 relative flex flex-col pt-[env(safe-area-inset-top,0px)] w-full animate-fadeIn ${
-        currentView === 'ai_nexus' ? 'pb-0 h-full min-h-0 overflow-hidden' : 'pb-[calc(58px+env(safe-area-inset-bottom,0px))] sm:pb-[82px]'
+      <main className={`flex-1 relative flex flex-col w-full animate-fadeIn ${
+        currentView === 'ai_nexus' ? 'pt-0 pb-0 min-h-0 overflow-hidden' : 'pt-[env(safe-area-inset-top,0px)] pb-[calc(58px+env(safe-area-inset-bottom,0px))] sm:pb-[82px]'
       }`} id="main-content">
           <div className={`flex-1 flex flex-col items-stretch relative w-full ${
             currentView === 'ai_nexus'
-              ? 'py-0 px-0 max-w-full h-full min-h-0 space-y-0' 
+              ? 'py-0 px-0 max-w-full min-h-0 overflow-hidden space-y-0' 
               : ['home', 'doctors_dashboard', 'vitality', 'settings', 'smart_watch', 'server_network', 'biomatic', 'neuro'].includes(currentView)
               ? 'py-0 px-0 max-w-full space-y-0'
               : 'py-2.5 sm:py-5 px-2.5 sm:px-6 lg:px-8 xl:px-10 max-w-[1640px] mx-auto w-full box-border space-y-4 sm:space-y-6 overflow-x-hidden'
@@ -4093,19 +4096,62 @@ export default function App() {
           {currentView !== 'ai_nexus' && (
             <footer
               aria-label="App copyright and developer credit"
-              className="w-full max-w-[1640px] mx-auto px-3.5 sm:px-6 lg:px-10 pt-2 pb-1.5 mt-auto shrink-0"
+              className="w-full max-w-[1640px] mx-auto px-3.5 sm:px-6 lg:px-10 pt-3 pb-2.5 mt-auto shrink-0 relative z-20"
             >
-              <div className="rounded-2xl border border-slate-200/80 dark:border-cyan-500/20 bg-white/75 dark:bg-[#07152e]/80 backdrop-blur-md px-3.5 py-2.5 flex flex-col sm:flex-row items-center justify-between gap-1.5 sm:gap-4 text-center sm:text-left shadow-xs">
-                <p className="text-[11px] font-bold text-slate-600 dark:text-slate-300 leading-tight">
-                  © {new Date().getFullYear()} <span className="font-black text-slate-900 dark:text-white">Doctorian</span> · EBRO. {translate('All rights reserved.', currentLanguage)}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setCurrentView('about')}
-                  className="text-[11px] font-extrabold tracking-wide text-slate-700 dark:text-slate-200 hover:text-blue-600 dark:hover:text-cyan-300 transition-colors cursor-pointer"
-                >
-                  {translate('Developer', currentLanguage)}: <span className="font-black text-blue-600 dark:text-cyan-400 tracking-wider">AKORA JOSEPH</span>
-                </button>
+              {/* Cyber Light Flowing Border Smart Card */}
+              <div className="cyber-light-card px-4 sm:px-6 py-3.5 sm:py-4 flex flex-col md:flex-row items-center justify-between gap-3 sm:gap-5 text-center md:text-left transition-all">
+                {/* Flowing Cyber Light Border Beam (GPU Compositor Accelerated) */}
+                <div className="cyber-light-border" aria-hidden="true">
+                  <div className="cyber-light-beam" />
+                </div>
+                <div className="cyber-light-glow" aria-hidden="true" />
+
+                {/* Left Side: System Identity, Copyright & Live Mesh Heartbeat */}
+                <div className="relative z-10 flex flex-col sm:flex-row items-center gap-2.5 sm:gap-3.5 text-xs text-slate-600 dark:text-slate-300">
+                  <div className="flex items-center gap-2">
+                    <span className="relative flex h-2.5 w-2.5" title="Live Global Mesh Synchronized">
+                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-cyan-400 opacity-75" />
+                      <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.9)]" />
+                    </span>
+                    <span className="font-mono text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-md bg-cyan-500/10 dark:bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 border border-cyan-500/30">
+                      v{appUpdate.currentVersion} · Mesh Live
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 flex-wrap justify-center sm:justify-start">
+                    <p className="font-bold text-slate-700 dark:text-slate-200 leading-snug">
+                      © {new Date().getFullYear()}{' '}
+                      <span className="font-black text-slate-900 dark:text-white tracking-wide">
+                        Doctorian AI
+                      </span>{' '}
+                      · EBRO Company Ltd.{' '}
+                      <span className="text-slate-500 dark:text-slate-400 font-semibold">
+                        {translate('All rights reserved.', currentLanguage)}
+                      </span>
+                    </p>
+                  </div>
+                </div>
+
+                {/* Right Side: Creator Credit & Smart Multi-Host Update Engine */}
+                <div className="relative z-10 flex items-center gap-2 sm:gap-3 flex-wrap justify-center md:justify-end">
+                  <button
+                    type="button"
+                    onClick={() => setCurrentView('about')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-slate-900/5 dark:bg-white/5 hover:bg-blue-500/10 dark:hover:bg-cyan-500/15 border border-slate-300/70 dark:border-cyan-500/30 text-xs font-bold text-slate-700 dark:text-slate-200 transition-all cursor-pointer group"
+                    title="View System Architecture & Creator Details"
+                  >
+                    <span className="text-slate-500 dark:text-slate-400 font-medium">
+                      {translate('Lead Architect', currentLanguage)}:
+                    </span>
+                    <span className="font-black text-blue-600 dark:text-cyan-400 group-hover:underline tracking-wide">
+                      AKORA JOSEPH
+                    </span>
+                    <span className="text-[10px] text-slate-500 dark:text-slate-400 font-bold">
+                      · EBRO Co.
+                    </span>
+                  </button>
+
+                </div>
               </div>
             </footer>
           )}

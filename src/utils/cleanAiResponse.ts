@@ -21,8 +21,8 @@ export function cleanAiResponse(text: string): string {
     .replace(/^#{1,6}\s+/gm, '')
     // Remove bare horizontal markdown rules (---, ___, ***)
     .replace(/^\s*[-_*]{3,}\s*$/gm, '')
-    // Strip inline backticks cleanly
-    .replace(/`([^`]+)`/g, '$1')
+    // Strip inline single backticks cleanly while preserving fenced ``` blocks
+    .replace(/(?<!`)`([^`\n]+)`(?!`)/g, '$1')
     // Convert markdown bullet asterisks or dashes into clean round bullets
     .replace(/^\s*[\*\-]\s+/gm, '• ')
     // Clean up excessive blank lines

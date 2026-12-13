@@ -112,6 +112,24 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const [isSearchActive, setIsSearchActive] = useState(false);
   const [bubbleFeedback, setBubbleFeedback] = useState<string | null>(null);
 
+  const isWindowsLook = React.useMemo(() => {
+    if (typeof navigator === 'undefined') return false;
+    const ua = navigator.userAgent.toLowerCase();
+    // Android or mobile touch clients MUST strictly retain exact current layout
+    if (ua.includes('android') || /iphone|ipod|ipad/.test(ua) || (typeof window !== 'undefined' && 'ontouchstart' in window && window.innerWidth < 1024)) {
+      return false;
+    }
+    // Windows detection via platform string or userAgent
+    if (ua.includes('win') || (navigator as any).userAgentData?.platform?.toLowerCase?.().includes('win')) {
+      return true;
+    }
+    // Expanded workstation fallback on widescreen non-touch desktops
+    if (typeof window !== 'undefined' && window.innerWidth >= 1200 && !('ontouchstart' in window)) {
+      return true;
+    }
+    return false;
+  }, []);
+
   const HEALTH_ADVISORIES = [
     'Optimal hydration (2.5L - 3L daily) maintains cellular perfusion, vascular elasticity, and renal clearance.',
     'Regular 30-minute aerobic cardiovascular activity reduces resting systolic blood pressure and systemic inflammation.',
@@ -528,11 +546,21 @@ export const Dashboard: React.FC<DashboardProps> = ({
         {/* ===================================================================== */}
         <section className="space-y-4">
           {/* Modernized Crystalline Greeting Banner with Moving Bubbles, Waving Hand & Spectrum Text */}
-          <div className="relative overflow-hidden rounded-3xl border border-cyan-200/75 dark:border-cyan-400/20 bg-white/75 dark:bg-[#081533]/80 backdrop-blur-xl px-5 py-5 sm:px-8 sm:py-6 shadow-[0_14px_38px_-12px_rgba(14,165,233,0.18)] dark:shadow-[0_18px_48px_-12px_rgba(0,210,255,0.2)]">
+          <div
+            className={`relative overflow-hidden rounded-3xl border border-cyan-200/75 dark:border-cyan-400/20 bg-white/75 dark:bg-[#081533]/80 backdrop-blur-xl shadow-[0_14px_38px_-12px_rgba(14,165,233,0.18)] dark:shadow-[0_18px_48px_-12px_rgba(0,210,255,0.2)] transition-all ${
+              isWindowsLook
+                ? 'px-8 py-8 sm:px-12 sm:py-10 md:px-14 md:py-12 min-h-[240px]'
+                : 'px-5 py-5 sm:px-8 sm:py-6'
+            }`}
+          >
             {/* Ambient Soft Prism Aura */}
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_80%_70%_at_50%_0%,rgba(56,189,248,0.14),transparent_70%)] dark:bg-[radial-gradient(ellipse_80%_70%_at_50%_0%,rgba(34,211,238,0.16),transparent_70%)]"
+              className={`pointer-events-none absolute inset-0 ${
+                isWindowsLook
+                  ? 'bg-[radial-gradient(ellipse_90%_80%_at_50%_0%,rgba(56,189,248,0.22),transparent_70%)] dark:bg-[radial-gradient(ellipse_90%_80%_at_50%_0%,rgba(34,211,238,0.22),transparent_70%)]'
+                  : 'bg-[radial-gradient(ellipse_80%_70%_at_50%_0%,rgba(56,189,248,0.14),transparent_70%)] dark:bg-[radial-gradient(ellipse_80%_70%_at_50%_0%,rgba(34,211,238,0.16),transparent_70%)]'
+              }`}
             />
 
             {/* Moving Interactive Multi-Hue Prismatic Crystal Layer */}
@@ -584,7 +612,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
             {/* Smart Health Design Badge (Replaces Morphing/Duo with Live Bio-Resonance Frequency Grid) */}
             <div className="relative sm:absolute sm:top-2.5 sm:right-3 z-20 flex items-center gap-1.5 px-3 py-1 rounded-xl bg-slate-900/80 dark:bg-slate-950/90 border border-cyan-500/40 backdrop-blur-md shadow-md mx-auto sm:mx-0 mb-3 sm:mb-0 w-fit text-cyan-200 text-[10px] font-black uppercase tracking-wider">
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-              <span>{t('Bio-Resonance Active')}</span>
+              <span>
+                {isWindowsLook
+                  ? t('Windows Workstation · Bio-Resonance Active')
+                  : t('Bio-Resonance Active')}
+              </span>
             </div>
 
             {/* Micro Floating Bubble Interaction Feedback */}
@@ -603,8 +635,18 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </AnimatePresence>
 
             {/* Foreground Greeting Content */}
-            <div className="relative z-10 flex flex-col items-center justify-center text-center mx-auto max-w-2xl space-y-2">
-              <h1 className="text-xl sm:text-3xl md:text-[2.1rem] font-extrabold tracking-[-0.025em] leading-[1.15] flex items-center justify-center gap-2 flex-wrap [text-wrap:balance]">
+            <div
+              className={`relative z-10 flex flex-col items-center justify-center text-center mx-auto space-y-2 ${
+                isWindowsLook ? 'max-w-3xl space-y-3' : 'max-w-2xl'
+              }`}
+            >
+              <h1
+                className={`${
+                  isWindowsLook
+                    ? 'text-2xl sm:text-4xl md:text-[2.65rem] lg:text-[3.15rem] font-black tracking-tight leading-[1.12]'
+                    : 'text-xl sm:text-3xl md:text-[2.1rem] font-extrabold tracking-[-0.025em] leading-[1.15]'
+                } flex items-center justify-center gap-2 flex-wrap [text-wrap:balance]`}
+              >
                 <span className="doctorian-greeting-prism">
                   {t(greetingData.prefix)}
                 </span>
@@ -612,7 +654,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   {user?.displayName || 'Akora Joseph'}
                 </span>
                 <span
-                  className="doctorian-greeting-wave select-none drop-shadow-[0_2px_8px_rgba(251,191,36,0.35)]"
+                  className={`doctorian-greeting-wave select-none drop-shadow-[0_2px_8px_rgba(251,191,36,0.35)] ${
+                    isWindowsLook ? 'text-2xl sm:text-4xl md:text-5xl ml-1' : ''
+                  }`}
                   role="img"
                   aria-label="Waving hand"
                 >
@@ -620,9 +664,18 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 </span>
               </h1>
 
-              <div className="flex items-center justify-center gap-2 flex-wrap text-xs sm:text-[13px] font-semibold text-slate-600 dark:text-slate-300">
+              <div
+                className={`flex items-center justify-center gap-2 flex-wrap ${
+                  isWindowsLook
+                    ? 'text-sm sm:text-base md:text-[1.05rem] font-bold gap-3 sm:gap-4 text-slate-700 dark:text-slate-200 my-1'
+                    : 'text-xs sm:text-[13px] font-semibold text-slate-600 dark:text-slate-300'
+                }`}
+              >
                 <span className="inline-flex items-center gap-1.5 font-mono font-bold tabular-nums">
-                  <greetingData.icon size={14} className="text-amber-500 dark:text-cyan-300 shrink-0" />
+                  <greetingData.icon
+                    size={isWindowsLook ? 17 : 14}
+                    className="text-amber-500 dark:text-cyan-300 shrink-0"
+                  />
                   <span className="doctorian-greeting-prism-sub">{liveTimeString} EAT</span>
                 </span>
                 <span className="text-slate-400" aria-hidden="true">·</span>
@@ -631,8 +684,16 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 <span className="doctorian-greeting-prism-sub font-semibold">{t(greetingData.shift)}</span>
               </div>
 
-              <div className="doctorian-marquee-viewport max-w-xl mx-auto py-0.5">
-                <div className="doctorian-marquee-track text-xs sm:text-sm font-bold tracking-tight text-slate-700 dark:text-cyan-100">
+              <div
+                className={`doctorian-marquee-viewport mx-auto ${
+                  isWindowsLook ? 'max-w-2xl py-1 mt-1' : 'max-w-xl py-0.5'
+                }`}
+              >
+                <div
+                  className={`doctorian-marquee-track ${
+                    isWindowsLook ? 'text-sm sm:text-[15px] font-bold' : 'text-xs sm:text-sm font-bold'
+                  } tracking-tight text-slate-700 dark:text-cyan-100`}
+                >
                   <span className="inline-flex items-center gap-3 pr-10">
                     <span className="text-cyan-600 dark:text-cyan-300 font-extrabold">{t('Stay healthy, stay strong!')}</span>
                     <span aria-hidden="true" className="text-slate-400">·</span>
@@ -952,16 +1013,22 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
               {/* Right Active Hospital Photo & Distance / Bearing Guide Card */}
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 bg-[#051128]/90 backdrop-blur-md border-2 border-cyan-400/45 rounded-2xl p-3 shadow-2xl shrink-0 max-w-md w-full lg:w-auto">
-                <img
-                  src={hospital.photoUrl}
-                  alt={hospital.name}
-                  referrerPolicy="no-referrer"
-                  onError={(e) => {
-                    (e.currentTarget as HTMLImageElement).src = '/uganda_hospital_building.jpg';
-                  }}
-                  onClick={() => setIsHospitalGuideOpen(true)}
-                  className="w-full sm:w-28 h-24 rounded-xl object-cover border border-cyan-400/50 cursor-pointer shrink-0"
-                />
+                <div className="relative shrink-0 w-full sm:w-32 h-26 rounded-xl overflow-hidden border border-cyan-400/50 group/hosp cursor-pointer">
+                  <img
+                    src={hospital.photoUrl}
+                    alt={hospital.name}
+                    referrerPolicy="no-referrer"
+                    onError={(e) => {
+                      (e.currentTarget as HTMLImageElement).src = '/hospitals/mulago_real.jpg';
+                    }}
+                    onClick={() => setIsHospitalGuideOpen(true)}
+                    className="w-full h-full object-cover transition-transform duration-500 group-hover/hosp:scale-105"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent pointer-events-none" />
+                  <span className="absolute bottom-1 left-1 right-1 px-1.5 py-0.5 rounded-md bg-black/80 text-[8.5px] font-mono font-bold text-cyan-300 border border-cyan-400/40 text-center truncate block">
+                    Google Maps Real Photo
+                  </span>
+                </div>
                 <div className="flex-1 min-w-0 space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <span className="px-2 py-0.5 rounded-full bg-cyan-500/20 border border-cyan-400/40 text-[10px] font-black text-cyan-200 flex items-center gap-1">

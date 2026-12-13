@@ -36,6 +36,38 @@ export function initDatabase() {
   } catch {}
 
   db.exec(`
+    CREATE TABLE IF NOT EXISTS custom_comm_rooms (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      channel TEXT UNIQUE NOT NULL,
+      description TEXT NOT NULL,
+      category TEXT DEFAULT 'Community',
+      default_address TEXT DEFAULT '',
+      default_interests TEXT DEFAULT '[]',
+      created_by TEXT,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS custom_comm_room_members (
+      room_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      added_by TEXT,
+      role TEXT NOT NULL DEFAULT 'member',
+      joined_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (room_id, user_id)
+    );
+  `);
+
+  try {
+    db.exec(`
+      INSERT OR IGNORE INTO custom_comm_room_members (room_id, user_id, added_by, role)
+      SELECT id, created_by, created_by, 'admin'
+      FROM custom_comm_rooms
+      WHERE created_by IS NOT NULL AND TRIM(created_by) != '';
+    `);
+  } catch {}
+
+  db.exec(`
 
 
     CREATE TABLE IF NOT EXISTS patients (

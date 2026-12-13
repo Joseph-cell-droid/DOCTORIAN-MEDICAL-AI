@@ -208,6 +208,12 @@ function connectSocket() {
           window.dispatchEvent(new CustomEvent('doctorian-comm-typing', { detail: data }));
         } else if (data?.type === 'chat:read') {
           window.dispatchEvent(new CustomEvent('doctorian-comm-read', { detail: data }));
+        } else if (
+          data?.type === 'comm:room_created' ||
+          data?.type === 'comm:room_updated' ||
+          data?.type === 'comm:room_removed'
+        ) {
+          window.dispatchEvent(new CustomEvent('doctorian-comm-rooms-changed', { detail: data }));
         } else if (typeof data?.type === 'string' && data.type.startsWith('call:')) {
           window.dispatchEvent(new CustomEvent('doctorian-call-signal', { detail: data }));
         } else if (data?.signal) {

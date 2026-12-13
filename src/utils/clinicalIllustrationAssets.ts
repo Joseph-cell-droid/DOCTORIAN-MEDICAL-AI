@@ -3,7 +3,7 @@ import pharmacologyRenalImg from '../assets/images/pharmacology_renal_receptor_1
 import genomicsCrisprImg from '../assets/images/genomics_crispr_helix_1797072248279.jpg';
 import infectiousPathogenImg from '../assets/images/infectious_pathogen_cell_1797072247321.jpg';
 import neurologySynapseImg from '../assets/images/neurology_synapse_brain_1797072247373.jpg';
-import malariaMosquitoImg from '../assets/images/malaria_mosquito_vector_1797075670839.jpg';
+import malariaMosquitoImg from '../assets/images/epharmacy_antimalarial_pack_1794853380660.jpg';
 import type { UnifiedMedicalItem } from '../components/ResearchEngine';
 
 export interface CuratedClinicalIllustration {

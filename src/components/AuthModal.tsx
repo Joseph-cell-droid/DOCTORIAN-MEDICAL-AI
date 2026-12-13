@@ -80,6 +80,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [recoveryVerifyMode, setRecoveryVerifyMode] = useState<'otp' | 'backup_code'>('otp');
   const [backupKeyInput, setBackupKeyInput] = useState('');
   const [maskedPhoneNotice, setMaskedPhoneNotice] = useState<string | null>(null);
+  const [forgotPreviewCode, setForgotPreviewCode] = useState<string | null>(null);
   const [backupKeysAvailable, setBackupKeysAvailable] = useState<boolean>(true);
   const [issuedRecoveryCodes, setIssuedRecoveryCodes] = useState<string[] | null>(null);
   const [pendingSignedUpUser, setPendingSignedUpUser] = useState<UserType | null>(null);
@@ -137,6 +138,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       setView(initialView);
       setTwoFactorChallenge(null);
       setTwoFactorCode('');
+      setForgotPreviewCode(null);
       setError(null);
       setSuccessMessage(null);
     }
@@ -462,14 +464,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         setIsResetLockedOut(false);
         setResetCode('');
         setBackupKeyInput('');
+        setForgotPreviewCode(null);
         const res = await api.auth.forgotPassword(email.trim(), recoveryChannel);
         setMaskedPhoneNotice(res.maskedPhone || null);
+        setForgotPreviewCode(res.previewCode || null);
         setBackupKeysAvailable(Boolean(res.backupCodesConfigured ?? true));
         setSuccessMessage(res.message || `2-Factor recovery challenge issued for ${email}`);
-        setTimeout(() => setView('verify-code'), 700);
+        setTimeout(() => setView('verify-code'), 500);
       } else if (view === 'verify-code') {
-        if (isResetLockedOut) {
-          throw new Error("Account recovery is temporarily locked. Use an Emergency Backup Key or escalate to your Facility Administrator.");
+        if (isResetLockedOut && recoveryVerifyMode === 'otp') {
+          throw new Error("OTP verification is locked. Switch to Backup Recovery Key or escalate to your Facility Administrator.");
         }
         const credentialValue = recoveryVerifyMode === 'backup_code' ? backupKeyInput.trim() : resetCode.trim();
         if (recoveryVerifyMode === 'otp' && (!credentialValue || credentialValue.length < 6)) {
@@ -485,12 +489,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           setResetToken(res.token);
           setPassword('');
           setConfirmPassword('');
+          setIsResetLockedOut(false);
+          setForgotPreviewCode(null);
           setSuccessMessage(
             recoveryVerifyMode === 'backup_code'
               ? `Emergency Backup Key verified (${res.remainingBackupKeys ?? 0} key(s) left). Create your strong new password.`
               : "Verification code confirmed! Create your strong new password."
           );
-          setTimeout(() => setView('reset-password'), 600);
+          setTimeout(() => setView('reset-password'), 500);
         } catch (verErr: any) {
           const msg = String(verErr?.message || '');
           if (msg.toLowerCase().includes('locked') || msg.toLowerCase().includes('too many')) {
@@ -1036,21 +1042,21 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     </div>
                   )}
 
-                  {/* Email Input */}
+                  {/* Email / Recovery Identifier Input */}
                   {(view === 'login' || view === 'signup' || view === 'forgot-password') && (
                     <div className="space-y-1.5 text-left">
                       <label htmlFor="auth-email" className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                        Email Address
+                        {view === 'forgot-password' ? 'Registered Email, Backup Gmail, or Phone' : 'Email Address'}
                       </label>
                       <div className="relative">
                         <Mail size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
                         <input
                           id="auth-email"
-                          type="email"
+                          type={view === 'forgot-password' ? 'text' : 'email'}
                           required
                           value={email}
                           onChange={(e) => setEmail(e.target.value)}
-                          placeholder="you@example.com"
+                          placeholder={view === 'forgot-password' ? 'you@example.com or +256 700 000000' : 'you@example.com'}
                           className="w-full pl-10 pr-3.5 py-2.5 bg-slate-50 dark:bg-slate-850 border border-slate-250 dark:border-slate-750 rounded-xl text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:bg-white dark:focus:bg-slate-800 focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 transition-all outline-none"
                         />
                       </div>
@@ -1215,6 +1221,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                           </p>
                         )}
                       </div>
+
+                      {recoveryVerifyMode === 'otp' && forgotPreviewCode && (
+                        <div className="px-3 py-2 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/60 text-xs text-blue-800 dark:text-blue-200 flex items-center justify-between">
+                          <span>Development OTP Preview:</span>
+                          <span className="font-mono font-bold tracking-widest">{forgotPreviewCode}</span>
+                        </div>
+                      )}
 
                       {recoveryVerifyMode === 'otp' ? (
                         <div className="space-y-1.5">

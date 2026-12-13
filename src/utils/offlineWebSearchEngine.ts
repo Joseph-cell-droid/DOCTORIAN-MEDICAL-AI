@@ -25,20 +25,90 @@ import { runAutonomousOfflineMedicalAI } from './offlineMedicalAI';
 import { OFFLINE_CLINICAL_CONDITIONS, OFFLINE_ESSENTIAL_DRUGS } from '../data/offlineClinicalData';
 import { UGANDA_CLINICAL_GUIDELINES } from '../data/ugandaGuidelinesCorpus';
 
+export type SearchEvidenceScope = 'all' | 'academic' | 'guidelines' | 'encyclopedia' | 'news';
+
+export interface HybridWebResultItem {
+  title: string;
+  url: string;
+  snippet: string;
+  domain: string;
+  sourceProvider?: string;
+  publicationDate?: string;
+}
+
 export interface HybridSearchResult {
   isOnline: boolean;
   query: string;
   searchTimeSeconds: number;
   totalFound: number;
   results: UnifiedMedicalItem[];
-  googleWebResults: Array<{ title: string; url: string; snippet: string; domain: string }>;
+  googleWebResults: HybridWebResultItem[];
   aiOverview: {
     analysis: string;
     model: string;
     groundedQueries: string[];
     isOfflineGenerated: boolean;
   };
+  sourceBreakdown?: string[];
   cachedFromArchive: boolean;
+}
+
+const SEARCH_STOP_WORDS = new Set([
+  'the', 'a', 'an', 'and', 'or', 'of', 'for', 'to', 'in', 'on', 'with', 'at', 'by', 'from', 'is', 'are', 'was',
+  'were', 'be', 'been', 'what', 'how', 'why', 'when', 'where', 'which', 'who', 'about', 'can', 'do', 'does', 'vs'
+]);
+
+const QUERY_SYNONYM_MAP: Record<string, string[]> = {
+  bp: ['hypertension', 'blood', 'pressure', 'antihypertensive'],
+  htn: ['hypertension', 'blood', 'pressure'],
+  sugar: ['diabetes', 'glucose', 'glycemic', 'insulin', 'hba1c'],
+  dm: ['diabetes', 'mellitus', 'sglt2'],
+  tb: ['tuberculosis', 'bpalm', 'rifampicin', 'genexpert'],
+  uti: ['urinary', 'tract', 'cystitis', 'pyelonephritis', 'nitrofurantoin'],
+  mi: ['myocardial', 'infarction', 'nstemi', 'stemi', 'troponin'],
+  afib: ['atrial', 'fibrillation', 'doac', 'apixaban'],
+  cpr: ['resuscitation', 'acls', 'bls', 'defibrillation'],
+  sam: ['malnutrition', 'wasting', 'f-75', 'rutf'],
+  pph: ['postpartum', 'hemorrhage', 'oxytocin', 'tranexamic'],
+  dka: ['ketoacidosis', 'insulin', 'ketones', 'diabetes'],
+  aki: ['kidney', 'renal', 'creatinine', 'kdigo'],
+  ecg: ['electrocardiogram', 'ekg', 'stemi', 'qtc', 'rhythm'],
+  ekg: ['ecg', 'electrocardiogram'],
+  abg: ['blood', 'gas', 'acid', 'base', 'anion'],
+  ai: ['artificial', 'intelligence', 'transformer', 'llm', 'rag'],
+  llm: ['language', 'model', 'transformer', 'ai'],
+  wash: ['water', 'chlorination', 'sanitation', 'hygiene'],
+  hbv: ['hepatitis', 'tenofovir'],
+  hiv: ['antiretroviral', 'dolutegravir', 'tld', 'unaids'],
+  baby: ['pediatric', 'infant', 'newborn', 'neonatal'],
+  child: ['pediatric', 'children', 'infant'],
+  pregnant: ['pregnancy', 'maternal', 'obstetric', 'preeclampsia'],
+  heart: ['cardiology', 'cardiac', 'coronary', 'cardiovascular'],
+  kidney: ['renal', 'nephrology', 'egfr', 'creatinine'],
+  fever: ['pyrexia', 'temperature', 'malaria', 'typhoid', 'sepsis'],
+  headache: ['migraine', 'cephalalgia', 'neurology', 'snoop4'],
+  drug: ['pharmacology', 'dosing', 'medication', 'interaction'],
+  medicine: ['pharmacology', 'clinical', 'treatment', 'therapy']
+};
+
+function expandSmartSearchTokens(rawQuery: string): { coreTokens: string[]; synonymTokens: string[]; cleanLower: string } {
+  const cleanLower = rawQuery.toLowerCase().trim();
+  const rawParts = cleanLower
+    .replace(/[^a-z0-9\s-]/g, ' ')
+    .split(/\s+/)
+    .filter((t) => t.length > 1 && !SEARCH_STOP_WORDS.has(t));
+
+  const coreTokens = Array.from(new Set(rawParts));
+  const synonymSet = new Set<string>();
+  for (const tok of coreTokens) {
+    const syns = QUERY_SYNONYM_MAP[tok];
+    if (syns) {
+      for (const s of syns) {
+        if (!coreTokens.includes(s)) synonymSet.add(s);
+      }
+    }
+  }
+  return { coreTokens, synonymTokens: Array.from(synonymSet), cleanLower };
 }
 
 /**
@@ -47,7 +117,6 @@ export interface HybridSearchResult {
 function getExtendedClinicalDatabase(): UnifiedMedicalItem[] {
   const extraItems: UnifiedMedicalItem[] = [];
 
-  // Conditions
   for (const cond of OFFLINE_CLINICAL_CONDITIONS) {
     extraItems.push({
       id: `cond-${cond.id}`,
@@ -75,7 +144,6 @@ function getExtendedClinicalDatabase(): UnifiedMedicalItem[] {
     });
   }
 
-  // Drugs
   for (const drug of OFFLINE_ESSENTIAL_DRUGS) {
     extraItems.push({
       id: `drug-${drug.name.toLowerCase().replace(/[^a-z0-9]/g, '-')}`,
@@ -104,7 +172,6 @@ function getExtendedClinicalDatabase(): UnifiedMedicalItem[] {
     });
   }
 
-  // Guidelines
   for (const ucg of UGANDA_CLINICAL_GUIDELINES) {
     extraItems.push({
       id: `ucg-${ucg.id}`,
@@ -134,7 +201,6 @@ function getExtendedClinicalDatabase(): UnifiedMedicalItem[] {
   return extraItems;
 }
 
-// Cached combined all-in-one offline library
 let cachedAllOfflineItems: UnifiedMedicalItem[] | null = null;
 
 export function getAllUnifiedOfflineItems(): UnifiedMedicalItem[] {
@@ -149,26 +215,65 @@ export function getAllUnifiedOfflineItems(): UnifiedMedicalItem[] {
   return cachedAllOfflineItems;
 }
 
+function matchesHubCategory(item: UnifiedMedicalItem, hubCategory: string): boolean {
+  const cat = (hubCategory || 'all').toLowerCase();
+  if (cat === 'all' || cat === 'web' || cat === 'images' || cat === 'maps') return true;
+  if (cat === item.category) return true;
+  if (cat === 'medical' || cat === 'health') {
+    return item.category === 'guidelines' || item.category === 'pharma' || item.category === 'epidemic' || item.category === 'trials';
+  }
+  if (cat === 'academic' || cat === 'education' || cat === 'science') {
+    return item.category === 'trials' || item.category === 'genomics' || item.category === 'guidelines' || item.category === 'general' || item.category === 'pharma';
+  }
+  if (cat === 'technology' || cat === 'videos') {
+    return item.category === 'genomics' || item.category === 'trials' || item.category === 'general' || item.category === 'guidelines';
+  }
+  if (cat === 'news') {
+    return item.category === 'epidemic' || item.category === 'trials' || item.category === 'guidelines' || item.category === 'general';
+  }
+  return true;
+}
+
+function getScopeScoreBoost(item: UnifiedMedicalItem, scope: SearchEvidenceScope): number {
+  if (scope === 'all') return 0;
+  const urlLow = item.url.toLowerCase();
+  if (scope === 'academic') {
+    if (item.type === 'trial' || urlLow.includes('pubmed') || urlLow.includes('nejm') || urlLow.includes('bmj') || urlLow.includes('openstax') || item.doi) return 18;
+    return -4;
+  }
+  if (scope === 'guidelines') {
+    if (item.type === 'guideline' || item.type === 'pharma' || urlLow.includes('who.int') || urlLow.includes('health.go.ug')) return 18;
+    return -4;
+  }
+  if (scope === 'encyclopedia') {
+    if (urlLow.includes('wikipedia.org') || urlLow.includes('merckmanuals') || item.type === 'web') return 18;
+    return 0;
+  }
+  if (scope === 'news') {
+    if (item.type === 'epidemic' || item.publicationDate.includes('2026')) return 14;
+    return 0;
+  }
+  return 0;
+}
+
 /**
- * Searches the unified offline library with BM25 / token scoring
+ * Searches the unified offline library with synonym expansion, BM25-weighted field scoring, and scope boost
  */
 export function searchOfflineLibrary(
   query: string,
   category: string = 'all',
-  limit: number = 25
+  limit: number = 25,
+  scope: SearchEvidenceScope = 'all'
 ): UnifiedMedicalItem[] {
   const all = getAllUnifiedOfflineItems();
-  const cleanQ = query.toLowerCase().trim();
-  if (!cleanQ) {
-    return all.filter((it) => category === 'all' || it.category === category).slice(0, limit);
+  const { coreTokens, synonymTokens, cleanLower } = expandSmartSearchTokens(query);
+  const matchingPool = all.filter((it) => matchesHubCategory(it, category));
+  if (!cleanLower) {
+    return matchingPool.slice(0, limit);
   }
 
-  const tokens = cleanQ.split(/\s+/).filter(Boolean);
-
-  const scored = all
+  const scored = matchingPool
     .map((item) => {
-      if (category !== 'all' && item.category !== category) return { item, score: 0 };
-
       const titleLow = item.title.toLowerCase();
       const snippetLow = item.snippet.toLowerCase();
       const sourceLow = item.journalOrSource.toLowerCase();
@@ -178,26 +283,41 @@ export function searchOfflineLibrary(
       const actionLow = (item.doctorActionStep || '').toLowerCase();
 
       let score = 0;
+      let matchedTokenCount = 0;
 
-      // Exact phrase match
-      if (titleLow === cleanQ) score += 120;
-      else if (titleLow.includes(cleanQ)) score += 60;
-      if (snippetLow.includes(cleanQ)) score += 35;
-      if (takeawayLow.includes(cleanQ)) score += 30;
-      if (actionLow.includes(cleanQ)) score += 25;
+      if (titleLow === cleanLower) score += 140;
+      else if (titleLow.includes(cleanLower)) score += 65;
+      if (snippetLow.includes(cleanLower)) score += 35;
+      if (takeawayLow.includes(cleanLower)) score += 30;
+      if (actionLow.includes(cleanLower)) score += 24;
 
-      // Token matching
-      for (const tok of tokens) {
-        if (titleLow.includes(tok)) score += 18;
-        if (specialtyLow.includes(tok)) score += 14;
-        if (snippetLow.includes(tok)) score += 10;
-        if (sourceLow.includes(tok) || authorsLow.includes(tok)) score += 8;
-        if (takeawayLow.includes(tok) || actionLow.includes(tok)) score += 8;
+      for (const tok of coreTokens) {
+        let hit = false;
+        if (titleLow.includes(tok)) { score += 22; hit = true; }
+        if (specialtyLow.includes(tok)) { score += 15; hit = true; }
+        if (snippetLow.includes(tok)) { score += 11; hit = true; }
+        if (sourceLow.includes(tok) || authorsLow.includes(tok)) { score += 9; hit = true; }
+        if (takeawayLow.includes(tok) || actionLow.includes(tok)) { score += 8; hit = true; }
+        if (hit) matchedTokenCount++;
+      }
+
+      // Bonus for covering a high fraction of multi-word queries accurately
+      if (coreTokens.length > 1 && matchedTokenCount === coreTokens.length) {
+        score += 32;
+      }
+
+      for (const syn of synonymTokens) {
+        if (titleLow.includes(syn)) score += 10;
+        if (specialtyLow.includes(syn) || snippetLow.includes(syn)) score += 5;
+      }
+
+      if (score > 0) {
+        score += getScopeScoreBoost(item, scope);
       }
 
       return { item, score };
     })
-    .filter((entry) => entry.score > 0)
+    .filter((entry) => entry.score > 10)
     .sort((a, b) => b.score - a.score)
     .map((entry) => entry.item)
     .slice(0, limit);
@@ -205,14 +325,46 @@ export function searchOfflineLibrary(
   return scored;
 }
 
+function buildCompactDigestSummary(
+  query: string,
+  webItems: HybridWebResultItem[],
+  localItems: UnifiedMedicalItem[],
+  liveSynthesis?: string
+): string {
+  if (liveSynthesis && liveSynthesis.trim().length > 40) {
+    return liveSynthesis.trim();
+  }
+  const topFacts: string[] = [];
+  if (webItems.length > 0) {
+    for (const w of webItems.slice(0, 3)) {
+      if (w.snippet && w.snippet.length > 25) {
+        topFacts.push(`${w.domain}: ${w.snippet}`);
+      }
+    }
+  }
+  if (localItems.length > 0) {
+    for (const loc of localItems.slice(0, 2)) {
+      topFacts.push(`${loc.journalOrSource}: ${loc.keyTakeaway || loc.snippet.slice(0, 220)}`);
+    }
+  }
+  if (topFacts.length === 0) {
+    return `Search digest for "${query}". Open any verified source below in the In-App Search Viewer or ask AI to explain deeply.`;
+  }
+  return `Search Digest for "${query}":\n\n${topFacts.join('\n\n')}`;
+}
+
 /**
- * Executes a full hybrid search (Online live Google Search with offline fallback & auto-caching)
+ * Executes a full hybrid search:
+ * 1. Instant local BM25+synonym index match
+ * 2. Live multi-source external search (Google Grounding + Wikipedia + PubMed + Crossref)
+ * 3. Digests results concisely without blocking UX with intrusive conversational AI chat
  */
 export async function executeHybridWebSearch(
   query: string,
   category: string = 'all',
   forceOffline: boolean = false,
-  onInitialLocalResults?: (initial: HybridSearchResult) => void
+  onInitialLocalResults?: (initial: HybridSearchResult) => void,
+  evidenceScope: SearchEvidenceScope = 'all'
 ): Promise<HybridSearchResult> {
   const startTime = performance.now();
   const cleanQ = query.trim();
@@ -220,16 +372,15 @@ export async function executeHybridWebSearch(
   const isBrowserOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
   const shouldTryOnline = isBrowserOnline && !forceOffline;
 
-  // 1. First, search local offline database
-  const offlineMatches = searchOfflineLibrary(cleanQ, category, 20);
+  // 1. Search expanded local database
+  const offlineMatches = searchOfflineLibrary(cleanQ, category, 20, evidenceScope);
 
-  // 2. Also search persistent IndexedDB web archive
+  // 2. Search persistent IndexedDB archive
   let archivedWebPages: ArchivedWebPage[] = [];
   try {
     archivedWebPages = await searchArchivedWebPages(cleanQ, category, 15);
   } catch {}
 
-  // Convert archived web pages to UnifiedMedicalItems
   const archivedItems: UnifiedMedicalItem[] = archivedWebPages.map((p) => ({
     id: p.id,
     type: p.source === 'scholar' ? 'trial' : p.source === 'who' ? 'guideline' : 'web',
@@ -241,12 +392,11 @@ export async function executeHybridWebSearch(
     journalOrSource: p.authorsOrOrganization || p.domain,
     publicationDate: p.publicationDate || 'Cached Web Page',
     authorsOrOrganization: p.authorsOrOrganization || p.domain,
-    specialty: p.specialty || 'General Web Science',
+    specialty: p.specialty || 'Web & Research Archive',
     evidenceGrade: p.evidenceGrade || 'Web Indexed',
     keyTakeaway: p.aiTakeaway
   }));
 
-  // Combine and deduplicate offline items
   const combinedOfflineMap = new Map<string, UnifiedMedicalItem>();
   for (const it of offlineMatches) combinedOfflineMap.set(it.id, it);
   for (const it of archivedItems) {
@@ -254,7 +404,6 @@ export async function executeHybridWebSearch(
   }
   const combinedOfflineList = Array.from(combinedOfflineMap.values());
 
-  // Progressive Instant Delivery: Provide local matched evidence immediately (< 50ms)
   let initialLocalSynth: CachedAiSynthesis | null = null;
   try {
     initialLocalSynth = await getCachedAiSynthesis(cleanQ);
@@ -269,8 +418,8 @@ export async function executeHybridWebSearch(
     results: combinedOfflineList,
     googleWebResults: initialLocalSynth?.searchResults || [],
     aiOverview: {
-      analysis: initialLocalSynth?.aiAnalysis || 'Synthesizing evidence-based clinical intelligence and live medical research...',
-      model: initialLocalSynth?.model || 'Doctorian Clinical Index Engine',
+      analysis: buildCompactDigestSummary(cleanQ, initialLocalSynth?.searchResults || [], combinedOfflineList, initialLocalSynth?.aiAnalysis),
+      model: initialLocalSynth?.model || 'Doctorian Smart Search Index',
       groundedQueries: initialLocalSynth?.searchQueries || [cleanQ],
       isOfflineGenerated: !initialLocalSynth
     },
@@ -281,17 +430,42 @@ export async function executeHybridWebSearch(
     onInitialLocalResults(initialLocalResult);
   }
 
-  // 3. If online, fetch live Google search with Gemini
+  // 3. If online, query multi-source external retrieval (Google Grounding + Wikipedia + PubMed + Crossref)
   if (shouldTryOnline) {
     try {
-      const res = await api.ai.googleSearch(cleanQ, 'synthesis');
+      const res = await api.ai.googleSearch(cleanQ, 'digest', category, evidenceScope);
 
       if (res && res.success) {
-        const liveWebResults = res.searchResults || [];
+        const liveWebResults: HybridWebResultItem[] = res.searchResults || [];
         const aiText = res.aiAnalysis || '';
         const searchQueries = res.searchQueries || [cleanQ];
 
-        // Automatically archive the live Google search results into IndexedDB!
+        // Promote first-time live external web results into displayable UnifiedMedicalItems too
+        // so they appear naturally with full actionability when local matches are sparse or alongside local matches
+        const liveAsUnified: UnifiedMedicalItem[] = liveWebResults.slice(0, 10).map((w, idx) => ({
+          id: `live-ext-${idx}-${w.domain}`,
+          type: w.domain.includes('pubmed') || w.domain.includes('crossref') || w.domain.includes('doi.org') ? 'trial' : w.domain.includes('who.int') ? 'guideline' : 'web',
+          category: 'general',
+          title: w.title,
+          url: w.url,
+          displayUrl: w.domain,
+          snippet: w.snippet,
+          journalOrSource: (w as any).sourceProvider || w.domain,
+          publicationDate: (w as any).publicationDate || 'Live Multi-Source',
+          authorsOrOrganization: w.domain,
+          specialty: 'Live External Source',
+          evidenceGrade: (w as any).sourceProvider || 'Web Grounded',
+          keyTakeaway: w.snippet
+        }));
+
+        const mergedUnifiedMap = new Map<string, UnifiedMedicalItem>();
+        // Prioritize live external multi-source items first on fresh queries, then curated exact matches
+        for (const ext of liveAsUnified) mergedUnifiedMap.set(ext.url, ext);
+        for (const loc of combinedOfflineList) {
+          if (!mergedUnifiedMap.has(loc.url)) mergedUnifiedMap.set(loc.url, loc);
+        }
+        const mergedResults = Array.from(mergedUnifiedMap.values());
+
         const webPagesToSave: ArchivedWebPage[] = liveWebResults.map((web, idx) => ({
           id: `live_google_${Date.now()}_${idx}`,
           query: cleanQ,
@@ -301,8 +475,8 @@ export async function executeHybridWebSearch(
           snippet: web.snippet,
           source: 'google',
           category: 'all',
-          publicationDate: new Date().toLocaleDateString('en-US', { month: 'short', year: 'numeric' }),
-          authorsOrOrganization: web.domain,
+          publicationDate: (web as any).publicationDate || new Date().toLocaleDateString('en-US', { month: 'short', year: 'numeric' }),
+          authorsOrOrganization: (web as any).sourceProvider || web.domain,
           timestamp: Date.now()
         }));
 
@@ -312,7 +486,7 @@ export async function executeHybridWebSearch(
           aiAnalysis: aiText,
           searchQueries,
           searchResults: liveWebResults,
-          model: (res as any).model || 'gemini-google-grounded',
+          model: (res as any).model || 'multi-source-digest',
           timestamp: Date.now()
         });
 
@@ -322,15 +496,16 @@ export async function executeHybridWebSearch(
           isOnline: true,
           query: cleanQ,
           searchTimeSeconds: elapsed,
-          totalFound: combinedOfflineList.length + liveWebResults.length,
-          results: combinedOfflineList,
+          totalFound: mergedResults.length,
+          results: mergedResults,
           googleWebResults: liveWebResults,
           aiOverview: {
-            analysis: aiText,
-            model: (res as any).model || 'Gemini Research Engine (Grounded)',
+            analysis: buildCompactDigestSummary(cleanQ, liveWebResults, combinedOfflineList, aiText),
+            model: (res as any).model || 'Multi-Source Live Search',
             groundedQueries: searchQueries,
             isOfflineGenerated: false
           },
+          sourceBreakdown: (res as any).sourceBreakdown || ['Live Web', 'Wikipedia', 'PubMed', 'Crossref', 'Indexed Archive'],
           cachedFromArchive: false
         };
       }
@@ -339,16 +514,21 @@ export async function executeHybridWebSearch(
     }
   }
 
-  // 4. OFFLINE RESOLUTION: Check for cached synthesis or synthesize with local CPU engine
+  // 4. OFFLINE RESOLUTION
   let cachedSynth: CachedAiSynthesis | null = null;
   try {
     cachedSynth = await getCachedAiSynthesis(cleanQ);
   } catch {}
 
+  const fallbackOfflinePool =
+    combinedOfflineList.length > 0
+      ? combinedOfflineList
+      : getAllUnifiedOfflineItems().slice(0, 6);
+
   let offlineAnalysis = '';
-  let modelName = 'Doctorian Local Clinical AI Engine';
+  let modelName = 'Doctorian Smart Offline Index';
   let groundedQueries = [cleanQ];
-  let cachedWebs: Array<{ title: string; url: string; snippet: string; domain: string }> = [];
+  let cachedWebs: HybridWebResultItem[] = [];
 
   if (cachedSynth && cachedSynth.aiAnalysis) {
     offlineAnalysis = cachedSynth.aiAnalysis;
@@ -356,35 +536,32 @@ export async function executeHybridWebSearch(
     groundedQueries = cachedSynth.searchQueries || [cleanQ];
     cachedWebs = cachedSynth.searchResults || [];
   } else {
-    // Run local CPU medical AI synthesis
-    const rawAi = runAutonomousOfflineMedicalAI(cleanQ, 'English');
-    offlineAnalysis = [
-      `### Offline Clinical Overview: ${cleanQ}`,
-      '',
-      rawAi.replace(/[*_`#]/g, '').trim(),
-      '',
-      '**Offline Evidence Notice:** This synthesis was generated completely offline from Doctorian\'s pre-indexed medical knowledge base and WHO/UCG clinical guidelines.'
-    ].join('\n');
+    const rawAi = combinedOfflineList.length > 0
+      ? runAutonomousOfflineMedicalAI(cleanQ, 'English').replace(/[*_`#]/g, '').trim()
+      : '';
+    offlineAnalysis = buildCompactDigestSummary(cleanQ, [], combinedOfflineList, rawAi);
 
-    // Create synthetic Google-style direct reference cards
     cachedWebs = [
       {
-        title: `Google Search Archive: ${cleanQ}`,
-        url: `https://www.google.com/search?q=${encodeURIComponent(cleanQ)}`,
-        snippet: `Offline web snapshot matching "${cleanQ}". View full cached article abstracts and dosing protocols below.`,
-        domain: 'google.com/search'
+        title: `Wikipedia Reference Search: ${cleanQ}`,
+        url: `https://en.wikipedia.org/wiki/Special:Search?search=${encodeURIComponent(cleanQ)}`,
+        snippet: `Encyclopedic overview and structured references for "${cleanQ}".`,
+        domain: 'en.wikipedia.org',
+        sourceProvider: 'Encyclopedia Link'
       },
       {
-        title: `PubMed Clinical Abstract Database: ${cleanQ}`,
+        title: `PubMed Biomedical Literature: ${cleanQ}`,
         url: `https://pubmed.ncbi.nlm.nih.gov/?term=${encodeURIComponent(cleanQ)}`,
         snippet: `National Library of Medicine clinical trials and meta-analyses indexed for "${cleanQ}".`,
-        domain: 'pubmed.ncbi.nlm.nih.gov'
+        domain: 'pubmed.ncbi.nlm.nih.gov',
+        sourceProvider: 'PubMed / NLM'
       },
       {
-        title: `WHO Clinical Guidelines & IRIS: ${cleanQ}`,
-        url: `https://www.who.int/publications`,
-        snippet: `World Health Organization international surveillance and treatment algorithms for "${cleanQ}".`,
-        domain: 'who.int'
+        title: `WHO Health Topics & Guidelines: ${cleanQ}`,
+        url: `https://www.who.int/search?indexCatalogue=genericsearchindex1&searchQuery=${encodeURIComponent(cleanQ)}`,
+        snippet: `World Health Organization surveillance and treatment protocols for "${cleanQ}".`,
+        domain: 'who.int',
+        sourceProvider: 'WHO Guidelines'
       }
     ];
   }
@@ -395,8 +572,8 @@ export async function executeHybridWebSearch(
     isOnline: false,
     query: cleanQ,
     searchTimeSeconds: elapsed,
-    totalFound: combinedOfflineList.length + cachedWebs.length,
-    results: combinedOfflineList,
+    totalFound: fallbackOfflinePool.length + cachedWebs.length,
+    results: fallbackOfflinePool,
     googleWebResults: cachedWebs,
     aiOverview: {
       analysis: offlineAnalysis,
@@ -404,6 +581,7 @@ export async function executeHybridWebSearch(
       groundedQueries,
       isOfflineGenerated: true
     },
+    sourceBreakdown: ['Offline Knowledge Vault', 'Indexed Web Archive'],
     cachedFromArchive: Boolean(cachedSynth)
   };
 }

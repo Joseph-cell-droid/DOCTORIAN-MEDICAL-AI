@@ -46,6 +46,8 @@ import {
   loadCachedDirectorySnapshot,
   cacheRoomList,
   loadCachedRoomList,
+  removeRoomFromLocalCache,
+  saveCustomCommRoomLocal,
   enqueueOfflineCommMessage,
   flushCommOutbox,
   mergeServerAndOutboxMessages,
@@ -74,6 +76,7 @@ export interface User {
   doctorEmail?: string;
   mentorPhone?: string;
   mentorEmail?: string;
+  recoveryEmail?: string | null;
   doctorId?: string;
   mentorId?: string;
   allergies?: string;
@@ -1619,6 +1622,7 @@ export const api = {
       displayName?: string; 
       photoURL?: string;
       phone?: string;
+      recoveryEmail?: string | null;
       facility?: string;
       specialty?: string;
       address?: string;
@@ -1850,11 +1854,11 @@ export const api = {
       const data = await res.json();
       return data as { verified: boolean; expired?: boolean; error?: string };
     },
-    async forgotPassword(email: string, channel: 'sms' | 'email' = 'sms') {
+    async forgotPassword(identifier: string, channel: 'sms' | 'email' = 'sms') {
       const res = await fetch(`${API_BASE}/auth/forgot-password`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, channel }),
+        body: JSON.stringify({ email: identifier, identifier, channel }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to request password reset");
@@ -1862,12 +1866,17 @@ export const api = {
         ok: boolean;
         channel?: 'sms' | 'email' | 'backup_key';
         maskedPhone?: string | null;
+        maskedEmail?: string | null;
+        previewCode?: string;
         backupCodesConfigured?: boolean;
         message: string;
       };
     },
-    async verifyResetCode(email: string, codeOrBackup: string, mode: 'otp' | 'backup_code' = 'otp') {
-      const payload = mode === 'backup_code' ? { email, backupCode: codeOrBackup } : { email, code: codeOrBackup };
+    async verifyResetCode(identifier: string, codeOrBackup: string, mode: 'otp' | 'backup_code' = 'otp') {
+      const payload =
+        mode === 'backup_code'
+          ? { email: identifier, identifier, backupCode: codeOrBackup }
+          : { email: identifier, identifier, code: codeOrBackup };
       const res = await fetch(`${API_BASE}/auth/verify-reset-code`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1881,11 +1890,11 @@ export const api = {
         remainingBackupKeys: data?.remainingBackupKeys,
       };
     },
-    async escalateAdminRecovery(email: string, reason?: string) {
+    async escalateAdminRecovery(identifier: string, reason?: string) {
       const res = await fetch(`${API_BASE}/auth/recover`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, reason }),
+        body: JSON.stringify({ email: identifier, identifier, reason }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to escalate recovery ticket");
@@ -4788,11 +4797,35 @@ export const api = {
         success: boolean;
         query: string;
         searchQueries: string[];
-        searchResults: Array<{ title: string; url: string; snippet: string; domain: string }>;
+        searchResults: Array<{ title: string; url: string; snippet: string; domain: string; sourceProvider?: string; publicationDate?: string }>;
         aiAnalysis: string;
+        sourceBreakdown?: string[];
         model?: string;
         groundedCount?: number;
         timestamp: string;
+      };
+    },
+    async readUrl(url: string, fallbackTitle = "", fallbackSnippet = "") {
+      const res = await fetch(`${API_BASE}/search/read-url`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url, fallbackTitle, fallbackSnippet }),
+        credentials: "include",
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Unable to load article in viewer");
+      return data as {
+        success: boolean;
+        url: string;
+        domain: string;
+        title: string;
+        description: string;
+        headings: string[];
+        paragraphs: string[];
+        keyTakeaways: string[];
+        relatedLinks: Array<{ title: string; url: string; domain: string }>;
+        readMinutes: number;
+        fetchMode: string;
       };
     },
     async deepResearch(query: string, category = "all", language = "en", depth = "comprehensive") {
@@ -5809,8 +5842,9 @@ export const api = {
         const res = await fetch(`${API_BASE}/comm/rooms`, { credentials: "include" });
         if (!res.ok) throw new Error("Rooms fetch failed");
         const data = await res.json();
-        if (Array.isArray(data?.rooms)) cacheRoomList(data.rooms);
-        return { ...data, rooms: loadCachedRoomList() };
+        const serverRooms = Array.isArray(data?.rooms) ? (data.rooms as CommRoomSummary[]) : [];
+        cacheRoomList(serverRooms);
+        return { ...data, rooms: serverRooms };
       } catch {
         return { rooms: loadCachedRoomList(), onlineNodes: 0, offlineCached: true };
       }
@@ -5821,25 +5855,88 @@ export const api = {
       category?: string;
       defaultAddress?: string;
       defaultInterests?: string[];
+      memberIds?: string[];
     }): Promise<CommRoomSummary> {
-      const { createOfflineCommRoomLocal, saveCustomCommRoomLocal } = await import("./utils/offlineCommServer");
+      const { createOfflineCommRoomLocal } = await import("./utils/offlineCommServer");
       if (isOffline()) {
         return createOfflineCommRoomLocal(payload);
       }
+      let res: Response;
       try {
-        const res = await fetch(`${API_BASE}/comm/rooms`, {
+        res = await fetch(`${API_BASE}/comm/rooms`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
           credentials: "include"
         });
-        const data = await res.json();
-        if (res.ok && data?.room) {
-          saveCustomCommRoomLocal(data.room, true);
-          return data.room;
-        }
-      } catch {}
-      return createOfflineCommRoomLocal(payload);
+      } catch {
+        return createOfflineCommRoomLocal(payload);
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.error || "Could not create group");
+      }
+      if (data?.room) {
+        saveCustomCommRoomLocal(data.room, true);
+        return data.room;
+      }
+      throw new Error("Invalid server response when creating group");
+    },
+    async addRoomMembers(roomId: string, memberIds: string[]): Promise<CommRoomSummary> {
+      const cleanId = roomId.startsWith('room:') ? roomId.slice(5) : roomId;
+      const res = await fetch(`${API_BASE}/comm/rooms/${encodeURIComponent(cleanId)}/members`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ memberIds }),
+        credentials: "include"
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || "Failed to add group members");
+      if (data?.room) saveCustomCommRoomLocal(data.room, false);
+      return data.room as CommRoomSummary;
+    },
+    async removeRoomMember(roomId: string, userId: string): Promise<{ success: boolean; removedSelf?: boolean; room?: CommRoomSummary | null }> {
+      const cleanId = roomId.startsWith('room:') ? roomId.slice(5) : roomId;
+      const res = await fetch(`${API_BASE}/comm/rooms/${encodeURIComponent(cleanId)}/members/${encodeURIComponent(userId)}`, {
+        method: "DELETE",
+        credentials: "include"
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || "Failed to remove group member");
+      if (data?.removedSelf) {
+        removeRoomFromLocalCache(roomId);
+      } else if (data?.room) {
+        saveCustomCommRoomLocal(data.room, false);
+      }
+      return data;
+    },
+    async matchContacts(contacts: Array<{ name: string; phones: string[]; emails: string[] }>): Promise<{
+      matches: Array<{
+        userId: string;
+        displayName: string;
+        role: string;
+        photoURL?: string | null;
+        address?: string | null;
+        interests?: string[];
+        isOnline?: boolean;
+        matchedVia: 'email' | 'phone';
+        matchedValue: string;
+        contactName?: string;
+        connectionStatus?: string;
+        connectionId?: string | null;
+      }>;
+      unmatched: Array<{ name: string; phones: string[]; emails: string[] }>;
+      totalChecked: number;
+    }> {
+      const res = await fetch(`${API_BASE}/comm/contacts/match`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ contacts }),
+        credentials: "include"
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || "Failed to match contacts");
+      return data;
     },
     async syncOutbox() {
       return await flushCommOutbox(inMemoryAuthToken);

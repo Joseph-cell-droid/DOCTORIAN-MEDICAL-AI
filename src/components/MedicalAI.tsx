@@ -49,9 +49,9 @@ export function MedicalAI({ user, onUpdate, onRefreshUser, onNavigate, arduino, 
   };
 
   return (
-    <div className="flex flex-col h-full w-full bg-slate-50 dark:bg-slate-950 overflow-hidden transition-all">
+    <div className="flex flex-col flex-1 min-h-0 w-full max-w-full bg-slate-50 dark:bg-slate-950 overflow-hidden transition-all">
       {/* Universal Neural Content Area */}
-      <div className="flex-1 flex flex-col min-w-0 bg-slate-50 dark:bg-slate-950/20 overflow-hidden">
+      <div className="flex-1 min-h-0 flex flex-col min-w-0 max-w-full bg-slate-50 dark:bg-slate-950/20 overflow-hidden">
         <AnimatePresence>
           {user?.subscriptionStatus === 'pending' && (
             <motion.div 
@@ -67,7 +67,7 @@ export function MedicalAI({ user, onUpdate, onRefreshUser, onNavigate, arduino, 
           )}
         </AnimatePresence>
 
-        <div className="flex-1 min-h-0 h-full flex flex-col relative overflow-hidden">
+        <div className="flex-1 min-h-0 flex flex-col relative overflow-hidden">
           {chatMode === 'modern' ? (
             <ModernizedChatView 
               user={user} 

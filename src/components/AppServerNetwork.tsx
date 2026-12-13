@@ -43,7 +43,10 @@ import {
   Paperclip,
   Languages,
   Sparkles,
-  PhoneCall
+  PhoneCall,
+  Upload,
+  UserMinus,
+  UserCheck
 } from 'lucide-react';
 import { SUPPORTED_LANGUAGES, getAppLanguage, normalizeLanguageCode } from '../utils/translations';
 import {
@@ -55,6 +58,14 @@ import {
 } from '../utils/voiceTranslator';
 import { QRCodeSVG } from 'qrcode.react';
 import { api, User, NetworkMessage } from '../api';
+import { connectGoogleContacts, getGoogleContactsAccessToken } from '../firebase';
+import {
+  isDeviceContactPickerSupported,
+  pickDeviceContacts,
+  parseVcardContacts,
+  fetchGoogleContactsWithToken,
+  type DetectedContact
+} from '../utils/contactsDetector';
 import { triggerDoctorMentorCallAlarm } from '../utils/doctorMentorAlarmEngine';
 import { useArduinoContext } from '../ArduinoContext';
 import {
@@ -73,6 +84,7 @@ import {
   disconnectOfflinePeer,
   buildNativeSmsLink,
   loadCachedRoomList,
+  removeRoomFromLocalCache,
   getThreadLastMessage,
   resolveThreadKeyForPeerOrRoom,
   getThreadUnreadCounts,
@@ -148,7 +160,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
     mySmsCredits: currentUser?.smsCredits ?? 25
   });
 
-  const [selectedPeerId, setSelectedPeerId] = useState<string>('room:general_ward');
+  const [selectedPeerId, setSelectedPeerId] = useState<string>('');
   const [mobileThreadOpen, setMobileThreadOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [sidebarFilter, setSidebarFilter] = useState<'all' | 'groups' | 'contacts' | 'nearby'>('all');
@@ -197,7 +209,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
   const [isBroadcasting, setIsBroadcasting] = useState(false);
   const [broadcastPreviewCount, setBroadcastPreviewCount] = useState(0);
 
-  // Create Group Modal State (with default Address & Interest targeting)
+  // Create Group Modal State (with default Address & Interest targeting + member picker)
   const [isNewGroupOpen, setIsNewGroupOpen] = useState(false);
   const [newGroupForm, setNewGroupForm] = useState<{
     name: string;
@@ -215,6 +227,32 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
         ? currentUser.interests
         : ['General Medicine']
   });
+  const [newGroupMemberIds, setNewGroupMemberIds] = useState<string[]>([]);
+  const [newGroupMemberSearch, setNewGroupMemberSearch] = useState('');
+  const [isCreatingGroup, setIsCreatingGroup] = useState(false);
+  const [addMemberUserId, setAddMemberUserId] = useState('');
+  const [memberActionBusyId, setMemberActionBusyId] = useState<string | null>(null);
+
+  // Device & Gmail Contacts Detection State
+  const [detectedContactsLoading, setDetectedContactsLoading] = useState<'device' | 'vcf' | 'gmail' | null>(null);
+  const [matchedContactUsers, setMatchedContactUsers] = useState<Array<{
+    userId: string;
+    displayName: string;
+    role: string;
+    photoURL?: string | null;
+    address?: string | null;
+    interests?: string[];
+    isOnline?: boolean;
+    matchedVia: 'email' | 'phone';
+    matchedValue: string;
+    contactName?: string;
+    connectionStatus?: string;
+    connectionId?: string | null;
+  }>>([]);
+  const [unmatchedContacts, setUnmatchedContacts] = useState<Array<{ name: string; phones: string[]; emails: string[] }>>([]);
+  const [contactsNotice, setContactsNotice] = useState<string | null>(null);
+  const [gmailContactsConnected, setGmailContactsConnected] = useState<boolean>(() => Boolean(getGoogleContactsAccessToken()));
+  const vcfInputRef = useRef<HTMLInputElement | null>(null);
 
   // Friend Request Note & Loading
   const [requestNoteMap, setRequestNoteMap] = useState<Record<string, string>>({});
@@ -229,16 +267,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
   }>({ open: false, loading: false });
 
   const { vitals: liveVitals, connection: sensorConnection } = useArduinoContext();
-  const [rooms, setRooms] = useState<CommRoomSummary[]>(() => {
-    try {
-      const saved = localStorage.getItem('doctorian_user_created_rooms');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch {}
-    return []; // Plane by default until user creates a group
-  });
+  const [rooms, setRooms] = useState<CommRoomSummary[]>(() => loadCachedRoomList());
   const [onlineUserIds, setOnlineUserIds] = useState<string[]>(() => getLiveOnlineUserIds());
   const [isNetworkOnline, setIsNetworkOnline] = useState<boolean>(
     typeof navigator !== 'undefined'
@@ -338,13 +367,21 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
     const prevId = prevUserIdRef.current;
     if (nextId !== prevId) {
       prevUserIdRef.current = nextId;
-      setSelectedPeerId('room:general_ward');
+      setSelectedPeerId('');
+      setRooms(loadCachedRoomList());
+      setMessages([]);
       setMessageText('');
       setMessageSubject('');
       setReplyingTo(null);
       setThreadSearchQuery('');
       setThreadSummaryText(null);
       setTranslatedMessagesMap({});
+      setMatchedContactUsers([]);
+      setUnmatchedContacts([]);
+      setContactsNotice(null);
+      setNewGroupMemberIds([]);
+      setNewGroupMemberSearch('');
+      setGmailContactsConnected(Boolean(getGoogleContactsAccessToken()));
       setSetupDismissed(false);
       setMobileThreadOpen(false);
       setTargetAddress(currentUser?.address || currentUser?.facility || '');
@@ -429,8 +466,12 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
   }, []);
 
   const loadDirectoryAndAnalytics = useCallback(async () => {
+    if (isGuestOrLoggedOut) {
+      setRooms([]);
+      setAccounts([]);
+      return;
+    }
     setRooms(loadCachedRoomList());
-    if (isGuestOrLoggedOut) return;
     try {
       const [dirRes, roomsRes, analyticsRes] = await Promise.all([
         api.connections.getDirectory(),
@@ -449,22 +490,24 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
           blockedCount: s.blockedCount ?? s.blocked ?? 0
         });
       }
-      if (Array.isArray(roomsRes?.rooms)) {
-        setRooms(roomsRes.rooms);
-      }
+      const nextRooms = Array.isArray(roomsRes?.rooms) ? roomsRes.rooms : [];
+      setRooms(nextRooms);
+
       if (analyticsRes && typeof analyticsRes.mySmsCredits === 'number') {
         setSmsStats({ mySmsCredits: analyticsRes.mySmsCredits });
         if (currentUser && onUpdateUser && analyticsRes.mySmsCredits !== currentUser.smsCredits) {
           onUpdateUser({ ...currentUser, smsCredits: analyticsRes.mySmsCredits });
         }
       }
-      if (!selectedPeerId) {
-        setSelectedPeerId(roomsRes?.rooms?.[0]?.id || nextAccounts[0]?.id || 'room:general_ward');
+      if (selectedPeerId.startsWith('room:')) {
+        const stillMember = nextRooms.some((r) => r.id === selectedPeerId);
+        if (!stillMember) {
+          setSelectedPeerId('');
+          setMessages([]);
+        }
       }
     } catch {
-      if (!selectedPeerId) {
-        setSelectedPeerId('room:general_ward');
-      }
+      // Preserve offline cached state
     }
   }, [isGuestOrLoggedOut, selectedPeerId, currentUser, onUpdateUser]);
 
@@ -575,10 +618,26 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
       if (detail.senderId === myLocalId) return;
       setTypingBanner({
         senderName: detail.senderName || 'Participant',
-        channel: detail.channel || 'general_ward',
+        channel: detail.channel || 'direct',
         targetUserId: detail.targetUserId || null,
         ts: Date.now()
       });
+    };
+    const onRoomsChanged = (ev: any) => {
+      const detail = ev?.detail;
+      if (detail?.type === 'comm:room_removed') {
+        const removedId = detail.roomId || (detail.channel ? `room:${detail.channel}` : '');
+        if (removedId) {
+          removeRoomFromLocalCache(removedId);
+          if (selectedPeerId === removedId) {
+            setSelectedPeerId('');
+            setMessages([]);
+            setOverlaySheet('none');
+          }
+        }
+      }
+      void loadDirectoryAndAnalytics();
+      refreshOfflineTelemetry();
     };
     const onUnreadChanged = () => setUnreadCounts(getThreadUnreadCounts());
     const onPinsChanged = () => setPinnedIds(getPinnedThreadIds());
@@ -594,6 +653,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
     window.addEventListener('doctorian-comm-message', onCommActivity);
     window.addEventListener('doctorian-comm-synced', onCommActivity);
     window.addEventListener('doctorian-comm-typing', onTyping);
+    window.addEventListener('doctorian-comm-rooms-changed', onRoomsChanged);
     window.addEventListener('doctorian-comm-unread-changed', onUnreadChanged);
     window.addEventListener('doctorian-comm-pins-changed', onPinsChanged);
     window.addEventListener('doctorian-comm-outbox-changed', refreshOfflineTelemetry);
@@ -608,6 +668,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
       window.removeEventListener('doctorian-comm-message', onCommActivity);
       window.removeEventListener('doctorian-comm-synced', onCommActivity);
       window.removeEventListener('doctorian-comm-typing', onTyping);
+      window.removeEventListener('doctorian-comm-rooms-changed', onRoomsChanged);
       window.removeEventListener('doctorian-comm-unread-changed', onUnreadChanged);
       window.removeEventListener('doctorian-comm-pins-changed', onPinsChanged);
       window.removeEventListener('doctorian-comm-outbox-changed', refreshOfflineTelemetry);
@@ -616,7 +677,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
       window.removeEventListener('offline', onNetChange);
       window.removeEventListener('offline_forced_changed', onNetChange);
     };
-  }, [isGuestOrLoggedOut, selectedPeerId, myLocalId, loadMessages, refreshOfflineTelemetry, handleManualSyncOutbox]);
+  }, [isGuestOrLoggedOut, selectedPeerId, myLocalId, loadMessages, loadDirectoryAndAnalytics, refreshOfflineTelemetry, handleManualSyncOutbox]);
 
   useEffect(() => {
     if (!typingBanner) return;
@@ -717,39 +778,175 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
 
   const handleCreateGroupRoom = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isGuestOrLoggedOut) {
+      onShowToast?.('Sign in with a registered account to create a group.', 'error');
+      return;
+    }
     if (!newGroupForm.name.trim()) {
       onShowToast?.('Enter a group name.', 'error');
       return;
     }
-    const created = await api.comm.createRoom({
-      name: newGroupForm.name,
-      description: newGroupForm.description,
-      category: newGroupForm.category,
-      defaultAddress: newGroupForm.defaultAddress.trim() || undefined,
-      defaultInterests: newGroupForm.defaultInterests.length > 0 ? newGroupForm.defaultInterests : undefined
-    });
-    const nextRooms = [created, ...rooms.filter((r) => r.id !== created.id)];
-    setRooms(nextRooms);
+    setIsCreatingGroup(true);
     try {
-      localStorage.setItem('doctorian_user_created_rooms', JSON.stringify(nextRooms));
-    } catch {}
-    setSelectedPeerId(created.id);
-    if (created.defaultAddress) setTargetAddress(created.defaultAddress);
-    if (created.defaultInterests?.length) setTargetInterests(created.defaultInterests);
-    if (created.defaultAddress && created.defaultInterests?.length) setAudienceMode('address_and_interest');
-    setMobileThreadOpen(true);
-    setNewGroupForm({
-      name: '',
-      description: '',
-      category: 'Community Care',
-      defaultAddress: currentUser?.address || currentUser?.facility || '',
-      defaultInterests:
-        Array.isArray(currentUser?.interests) && currentUser.interests.length > 0
-          ? currentUser.interests
-          : ['General Medicine']
-    });
-    setIsNewGroupOpen(false);
-    onShowToast?.(`Group "${created.name}" created successfully.`, 'success');
+      const created = await api.comm.createRoom({
+        name: newGroupForm.name,
+        description: newGroupForm.description,
+        category: newGroupForm.category,
+        defaultAddress: newGroupForm.defaultAddress.trim() || undefined,
+        defaultInterests: newGroupForm.defaultInterests.length > 0 ? newGroupForm.defaultInterests : undefined,
+        memberIds: newGroupMemberIds
+      });
+      const nextRooms = [created, ...rooms.filter((r) => r.id !== created.id)];
+      setRooms(nextRooms);
+      setSelectedPeerId(created.id);
+      if (created.defaultAddress) setTargetAddress(created.defaultAddress);
+      if (created.defaultInterests?.length) setTargetInterests(created.defaultInterests);
+      if (created.defaultAddress && created.defaultInterests?.length) setAudienceMode('address_and_interest');
+      setMobileThreadOpen(true);
+      setNewGroupForm({
+        name: '',
+        description: '',
+        category: 'Community Care',
+        defaultAddress: currentUser?.address || currentUser?.facility || '',
+        defaultInterests:
+          Array.isArray(currentUser?.interests) && currentUser.interests.length > 0
+            ? currentUser.interests
+            : ['General Medicine']
+      });
+      setNewGroupMemberIds([]);
+      setNewGroupMemberSearch('');
+      setIsNewGroupOpen(false);
+      onShowToast?.(
+        `Group "${created.name}" created for ${created.memberCount || newGroupMemberIds.length + 1} member(s).`,
+        'success'
+      );
+    } catch (err: any) {
+      onShowToast?.(err?.message || 'Could not create group.', 'error');
+    } finally {
+      setIsCreatingGroup(false);
+    }
+  };
+
+  const handleAddMembersToSelectedGroup = async (memberIdsToAdd: string[]) => {
+    if (!selectedRoom || memberIdsToAdd.length === 0) return;
+    setMemberActionBusyId(memberIdsToAdd[0]);
+    try {
+      const updatedRoom = await api.comm.addRoomMembers(selectedRoom.id, memberIdsToAdd);
+      setRooms((prev) => prev.map((r) => (r.id === updatedRoom.id ? updatedRoom : r)));
+      setAddMemberUserId('');
+      onShowToast?.('Registered member(s) added to group.', 'success');
+    } catch (err: any) {
+      onShowToast?.(err?.message || 'Could not add members to group.', 'error');
+    } finally {
+      setMemberActionBusyId(null);
+    }
+  };
+
+  const handleRemoveOrLeaveGroupMember = async (targetUserId: string) => {
+    if (!selectedRoom) return;
+    setMemberActionBusyId(targetUserId);
+    try {
+      const res = await api.comm.removeRoomMember(selectedRoom.id, targetUserId);
+      if (res.removedSelf || targetUserId === myLocalId) {
+        setRooms((prev) => prev.filter((r) => r.id !== selectedRoom.id));
+        setSelectedPeerId('');
+        setMessages([]);
+        setOverlaySheet('none');
+        onShowToast?.(`You left "${selectedRoom.name}".`, 'info');
+      } else if (res.room) {
+        setRooms((prev) => prev.map((r) => (r.id === res.room!.id ? res.room! : r)));
+        onShowToast?.('Member removed from group.', 'success');
+      }
+    } catch (err: any) {
+      onShowToast?.(err?.message || 'Could not update group membership.', 'error');
+    } finally {
+      setMemberActionBusyId(null);
+    }
+  };
+
+  const runContactMatch = async (detected: DetectedContact[], sourceLabel: string) => {
+    if (detected.length === 0) {
+      setContactsNotice(`No contacts with phone numbers or emails were found from ${sourceLabel}.`);
+      return;
+    }
+    const res = await api.comm.matchContacts(detected);
+    setMatchedContactUsers(res.matches || []);
+    setUnmatchedContacts(res.unmatched || []);
+    const msg = `Scanned ${res.totalChecked} contact(s) from ${sourceLabel}: ${res.matches.length} registered on Doctorian.`;
+    setContactsNotice(msg);
+    onShowToast?.(msg, res.matches.length > 0 ? 'success' : 'info');
+  };
+
+  const handleDetectDeviceContacts = async () => {
+    if (isGuestOrLoggedOut) {
+      onShowToast?.('Sign in with a registered account to match contacts.', 'info');
+      return;
+    }
+    if (!isDeviceContactPickerSupported()) {
+      setContactsNotice('Direct browser Contact Picker is available on supported mobile browsers. Use "Import .VCF" to load exported phone contacts on this browser.');
+      vcfInputRef.current?.click();
+      return;
+    }
+    setDetectedContactsLoading('device');
+    setContactsNotice(null);
+    try {
+      const picked = await pickDeviceContacts();
+      await runContactMatch(picked, 'Device Contacts');
+    } catch (err: any) {
+      if (err?.name !== 'AbortError') {
+        setContactsNotice(err?.message || 'Could not read device contacts.');
+        onShowToast?.(err?.message || 'Device contacts read cancelled or unavailable.', 'error');
+      }
+    } finally {
+      setDetectedContactsLoading(null);
+    }
+  };
+
+  const handleImportVcfFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (isGuestOrLoggedOut) {
+      onShowToast?.('Sign in with a registered account to match contacts.', 'info');
+      return;
+    }
+    setDetectedContactsLoading('vcf');
+    setContactsNotice(null);
+    try {
+      const text = await file.text();
+      const parsed = parseVcardContacts(text);
+      await runContactMatch(parsed, `vCard (${file.name})`);
+    } catch (err: any) {
+      setContactsNotice(err?.message || 'Failed to parse .vcf file.');
+      onShowToast?.(err?.message || 'Invalid vCard contact file.', 'error');
+    } finally {
+      setDetectedContactsLoading(null);
+    }
+  };
+
+  const handleConnectGoogleContacts = async () => {
+    if (isGuestOrLoggedOut) {
+      onShowToast?.('Sign in with a registered account to sync Gmail Contacts.', 'info');
+      return;
+    }
+    setDetectedContactsLoading('gmail');
+    setContactsNotice(null);
+    try {
+      let token = getGoogleContactsAccessToken();
+      if (!token) {
+        const res = await connectGoogleContacts();
+        token = res.accessToken;
+      }
+      setGmailContactsConnected(true);
+      const googleContacts = await fetchGoogleContactsWithToken(token);
+      await runContactMatch(googleContacts, 'Gmail Contacts');
+    } catch (err: any) {
+      const errMsg = err?.message || 'Could not detect Gmail Contacts.';
+      setContactsNotice(errMsg);
+      onShowToast?.(errMsg, 'error');
+    } finally {
+      setDetectedContactsLoading(null);
+    }
   };
 
   const handleSendFriendRequest = async (targetUserId: string) => {
@@ -913,7 +1110,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
         mentorUserId: currentUser?.mentorUserId || undefined,
         senderName: currentUser?.displayName || 'Patient',
         priority: 'stat_emergency',
-        reason: `Private escalation from ${selectedRoom?.name || selectedPeer?.displayName || 'Group Chat'}${
+        reason: `Private escalation from ${selectedRoom?.name || selectedPeer?.displayName || 'Chat'}${
           myConditions.length > 0 ? ` (${myConditions.join(', ')})` : ''
         }`,
         vitals: liveVitals
@@ -1134,7 +1331,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
             mentorName: setupMentorName || currentUser?.mentorName || undefined,
             mentorPhone: setupMentorPhone || currentUser?.mentorPhone || undefined,
             mentorUserId: currentUser?.mentorUserId || undefined,
-            senderName: currentUser?.displayName || 'Group Chat',
+            senderName: currentUser?.displayName || 'Chat',
             priority: 'stat_emergency',
             reason: `Urgent (${selectedRoom.name}): ${cleanText.slice(0, 120)}`,
             autoEscalateSeconds: 25
@@ -1172,7 +1369,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
             targetRole: selectedPeer.role === 'doctor' ? 'doctor' : 'both',
             doctorName: selectedPeer.displayName,
             doctorPhone: selectedPeer.phone,
-            senderName: currentUser?.displayName || 'Group Chat',
+            senderName: currentUser?.displayName || 'Chat',
             priority: 'stat_emergency',
             reason: `Urgent message to ${selectedPeer.displayName}: ${cleanText.slice(0, 120)}`,
             autoEscalateSeconds: 25
@@ -1244,10 +1441,10 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
 
     setIsBroadcasting(true);
     try {
-      const activeChannel = selectedRoom ? selectedRoom.channel : 'general_ward';
+      const activeChannel = selectedRoom ? selectedRoom.channel : 'community_broadcast';
       const res = await api.network.sendMessage({
-        recipientId: `room:${activeChannel}`,
-        recipientName: selectedRoom?.name || 'General Ward & Triage Channel',
+        recipientId: selectedRoom ? selectedRoom.id : 'all',
+        recipientName: selectedRoom?.name || 'Community Address & Interest',
         channel: activeChannel,
         content: broadcastMessage.trim(),
         messageType: 'text',
@@ -1415,7 +1612,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
             <div className="px-4 py-3 bg-[#f0f2f5] dark:bg-[#202c33] border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <h1 className="text-lg font-bold text-slate-900 dark:text-slate-100 leading-tight">
-                  Chats
+                  Chat
                 </h1>
                 {myAddress && (
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
@@ -1548,7 +1745,9 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                       </div>
                       <div className="flex items-center justify-between gap-2 mt-0.5">
                         <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                          {lastMsg ? `${lastMsg.senderName}: ${lastMsg.content}` : rm.description}
+                          {lastMsg
+                            ? `${lastMsg.senderName}: ${lastMsg.content}`
+                            : `${rm.memberCount || rm.members?.length || 1} member(s) · ${rm.description}`}
                         </p>
                         <div className="flex items-center gap-1.5 shrink-0">
                           {isPinned && <Pin size={12} className="text-slate-400" />}
@@ -1563,6 +1762,30 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                   </button>
                 );
               })}
+
+              {sidebarFilter === 'groups' && filteredRooms.length === 0 && (
+                <div className="px-4 py-8 text-center space-y-2.5">
+                  <div className="w-10 h-10 mx-auto rounded-full bg-slate-100 dark:bg-[#202c33] text-slate-500 dark:text-slate-300 flex items-center justify-center">
+                    <Users size={18} />
+                  </div>
+                  <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                    No groups yet
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 max-w-[230px] mx-auto">
+                    Groups stay plain until you create one and add selected registered people.
+                  </p>
+                  {!isGuestOrLoggedOut && (
+                    <button
+                      type="button"
+                      onClick={() => setIsNewGroupOpen(true)}
+                      className="px-3.5 py-1.5 rounded-lg bg-[#00a884] hover:bg-[#019675] text-white text-xs font-medium cursor-pointer inline-flex items-center gap-1.5"
+                    >
+                      <Plus size={14} />
+                      <span>Create Group</span>
+                    </button>
+                  )}
+                </div>
+              )}
 
               {!isGuestOrLoggedOut &&
                 filteredAccounts.map((acc) => {
@@ -1634,9 +1857,11 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                   );
                 })}
 
-              {filteredRooms.length === 0 && (isGuestOrLoggedOut || filteredAccounts.length === 0) && (
+              {sidebarFilter !== 'groups' && filteredRooms.length === 0 && (isGuestOrLoggedOut || filteredAccounts.length === 0) && (
                 <div className="px-4 py-10 text-center text-xs text-slate-500 dark:text-slate-400">
-                  No chats match your filter.
+                  {isGuestOrLoggedOut
+                    ? 'Sign in to view your groups and contacts.'
+                    : 'No chats yet. Detect contacts or create a group to start messaging.'}
                 </div>
               )}
             </div>
@@ -2799,11 +3024,36 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                 )}
               </>
             ) : (
-              <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-slate-500 dark:text-slate-400 space-y-2">
+              <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-slate-500 dark:text-slate-400 space-y-3">
                 <MessageSquare size={36} className="text-[#00a884]" />
-                <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
-                  Select a group or contact to start messaging
-                </p>
+                <div className="space-y-1">
+                  <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
+                    Chat — Select a contact or create a private group
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm">
+                    Groups stay plain until a user creates one and adds registered members. Only group members can see or open a group.
+                  </p>
+                </div>
+                {!isGuestOrLoggedOut && (
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setOverlaySheet('contacts')}
+                      className="px-3.5 py-2 rounded-lg bg-white dark:bg-[#202c33] border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <UserPlus size={14} className="text-[#00a884]" />
+                      <span>Find Device / Gmail Contacts</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsNewGroupOpen(true)}
+                      className="px-3.5 py-2 rounded-lg bg-[#00a884] hover:bg-[#019675] text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Plus size={14} />
+                      <span>New Group</span>
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </section>
@@ -2836,7 +3086,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                 </button>
               </div>
 
-              <div className="px-5 py-3 border-b border-slate-100 dark:border-slate-800">
+              <div className="px-5 py-3 border-b border-slate-100 dark:border-slate-800 space-y-2.5">
                 <input
                   type="text"
                   value={contactsSearch}
@@ -2844,6 +3094,78 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                   placeholder="Filter by name, address, or interest..."
                   className="w-full px-3.5 py-2 rounded-lg bg-[#f0f2f5] dark:bg-[#202c33] text-xs text-slate-900 dark:text-white focus:outline-none"
                 />
+
+                {!isGuestOrLoggedOut && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      ref={vcfInputRef}
+                      type="file"
+                      accept=".vcf,text/vcard"
+                      onChange={handleImportVcfFile}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      disabled={detectedContactsLoading !== null}
+                      onClick={() => void handleDetectDeviceContacts()}
+                      className="px-3 py-1.5 rounded-lg bg-[#00a884] hover:bg-[#019675] disabled:opacity-60 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Smartphone size={13} />
+                      <span>
+                        {detectedContactsLoading === 'device' ? 'Reading Device...' : 'Detect Device Contacts'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={detectedContactsLoading !== null}
+                      onClick={() => vcfInputRef.current?.click()}
+                      className="px-3 py-1.5 rounded-lg bg-[#f0f2f5] dark:bg-[#202c33] hover:bg-slate-200 dark:hover:bg-[#2a3942] disabled:opacity-60 text-slate-800 dark:text-slate-200 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Upload size={13} />
+                      <span>{detectedContactsLoading === 'vcf' ? 'Importing...' : 'Import .VCF'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={detectedContactsLoading !== null}
+                      onClick={() => void handleConnectGoogleContacts()}
+                      className="h-8 px-3 rounded-lg bg-white text-[#1f1f1f] border border-[#747775] hover:bg-[#f8f9fa] disabled:opacity-60 text-xs font-medium inline-flex items-center gap-2 cursor-pointer shadow-2xs"
+                    >
+                      <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
+                        <path
+                          fill="#4285F4"
+                          d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                        />
+                        <path
+                          fill="#34A853"
+                          d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                        />
+                        <path
+                          fill="#FBBC05"
+                          d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                        />
+                        <path
+                          fill="#EA4335"
+                          d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                        />
+                      </svg>
+                      <span>
+                        {detectedContactsLoading === 'gmail'
+                          ? 'Syncing...'
+                          : gmailContactsConnected
+                          ? 'Sync Gmail Contacts'
+                          : 'Sign in with Google · Gmail Contacts'}
+                      </span>
+                    </button>
+                  </div>
+                )}
+
+                {contactsNotice && (
+                  <p className="text-[11px] text-[#008069] dark:text-[#25d366] font-medium">
+                    {contactsNotice}
+                  </p>
+                )}
               </div>
 
               <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
@@ -2852,67 +3174,150 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                     Sign in with a registered account to connect with contacts.
                   </div>
                 ) : (
-                  filteredDirectory.map((acc) => (
-                    <div key={acc.id} className="px-5 py-3.5 flex items-center justify-between gap-3">
-                      <div className="min-w-0">
-                        <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">{acc.displayName}</p>
-                        <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                          {acc.role}
-                          {acc.address ? ` · ${acc.address}` : ''}
-                          {Array.isArray(acc.interests) && acc.interests.length > 0
-                            ? ` · ${acc.interests.slice(0, 2).join(', ')}`
-                            : ''}
-                        </p>
+                  <>
+                    {matchedContactUsers.length > 0 && (
+                      <div className="bg-emerald-50/60 dark:bg-emerald-950/20 divide-y divide-emerald-100 dark:divide-emerald-900/40">
+                        <div className="px-5 py-2 text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
+                          <UserCheck size={13} />
+                          <span>Matched Registered Contacts ({matchedContactUsers.length})</span>
+                        </div>
+                        {matchedContactUsers.map((m) => (
+                          <div key={`match-${m.userId}`} className="px-5 py-3 flex items-center justify-between gap-3">
+                            <div className="min-w-0">
+                              <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                                {m.displayName}
+                                {m.contactName && m.contactName.toLowerCase() !== m.displayName.toLowerCase()
+                                  ? ` (${m.contactName})`
+                                  : ''}
+                              </p>
+                              <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                                Matched via {m.matchedVia} · {m.matchedValue}
+                                {m.address ? ` · ${m.address}` : ''}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {m.connectionStatus === 'accepted' ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedPeerId(m.userId);
+                                    setMobileThreadOpen(true);
+                                    setOverlaySheet('none');
+                                  }}
+                                  className="px-3 py-1.5 rounded-lg bg-[#00a884] text-white text-xs font-medium cursor-pointer"
+                                >
+                                  Message
+                                </button>
+                              ) : m.connectionStatus === 'pending_incoming' && m.connectionId ? (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleAcceptRequest(m.connectionId!)}
+                                  className="px-3 py-1.5 rounded-lg bg-[#00a884] text-white text-xs font-medium cursor-pointer"
+                                >
+                                  Accept
+                                </button>
+                              ) : m.connectionStatus === 'pending_outgoing' || m.connectionStatus === 'pending' ? (
+                                <span className="text-xs text-amber-600 dark:text-amber-400 font-medium">Pending</span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={actionLoadingId === m.userId}
+                                  onClick={() => void handleSendFriendRequest(m.userId)}
+                                  className="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-medium cursor-pointer"
+                                >
+                                  Connect
+                                </button>
+                              )}
+                              {selectedRoom && !selectedRoom.memberIds?.includes(m.userId) && (
+                                <button
+                                  type="button"
+                                  disabled={memberActionBusyId === m.userId}
+                                  onClick={() => void handleAddMembersToSelectedGroup([m.userId])}
+                                  className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#202c33] border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+                                >
+                                  + Group
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        ))}
                       </div>
+                    )}
 
-                      <div className="flex items-center gap-2 shrink-0">
-                        {acc.connectionStatus === 'pending_incoming' ||
-                        (acc.connectionStatus === 'pending' && !acc.initiatedByMe) ? (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => void handleAcceptRequest(acc.connectionId)}
-                              className="px-3 py-1.5 rounded-lg bg-[#00a884] text-white text-xs font-medium cursor-pointer"
-                            >
-                              Accept
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleDeclineRequest(acc.connectionId)}
-                              className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-[#2a3942] text-slate-700 dark:text-slate-200 text-xs font-medium cursor-pointer"
-                            >
-                              Decline
-                            </button>
-                          </>
-                        ) : acc.connectionStatus === 'accepted' ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedPeerId(acc.id);
-                              setMobileThreadOpen(true);
-                              setOverlaySheet('none');
-                            }}
-                            className="px-3.5 py-1.5 rounded-lg bg-[#00a884] text-white text-xs font-medium cursor-pointer"
-                          >
-                            Message
-                          </button>
-                        ) : acc.connectionStatus === 'pending_outgoing' || acc.connectionStatus === 'pending' ? (
-                          <span className="text-xs text-amber-600 dark:text-amber-400 font-medium">Pending</span>
-                        ) : !acc.connectionStatus.startsWith('blocked') ? (
-                          <button
-                            type="button"
-                            disabled={actionLoadingId === acc.id}
-                            onClick={() => void handleSendFriendRequest(acc.id)}
-                            className="px-3.5 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-medium cursor-pointer"
-                          >
-                            Connect
-                          </button>
-                        ) : (
-                          <span className="text-xs text-rose-500 font-medium">Blocked</span>
-                        )}
+                    {unmatchedContacts.length > 0 && (
+                      <div className="px-5 py-2.5 bg-slate-50/70 dark:bg-[#111b21]/60 text-[11px] text-slate-500 dark:text-slate-400">
+                        {unmatchedContacts.length} contact(s) from your address book are not registered on Doctorian yet (
+                        {unmatchedContacts
+                          .slice(0, 4)
+                          .map((c) => c.name || c.emails[0] || c.phones[0])
+                          .filter(Boolean)
+                          .join(', ')}
+                        {unmatchedContacts.length > 4 ? ` +${unmatchedContacts.length - 4} more` : ''}).
                       </div>
-                    </div>
-                  ))
+                    )}
+
+                    {filteredDirectory.map((acc) => (
+                      <div key={acc.id} className="px-5 py-3.5 flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">{acc.displayName}</p>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                            {acc.role}
+                            {acc.address ? ` · ${acc.address}` : ''}
+                            {Array.isArray(acc.interests) && acc.interests.length > 0
+                              ? ` · ${acc.interests.slice(0, 2).join(', ')}`
+                              : ''}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          {acc.connectionStatus === 'pending_incoming' ||
+                          (acc.connectionStatus === 'pending' && !acc.initiatedByMe) ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => void handleAcceptRequest(acc.connectionId)}
+                                className="px-3 py-1.5 rounded-lg bg-[#00a884] text-white text-xs font-medium cursor-pointer"
+                              >
+                                Accept
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeclineRequest(acc.connectionId)}
+                                className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-[#2a3942] text-slate-700 dark:text-slate-200 text-xs font-medium cursor-pointer"
+                              >
+                                Decline
+                              </button>
+                            </>
+                          ) : acc.connectionStatus === 'accepted' ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedPeerId(acc.id);
+                                setMobileThreadOpen(true);
+                                setOverlaySheet('none');
+                              }}
+                              className="px-3.5 py-1.5 rounded-lg bg-[#00a884] text-white text-xs font-medium cursor-pointer"
+                            >
+                              Message
+                            </button>
+                          ) : acc.connectionStatus === 'pending_outgoing' || acc.connectionStatus === 'pending' ? (
+                            <span className="text-xs text-amber-600 dark:text-amber-400 font-medium">Pending</span>
+                          ) : !acc.connectionStatus.startsWith('blocked') ? (
+                            <button
+                              type="button"
+                              disabled={actionLoadingId === acc.id}
+                              onClick={() => void handleSendFriendRequest(acc.id)}
+                              className="px-3.5 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-medium cursor-pointer"
+                            >
+                              Connect
+                            </button>
+                          ) : (
+                            <span className="text-xs text-rose-500 font-medium">Blocked</span>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </>
                 )}
               </div>
             </motion.div>
@@ -3129,7 +3534,110 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                   <RefreshCw size={13} className={isSyncingOutbox ? 'animate-spin' : ''} />
                   <span>Sync Queue ({outboxItems.length})</span>
                 </button>
+
+                {selectedRoom && !isGuestOrLoggedOut && (
+                  <button
+                    type="button"
+                    disabled={memberActionBusyId === myLocalId}
+                    onClick={() => void handleRemoveOrLeaveGroupMember(myLocalId)}
+                    className="px-3 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-300 font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <UserMinus size={13} />
+                    <span>Leave Group</span>
+                  </button>
+                )}
               </div>
+
+              {/* Group Members Management (Private Member-Only Group) */}
+              {selectedRoom && !isGuestOrLoggedOut && (
+                <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                      <Users size={14} className="text-[#00a884]" />
+                      <span>
+                        Group Members ({selectedRoom.members?.length || selectedRoom.memberCount || 1})
+                      </span>
+                    </span>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Visible only to group members
+                    </span>
+                  </div>
+
+                  {/* Quick Add Registered Member */}
+                  {accounts.filter((a) => !(selectedRoom.memberIds || []).includes(a.id)).length > 0 && (
+                    <div className="flex items-center gap-2">
+                      <select
+                        value={addMemberUserId}
+                        onChange={(e) => setAddMemberUserId(e.target.value)}
+                        className="flex-1 min-w-0 px-3 py-2 rounded-lg bg-[#f0f2f5] dark:bg-[#202c33] text-slate-900 dark:text-white focus:outline-none"
+                      >
+                        <option value="">Select a registered contact to add...</option>
+                        {accounts
+                          .filter((a) => !(selectedRoom.memberIds || []).includes(a.id))
+                          .map((a) => (
+                            <option key={a.id} value={a.id}>
+                              {a.displayName} ({a.role}{a.address ? ` · ${a.address}` : ''})
+                            </option>
+                          ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={!addMemberUserId || memberActionBusyId !== null}
+                        onClick={() => addMemberUserId && void handleAddMembersToSelectedGroup([addMemberUserId])}
+                        className="px-3.5 py-2 rounded-lg bg-[#00a884] hover:bg-[#019675] disabled:opacity-50 text-white font-medium cursor-pointer shrink-0"
+                      >
+                        Add Member
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Registered Members List */}
+                  <div className="max-h-44 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-100 dark:border-slate-800">
+                    {(selectedRoom.members && selectedRoom.members.length > 0
+                      ? selectedRoom.members
+                      : [{
+                          id: myLocalId,
+                          displayName: currentUser?.displayName || 'You',
+                          role: currentUser?.role || 'patient',
+                          groupRole: 'admin'
+                        }]
+                    ).map((m) => {
+                      const canManageMembers =
+                        selectedRoom.createdBy === myLocalId || selectedRoom.myRole === 'admin';
+                      const isSelf = m.id === myLocalId;
+                      return (
+                        <div key={m.id} className="px-3 py-2 flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="font-semibold text-slate-800 dark:text-slate-100 truncate">
+                              {m.displayName}{isSelf ? ' (You)' : ''}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                              {m.role}{m.address ? ` · ${m.address}` : ''}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            {(m.groupRole === 'admin' || m.id === selectedRoom.createdBy) && (
+                              <span className="px-2 py-0.5 rounded bg-[#00a884]/15 text-[#008069] dark:text-[#25d366] text-[10px] font-semibold">
+                                Admin
+                              </span>
+                            )}
+                            {canManageMembers && !isSelf && (
+                              <button
+                                type="button"
+                                disabled={memberActionBusyId === m.id}
+                                onClick={() => void handleRemoveOrLeaveGroupMember(m.id)}
+                                className="text-rose-500 hover:underline text-[11px] font-medium cursor-pointer"
+                              >
+                                Remove
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {/* Offline LAN / Hotspot P2P Relay */}
               <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3 text-xs">
@@ -3294,10 +3802,15 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
               initial={{ opacity: 0, scale: 0.96 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.96 }}
-              className="w-full max-w-md rounded-2xl bg-white dark:bg-[#182229] border border-slate-200 dark:border-slate-800 p-5 shadow-2xl space-y-4"
+              className="w-full max-w-lg max-h-[88vh] flex flex-col rounded-2xl bg-white dark:bg-[#182229] border border-slate-200 dark:border-slate-800 p-5 shadow-2xl space-y-4 overflow-hidden"
             >
-              <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-slate-800">
-                <h3 className="text-base font-bold text-slate-900 dark:text-white">New Group Chat</h3>
+              <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-slate-800 shrink-0">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900 dark:text-white">New Group</h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Visible only to registered members you add below.
+                  </p>
+                </div>
                 <button
                   type="button"
                   onClick={() => setIsNewGroupOpen(false)}
@@ -3307,7 +3820,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                 </button>
               </div>
 
-              <form onSubmit={handleCreateGroupRoom} className="space-y-3 text-xs">
+              <form onSubmit={handleCreateGroupRoom} className="space-y-3 text-xs overflow-y-auto pr-1 flex-1">
                 <div>
                   <label className="font-medium text-slate-600 dark:text-slate-300 block mb-1">Group Name</label>
                   <input
@@ -3383,6 +3896,83 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                     className="w-full px-3 py-2 rounded-lg bg-[#f0f2f5] dark:bg-[#202c33] text-slate-900 dark:text-white focus:outline-none"
                   />
                 </div>
+
+                {/* Add Registered Members to Private Group */}
+                <div className="space-y-1.5 pt-1">
+                  <div className="flex items-center justify-between">
+                    <label className="font-medium text-slate-600 dark:text-slate-300">
+                      Add Registered People ({newGroupMemberIds.length} selected)
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsNewGroupOpen(false);
+                        setOverlaySheet('contacts');
+                      }}
+                      className="text-[11px] font-medium text-[#008069] dark:text-[#25d366] hover:underline cursor-pointer"
+                    >
+                      Detect Device / Gmail Contacts
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    value={newGroupMemberSearch}
+                    onChange={(e) => setNewGroupMemberSearch(e.target.value)}
+                    placeholder="Search registered contacts to add..."
+                    className="w-full px-3 py-1.5 rounded-lg bg-[#f0f2f5] dark:bg-[#202c33] text-slate-900 dark:text-white focus:outline-none"
+                  />
+                  <div className="max-h-36 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
+                    {accounts.length === 0 ? (
+                      <p className="p-3 text-center text-slate-500">
+                        No other registered contacts loaded yet.
+                      </p>
+                    ) : (
+                      accounts
+                        .filter((acc) => {
+                          const q = newGroupMemberSearch.toLowerCase().trim();
+                          if (!q) return true;
+                          return (
+                            acc.displayName?.toLowerCase().includes(q) ||
+                            acc.role?.toLowerCase().includes(q) ||
+                            String(acc.address || '').toLowerCase().includes(q)
+                          );
+                        })
+                        .map((acc) => {
+                          const selected = newGroupMemberIds.includes(acc.id);
+                          const isMatched = matchedContactUsers.some((m) => m.userId === acc.id);
+                          return (
+                            <label
+                              key={acc.id}
+                              className="px-3 py-2 flex items-center justify-between gap-2 cursor-pointer hover:bg-slate-50 dark:hover:bg-[#202c33]"
+                            >
+                              <div className="min-w-0">
+                                <p className="font-medium text-slate-800 dark:text-slate-100 truncate">
+                                  {acc.displayName}
+                                  {isMatched ? ' · From Contacts' : ''}
+                                </p>
+                                <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                                  {acc.role}{acc.address ? ` · ${acc.address}` : ''}
+                                </p>
+                              </div>
+                              <input
+                                type="checkbox"
+                                checked={selected}
+                                onChange={() =>
+                                  setNewGroupMemberIds((prev) =>
+                                    prev.includes(acc.id)
+                                      ? prev.filter((id) => id !== acc.id)
+                                      : [...prev, acc.id]
+                                  )
+                                }
+                                className="w-4 h-4 accent-[#00a884] shrink-0"
+                              />
+                            </label>
+                          );
+                        })
+                    )}
+                  </div>
+                </div>
+
                 <div className="flex justify-end gap-2 pt-2">
                   <button
                     type="button"
@@ -3393,9 +3983,10 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                   </button>
                   <button
                     type="submit"
-                    className="px-4 py-2 rounded-lg bg-[#00a884] hover:bg-[#019675] text-white font-medium cursor-pointer"
+                    disabled={isCreatingGroup}
+                    className="px-4 py-2 rounded-lg bg-[#00a884] hover:bg-[#019675] disabled:opacity-60 text-white font-medium cursor-pointer"
                   >
-                    Create
+                    {isCreatingGroup ? 'Creating...' : 'Create Group'}
                   </button>
                 </div>
               </form>

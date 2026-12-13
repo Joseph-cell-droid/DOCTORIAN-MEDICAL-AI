@@ -77,12 +77,186 @@ function renderEditorialText(rawLine: string): React.ReactNode {
       return (
         <>
           <span className="font-semibold text-slate-900 dark:text-slate-100">{label}:</span>{' '}
-          <span>{rest}</span>
+          <span className="break-words [overflow-wrap:anywhere]">{rest}</span>
         </>
       );
     }
   }
   return clean;
+}
+
+function isTableSeparatorLine(line: string): boolean {
+  const t = line.trim();
+  return /^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?$/.test(t);
+}
+
+function splitTableRow(line: string): string[] {
+  const trimmed = line.trim().replace(/^\|/, '').replace(/\|$/, '');
+  return trimmed.split('|').map((c) => c.trim());
+}
+
+/**
+ * Renders structured clinical lines including markdown tables, fenced code blocks,
+ * bullet lists, numbered lists, and long prose with full responsive wrapping.
+ */
+function renderClinicalBlocks(
+  rawLines: string[],
+  bulletClass: string,
+  options?: { allowParagraphSplit?: boolean; numbered?: boolean; isConversation?: boolean }
+): React.ReactNode[] {
+  const nodes: React.ReactNode[] = [];
+  let i = 0;
+
+  while (i < rawLines.length) {
+    const line = rawLines[i];
+    const trimmed = line.trim();
+
+    if (!trimmed) {
+      if (options?.isConversation) {
+        nodes.push(<div key={`sp-${i}`} className="h-1" />);
+      }
+      i++;
+      continue;
+    }
+
+    // Fenced code blocks ```
+    if (trimmed.startsWith('```')) {
+      const codeLines: string[] = [];
+      i++;
+      while (i < rawLines.length && !rawLines[i].trim().startsWith('```')) {
+        codeLines.push(rawLines[i]);
+        i++;
+      }
+      if (i < rawLines.length) i++;
+      nodes.push(
+        <div
+          key={`code-${i}`}
+          className="w-full max-w-full overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-900 text-slate-100 p-3 my-1.5"
+        >
+          <pre className="text-xs font-mono leading-relaxed whitespace-pre">
+            <code>{codeLines.join('\n')}</code>
+          </pre>
+        </div>
+      );
+      continue;
+    }
+
+    // Markdown table: header row with pipes followed by |---|---| separator
+    if (
+      trimmed.includes('|') &&
+      i + 1 < rawLines.length &&
+      isTableSeparatorLine(rawLines[i + 1])
+    ) {
+      const headers = splitTableRow(trimmed);
+      i += 2;
+      const bodyRows: string[][] = [];
+      while (i < rawLines.length && rawLines[i].trim().includes('|') && rawLines[i].trim().length > 1) {
+        bodyRows.push(splitTableRow(rawLines[i]));
+        i++;
+      }
+      nodes.push(
+        <div
+          key={`tbl-${i}`}
+          className="w-full max-w-full overflow-x-auto rounded-xl border border-slate-200/90 dark:border-slate-800 my-2"
+        >
+          <table className="w-full text-left border-collapse text-xs sm:text-[13px]">
+            <thead className="bg-slate-100/80 dark:bg-slate-900/90 border-b border-slate-200 dark:border-slate-800">
+              <tr>
+                {headers.map((h, hIdx) => (
+                  <th key={hIdx} className="px-3 py-2 font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                    {h}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800/70">
+              {bodyRows.map((row, rIdx) => (
+                <tr key={rIdx} className="hover:bg-slate-50/70 dark:hover:bg-slate-900/40">
+                  {headers.map((_, cIdx) => (
+                    <td key={cIdx} className="px-3 py-2 text-slate-700 dark:text-slate-300 align-top min-w-[90px] break-words [overflow-wrap:anywhere]">
+                      {row[cIdx] || ''}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+      continue;
+    }
+
+    if (options?.isConversation && LEADING_EMOJI_RE.test(trimmed)) {
+      const cleanHeading = stripLeadingDecorators(trimmed);
+      if (cleanHeading) {
+        nodes.push(
+          <h4
+            key={`hd-${i}`}
+            className="pt-2 text-xs sm:text-[13px] font-bold uppercase tracking-wider text-teal-700 dark:text-cyan-300 break-words"
+          >
+            {cleanHeading}
+          </h4>
+        );
+      }
+      i++;
+      continue;
+    }
+
+    if (trimmed.startsWith('•') || trimmed.startsWith('-')) {
+      nodes.push(
+        <div key={`bl-${i}`} className="flex items-start gap-2.5 pl-0.5 min-w-0">
+          <span className={`w-1.5 h-1.5 rounded-full ${bulletClass} mt-2 shrink-0`} />
+          <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">{renderEditorialText(trimmed)}</span>
+        </div>
+      );
+      i++;
+      continue;
+    }
+
+    if (options?.numbered && /^\d+\.\s+/.test(trimmed)) {
+      const numMatch = trimmed.match(/^(\d+\.)\s+(.*)$/);
+      if (numMatch) {
+        nodes.push(
+          <div key={`nm-${i}`} className="flex items-start gap-2.5 text-slate-700 dark:text-slate-200 pl-0.5 min-w-0">
+            <span className="text-xs font-bold text-blue-600 dark:text-cyan-400 mt-0.5 tabular-nums shrink-0">
+              {numMatch[1]}
+            </span>
+            <span className="leading-relaxed min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
+              {renderEditorialText(numMatch[2])}
+            </span>
+          </div>
+        );
+        i++;
+        continue;
+      }
+    }
+
+    if (
+      options?.isConversation &&
+      (trimmed.startsWith('❓') ||
+        (trimmed.endsWith('?') &&
+          (trimmed.toLowerCase().includes('how') ||
+            trimmed.toLowerCase().includes('have you') ||
+            trimmed.toLowerCase().includes('do you'))))
+    ) {
+      nodes.push(
+        <p key={`q-${i}`} className="pt-1 font-medium text-blue-700 dark:text-cyan-300 leading-relaxed break-words [overflow-wrap:anywhere]">
+          {trimmed.replace(/^❓\s*/, '')}
+        </p>
+      );
+      i++;
+      continue;
+    }
+
+    nodes.push(
+      <p key={`p-${i}`} className="font-normal leading-relaxed break-words [overflow-wrap:anywhere] min-w-0">
+        {renderEditorialText(trimmed)}
+      </p>
+    );
+    i++;
+  }
+
+  return nodes;
 }
 
 /**
@@ -452,7 +626,7 @@ export const ModernBotResponseSpace: React.FC<ModernBotResponseSpaceProps> = ({
   }, [cleanedText]);
 
   return (
-    <article className="w-full text-slate-800 dark:text-slate-100 space-y-4 pt-0.5 select-text">
+    <article className="w-full min-w-0 max-w-full overflow-x-hidden text-slate-800 dark:text-slate-100 space-y-4 pt-0.5 select-text">
       {/* 1. Open-Canvas Assistant Identity & Subtle Reasoning Toggle */}
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center gap-2.5 flex-wrap">
@@ -511,9 +685,9 @@ export const ModernBotResponseSpace: React.FC<ModernBotResponseSpaceProps> = ({
                     'Listing preliminary considerations alongside emergency warning signs',
                   ]
               ).map((step, idx) => (
-                <div key={idx} className="flex items-start gap-2">
+                <div key={idx} className="flex items-start gap-2 min-w-0">
                   <CheckCircle2 size={12} className="text-teal-600 dark:text-cyan-400 shrink-0 mt-0.5" />
-                  <span>{step}</span>
+                  <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">{step}</span>
                 </div>
               ))}
             </div>
@@ -522,44 +696,28 @@ export const ModernBotResponseSpace: React.FC<ModernBotResponseSpaceProps> = ({
       </AnimatePresence>
 
       {/* 2. Cardless Open-Canvas Clinical Response Body */}
-      <div className="space-y-4">
+      <div className="space-y-4 min-w-0 max-w-full">
         {parsedSections.length > 1 ? (
-          <div className="divide-y divide-slate-200/70 dark:divide-slate-800/70">
+          <div className="divide-y divide-slate-200/70 dark:divide-slate-800/70 min-w-0">
             {parsedSections.map((sec, sIdx) => {
               const sectionPadding = sIdx === 0 ? 'pb-3.5' : 'py-3.5';
 
               // 2.1 PRIMARY SUMMARY / CONSIDERATIONS (Open canvas, zero card)
               if (sec.type === 'disease') {
                 return (
-                  <section key={sIdx} className={`${sectionPadding} space-y-2`}>
+                  <section key={sIdx} className={`${sectionPadding} space-y-2 min-w-0`}>
                     <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <h4 className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-teal-700 dark:text-teal-300">
+                      <h4 className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-teal-700 dark:text-teal-300 min-w-0 break-words">
                         <Stethoscope size={13} className="shrink-0" />
-                        <span>{sec.title || 'Clinical Summary'}</span>
+                        <span className="break-words">{sec.title || 'Clinical Summary'}</span>
                       </h4>
                       <span className="text-[11px] text-slate-500 dark:text-slate-400">
                         Clinical impression · Not a confirmed diagnosis
                       </span>
                     </div>
 
-                    <div className="text-sm sm:text-[15px] text-slate-800 dark:text-slate-100 leading-relaxed space-y-1.5">
-                      {sec.lines.map((l, lIdx) => {
-                        const t = l.trim();
-                        if (!t) return null;
-                        if (t.startsWith('•') || t.startsWith('-')) {
-                          return (
-                            <div key={lIdx} className="flex items-start gap-2.5 pl-0.5">
-                              <span className="w-1.5 h-1.5 rounded-full bg-teal-600 dark:bg-teal-400 mt-2 shrink-0" />
-                              <span className="text-slate-700 dark:text-slate-200">{renderEditorialText(t)}</span>
-                            </div>
-                          );
-                        }
-                        return (
-                          <p key={lIdx} className="text-slate-800 dark:text-slate-100 font-normal">
-                            {renderEditorialText(t)}
-                          </p>
-                        );
-                      })}
+                    <div className="text-sm sm:text-[15px] text-slate-800 dark:text-slate-100 leading-relaxed space-y-1.5 min-w-0">
+                      {renderClinicalBlocks(sec.lines, 'bg-teal-600 dark:bg-teal-400')}
                     </div>
                   </section>
                 );
@@ -568,25 +726,13 @@ export const ModernBotResponseSpace: React.FC<ModernBotResponseSpaceProps> = ({
               // 2.2 EVIDENCE & CLINICAL MECHANISM (Open canvas, zero card, zero border-l-4)
               if (sec.type === 'evidence') {
                 return (
-                  <section key={sIdx} className={`${sectionPadding} space-y-2`}>
-                    <h4 className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
+                  <section key={sIdx} className={`${sectionPadding} space-y-2 min-w-0`}>
+                    <h4 className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-300 min-w-0 break-words">
                       <Dna size={13} className="shrink-0" />
-                      <span>{sec.title || 'Evidence & Mechanism'}</span>
+                      <span className="break-words">{sec.title || 'Evidence & Mechanism'}</span>
                     </h4>
-                    <div className="text-sm sm:text-[15px] leading-relaxed text-slate-700 dark:text-slate-200 space-y-1.5">
-                      {sec.lines.map((l, lIdx) => {
-                        const t = l.trim();
-                        if (!t) return null;
-                        if (t.startsWith('•') || t.startsWith('-')) {
-                          return (
-                            <div key={lIdx} className="flex items-start gap-2.5 pl-0.5">
-                              <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 dark:bg-indigo-400 mt-2 shrink-0" />
-                              <span>{renderEditorialText(t)}</span>
-                            </div>
-                          );
-                        }
-                        return <p key={lIdx}>{renderEditorialText(t)}</p>;
-                      })}
+                    <div className="text-sm sm:text-[15px] leading-relaxed text-slate-700 dark:text-slate-200 space-y-1.5 min-w-0">
+                      {renderClinicalBlocks(sec.lines, 'bg-indigo-500 dark:bg-indigo-400')}
                     </div>
                   </section>
                 );
@@ -600,53 +746,53 @@ export const ModernBotResponseSpace: React.FC<ModernBotResponseSpaceProps> = ({
                     : sec.lines.map((l) => parsePrescriptionLine(l)).filter((p) => p && p.name);
 
                 return (
-                  <section key={sIdx} className={`${sectionPadding} space-y-2.5`}>
+                  <section key={sIdx} className={`${sectionPadding} space-y-2.5 min-w-0`}>
                     <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <h4 className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-blue-700 dark:text-sky-300">
+                      <h4 className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-blue-700 dark:text-sky-300 min-w-0 break-words">
                         <Pill size={13} className="shrink-0" />
-                        <span>{sec.title || 'Medication Information'}</span>
+                        <span className="break-words">{sec.title || 'Medication Information'}</span>
                       </h4>
                       <span className="text-[11px] text-slate-500 dark:text-slate-400">
                         {prescriptionsList.length} Guideline Entry{prescriptionsList.length !== 1 ? 's' : ''}
                       </span>
                     </div>
 
-                    <div className="divide-y divide-slate-200/60 dark:divide-slate-800/60">
+                    <div className="divide-y divide-slate-200/60 dark:divide-slate-800/60 min-w-0">
                       {prescriptionsList.map((med, mIdx) => (
-                        <div key={mIdx} className="py-2.5 first:pt-0.5 last:pb-0 space-y-1.5">
-                          <div className="flex items-baseline justify-between gap-2 flex-wrap">
-                            <span className="font-semibold text-sm sm:text-[15px] text-slate-900 dark:text-white">
+                        <div key={mIdx} className="py-2.5 first:pt-0.5 last:pb-0 space-y-1.5 min-w-0">
+                          <div className="flex items-baseline justify-between gap-2 flex-wrap min-w-0">
+                            <span className="font-semibold text-sm sm:text-[15px] text-slate-900 dark:text-white break-words [overflow-wrap:anywhere]">
                               {med.name}
                             </span>
                             {med.brand && (
-                              <span className="text-xs text-slate-500 dark:text-slate-400 font-mono">
+                              <span className="text-xs text-slate-500 dark:text-slate-400 font-mono break-words [overflow-wrap:anywhere]">
                                 Brand: {med.brand}
                               </span>
                             )}
                           </div>
 
                           {(med.dosage || med.route || med.frequency || med.duration) && (
-                            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs sm:text-[13px] text-slate-600 dark:text-slate-300">
+                            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs sm:text-[13px] text-slate-600 dark:text-slate-300 min-w-0">
                               {med.dosage && (
-                                <span>
+                                <span className="break-words [overflow-wrap:anywhere]">
                                   <span className="text-slate-400 dark:text-slate-500">Dose:</span>{' '}
                                   <span className="font-medium text-slate-800 dark:text-slate-100">{med.dosage}</span>
                                 </span>
                               )}
                               {med.route && (
-                                <span>
+                                <span className="break-words [overflow-wrap:anywhere]">
                                   <span className="text-slate-400 dark:text-slate-500">Route:</span>{' '}
                                   <span className="font-medium text-slate-800 dark:text-slate-100">{med.route}</span>
                                 </span>
                               )}
                               {med.frequency && (
-                                <span>
+                                <span className="break-words [overflow-wrap:anywhere]">
                                   <span className="text-slate-400 dark:text-slate-500">Schedule:</span>{' '}
                                   <span className="font-medium text-slate-800 dark:text-slate-100">{med.frequency}</span>
                                 </span>
                               )}
                               {med.duration && (
-                                <span>
+                                <span className="break-words [overflow-wrap:anywhere]">
                                   <span className="text-slate-400 dark:text-slate-500">Duration:</span>{' '}
                                   <span className="font-medium text-slate-800 dark:text-slate-100">{med.duration}</span>
                                 </span>
@@ -655,9 +801,9 @@ export const ModernBotResponseSpace: React.FC<ModernBotResponseSpaceProps> = ({
                           )}
 
                           {med.precautions && (
-                            <p className="text-xs text-amber-700 dark:text-amber-300/90 flex items-start gap-1.5 pt-0.5">
+                            <p className="text-xs text-amber-700 dark:text-amber-300/90 flex items-start gap-1.5 pt-0.5 min-w-0">
                               <Info size={12} className="shrink-0 mt-0.5" />
-                              <span>{med.precautions}</span>
+                              <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">{med.precautions}</span>
                             </p>
                           )}
                         </div>
@@ -670,22 +816,22 @@ export const ModernBotResponseSpace: React.FC<ModernBotResponseSpaceProps> = ({
               // 2.4 SUPPORTIVE CARE & RECOMMENDED NEXT STEPS (Open canvas)
               if (sec.type === 'actions') {
                 return (
-                  <section key={sIdx} className={`${sectionPadding} space-y-2`}>
-                    <h4 className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
+                  <section key={sIdx} className={`${sectionPadding} space-y-2 min-w-0`}>
+                    <h4 className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300 min-w-0 break-words">
                       <Lightbulb size={13} className="shrink-0" />
-                      <span>{sec.title || 'Supportive Care & Next Steps'}</span>
+                      <span className="break-words">{sec.title || 'Supportive Care & Next Steps'}</span>
                     </h4>
-                    <div className="space-y-1.5 text-sm sm:text-[15px] text-slate-700 dark:text-slate-200 leading-relaxed">
+                    <div className="space-y-1.5 text-sm sm:text-[15px] text-slate-700 dark:text-slate-200 leading-relaxed min-w-0">
                       {sec.lines.map((l, lIdx) => {
                         const t = l.trim();
                         if (!t) return null;
                         return (
-                          <div key={lIdx} className="flex items-start gap-2.5 pl-0.5">
+                          <div key={lIdx} className="flex items-start gap-2.5 pl-0.5 min-w-0">
                             <CheckCircle2
                               size={14}
                               className="text-emerald-600 dark:text-emerald-400 mt-1 shrink-0"
                             />
-                            <span>{renderEditorialText(t)}</span>
+                            <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">{renderEditorialText(t)}</span>
                           </div>
                         );
                       })}
@@ -697,30 +843,30 @@ export const ModernBotResponseSpace: React.FC<ModernBotResponseSpaceProps> = ({
               // 2.5 EMERGENCY WARNING SIGNS (Open canvas typographic alert, zero red card)
               if (sec.type === 'warning') {
                 return (
-                  <section key={sIdx} className={`${sectionPadding} space-y-2`}>
+                  <section key={sIdx} className={`${sectionPadding} space-y-2 min-w-0`}>
                     <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <h4 className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-rose-700 dark:text-rose-400">
+                      <h4 className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-rose-700 dark:text-rose-400 min-w-0 break-words">
                         <AlertTriangle size={13} className="shrink-0" />
-                        <span>{sec.title || 'Emergency Warning Signs'}</span>
+                        <span className="break-words">{sec.title || 'Emergency Warning Signs'}</span>
                       </h4>
                       <span className="text-[11px] font-medium text-rose-600 dark:text-rose-400">
                         Seek immediate care if present
                       </span>
                     </div>
-                    <div className="space-y-1.5 text-sm sm:text-[15px] text-rose-900 dark:text-rose-100/95 leading-relaxed">
+                    <div className="space-y-1.5 text-sm sm:text-[15px] text-rose-900 dark:text-rose-100/95 leading-relaxed min-w-0">
                       {sec.lines.map((l, lIdx) => {
                         const t = l.trim();
                         if (!t) return null;
                         return (
-                          <div key={lIdx} className="flex items-start gap-2.5 pl-0.5">
+                          <div key={lIdx} className="flex items-start gap-2.5 pl-0.5 min-w-0">
                             <span className="w-1.5 h-1.5 rounded-full bg-rose-600 dark:bg-rose-400 mt-2 shrink-0" />
-                            <span>{renderEditorialText(t)}</span>
+                            <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">{renderEditorialText(t)}</span>
                           </div>
                         );
                       })}
                     </div>
                     <div className="pt-1 flex items-center justify-between flex-wrap gap-2 text-xs">
-                      <span className="text-slate-500 dark:text-slate-400">
+                      <span className="text-slate-500 dark:text-slate-400 break-words">
                         Present to the nearest Regional Referral Hospital if danger signs appear.
                       </span>
                       <button
@@ -743,17 +889,17 @@ export const ModernBotResponseSpace: React.FC<ModernBotResponseSpaceProps> = ({
               // 2.6 DIAGNOSTIC FOLLOW-UP QUESTIONS (Open canvas, interactive on click)
               if (sec.type === 'questions') {
                 return (
-                  <section key={sIdx} className={`${sectionPadding} space-y-1.5`}>
-                    <h4 className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-violet-700 dark:text-violet-300">
+                  <section key={sIdx} className={`${sectionPadding} space-y-1.5 min-w-0`}>
+                    <h4 className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-violet-700 dark:text-violet-300 min-w-0 break-words">
                       <HelpCircle size={13} className="shrink-0" />
-                      <span>{sec.title || 'Follow-Up Questions'}</span>
+                      <span className="break-words">{sec.title || 'Follow-Up Questions'}</span>
                     </h4>
-                    <div className="space-y-1.5 text-sm sm:text-[15px] text-slate-800 dark:text-slate-100 leading-relaxed">
+                    <div className="space-y-1.5 text-sm sm:text-[15px] text-slate-800 dark:text-slate-100 leading-relaxed min-w-0">
                       {sec.lines.map((l, lIdx) => {
                         const t = l.trim().replace(/^[❓•\-]\s*/u, '');
                         if (!t) return null;
                         return (
-                          <p key={lIdx} className="font-medium text-slate-800 dark:text-slate-100">
+                          <p key={lIdx} className="font-medium text-slate-800 dark:text-slate-100 break-words [overflow-wrap:anywhere]">
                             {t}
                           </p>
                         );
@@ -765,103 +911,34 @@ export const ModernBotResponseSpace: React.FC<ModernBotResponseSpaceProps> = ({
 
               // 2.7 GENERAL OPEN SECTION
               return (
-                <section key={sIdx} className={`${sectionPadding} space-y-2 text-sm sm:text-[15px] leading-relaxed text-slate-800 dark:text-slate-200`}>
+                <section key={sIdx} className={`${sectionPadding} space-y-2 text-sm sm:text-[15px] leading-relaxed text-slate-800 dark:text-slate-200 min-w-0`}>
                   {sec.title && (
-                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400 break-words">
                       {sec.title}
                     </h4>
                   )}
-                  {sec.lines.map((line, lIdx) => {
-                    const trimmed = line.trim();
-                    if (!trimmed) return null;
-                    if (trimmed.startsWith('•') || trimmed.startsWith('-')) {
-                      return (
-                        <div key={lIdx} className="flex items-start gap-2.5 pl-0.5">
-                          <span className="w-1.5 h-1.5 rounded-full bg-blue-600 dark:bg-cyan-400 mt-2 shrink-0" />
-                          <span>{renderEditorialText(trimmed)}</span>
-                        </div>
-                      );
-                    }
-                    return <p key={lIdx}>{renderEditorialText(trimmed)}</p>;
-                  })}
+                  {renderClinicalBlocks(sec.lines, 'bg-blue-600 dark:bg-cyan-400', { numbered: true })}
                 </section>
               );
             })}
           </div>
         ) : (
           /* Clean Open-Canvas Conversational Response */
-          <div className="space-y-2.5 text-sm sm:text-[15px] leading-relaxed text-slate-800 dark:text-slate-100">
-            {cleanedText.split('\n').map((line, idx) => {
-              const trimmed = line.trim();
-              if (!trimmed) return <div key={idx} className="h-1" />;
-
-              // Clinical subheading line
-              if (LEADING_EMOJI_RE.test(trimmed)) {
-                const cleanHeading = stripLeadingDecorators(trimmed);
-                if (!cleanHeading) return null;
-                return (
-                  <h4
-                    key={idx}
-                    className="pt-2 text-xs sm:text-[13px] font-bold uppercase tracking-wider text-teal-700 dark:text-cyan-300"
-                  >
-                    {cleanHeading}
-                  </h4>
-                );
-              }
-
-              if (trimmed.startsWith('•') || trimmed.startsWith('-')) {
-                return (
-                  <div key={idx} className="flex items-start gap-2.5 text-slate-700 dark:text-slate-200 pl-0.5">
-                    <span className="w-1.5 h-1.5 rounded-full bg-blue-600 dark:bg-cyan-400 mt-2 shrink-0" />
-                    <span className="leading-relaxed">{renderEditorialText(trimmed)}</span>
-                  </div>
-                );
-              }
-
-              if (/^\d+\.\s+/.test(trimmed)) {
-                const numMatch = trimmed.match(/^(\d+\.)\s+(.*)$/);
-                if (numMatch) {
-                  return (
-                    <div key={idx} className="flex items-start gap-2.5 text-slate-700 dark:text-slate-200 pl-0.5">
-                      <span className="text-xs font-bold text-blue-600 dark:text-cyan-400 mt-0.5 tabular-nums shrink-0">
-                        {numMatch[1]}
-                      </span>
-                      <span className="leading-relaxed">{renderEditorialText(numMatch[2])}</span>
-                    </div>
-                  );
-                }
-              }
-
-              if (
-                trimmed.startsWith('❓') ||
-                (trimmed.endsWith('?') &&
-                  (trimmed.toLowerCase().includes('how') ||
-                    trimmed.toLowerCase().includes('have you') ||
-                    trimmed.toLowerCase().includes('do you')))
-              ) {
-                return (
-                  <p key={idx} className="pt-1 font-medium text-blue-700 dark:text-cyan-300 leading-relaxed">
-                    {trimmed.replace(/^❓\s*/, '')}
-                  </p>
-                );
-              }
-
-              return (
-                <p key={idx} className="text-slate-800 dark:text-slate-100 font-normal leading-relaxed">
-                  {renderEditorialText(trimmed)}
-                </p>
-              );
+          <div className="space-y-2.5 text-sm sm:text-[15px] leading-relaxed text-slate-800 dark:text-slate-100 min-w-0 max-w-full">
+            {renderClinicalBlocks(cleanedText.split('\n'), 'bg-blue-600 dark:bg-cyan-400', {
+              numbered: true,
+              isConversation: true,
             })}
           </div>
         )}
 
         {/* Legacy Saved-Session Structured Takeaways Rendered Without Cards */}
         {!msg.isStreaming && msg.structuredCard && msg.structuredCard.items.length > 0 && (
-          <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800/70 space-y-2">
+          <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800/70 space-y-2 min-w-0">
             {msg.structuredCard.items.map((item, idx) => (
-              <div key={idx} className="flex items-start gap-2.5 text-xs sm:text-[13px] text-slate-700 dark:text-slate-300">
+              <div key={idx} className="flex items-start gap-2.5 text-xs sm:text-[13px] text-slate-700 dark:text-slate-300 min-w-0">
                 <span className="w-1.5 h-1.5 rounded-full bg-teal-600 dark:bg-cyan-400 mt-1.5 shrink-0" />
-                <div>
+                <div className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
                   <span className="font-semibold text-slate-900 dark:text-white">{item.title}: </span>
                   <span>{item.desc}</span>
                 </div>
@@ -878,15 +955,15 @@ export const ModernBotResponseSpace: React.FC<ModernBotResponseSpaceProps> = ({
 
       {/* 3. Cardless Follow-Up Quick Actions */}
       {!msg.isStreaming && interactiveSuggestions.length > 0 && (
-        <div className="pt-1 flex flex-wrap gap-2">
+        <div className="pt-1 flex flex-wrap gap-2 max-w-full">
           {interactiveSuggestions.map((suggestion, sIdx) => (
             <button
               key={sIdx}
               type="button"
               onClick={() => onSendPrompt(suggestion)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:text-blue-700 dark:hover:text-cyan-300 border border-slate-200/90 dark:border-slate-800 hover:border-blue-400/70 dark:hover:border-cyan-500/50 hover:bg-slate-100/70 dark:hover:bg-slate-800/40 transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 max-w-full text-left whitespace-normal break-words px-3 py-1.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:text-blue-700 dark:hover:text-cyan-300 border border-slate-200/90 dark:border-slate-800 hover:border-blue-400/70 dark:hover:border-cyan-500/50 hover:bg-slate-100/70 dark:hover:bg-slate-800/40 transition-colors cursor-pointer"
             >
-              <span>{suggestion}</span>
+              <span className="break-words">{suggestion}</span>
               <ArrowUpRight size={12} className="text-slate-400 dark:text-slate-500 shrink-0" />
             </button>
           ))}
@@ -1022,7 +1099,7 @@ export const ModernBotResponseSpace: React.FC<ModernBotResponseSpaceProps> = ({
                 value={correctionInput}
                 onChange={(e) => setCorrectionInput(e.target.value)}
                 placeholder="Type the accurate medical fact or correction..."
-                className="flex-1 min-w-[200px] px-3 py-1.5 rounded-lg text-xs bg-transparent border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-blue-500 dark:focus:border-cyan-400"
+                className="w-full sm:w-auto sm:flex-1 min-w-0 px-3 py-1.5 rounded-lg text-xs bg-transparent border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-blue-500 dark:focus:border-cyan-400"
               />
               <button
                 type="submit"
@@ -1056,9 +1133,9 @@ export const ModernBotResponseSpace: React.FC<ModernBotResponseSpaceProps> = ({
               {msg.citations.map((cit, idx) => {
                 const isOutdated = cit.isOutdated ?? (typeof cit.year === 'number' && cit.year < 2022);
                 return (
-                  <div key={cit.id || idx} className="text-xs text-slate-600 dark:text-slate-400 flex items-baseline gap-2">
-                    <span className="text-slate-400 dark:text-slate-600 font-mono text-[11px]">[{idx + 1}]</span>
-                    <div className="min-w-0">
+                  <div key={cit.id || idx} className="text-xs text-slate-600 dark:text-slate-400 flex items-baseline gap-2 min-w-0">
+                    <span className="text-slate-400 dark:text-slate-600 font-mono text-[11px] shrink-0">[{idx + 1}]</span>
+                    <div className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
                       <span className="font-medium text-slate-800 dark:text-slate-200">
                         {cit.title || cit.condition}
                       </span>
@@ -1082,9 +1159,9 @@ export const ModernBotResponseSpace: React.FC<ModernBotResponseSpaceProps> = ({
 
       {/* 6. Understated Open-Canvas Clinical Safety Note (Zero Card Box) */}
       {!msg.isStreaming && (
-        <p className="pt-2 border-t border-slate-200/60 dark:border-slate-800/60 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed flex items-start gap-1.5">
+        <p className="pt-2 border-t border-slate-200/60 dark:border-slate-800/60 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed flex items-start gap-1.5 min-w-0">
           <Stethoscope size={12} className="text-slate-400 dark:text-slate-500 shrink-0 mt-0.5" />
-          <span>{OFFICIAL_CLINICAL_DISCLAIMER}</span>
+          <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">{OFFICIAL_CLINICAL_DISCLAIMER}</span>
         </p>
       )}
     </article>

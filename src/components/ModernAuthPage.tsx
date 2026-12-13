@@ -205,6 +205,8 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
   const [backupKeyInput, setBackupKeyInput] = useState('');
   const [maskedPhoneNotice, setMaskedPhoneNotice] = useState<string | null>(null);
   const [recoveryModalError, setRecoveryModalError] = useState<string | null>(null);
+  const [recoveryModalSuccess, setRecoveryModalSuccess] = useState<string | null>(null);
+  const [forgotPreviewCode, setForgotPreviewCode] = useState<string | null>(null);
   const [recoveryLockedOut, setRecoveryLockedOut] = useState(false);
   const [newPassword, setNewPassword] = useState('');
   const [newPasswordConfirm, setNewPasswordConfirm] = useState('');
@@ -751,19 +753,22 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
     e.preventDefault();
     setError(null);
     setRecoveryModalError(null);
+    setRecoveryModalSuccess(null);
+    setForgotPreviewCode(null);
     setSuccessMessage(null);
     setRecoveryLockedOut(false);
     if (!forgotEmail.trim()) {
-      setRecoveryModalError("Please provide your registered email address.");
+      setRecoveryModalError("Please enter your registered email, recovery email, or phone number.");
       return;
     }
     setIsLoading(true);
     try {
       const res = await api.auth.forgotPassword(forgotEmail.trim(), recoveryChannel);
       setMaskedPhoneNotice(res.maskedPhone || null);
+      setForgotPreviewCode(res.previewCode || null);
       setResetCode('');
       setBackupKeyInput('');
-      setSuccessMessage(res.message || "Recovery challenge issued.");
+      setRecoveryModalSuccess(res.message || "Recovery challenge issued.");
       setForgotStep('verify');
     } catch (err: any) {
       setRecoveryModalError(err.message || "Failed to dispatch recovery challenge.");
@@ -776,6 +781,15 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
     e.preventDefault();
     setError(null);
     setRecoveryModalError(null);
+    setRecoveryModalSuccess(null);
+    if (!forgotEmail.trim()) {
+      setRecoveryModalError("Please enter your registered email or phone number.");
+      return;
+    }
+    if (recoveryVerifyMode === 'otp' && recoveryLockedOut) {
+      setRecoveryModalError("OTP verification is locked after 3 failed attempts. Switch to Backup Key or Escalate to Admin.");
+      return;
+    }
     const credentialValue = recoveryVerifyMode === 'backup_code' ? backupKeyInput.trim() : resetCode.trim();
     if (recoveryVerifyMode === 'otp' && credentialValue.length < 6) {
       setRecoveryModalError("Please enter the complete 6-digit verification code.");
@@ -792,7 +806,9 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
       setResetToken(res.token);
       setNewPassword('');
       setNewPasswordConfirm('');
-      setSuccessMessage(
+      setRecoveryLockedOut(false);
+      setForgotPreviewCode(null);
+      setRecoveryModalSuccess(
         recoveryVerifyMode === 'backup_code'
           ? `Backup Recovery Key verified (${res.remainingBackupKeys ?? 0} remaining). Create a strong new password.`
           : "Verification confirmed. Create a strong new password."
@@ -813,6 +829,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
     e.preventDefault();
     setError(null);
     setRecoveryModalError(null);
+    setRecoveryModalSuccess(null);
     const strength = validatePasswordStrength(newPassword);
     if (!strength.isStrong) {
       setRecoveryModalError(`Password must meet security rules: ${strength.missingRequirements.join(', ')}.`);
@@ -829,14 +846,23 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
     setIsLoading(true);
     try {
       await api.auth.resetPassword(resetToken, newPassword);
-      setSuccessMessage("Password updated and all prior sessions revoked. Sign in with your new credentials.");
+      const updatedMsg = "Password updated and all prior sessions revoked. Sign in with your new credentials.";
+      setRecoveryModalSuccess(updatedMsg);
+      setSuccessMessage(updatedMsg);
+      if (forgotEmail.includes('@')) {
+        setLoginIdentifier(forgotEmail.trim());
+      }
       setLoginPassword('');
       setNewPassword('');
       setNewPasswordConfirm('');
       setResetToken(null);
+      setForgotPreviewCode(null);
       setTimeout(() => {
         setShowForgotModal(false);
         setForgotStep('request');
+        setRecoveryModalError(null);
+        setRecoveryModalSuccess(null);
+        setActiveCard('signin');
       }, 1100);
     } catch (err: any) {
       setRecoveryModalError(err.message || "Failed to update password.");
@@ -1922,13 +1948,13 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                         Required for bedside telemetry lock & confidential medical records access.
                       </p>
 
-                      {/* Optional Address & Registered Patient Mentor for Group Chat + Emergency Alarming */}
+                      {/* Optional Address & Registered Patient Mentor for Chat + Emergency Alarming */}
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                         <input
                           type="text"
                           value={signupAddress}
                           onChange={(e) => setSignupAddress(e.target.value)}
-                          placeholder="City / District (Group Chat)"
+                          placeholder="City / District (Chat)"
                           className="w-full px-3.5 py-2.5 bg-[#061533]/80 border border-cyan-600/30 rounded-xl text-xs text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400"
                         />
                         <input
@@ -2400,6 +2426,8 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                   setShowForgotModal(false);
                   setForgotStep('request');
                   setRecoveryModalError(null);
+                  setRecoveryModalSuccess(null);
+                  setForgotPreviewCode(null);
                 }}
                 className="absolute top-4 right-4 p-2 rounded-full text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
               >
@@ -2412,7 +2440,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                 </div>
                 <div>
                   <h3 className="text-lg font-bold text-white">Account Recovery</h3>
-                  <p className="text-xs text-slate-400">SMS OTP, Backup Recovery Key, or Admin Escalation</p>
+                  <p className="text-xs text-slate-400">Email / Recovery Gmail, SMS OTP, Backup Key, or Admin Escalation</p>
                 </div>
               </div>
 
@@ -2423,17 +2451,24 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                 </div>
               )}
 
+              {recoveryModalSuccess && (
+                <div className="mb-3 p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-200 text-xs flex items-start gap-2">
+                  <CheckCircle2 size={15} className="shrink-0 mt-0.5 text-emerald-400" />
+                  <span>{recoveryModalSuccess}</span>
+                </div>
+              )}
+
               {forgotStep === 'request' && (
                 <form onSubmit={handleForgotSubmit} className="space-y-4">
                   <p className="text-xs text-slate-300">
-                    Enter your registered email and select how you want to verify your identity.
+                    Enter your registered email, recovery Gmail, or phone number and select how you want to verify your identity.
                   </p>
                   <input
-                    type="email"
+                    type="text"
                     required
                     value={forgotEmail}
                     onChange={(e) => setForgotEmail(e.target.value)}
-                    placeholder="Registered email address"
+                    placeholder="Registered email, backup Gmail, or phone"
                     className="w-full px-4 py-3 bg-[#061533] border border-cyan-500/30 rounded-xl text-sm text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400"
                   />
                   <div className="grid grid-cols-2 gap-2">
@@ -2459,7 +2494,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                       }`}
                     >
                       <ShieldCheck size={14} />
-                      <span>Security Challenge</span>
+                      <span>Email / Backup Gmail</span>
                     </button>
                   </div>
                   <button
@@ -2474,6 +2509,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                     onClick={() => {
                       setRecoveryVerifyMode('backup_code');
                       setRecoveryModalError(null);
+                      setRecoveryModalSuccess(null);
                       setForgotStep('verify');
                     }}
                     className="w-full text-center text-xs font-semibold text-cyan-400 hover:underline cursor-pointer"
@@ -2514,11 +2550,11 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
 
                   {!forgotEmail.trim() && (
                     <input
-                      type="email"
+                      type="text"
                       required
                       value={forgotEmail}
                       onChange={(e) => setForgotEmail(e.target.value)}
-                      placeholder="Registered email address"
+                      placeholder="Registered email, backup Gmail, or phone"
                       className="w-full px-4 py-2.5 bg-[#061533] border border-cyan-500/30 rounded-xl text-sm text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400"
                     />
                   )}
@@ -2528,6 +2564,13 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                       ? `Enter your 6-digit recovery code for ${forgotEmail || 'your account'}${maskedPhoneNotice ? ` (SMS: ${maskedPhoneNotice})` : ''}.`
                       : `Enter one single-use Emergency Backup Key (XXXX-XXXX) for ${forgotEmail || 'your account'}.`}
                   </p>
+
+                  {recoveryVerifyMode === 'otp' && forgotPreviewCode && (
+                    <div className="px-3 py-2 rounded-xl bg-cyan-500/10 border border-cyan-400/30 text-xs text-cyan-200 flex items-center justify-between">
+                      <span>Development OTP Preview:</span>
+                      <span className="font-mono font-bold tracking-widest text-white">{forgotPreviewCode}</span>
+                    </div>
+                  )}
 
                   {recoveryVerifyMode === 'otp' ? (
                     <input
@@ -2564,14 +2607,15 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                       type="button"
                       onClick={async () => {
                         if (!forgotEmail.trim()) {
-                          setRecoveryModalError('Enter your account email first to escalate recovery.');
+                          setRecoveryModalError('Enter your account email or phone first to escalate recovery.');
                           return;
                         }
                         setIsLoading(true);
                         setRecoveryModalError(null);
+                        setRecoveryModalSuccess(null);
                         try {
                           const r = await api.auth.escalateAdminRecovery(forgotEmail.trim(), 'Lost OTP / Device access escalation');
-                          setSuccessMessage(r.message || 'Recovery escalation sent to administrator.');
+                          setRecoveryModalSuccess(r.message || 'Recovery escalation sent to administrator.');
                         } catch (err: any) {
                           setRecoveryModalError(err?.message || 'Escalation failed.');
                         } finally {
@@ -2587,6 +2631,8 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                       type="button"
                       onClick={() => {
                         setRecoveryModalError(null);
+                        setRecoveryModalSuccess(null);
+                        setForgotPreviewCode(null);
                         setForgotStep('request');
                       }}
                       className="text-slate-400 hover:text-white cursor-pointer"

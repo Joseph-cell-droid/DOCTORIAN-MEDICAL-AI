@@ -24,6 +24,19 @@ export interface CommRoomSummary {
   description: string;
   defaultAddress?: string;
   defaultInterests?: string[];
+  createdBy?: string;
+  myRole?: string;
+  memberIds?: string[];
+  members?: Array<{
+    id: string;
+    displayName: string;
+    role: string;
+    groupRole?: string;
+    photoURL?: string;
+    address?: string;
+  }>;
+  memberCount?: number;
+  offlinePendingSync?: boolean;
   messageCount: number;
   onlineNodes: number;
 }
@@ -94,40 +107,8 @@ export interface OfflineP2PPeerState {
   connectedAt?: string;
 }
 
-export const DEFAULT_COMM_ROOMS: CommRoomSummary[] = [
-  {
-    id: 'room:general_ward',
-    name: 'General Ward & Triage Channel',
-    channel: 'general_ward',
-    description: 'Live nurse, physician & patient ward coordination (Offline-capable)',
-    messageCount: 0,
-    onlineNodes: 0
-  },
-  {
-    id: 'room:emergency_dispatch',
-    name: 'Emergency Dispatch (999 / 112)',
-    channel: 'emergency_dispatch',
-    description: 'Priority ambulance & trauma coordination room (Offline-capable)',
-    messageCount: 0,
-    onlineNodes: 0
-  },
-  {
-    id: 'room:pharmacy_desk',
-    name: 'E-Pharmacy & Prescription Desk',
-    channel: 'pharmacy_desk',
-    description: 'Medication dispensing & stock check communications',
-    messageCount: 0,
-    onlineNodes: 0
-  },
-  {
-    id: 'room:vht_field_mesh',
-    name: 'VHT Rural & Offline Mesh Channel',
-    channel: 'vht_field_mesh',
-    description: 'Store-and-forward village health team relay channel',
-    messageCount: 0,
-    onlineNodes: 0
-  }
-];
+// Plain by default: no public/pre-seeded group chats until a user creates one and adds members
+export const DEFAULT_COMM_ROOMS: CommRoomSummary[] = [];
 
 const COMM_DIR_KEY = 'doctorian_comm_dir_v1';
 const COMM_ROOMS_KEY = 'doctorian_comm_rooms_v1';
@@ -138,6 +119,23 @@ const COMM_UNREAD_KEY = 'doctorian_comm_unread_v1';
 const COMM_PINNED_KEY = 'doctorian_comm_pinned_v1';
 const COMM_CHANNEL_NAME = 'doctorian_comm_mesh_v1';
 const VITALS_MESH_CHANNEL_NAME = 'doctorian_vitals_mesh';
+
+function getActiveUserCacheSuffix(): string {
+  if (typeof localStorage === 'undefined') return 'guest';
+  try {
+    const raw = localStorage.getItem('medical_user');
+    const parsed = raw ? JSON.parse(raw) : null;
+    if (!parsed || parsed.role === 'guest') return 'guest';
+    const uid = String(parsed.id || '').trim();
+    return uid || 'guest';
+  } catch {
+    return 'guest';
+  }
+}
+
+function getUserScopedKey(base: string): string {
+  return `${base}_${getActiveUserCacheSuffix()}`;
+}
 
 let commBroadcast: BroadcastChannel | null = null;
 let vitalsMeshBroadcast: BroadcastChannel | null = null;
@@ -178,7 +176,7 @@ export function getCommBroadcastChannel(): BroadcastChannel | null {
 export function getThreadUnreadCounts(): Record<string, number> {
   if (typeof localStorage === 'undefined') return {};
   try {
-    const raw = localStorage.getItem(COMM_UNREAD_KEY);
+    const raw = localStorage.getItem(getUserScopedKey(COMM_UNREAD_KEY));
     const parsed = raw ? JSON.parse(raw) : {};
     return parsed && typeof parsed === 'object' ? parsed : {};
   } catch {
@@ -196,7 +194,7 @@ export function incrementUnreadForThread(threadKey: string, delta = 1) {
   const counts = getThreadUnreadCounts();
   counts[threadKey] = Math.max(0, (Number(counts[threadKey]) || 0) + delta);
   try {
-    localStorage.setItem(COMM_UNREAD_KEY, JSON.stringify(counts));
+    localStorage.setItem(getUserScopedKey(COMM_UNREAD_KEY), JSON.stringify(counts));
   } catch {}
   notifyCommUpdated('doctorian-comm-unread-changed', counts);
 }
@@ -207,7 +205,7 @@ export function markThreadAsRead(threadKey: string) {
   if (!counts[threadKey]) return;
   delete counts[threadKey];
   try {
-    localStorage.setItem(COMM_UNREAD_KEY, JSON.stringify(counts));
+    localStorage.setItem(getUserScopedKey(COMM_UNREAD_KEY), JSON.stringify(counts));
   } catch {}
   notifyCommUpdated('doctorian-comm-unread-changed', counts);
 }
@@ -215,7 +213,7 @@ export function markThreadAsRead(threadKey: string) {
 export function getPinnedThreadIds(): string[] {
   if (typeof localStorage === 'undefined') return [];
   try {
-    const raw = localStorage.getItem(COMM_PINNED_KEY);
+    const raw = localStorage.getItem(getUserScopedKey(COMM_PINNED_KEY));
     const parsed = raw ? JSON.parse(raw) : [];
     return Array.isArray(parsed) ? parsed : [];
   } catch {
@@ -230,7 +228,7 @@ export function togglePinThread(targetId: string): string[] {
     : [targetId, ...current];
   if (typeof localStorage !== 'undefined') {
     try {
-      localStorage.setItem(COMM_PINNED_KEY, JSON.stringify(next));
+      localStorage.setItem(getUserScopedKey(COMM_PINNED_KEY), JSON.stringify(next));
     } catch {}
   }
   notifyCommUpdated('doctorian-comm-pins-changed', next);
@@ -249,7 +247,7 @@ export function ingestRealtimeWsCommMessage(signal: any) {
   const msg: OfflineCommMessage = {
     id: signal.id,
     clientMsgId: signal.clientMsgId,
-    channel: signal.channel || 'general_ward',
+    channel: signal.channel || 'direct',
     senderId: signal.senderId,
     senderName: signal.senderName,
     senderRole: signal.senderRole,
@@ -325,7 +323,7 @@ function resolveThreadKeyForIncoming(msg: OfflineCommMessage): string {
     const sorted = [msg.senderId, msg.recipientId].sort();
     return `dm:${sorted[0]}__${sorted[1]}`;
   }
-  return `room:${msg.channel || 'general_ward'}`;
+  return `room:${msg.channel || 'direct'}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -366,8 +364,10 @@ export async function loadCachedDirectoryAsync(userId: string) {
 
 export function getCustomCommRooms(): CommRoomSummary[] {
   if (typeof localStorage === 'undefined') return [];
+  const suffix = getActiveUserCacheSuffix();
+  if (suffix === 'guest') return [];
   try {
-    const raw = localStorage.getItem(COMM_CUSTOM_ROOMS_KEY);
+    const raw = localStorage.getItem(getUserScopedKey(COMM_CUSTOM_ROOMS_KEY));
     const parsed = raw ? JSON.parse(raw) : [];
     return Array.isArray(parsed) ? parsed : [];
   } catch {
@@ -376,12 +376,14 @@ export function getCustomCommRooms(): CommRoomSummary[] {
 }
 
 export function saveCustomCommRoomLocal(room: CommRoomSummary, broadcast = true): CommRoomSummary[] {
+  const suffix = getActiveUserCacheSuffix();
+  if (suffix === 'guest') return [];
   const existing = getCustomCommRooms();
   const deduped = [room, ...existing.filter((r) => r.id !== room.id && r.channel !== room.channel)];
   if (typeof localStorage !== 'undefined') {
     try {
-      localStorage.setItem(COMM_CUSTOM_ROOMS_KEY, JSON.stringify(deduped));
-      void vaultSet('comm_custom_rooms', deduped);
+      localStorage.setItem(getUserScopedKey(COMM_CUSTOM_ROOMS_KEY), JSON.stringify(deduped));
+      void vaultSet(`comm_custom_rooms_${suffix}`, deduped);
     } catch {}
   }
   if (broadcast) {
@@ -392,23 +394,52 @@ export function saveCustomCommRoomLocal(room: CommRoomSummary, broadcast = true)
   return deduped;
 }
 
+export function removeRoomFromLocalCache(roomIdOrChannel: string) {
+  if (typeof localStorage === 'undefined') return;
+  const suffix = getActiveUserCacheSuffix();
+  if (suffix === 'guest') return;
+  const matchId = roomIdOrChannel.startsWith('room:') ? roomIdOrChannel : `room:${roomIdOrChannel}`;
+  const matchCh = roomIdOrChannel.startsWith('room:') ? roomIdOrChannel.slice(5) : roomIdOrChannel;
+  try {
+    const nextCustom = getCustomCommRooms().filter((r) => r.id !== matchId && r.channel !== matchCh);
+    localStorage.setItem(getUserScopedKey(COMM_CUSTOM_ROOMS_KEY), JSON.stringify(nextCustom));
+    void vaultSet(`comm_custom_rooms_${suffix}`, nextCustom);
+
+    const rawCached = localStorage.getItem(getUserScopedKey(COMM_ROOMS_KEY));
+    const parsedCached = rawCached ? JSON.parse(rawCached) : [];
+    if (Array.isArray(parsedCached)) {
+      const nextCached = parsedCached.filter((r: CommRoomSummary) => r.id !== matchId && r.channel !== matchCh);
+      localStorage.setItem(getUserScopedKey(COMM_ROOMS_KEY), JSON.stringify(nextCached));
+      void vaultSet(`comm_rooms_${suffix}`, nextCached);
+    }
+  } catch {}
+}
+
 export function createOfflineCommRoomLocal(input: {
   name: string;
   description?: string;
   category?: string;
   defaultAddress?: string;
   defaultInterests?: string[];
+  memberIds?: string[];
 }): CommRoomSummary {
   const cleanName = input.name.trim().slice(0, 64);
   const slug = cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 32) || 'group';
   const channel = `grp_${slug}_${Date.now().toString(36).slice(-4)}`;
+  const myId = getActiveUserCacheSuffix();
+  const memberIds = Array.from(new Set([myId, ...(input.memberIds || [])].filter((id) => id && id !== 'guest')));
   const room: CommRoomSummary = {
     id: `room:${channel}`,
     name: cleanName,
     channel,
-    description: (input.description || `${input.category || 'Community'} group chat · Online & Offline Mesh`).trim(),
+    description: (input.description || `${input.category || 'Private'} group`).trim(),
     defaultAddress: input.defaultAddress?.trim() || undefined,
     defaultInterests: Array.isArray(input.defaultInterests) && input.defaultInterests.length > 0 ? input.defaultInterests : undefined,
+    createdBy: myId !== 'guest' ? myId : undefined,
+    myRole: 'admin',
+    memberIds,
+    memberCount: memberIds.length || 1,
+    offlinePendingSync: true,
     messageCount: 0,
     onlineNodes: 1
   };
@@ -418,19 +449,30 @@ export function createOfflineCommRoomLocal(input: {
 
 export function cacheRoomList(rooms: CommRoomSummary[]) {
   if (typeof localStorage === 'undefined') return;
+  const suffix = getActiveUserCacheSuffix();
+  if (suffix === 'guest') return;
   try {
-    localStorage.setItem(COMM_ROOMS_KEY, JSON.stringify(rooms));
-    void vaultSet('comm_rooms', rooms);
+    // Purge legacy unscoped keys so old public groups don't leak across accounts
+    localStorage.removeItem('doctorian_user_created_rooms');
+    localStorage.setItem(getUserScopedKey(COMM_ROOMS_KEY), JSON.stringify(rooms));
+    void vaultSet(`comm_rooms_${suffix}`, rooms);
+
+    // Keep only offline-pending custom rooms not yet synced in server rooms
+    const serverIds = new Set(rooms.map((r) => r.id));
+    const remainingOffline = getCustomCommRooms().filter((r) => r.offlinePendingSync && !serverIds.has(r.id));
+    localStorage.setItem(getUserScopedKey(COMM_CUSTOM_ROOMS_KEY), JSON.stringify(remainingOffline));
+    void vaultSet(`comm_custom_rooms_${suffix}`, remainingOffline);
   } catch {}
 }
 
 export function loadCachedRoomList(): CommRoomSummary[] {
-  const custom = getCustomCommRooms();
-  if (typeof localStorage === 'undefined') return [...custom, ...DEFAULT_COMM_ROOMS];
+  const suffix = getActiveUserCacheSuffix();
+  if (suffix === 'guest' || typeof localStorage === 'undefined') return [];
+  const custom = getCustomCommRooms().filter((r) => r.offlinePendingSync);
   try {
-    const raw = localStorage.getItem(COMM_ROOMS_KEY);
-    const parsed = raw ? JSON.parse(raw) : null;
-    const base: CommRoomSummary[] = Array.isArray(parsed) && parsed.length > 0 ? parsed : DEFAULT_COMM_ROOMS;
+    const raw = localStorage.getItem(getUserScopedKey(COMM_ROOMS_KEY));
+    const parsed = raw ? JSON.parse(raw) : [];
+    const base: CommRoomSummary[] = Array.isArray(parsed) ? parsed : [];
     const merged = new Map<string, CommRoomSummary>();
     custom.forEach((r) => merged.set(r.id, r));
     base.forEach((r) => {
@@ -438,7 +480,7 @@ export function loadCachedRoomList(): CommRoomSummary[] {
     });
     return Array.from(merged.values());
   } catch {
-    return [...custom, ...DEFAULT_COMM_ROOMS];
+    return custom;
   }
 }
 

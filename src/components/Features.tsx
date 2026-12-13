@@ -179,7 +179,7 @@ export const Features: React.FC<FeaturesProps> = ({ onNavigate }) => {
     },
     {
       id: 'neural_messenger',
-      title: 'Neural Mesh & Clinical Group Messenger',
+      title: 'Chat',
       view: 'server_network',
       category: 'clinical' as const,
       badge: 'WhatsApp-Grade UI',

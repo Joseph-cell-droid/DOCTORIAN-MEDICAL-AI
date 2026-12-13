@@ -104,12 +104,13 @@ export const VOICE_INTENTS: SmartVoiceIntent[] = [
   },
   {
     id: 'server_network',
-    label: 'Group Messenger',
-    subtitle: 'WhatsApp-style group & offline mesh chat',
+    label: 'Chat',
+    subtitle: 'Direct & group messaging + offline mesh',
     actionType: 'view',
     target: 'server_network',
     category: 'telehealth',
     keywords: [
+      'chat',
       'group chat',
       'group',
       'whatsapp',

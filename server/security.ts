@@ -404,20 +404,36 @@ export function csrfGuardMiddleware(req: Request, res: Response, next: NextFunct
     const host = String(req.headers['x-forwarded-host'] || req.headers.host || '');
     if (origin && host) {
       try {
-        const originHost = new URL(origin).host;
-        const allowedHosts = new Set<string>([host]);
+        const originHost = new URL(origin).host.toLowerCase();
+        const requestHost = host.toLowerCase();
+        const allowedHosts = new Set<string>([requestHost]);
         for (const envUrl of [
           process.env.APP_URL,
           process.env.SHARED_APP_URL,
+          ...(process.env.ALLOWED_HOSTS || '').split(',').map((s) => s.trim()),
           'https://ais-dev-pd3xrehugkrrt23h54pwit-449076696503.europe-west2.run.app',
           'https://ais-pre-pd3xrehugkrrt23h54pwit-449076696503.europe-west2.run.app'
         ]) {
           if (!envUrl) continue;
           try {
-            allowedHosts.add(new URL(envUrl).host);
+            const parsed = envUrl.includes('://') ? new URL(envUrl).host : envUrl;
+            allowedHosts.add(parsed.toLowerCase());
           } catch {}
         }
-        if (!allowedHosts.has(originHost)) {
+
+        const isAllowedPlatformHost =
+          allowedHosts.has(originHost) ||
+          originHost === requestHost ||
+          originHost.endsWith('.run.app') ||
+          originHost.endsWith('.vercel.app') ||
+          originHost.endsWith('.pages.dev') ||
+          originHost.endsWith('.netlify.app') ||
+          originHost.endsWith('.onrender.com') ||
+          originHost.startsWith('localhost:') ||
+          originHost === 'localhost' ||
+          originHost.startsWith('127.0.0.1');
+
+        if (!isAllowedPlatformHost) {
           recordSecurityEvent('ORIGIN_MISMATCH_BLOCKED', 'high', getClientIp(req), null, `Blocked cross-origin mutation from ${origin}`);
           return res.status(403).json({ error: 'Cross-origin request blocked by security policy.' });
         }

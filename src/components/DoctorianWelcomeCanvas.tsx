@@ -68,19 +68,19 @@ export const DoctorianWelcomeCanvas: React.FC<DoctorianWelcomeCanvasProps> = ({
   const temp = arduino?.temperature || 36.8;
 
   return (
-    <div className="flex-1 flex flex-col items-center justify-center px-3 sm:px-6 py-6 my-auto max-w-3xl mx-auto w-full space-y-6">
+    <div className="flex flex-col items-center px-2 sm:px-4 py-4 sm:py-6 my-auto max-w-3xl lg:max-w-4xl mx-auto w-full min-w-0 space-y-5 sm:space-y-6">
       {/* Open-Canvas Clinical Greeting */}
       <motion.div
         initial={{ opacity: 0, y: 6 }}
         animate={{ opacity: 1, y: 0 }}
-        className="w-full space-y-2.5 text-left sm:text-center"
+        className="w-full min-w-0 space-y-2 text-left sm:text-center"
       >
         <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600 dark:text-cyan-400 tracking-wide">
           <Sparkles size={13} />
           <span>{activeModelName}</span>
         </div>
 
-        <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
+        <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight break-words">
           Hello {userName} — {t('How can I help today?')}
         </h2>
 
@@ -129,12 +129,12 @@ export const DoctorianWelcomeCanvas: React.FC<DoctorianWelcomeCanvasProps> = ({
               key={item.id}
               type="button"
               onClick={() => onSelectPrompt(item.prompt)}
-              className={`py-3.5 px-1 text-left group cursor-pointer flex items-start gap-3 hover:bg-slate-100/60 dark:hover:bg-slate-800/30 transition-colors rounded-lg ${borderBottomClass}`}
+              className={`py-3.5 px-2 text-left group cursor-pointer flex items-start gap-3 hover:bg-slate-100/60 dark:hover:bg-slate-800/30 transition-colors rounded-lg min-w-0 ${borderBottomClass}`}
             >
               <Icon size={16} className={`${item.accent} shrink-0 mt-0.5`} />
               <div className="min-w-0 flex-1">
                 <div className="flex items-center justify-between gap-2">
-                  <h4 className="text-xs sm:text-[13px] font-semibold text-slate-900 dark:text-slate-100 group-hover:text-blue-600 dark:group-hover:text-cyan-300 transition-colors">
+                  <h4 className="text-xs sm:text-[13px] font-semibold text-slate-900 dark:text-slate-100 group-hover:text-blue-600 dark:group-hover:text-cyan-300 transition-colors break-words">
                     {t(item.title)}
                   </h4>
                   <ArrowUpRight
@@ -142,7 +142,7 @@ export const DoctorianWelcomeCanvas: React.FC<DoctorianWelcomeCanvasProps> = ({
                     className="text-slate-400 group-hover:text-blue-600 dark:group-hover:text-cyan-400 shrink-0 transition-transform group-hover:translate-x-0.5"
                   />
                 </div>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-snug line-clamp-2">
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-snug line-clamp-2 break-words">
                   {item.description}
                 </p>
               </div>

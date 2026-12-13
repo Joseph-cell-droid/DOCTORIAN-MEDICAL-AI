@@ -159,7 +159,7 @@ const DEFAULT_MODULE_CONTROLS: ModuleControlState[] = [
   },
   {
     id: 'server_network',
-    name: 'Group Messenger & Mesh',
+    name: 'Chat',
     category: 'Comms',
     route: 'server_network',
     desc: 'Encrypted team rooms, clinical consultations & offline sync queue.',

@@ -31,8 +31,9 @@ export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-// In-memory cache for Google OAuth access token (per workspace integration guidelines)
+// In-memory cache for Google OAuth access tokens (never stored in Web Storage)
 let cachedAccessToken: string | null = null;
+let cachedContactsAccessToken: string | null = null;
 
 export const getAccessToken = async (): Promise<string | null> => {
   return cachedAccessToken;
@@ -42,10 +43,15 @@ export const setAccessToken = (token: string | null) => {
   cachedAccessToken = token;
 };
 
-// Clear token on sign out
+export const getGoogleContactsAccessToken = (): string | null => {
+  return cachedContactsAccessToken || cachedAccessToken;
+};
+
+// Clear tokens on sign out
 onAuthStateChanged(auth, (user) => {
   if (!user) {
     cachedAccessToken = null;
+    cachedContactsAccessToken = null;
   }
 });
 
@@ -231,7 +237,37 @@ export const signInWithSocial = async (
   return activePopupSignInPromise;
 };
 
+export const connectGoogleContacts = async (): Promise<{
+  accessToken: string;
+  email: string | null;
+  displayName: string | null;
+}> => {
+  const contactsProvider = new GoogleAuthProvider();
+  contactsProvider.addScope('https://www.googleapis.com/auth/contacts.readonly');
+  contactsProvider.addScope('https://www.googleapis.com/auth/contacts.other.readonly');
+  contactsProvider.setCustomParameters({ prompt: 'consent select_account' });
+
+  try {
+    const result = await signInWithPopup(auth, contactsProvider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    const accessToken = credential?.accessToken;
+    if (!accessToken) {
+      throw new Error('Google did not grant a Contacts access token. Please allow Contacts permission and try again.');
+    }
+    cachedContactsAccessToken = accessToken;
+    cachedAccessToken = accessToken;
+    return {
+      accessToken,
+      email: result.user?.email || null,
+      displayName: result.user?.displayName || null
+    };
+  } catch (error) {
+    throw buildFriendlyAuthError(error, 'Google Contacts');
+  }
+};
+
 export const logout = async () => {
   cachedAccessToken = null;
+  cachedContactsAccessToken = null;
   return signOut(auth);
 };

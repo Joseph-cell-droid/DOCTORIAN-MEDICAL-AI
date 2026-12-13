@@ -27,6 +27,14 @@ const PRECACHE_ASSETS = [
   '/portraits/dr_achan_grace.jpg',
   '/portraits/dr_joseph_mukasa.jpg',
   '/portraits/patient_sarah.jpg',
+  '/portraits/akora_joseph_formal.jpg',
+  '/portraits/akora_joseph.jpg',
+  '/portraits/ceo_ebro.jpg',
+  '/evidence/doctorian_ward_doctor_use.jpg',
+  '/evidence/doctorian_triage_nurse_use.jpg',
+  '/evidence/doctorian_community_medic_use.jpg',
+  '/hospitals/mulago_real.jpg',
+  '/hospitals/nakasero_real.jpg',
   '/downloads/Doctorian-Offline-Package-Suite.json'
 ];
 

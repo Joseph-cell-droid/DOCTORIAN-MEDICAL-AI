@@ -70,7 +70,7 @@ const VIEW_TITLES: Record<string, string> = {
   health_trace: 'Genomic Timeline',
   biomatic: 'Search Hub',
   neuro: 'Research Hub',
-  server_network: 'Group Messenger',
+  server_network: 'Chat',
   settings: 'Account',
   profile: 'Account',
   features: 'Clinical Station Hub',
@@ -555,8 +555,8 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = ({
                 setOpenPopover(null);
                 onNavigate('server_network');
               }}
-              aria-label={t('Group Chat')}
-              title="Group Messenger (Online & Offline)"
+              aria-label={t('Chat')}
+              title="Chat (Online & Offline)"
               className={`relative h-8 w-8 sm:h-9 sm:w-9 rounded-xl flex items-center justify-center transition-all duration-150 cursor-pointer shrink-0 ${
                 currentView === 'server_network'
                   ? 'bg-emerald-600 text-white shadow-xs'

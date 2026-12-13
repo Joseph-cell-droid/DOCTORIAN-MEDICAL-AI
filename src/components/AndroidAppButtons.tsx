@@ -585,11 +585,11 @@ export const CLINICAL_MODULES_REGISTRY: IntelligentAppButtonItem[] = [
     },
   },
 
-  // 17. Group Messenger & Mesh SMS - WhatsApp Emerald / Teal
+  // 17. Chat & Mesh SMS - WhatsApp Emerald / Teal
   {
     id: 'server_network',
-    label: 'Group Messenger',
-    subtitle: 'Online & offline group chat + SMS',
+    label: 'Chat',
+    subtitle: 'Online & offline chats + SMS',
     category: 'triage',
     categoryLabel: 'Messenger',
     icon: MessageSquare,

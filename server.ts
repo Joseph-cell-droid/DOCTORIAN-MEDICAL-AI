@@ -4,6 +4,8 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
+import dns from 'node:dns/promises';
+import net from 'node:net';
 import { fileURLToPath } from 'url';
 import cookieParser from 'cookie-parser';
 import cors from 'cors';
@@ -424,9 +426,20 @@ app.use(express.json({ limit: '25mb' }));
 app.use(sanitizeRequestMiddleware);
 app.use(csrfGuardMiddleware);
 
+// Ensure service worker and PWA manifest always validate fresh for instant updates across hosted platforms
+app.use((req: Request, res: Response, next: NextFunction) => {
+  if (req.path === '/sw.js' || req.path === '/manifest.webmanifest') {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+  }
+  next();
+});
+
 interface AuthUser {
   id: string;
   email: string;
+  recoveryEmail?: string | null;
   displayName: string;
   photoURL?: string | null;
   role: 'patient' | 'doctor' | 'nurse' | 'laboratory' | 'pharmacist' | 'hospital_admin' | 'system_admin' | 'admin' | 'guest';
@@ -531,7 +544,7 @@ function attachUser(req: AuthedRequest, _res: Response, next: NextFunction) {
       }
       // Always verify authoritative DB status & role
       const row = db
-        .prepare('SELECT id, email, display_name, photo_url, role, specialty, facility, address, interests, preferred_language, phone, license_number, status, license_verified, on_duty, mentor_name, mentor_phone, mentor_user_id, mfa_enabled, subscription_tier, subscription_status, credits, sms_credits, linked_patient_id, storageQuotaBytes FROM users WHERE id = ?')
+        .prepare('SELECT id, email, recovery_email, display_name, photo_url, role, specialty, facility, address, interests, preferred_language, phone, license_number, status, license_verified, on_duty, mentor_name, mentor_phone, mentor_user_id, mfa_enabled, subscription_tier, subscription_status, credits, sms_credits, linked_patient_id, storageQuotaBytes FROM users WHERE id = ?')
         .get(decoded.id) as any;
       if (!row || row.status !== 'active') {
         req.user = undefined;
@@ -540,6 +553,7 @@ function attachUser(req: AuthedRequest, _res: Response, next: NextFunction) {
       req.user = {
         id: row.id,
         email: row.email,
+        recoveryEmail: row.recovery_email || null,
         displayName: row.display_name,
         photoURL: row.photo_url || null,
         role: row.role,
@@ -675,6 +689,29 @@ app.get('/api/health', (_req, res) => {
       redisPort: Number(process.env.REDIS_PORT || 6379)
     },
     time: new Date().toISOString()
+  });
+});
+
+const DOCTORIAN_LIVE_APP_VERSION = '3.5.0';
+const SERVER_BOOT_TIMESTAMP = Date.now();
+const SERVER_BUILD_HASH = crypto
+  .createHash('sha256')
+  .update(`doctorian-v${DOCTORIAN_LIVE_APP_VERSION}:${SERVER_BOOT_TIMESTAMP}:${process.env.APP_URL || 'cloud'}`)
+  .digest('hex')
+  .slice(0, 16);
+
+app.get('/api/app-version', (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  res.json({
+    version: DOCTORIAN_LIVE_APP_VERSION,
+    buildHash: SERVER_BUILD_HASH,
+    builtAt: SERVER_BOOT_TIMESTAMP,
+    environment: process.env.NODE_ENV || 'production',
+    host: req.headers.host || req.hostname,
+    uptime: Math.round(process.uptime()),
+    serverTime: Date.now()
   });
 });
 
@@ -1348,6 +1385,7 @@ app.post('/api/auth/verify-2fa', challengeLimiter, (req, res) => {
   const user: AuthUser = {
     id: userRow.id,
     email: userRow.email,
+    recoveryEmail: userRow.recovery_email || null,
     displayName: userRow.display_name,
     photoURL: userRow.photo_url || null,
     role: userRow.role,
@@ -1900,10 +1938,11 @@ app.patch('/api/auth/profile', requireNonGuest, (req: AuthedRequest, res) => {
 
   refreshSocketMetaForUser(req.user!.id);
 
-  const row = db.prepare('SELECT id, email, display_name, photo_url, role, specialty, facility, address, interests, preferred_language, phone, license_number, license_verified, on_duty, mentor_name, mentor_phone, mentor_user_id, mfa_enabled, subscription_tier, subscription_status, credits, sms_credits, linked_patient_id, storageQuotaBytes FROM users WHERE id = ?').get(req.user!.id) as any;
+  const row = db.prepare('SELECT id, email, recovery_email, display_name, photo_url, role, specialty, facility, address, interests, preferred_language, phone, license_number, license_verified, on_duty, mentor_name, mentor_phone, mentor_user_id, mfa_enabled, subscription_tier, subscription_status, credits, sms_credits, linked_patient_id, storageQuotaBytes FROM users WHERE id = ?').get(req.user!.id) as any;
   const user: AuthUser = {
     id: row.id,
     email: row.email,
+    recoveryEmail: row.recovery_email || null,
     displayName: row.display_name,
     photoURL: row.photo_url || null,
     role: row.role,
@@ -1952,17 +1991,71 @@ app.post('/api/auth/change-password', requireNonGuest, (req: AuthedRequest, res)
   return res.json({ success: true, message: 'Password updated successfully.' });
 });
 
-app.post('/api/auth/forgot-password', resetLimiter, (req, res) => {
-  const { email, channel = 'email' } = req.body || {};
-  const normalized = String(email || '').trim().toLowerCase();
-  if (!normalized || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) {
-    return res.status(400).json({ error: 'A valid registered email address is required.' });
+function normalizePhoneDigits(phone?: string | null): string {
+  return String(phone || '').replace(/\D/g, '');
+}
+
+function maskEmailAddress(email?: string | null): string | null {
+  const clean = String(email || '').trim();
+  const atIdx = clean.indexOf('@');
+  if (atIdx <= 0) return null;
+  const local = clean.slice(0, atIdx);
+  const domain = clean.slice(atIdx + 1);
+  if (local.length <= 2) return `${local[0] || '*'}***@${domain}`;
+  return `${local[0]}***${local.slice(-1)}@${domain}`;
+}
+
+function lookupUserByRecoveryIdentifier(rawIdentifier: string): any | null {
+  const raw = String(rawIdentifier || '').trim();
+  if (!raw) return null;
+
+  if (raw.includes('@')) {
+    const emailCandidate = raw.toLowerCase();
+    return (
+      db
+        .prepare(
+          "SELECT id, email, display_name, role, phone, recovery_email, recovery_codes_hash_json, locked_until FROM users WHERE (LOWER(email) = LOWER(?) OR LOWER(recovery_email) = LOWER(?)) AND status != 'blocked' LIMIT 1"
+        )
+        .get(emailCandidate, emailCandidate) || null
+    );
   }
-  const user = db.prepare('SELECT id, email, display_name, role, phone, recovery_email, recovery_codes_hash_json FROM users WHERE LOWER(email) = LOWER(?)').get(normalized) as any;
-  let deliveryChannel: 'sms' | 'email' | 'backup_key' = channel === 'sms' ? 'sms' : 'email';
+
+  const digits = normalizePhoneDigits(raw);
+  if (digits.length < 7) return null;
+  const suffix = digits.length >= 9 ? digits.slice(-9) : digits;
+  const rows = db
+    .prepare(
+      "SELECT id, email, display_name, role, phone, recovery_email, recovery_codes_hash_json, locked_until FROM users WHERE phone IS NOT NULL AND TRIM(phone) != '' AND status != 'blocked'"
+    )
+    .all() as any[];
+
+  return (
+    rows.find((u) => {
+      const uDigits = normalizePhoneDigits(u.phone);
+      if (!uDigits) return false;
+      return uDigits === digits || (uDigits.length >= 9 && digits.length >= 9 && uDigits.slice(-9) === suffix);
+    }) || null
+  );
+}
+
+app.post('/api/auth/forgot-password', resetLimiter, (req, res) => {
+  const { email, identifier, channel = 'email' } = req.body || {};
+  const rawInput = String(identifier || email || '').trim();
+  const isEmailInput = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawInput);
+  const phoneDigits = normalizePhoneDigits(rawInput);
+  const isPhoneInput = !rawInput.includes('@') && phoneDigits.length >= 7 && phoneDigits.length <= 16;
+
+  if (!rawInput || (!isEmailInput && !isPhoneInput)) {
+    return res.status(400).json({ error: 'Enter a valid registered email address or phone number.' });
+  }
+
+  const user = lookupUserByRecoveryIdentifier(rawInput);
+  const requestedChannel: 'sms' | 'email' = channel === 'sms' ? 'sms' : 'email';
   let maskedPhone: string | null = null;
+  let maskedEmail: string | null = null;
   let backupCodesConfigured = false;
   let emailDispatched = false;
+  let previewCode: string | undefined;
 
   if (user) {
     const code = String(crypto.randomInt(100000, 1000000));
@@ -1978,9 +2071,10 @@ app.post('/api/auth/forgot-password', resetLimiter, (req, res) => {
     `).run(challengeId, user.email, salt, answerHash, Date.now() + 10 * 60 * 1000, getClientIp(req), Date.now());
 
     const targetEmail = String(user.recovery_email || user.email).trim();
+    maskedEmail = maskEmailAddress(targetEmail);
     if (targetEmail) {
       try {
-        const subject = `🔐 Doctorian AI Account Recovery Code: ${code}`;
+        const subject = `Doctorian Account Recovery Code: ${code}`;
         const html = `<!DOCTYPE html>
 <html>
 <head>
@@ -1997,20 +2091,20 @@ app.post('/api/auth/forgot-password', resetLimiter, (req, res) => {
 <body>
   <div class="card">
     <div class="header">
-      <span class="badge">DOCTORIAN HEALTHCARE AI</span>
-      <span style="color: #38bdf8; font-weight: bold; font-size: 12px;">SECURITY ENCLAVE</span>
+      <span class="badge">DOCTORIAN HEALTHCARE</span>
+      <span style="color: #38bdf8; font-weight: bold; font-size: 12px;">ACCOUNT RECOVERY</span>
     </div>
     <h2 style="color: #ffffff; margin-top: 0;">Password Recovery Verification</h2>
     <p style="color: #cbd5e1; font-size: 14px; line-height: 1.6;">
       Hello <strong>${user.display_name}</strong>,<br>
-      A password recovery request was initiated for your Doctorian Healthcare account (${user.email}) targeting your designated recovery Google / Gmail account (${targetEmail}).
+      A password recovery request was initiated for your Doctorian account (${user.email}) targeting your recovery email (${targetEmail}).
     </p>
     <div class="code-box">${code}</div>
     <p style="color: #94a3b8; font-size: 12px; line-height: 1.5;">
-      This random recovery code expires in 10 minutes. Enter this code in the Doctorian app to reset your password securely. If you did not request this, please secure your account immediately.
+      This recovery code expires in 10 minutes. Enter this code in the Doctorian app to reset your password securely. If you did not request this, ignore this notice.
     </p>
     <div class="footer">
-      Doctorian Medical Enclave • Secure Health Cloud & AI Platform
+      Doctorian Account Security
     </div>
   </div>
 </body>
@@ -2021,9 +2115,9 @@ app.post('/api/auth/forgot-password', resetLimiter, (req, res) => {
     }
 
     // Record persistent SMS OTP dispatch when account has a registered phone number
-    if (user.phone && String(user.phone).trim().length >= 9) {
+    if (user.phone && String(user.phone).trim().length >= 7) {
       const cleanPhone = String(user.phone).trim();
-      maskedPhone = cleanPhone.replace(/(\+?\d{3,4}).*(\d{3})$/, '$1***$2');
+      maskedPhone = cleanPhone.replace(/(\+?\d{2,4}).*(\d{3})$/, '$1***$2');
       try {
         const smsId = `sms-otp-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
         db.prepare(`
@@ -2045,6 +2139,18 @@ app.post('/api/auth/forgot-password', resetLimiter, (req, res) => {
       } catch {}
     }
 
+    // Push live challenge notice to any open session for this user so recovery can complete quickly
+    sendFrameToUserSockets(user.id, {
+      type: 'auth:recovery_challenge',
+      challengeId,
+      email: user.email,
+      issuedAt: Date.now()
+    });
+
+    if (!isSmtpConfigured() && process.env.NODE_ENV !== 'production') {
+      previewCode = code;
+    }
+
     try {
       const parsedCodes = user.recovery_codes_hash_json ? JSON.parse(user.recovery_codes_hash_json) : [];
       backupCodesConfigured = Array.isArray(parsedCodes) && parsedCodes.length > 0;
@@ -2059,47 +2165,44 @@ app.post('/api/auth/forgot-password', resetLimiter, (req, res) => {
       targetRole: 'admin',
       targetUserId: user.id,
       subject: 'Password Recovery Challenge Issued',
-      content: `A 10-minute password recovery challenge was initiated for ${user.email} (Email notification dispatched to ${user.recovery_email || user.email}).`,
+      content: `A 10-minute password recovery challenge was initiated for ${user.email} (Recovery email: ${targetEmail}).`,
       priority: 'urgent'
     });
 
-    recordSecurityEvent('PASSWORD_RESET_ISSUED', 'info', getClientIp(req), user.email, `Recovery challenge dispatched via email (${user.recovery_email || user.email}) and SMS (${maskedPhone || 'none'})`);
+    recordSecurityEvent('PASSWORD_RESET_ISSUED', 'info', getClientIp(req), user.email, `Recovery challenge dispatched via ${requestedChannel} (${targetEmail}) and SMS (${maskedPhone || 'none'})`);
   }
 
   return res.json({
     ok: true,
-    channel: emailDispatched ? 'email' : deliveryChannel,
+    channel: requestedChannel === 'sms' && maskedPhone ? 'sms' : emailDispatched ? 'email' : requestedChannel,
     maskedPhone,
+    maskedEmail,
     backupCodesConfigured,
-    message: emailDispatched
-      ? `A random recovery code has been sent to your designated Google / recovery Gmail account. You may also verify using an Emergency Backup Recovery Key.`
-      : 'If a registered account matches that email, a time-limited recovery challenge has been issued. You may also verify using an Emergency Backup Recovery Key.'
+    ...(previewCode ? { previewCode } : {}),
+    message: user
+      ? requestedChannel === 'sms' && maskedPhone
+        ? `A 6-digit recovery code was issued for SMS (${maskedPhone})${maskedEmail ? ` and ${maskedEmail}` : ''}. You may also use an Emergency Backup Key.`
+        : `A 6-digit recovery code was sent to ${maskedEmail || 'your recovery email'}${maskedPhone ? ` (SMS: ${maskedPhone})` : ''}. You may also use an Emergency Backup Key.`
+      : 'If an account matches those details, a time-limited 6-digit recovery code has been issued. You may also verify using an Emergency Backup Key.'
   });
 });
 
 app.post('/api/auth/verify-reset-code', resetLimiter, (req, res) => {
-  const { email, code, backupCode } = req.body || {};
-  const normalized = String(email || '').trim().toLowerCase();
-  if (!normalized || (!code && !backupCode)) {
-    return res.status(400).json({ error: 'Email and either a 6-digit OTP code or an Emergency Backup Key are required.' });
+  const { email, identifier, code, backupCode } = req.body || {};
+  const rawInput = String(identifier || email || '').trim();
+  if (!rawInput || (!code && !backupCode)) {
+    return res.status(400).json({ error: 'Account email or phone and either a 6-digit code or Emergency Backup Key are required.' });
   }
 
-  const user = db
-    .prepare('SELECT id, email, locked_until, recovery_codes_hash_json FROM users WHERE LOWER(email) = LOWER(?)')
-    .get(normalized) as any;
+  const user = lookupUserByRecoveryIdentifier(rawInput);
 
   if (!user) {
     return res.status(401).json({ error: 'Verification failed for this account.' });
   }
 
-  if (user.locked_until && Date.now() < Number(user.locked_until)) {
-    const mins = Math.ceil((Number(user.locked_until) - Date.now()) / 60000);
-    return res.status(423).json({
-      error: `Account recovery temporarily locked for ${mins} minute(s) due to repeated invalid attempts.`
-    });
-  }
+  const canonicalEmail = String(user.email).trim().toLowerCase();
 
-  // Option A: Verify single-use Emergency Backup Recovery Key (XXXX-XXXX)
+  // Option A: Verify single-use Emergency Backup Recovery Key (XXXX-XXXX) - bypasses OTP lockout
   if (backupCode) {
     let storedHashes: string[] = [];
     try {
@@ -2114,9 +2217,9 @@ app.post('/api/auth/verify-reset-code', resetLimiter, (req, res) => {
       return res.status(401).json({ error: 'Invalid or already consumed Emergency Backup Recovery Key.' });
     }
 
-    // Consume single-use backup key atomically
+    // Consume single-use backup key atomically & lift any OTP lockout
     const remainingHashes = storedHashes.filter((_, idx) => idx !== matchIndex);
-    db.prepare('UPDATE users SET recovery_codes_hash_json = ? WHERE id = ?').run(JSON.stringify(remainingHashes), user.id);
+    db.prepare('UPDATE users SET recovery_codes_hash_json = ?, locked_until = 0, failed_login_attempts = 0 WHERE id = ?').run(JSON.stringify(remainingHashes), user.id);
 
     const challengeId = `bkp_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
     const salt = crypto.randomBytes(8).toString('hex');
@@ -2127,14 +2230,21 @@ app.post('/api/auth/verify-reset-code', resetLimiter, (req, res) => {
     `).run(challengeId, user.email, salt, answerHash, Date.now() + 10 * 60 * 1000, getClientIp(req), Date.now());
 
     recordSecurityEvent('BACKUP_RECOVERY_KEY_CONSUMED', 'info', getClientIp(req), user.email, `Single-use emergency key verified (${remainingHashes.length} remaining)`);
-    const resetToken = jwt.sign({ purpose: 'pw_reset', email: normalized, challengeId }, JWT_SECRET, { expiresIn: '10m' });
+    const resetToken = jwt.sign({ purpose: 'pw_reset', email: canonicalEmail, challengeId }, JWT_SECRET, { expiresIn: '10m' });
     return res.json({ verified: true, resetToken, token: resetToken, remainingBackupKeys: remainingHashes.length });
+  }
+
+  if (user.locked_until && Date.now() < Number(user.locked_until)) {
+    const mins = Math.ceil((Number(user.locked_until) - Date.now()) / 60000);
+    return res.status(423).json({
+      error: `Account recovery temporarily locked for ${mins} minute(s) due to repeated invalid attempts. Use a Backup Recovery Key instead.`
+    });
   }
 
   // Option B: Verify time-limited 6-digit OTP challenge
   const row = db
     .prepare("SELECT * FROM security_challenges WHERE purpose = 'password_reset' AND LOWER(email) = LOWER(?) AND consumed = 0 ORDER BY issued_at DESC LIMIT 1")
-    .get(normalized) as any;
+    .get(canonicalEmail) as any;
 
   if (!row || Date.now() > Number(row.expires_at)) {
     return res.status(400).json({ error: 'Reset code is invalid or expired.' });
@@ -2142,18 +2252,19 @@ app.post('/api/auth/verify-reset-code', resetLimiter, (req, res) => {
   if (Number(row.attempts) >= 3) {
     return res.status(429).json({ error: 'Too many invalid code attempts (3/3). Request a new reset code or use a Backup Recovery Key.' });
   }
-  const candidate = crypto.createHmac('sha256', SERVER_SECRETS.hmacSecret).update(`${row.id}:${row.salt}:${String(code).trim()}`).digest('hex');
+  const cleanOtp = String(code).trim().replace(/\D/g, '');
+  const candidate = crypto.createHmac('sha256', SERVER_SECRETS.hmacSecret).update(`${row.id}:${row.salt}:${cleanOtp}`).digest('hex');
   if (!timingSafeCompare(candidate, row.answer_hash)) {
     const nextAttempts = Number(row.attempts) + 1;
     db.prepare('UPDATE security_challenges SET attempts = ? WHERE id = ?').run(nextAttempts, row.id);
     if (nextAttempts >= 3) {
       db.prepare('UPDATE users SET locked_until = ? WHERE id = ?').run(Date.now() + 15 * 60 * 1000, user.id);
       recordSecurityEvent('RECOVERY_LOCKOUT', 'high', getClientIp(req), user.email, 'Recovery locked for 15m after 3 invalid OTP attempts');
-      return res.status(423).json({ error: 'Security lockout: 3 invalid verification attempts detected. Locked for 15 minutes.' });
+      return res.status(423).json({ error: 'Security lockout: 3 invalid verification attempts detected. Use a Backup Recovery Key or wait 15 minutes.' });
     }
     return res.status(401).json({ error: `Incorrect verification code. ${3 - nextAttempts} attempt(s) remaining.` });
   }
-  const resetToken = jwt.sign({ purpose: 'pw_reset', email: normalized, challengeId: row.id }, JWT_SECRET, { expiresIn: '10m' });
+  const resetToken = jwt.sign({ purpose: 'pw_reset', email: canonicalEmail, challengeId: row.id }, JWT_SECRET, { expiresIn: '10m' });
   return res.json({ verified: true, resetToken, token: resetToken });
 });
 
@@ -2234,12 +2345,16 @@ app.post('/api/auth/recovery-codes/regenerate', requireNonGuest, (req: AuthedReq
 });
 
 app.post('/api/auth/recover', resetLimiter, (req, res) => {
-  const { email, reason = 'Locked out or lost secondary factor' } = req.body || {};
-  const normalized = String(email || '').trim().toLowerCase();
-  if (!normalized || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) {
-    return res.status(400).json({ error: 'A valid registered email address is required.' });
+  const { email, identifier, reason = 'Locked out or lost secondary factor' } = req.body || {};
+  const rawInput = String(identifier || email || '').trim();
+  const isEmailInput = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawInput);
+  const phoneDigits = normalizePhoneDigits(rawInput);
+  const isPhoneInput = !rawInput.includes('@') && phoneDigits.length >= 7 && phoneDigits.length <= 16;
+
+  if (!rawInput || (!isEmailInput && !isPhoneInput)) {
+    return res.status(400).json({ error: 'A valid registered email address or phone number is required.' });
   }
-  const user = db.prepare('SELECT id, email, display_name FROM users WHERE LOWER(email) = LOWER(?)').get(normalized) as any;
+  const user = lookupUserByRecoveryIdentifier(rawInput);
   if (user) {
     const ticketId = `tic_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
     const salt = crypto.randomBytes(8).toString('hex');
@@ -2264,7 +2379,7 @@ app.post('/api/auth/recover', resetLimiter, (req, res) => {
   }
   return res.json({
     ok: true,
-    message: 'If an account matches that email, a verified recovery escalation ticket has been dispatched to your facility administrator.'
+    message: 'If an account matches those details, a verified recovery escalation ticket has been dispatched to your administrator.'
   });
 });
 
@@ -3575,7 +3690,7 @@ function interpretVoiceCommandOffline(
     { id: 'diagnostic_lab', summary: 'Open Diagnostic Lab Analyser', reply: 'Opening Diagnostic Lab Analyser.', keywords: ['lab', 'test result', 'mrdt', 'cbc', 'blood test', 'urine'] },
     { id: 'meds', summary: 'Open Prescriptions & Dosage', reply: 'Opening Prescriptions and Medication Schedule.', keywords: ['prescription', 'dosage', 'pill schedule', 'refill', 'meds'] },
     { id: 'clinical_roadmap', summary: 'Open Appointments & Bookings', reply: 'Opening Appointments calendar and clinician bookings.', keywords: ['appointment', 'book doctor', 'schedule', 'roadmap', 'calendar'] },
-    { id: 'server_network', summary: 'Open Group Chat & Server Network', reply: 'Opening Group Messenger & Clinical Server Network.', keywords: ['group chat', 'group', 'whatsapp', 'messenger', 'chat room', 'sms hub', 'server hub', 'network', 'friend request'] },
+    { id: 'server_network', summary: 'Open Chat', reply: 'Opening Chat & Contacts Network.', keywords: ['chat', 'group chat', 'group', 'whatsapp', 'messenger', 'chat room', 'sms hub', 'server hub', 'network', 'friend request'] },
     { id: 'ambient_scribe', summary: 'Open Ambient Scribe SOAP', reply: 'Opening Ambient Clinical Scribe SOAP note recorder.', keywords: ['scribe', 'soap note', 'dictate', 'clinical note'] },
     { id: 'smart_watch', summary: 'Open Smart Watch Sync', reply: 'Opening Smart Watch BLE wearable telemetry.', keywords: ['watch', 'wearable', 'bluetooth', 'step count'] },
     { id: 'qr_pass', summary: 'Open Emergency QR Health Pass', reply: 'Opening Emergency QR Health Pass.', keywords: ['qr', 'health pass', 'id card'] },
@@ -3722,48 +3837,191 @@ app.post('/api/ai/transcribe', async (req: AuthedRequest, res) => {
   }
 });
 
+function isBlockedIpAddress(ip: string): boolean {
+  const clean = ip.replace(/^::ffff:/i, '').trim().toLowerCase();
+  if (!clean) return true;
+  if (clean === '::1' || clean === '::' || clean === 'localhost') return true;
+  if (net.isIPv4(clean)) {
+    const parts = clean.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((n) => !Number.isFinite(n))) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // Carrier-grade NAT
+    if (a >= 224) return true;
+    return false;
+  }
+  if (net.isIPv6(clean)) {
+    if (clean === '::1' || clean.startsWith('fc') || clean.startsWith('fd') || clean.startsWith('fe8') || clean.startsWith('fe9') || clean.startsWith('fea') || clean.startsWith('feb')) {
+      return true;
+    }
+    return false;
+  }
+  return true;
+}
+
 function isSafePublicHttpUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    if (parsed.username || parsed.password) return false;
     const host = parsed.hostname.toLowerCase();
     if (
+      !host ||
       host === 'localhost' ||
-      host === '127.0.0.1' ||
-      host === '0.0.0.0' ||
-      host === '::1' ||
+      host === 'metadata.google.internal' ||
       host.endsWith('.local') ||
       host.endsWith('.internal') ||
-      /^10\./.test(host) ||
-      /^192\.168\./.test(host) ||
-      /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
-      /^169\.254\./.test(host)
+      host.endsWith('.localhost')
     ) {
       return false;
     }
-    return true;
+    if (net.isIP(host)) {
+      return !isBlockedIpAddress(host);
+    }
+    return host.includes('.');
   } catch {
     return false;
   }
 }
 
-function extractReadableTextFromHtml(html: string): string {
-  return html
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
-    .replace(/<svg[\s\S]*?<\/svg>/gi, ' ')
-    .replace(/<\/(p|div|h1|h2|h3|h4|li|tr|section|article)>/gi, '\n')
-    .replace(/<[^>]+>/g, ' ')
+async function verifyUrlResolvesPublicly(rawUrl: string): Promise<boolean> {
+  if (!isSafePublicHttpUrl(rawUrl)) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.toLowerCase();
+    if (net.isIP(host)) return !isBlockedIpAddress(host);
+    const records = await dns.lookup(host, { all: true });
+    if (!records || records.length === 0) return false;
+    return records.every((rec) => !isBlockedIpAddress(rec.address));
+  } catch {
+    return false;
+  }
+}
+
+async function fetchPublicUrlSafely(rawUrl: string, timeoutMs = 4500, maxRedirects = 3): Promise<{ res: globalThis.Response; finalUrl: string } | null> {
+  let currentUrl = rawUrl;
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    const safe = await verifyUrlResolvesPublicly(currentUrl);
+    if (!safe) return null;
+    const response = await fetch(currentUrl, {
+      method: 'GET',
+      redirect: 'manual',
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; DoctorianInAppReader/2.0)',
+        Accept: 'text/html,application/xhtml+xml,text/plain,application/json'
+      },
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get('location');
+      if (!location) return null;
+      currentUrl = new URL(location, currentUrl).toString();
+      continue;
+    }
+    return { res: response, finalUrl: currentUrl };
+  }
+  return null;
+}
+
+function decodeHtmlEntities(text: string): string {
+  return text
     .replace(/&nbsp;/gi, ' ')
     .replace(/&amp;/gi, '&')
     .replace(/&lt;/gi, '<')
     .replace(/&gt;/gi, '>')
     .replace(/&quot;/gi, '"')
-    .replace(/&#39;/gi, "'")
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&mdash;/gi, '—')
+    .replace(/&ndash;/gi, '–')
+    .replace(/&#(\d+);/g, (_m, code) => String.fromCharCode(Number(code) || 32))
     .replace(/[ \t]+/g, ' ')
+    .trim();
+}
+
+function extractReadableTextFromHtml(html: string): string {
+  return decodeHtmlEntities(
+    html
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
+      .replace(/<svg[\s\S]*?<\/svg>/gi, ' ')
+      .replace(/<\/(p|div|h1|h2|h3|h4|li|tr|section|article)>/gi, '\n')
+      .replace(/<[^>]+>/g, ' ')
+  )
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+}
+
+function extractStructuredArticleFromHtml(html: string, baseUrl: string): {
+  title: string;
+  description: string;
+  paragraphs: string[];
+  headings: string[];
+  links: Array<{ title: string; url: string; domain: string }>;
+} {
+  const truncated = html.slice(0, 320_000);
+  const titleMatch =
+    truncated.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i) ||
+    truncated.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const descMatch =
+    truncated.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']+)["']/i) ||
+    truncated.match(/<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']+)["']/i);
+
+  const cleanedBody = truncated
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
+    .replace(/<svg[\s\S]*?<\/svg>/gi, ' ')
+    .replace(/<nav[\s\S]*?<\/nav>/gi, ' ')
+    .replace(/<footer[\s\S]*?<\/footer>/gi, ' ');
+
+  const headings: string[] = [];
+  const headingRegex = /<h[1-3][^>]*>([\s\S]*?)<\/h[1-3]>/gi;
+  let hMatch: RegExpExecArray | null;
+  while ((hMatch = headingRegex.exec(cleanedBody)) !== null && headings.length < 10) {
+    const cleanH = decodeHtmlEntities(hMatch[1].replace(/<[^>]+>/g, ' '));
+    if (cleanH.length >= 4 && cleanH.length <= 160 && !headings.includes(cleanH)) {
+      headings.push(cleanH);
+    }
+  }
+
+  const paragraphs: string[] = [];
+  const pRegex = /<(?:p|li)[^>]*>([\s\S]*?)<\/(?:p|li)>/gi;
+  let pMatch: RegExpExecArray | null;
+  while ((pMatch = pRegex.exec(cleanedBody)) !== null && paragraphs.length < 28) {
+    const cleanP = decodeHtmlEntities(pMatch[1].replace(/<[^>]+>/g, ' '));
+    if (cleanP.length >= 42 && !/^(cookie|privacy|subscribe|sign in|menu|skip to)/i.test(cleanP)) {
+      if (!paragraphs.includes(cleanP)) paragraphs.push(cleanP);
+    }
+  }
+
+  const links: Array<{ title: string; url: string; domain: string }> = [];
+  const seenLinkUrls = new Set<string>();
+  const aRegex = /<a[^>]+href=["']([^"'#]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  let aMatch: RegExpExecArray | null;
+  while ((aMatch = aRegex.exec(cleanedBody)) !== null && links.length < 10) {
+    try {
+      const resolved = new URL(aMatch[1].trim(), baseUrl);
+      if (!isSafePublicHttpUrl(resolved.toString())) continue;
+      const hrefStr = resolved.toString();
+      if (hrefStr === baseUrl || seenLinkUrls.has(hrefStr)) continue;
+      const linkText = decodeHtmlEntities(aMatch[2].replace(/<[^>]+>/g, ' ')).slice(0, 120);
+      if (linkText.length < 6) continue;
+      seenLinkUrls.add(hrefStr);
+      links.push({ title: linkText, url: hrefStr, domain: resolved.hostname });
+    } catch {}
+  }
+
+  return {
+    title: decodeHtmlEntities((titleMatch?.[1] || '').replace(/<[^>]+>/g, ' ')),
+    description: decodeHtmlEntities((descMatch?.[1] || '').replace(/<[^>]+>/g, ' ')),
+    paragraphs,
+    headings,
+    links
+  };
 }
 
 function sanitizeClinicalSvg(rawSvg: string): string {
@@ -3885,14 +4143,132 @@ function pruneTtlCache(cache: Map<string, { expiresAt: number; data: any }>, max
   }
 }
 
+type MultiSourceWebResult = {
+  title: string;
+  url: string;
+  snippet: string;
+  domain: string;
+  sourceProvider: string;
+  publicationDate?: string;
+};
+
+async function fetchWikipediaResults(cleanQuery: string): Promise<MultiSourceWebResult[]> {
+  try {
+    const url = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(cleanQuery)}&srlimit=4&utf8=&format=json`;
+    const r = await fetch(url, {
+      headers: { 'User-Agent': 'DoctorianResearchSearch/2.0', Accept: 'application/json' },
+      signal: AbortSignal.timeout(2800)
+    });
+    if (!r.ok) return [];
+    const data = (await r.json()) as any;
+    const rows: any[] = Array.isArray(data?.query?.search) ? data.query.search : [];
+    return rows.map((row) => {
+      const cleanTitle = String(row?.title || '').trim();
+      const rawSnippet = String(row?.snippet || '').replace(/<[^>]+>/g, ' ');
+      const cleanSnippet = decodeHtmlEntities(rawSnippet);
+      return {
+        title: `${cleanTitle} — Encyclopedia Reference`,
+        url: `https://en.wikipedia.org/wiki/${encodeURIComponent(cleanTitle.replace(/\s+/g, '_'))}`,
+        snippet: cleanSnippet ? `${cleanSnippet}...` : `Encyclopedic entry covering ${cleanTitle}.`,
+        domain: 'en.wikipedia.org',
+        sourceProvider: 'Wikipedia',
+        publicationDate: 'Live Encyclopedia'
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+async function fetchPubMedResults(cleanQuery: string): Promise<MultiSourceWebResult[]> {
+  try {
+    const esearchUrl = `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=pubmed&term=${encodeURIComponent(cleanQuery)}&retmax=4&retmode=json&sort=relevance`;
+    const sRes = await fetch(esearchUrl, {
+      headers: { 'User-Agent': 'DoctorianResearchSearch/2.0' },
+      signal: AbortSignal.timeout(2800)
+    });
+    if (!sRes.ok) return [];
+    const sData = (await sRes.json()) as any;
+    const idList: string[] = Array.isArray(sData?.esearchresult?.idlist) ? sData.esearchresult.idlist.slice(0, 4) : [];
+    if (idList.length === 0) return [];
+
+    const sumUrl = `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=pubmed&id=${idList.join(',')}&retmode=json`;
+    const sumRes = await fetch(sumUrl, {
+      headers: { 'User-Agent': 'DoctorianResearchSearch/2.0' },
+      signal: AbortSignal.timeout(2800)
+    });
+    if (!sumRes.ok) return [];
+    const sumData = (await sumRes.json()) as any;
+    const out: MultiSourceWebResult[] = [];
+    for (const pmid of idList) {
+      const rec = sumData?.result?.[pmid];
+      if (!rec || !rec.title) continue;
+      const authors = Array.isArray(rec.authors)
+        ? rec.authors.slice(0, 3).map((a: any) => a?.name).filter(Boolean).join(', ')
+        : '';
+      const journal = rec.fulljournalname || rec.source || 'PubMed / MEDLINE';
+      const pubDate = rec.pubdate || 'Peer-Reviewed';
+      out.push({
+        title: String(rec.title).replace(/\.$/, ''),
+        url: `https://pubmed.ncbi.nlm.nih.gov/${pmid}/`,
+        snippet: `${journal} (${pubDate})${authors ? ` · Authors: ${authors}` : ''}. Open inside the In-App Search Viewer to read the full abstract and clinical indexing metadata.`,
+        domain: 'pubmed.ncbi.nlm.nih.gov',
+        sourceProvider: 'PubMed',
+        publicationDate: pubDate
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+async function fetchCrossrefResults(cleanQuery: string): Promise<MultiSourceWebResult[]> {
+  try {
+    const crUrl = `https://api.crossref.org/works?query=${encodeURIComponent(cleanQuery)}&rows=3&select=DOI,title,container-title,published-print,published-online,author`;
+    const r = await fetch(crUrl, {
+      headers: { 'User-Agent': 'DoctorianResearchSearch/2.0 (mailto:research@doctorian.health)', Accept: 'application/json' },
+      signal: AbortSignal.timeout(2800)
+    });
+    if (!r.ok) return [];
+    const data = (await r.json()) as any;
+    const items: any[] = Array.isArray(data?.message?.items) ? data.message.items : [];
+    const results: MultiSourceWebResult[] = [];
+    for (const it of items) {
+      const title = Array.isArray(it?.title) ? String(it.title[0] || '').trim() : '';
+      const doi = String(it?.DOI || '').trim();
+      if (!title || !doi) continue;
+      const journal = Array.isArray(it?.['container-title']) ? String(it['container-title'][0] || 'Academic Journal') : 'Academic Publication';
+      const yr =
+        it?.['published-online']?.['date-parts']?.[0]?.[0] ||
+        it?.['published-print']?.['date-parts']?.[0]?.[0] ||
+        'Peer-Reviewed';
+      const authors = Array.isArray(it?.author)
+        ? it.author.slice(0, 2).map((a: any) => [a.given, a.family].filter(Boolean).join(' ')).filter(Boolean).join(', ')
+        : '';
+      results.push({
+        title,
+        url: `https://doi.org/${doi}`,
+        snippet: `Published in ${journal} (${yr})${authors ? ` by ${authors}` : ''}. DOI: ${doi}. Open in-app to inspect structured citation and research digest.`,
+        domain: 'doi.org',
+        sourceProvider: 'Crossref Academic',
+        publicationDate: String(yr)
+      });
+    }
+    return results;
+  } catch {
+    return [];
+  }
+}
+
 app.post('/api/ai/google-search', async (req: AuthedRequest, res) => {
-  const { query, mode = 'synthesis', specialty, studyType } = req.body || {};
+  const { query, mode = 'digest', specialty, studyType } = req.body || {};
   const cleanQuery = String(query || '').trim().slice(0, 600);
   if (!cleanQuery) {
     return res.status(400).json({ error: 'Search query is required.' });
   }
 
-  const cacheKey = `${cleanQuery.toLowerCase()}::${mode}::${String(specialty || '').toLowerCase()}::${String(studyType || '').toLowerCase()}`;
+  const cacheKey = `v2::${cleanQuery.toLowerCase()}::${mode}::${String(specialty || '').toLowerCase()}::${String(studyType || '').toLowerCase()}`;
   const cachedEntry = googleSearchCache.get(cacheKey);
   if (cachedEntry && cachedEntry.expiresAt > Date.now()) {
     return res.json({
@@ -3911,56 +4287,59 @@ app.post('/api/ai/google-search', async (req: AuthedRequest, res) => {
   }
 
   const runSearch = async () => {
-    const rag = retrieveClinicalEvidence(cleanQuery, 4);
-    const ragLead = rag.entries[0]
-      ? `${rag.entries[0].summary} First-line care: ${rag.entries[0].firstLineCare.slice(0, 2).join(' ')}`
-      : '';
-
+    const rag = retrieveClinicalEvidence(cleanQuery, 3);
     const encodedQ = encodeURIComponent(cleanQuery);
-    const directLinks = [
-      {
-        title: `Google Scholar Peer-Reviewed Index: ${cleanQuery}`,
-        url: `https://scholar.google.com/scholar?q=${encodedQ}`,
-        snippet: `Comprehensive academic papers, systematic reviews, randomized controlled trials, and citation indices matching "${cleanQuery}".${ragLead ? ` Local guideline highlight: ${ragLead}` : ''}`,
-        domain: 'scholar.google.com'
-      },
-      {
-        title: `PubMed / MEDLINE Clinical Studies: ${cleanQuery}`,
-        url: `https://pubmed.ncbi.nlm.nih.gov/?term=${encodedQ}`,
-        snippet: `National Library of Medicine peer-reviewed clinical studies, MeSH-indexed abstracts, and outcome metrics for "${cleanQuery}".`,
-        domain: 'pubmed.ncbi.nlm.nih.gov'
-      },
-      {
-        title: `WHO IRIS & Global Guidelines: ${cleanQuery}`,
-        url: `https://www.who.int/search?indexCatalogue=genericsearchindex1&searchQuery=${encodedQ}`,
-        snippet: `World Health Organization treatment algorithms, surveillance reports, and essential medicine reference publications for "${cleanQuery}".`,
-        domain: 'www.who.int'
-      },
-      {
-        title: `Google Search Live Index: ${cleanQuery}`,
-        url: `https://www.google.com/search?q=${encodedQ}`,
-        snippet: `Broad clinical reference pages, guideline portals, and medical encyclopedias matching "${cleanQuery}".`,
-        domain: 'www.google.com'
-      }
-    ];
+
+    // Run independent live external multi-source searches in parallel!
+    const [wikiRes, pubmedRes, crossrefRes] = await Promise.allSettled([
+      fetchWikipediaResults(cleanQuery),
+      fetchPubMedResults(cleanQuery),
+      fetchCrossrefResults(cleanQuery)
+    ]);
+
+    const wikiItems = wikiRes.status === 'fulfilled' ? wikiRes.value : [];
+    const pubmedItems = pubmedRes.status === 'fulfilled' ? pubmedRes.value : [];
+    const crossrefItems = crossrefRes.status === 'fulfilled' ? crossrefRes.value : [];
+
+    const sourceBreakdown = new Set<string>();
+    if (wikiItems.length > 0) sourceBreakdown.add('Wikipedia');
+    if (pubmedItems.length > 0) sourceBreakdown.add('PubMed');
+    if (crossrefItems.length > 0) sourceBreakdown.add('Crossref');
+    if (rag.entries.length > 0) sourceBreakdown.add('UCG Guidelines');
+
+    let geminiText = '';
+    let geminiModelUsed = '';
+    const geminiGroundedLinks: MultiSourceWebResult[] = [];
+    let webSearchQueries: string[] = [cleanQuery];
+    let groundedChunksCount = 0;
 
     const client = getGeminiClient();
-
     if (client) {
       const candidates = getOrderedGeminiCandidates();
       const filterContext = [
-        specialty ? `Specialty focus: ${specialty}.` : '',
-        studyType ? `Study methodology focus: ${studyType}.` : '',
-        `Analysis mode: ${mode}.`
+        specialty && specialty !== 'all' ? `Category/Section focus: ${specialty}.` : '',
+        studyType && studyType !== 'all' ? `Source scope filter: ${studyType}.` : ''
       ]
         .filter(Boolean)
         .join(' ');
+
+      const prompt = [
+        `Search and digest accurate, first-time verified information from diverse authoritative web sources for the search query: "${cleanQuery}".`,
+        filterContext,
+        `Return a crisp, objective **Multi-Source Search Digest** (3 short concise paragraphs or structured takeaway bullets — do NOT write a conversational chatbot greeting). Cover:`,
+        `- Direct answer / core definition & current verified facts`,
+        `- Key quantitative metrics, guidelines, mechanisms, or real-world context`,
+        `- Important nuances or practical takeaways.`,
+        rag.entries.length > 0 ? `Relevant local reference highlights:\n${rag.formattedContext}` : ''
+      ]
+        .filter(Boolean)
+        .join('\n\n');
 
       for (const model of candidates) {
         try {
           const result = await client.models.generateContent({
             model,
-            contents: `Research query: "${cleanQuery}"\n${filterContext}\n\nProvide a comprehensive, verified, publication-grade research synthesis structured clearly with headings and specific quantitative details, drug doses, mechanisms, and monitoring parameters. Do not invent fake trial names or fabricated statistics—state exact verified evidence or guideline limits:\n1. Executive Summary & Clinical Significance\n2. Pathophysiology & Biological / Molecular Mechanism\n3. Key Trial Evidence, Sample Sizes & Statistical Outcomes (HR, CI, NNT, p-values where established)\n4. Standard Dosing, Bedside Protocol & Monitoring Targets\n5. Contraindications, Safety Alerts & Red Flags\n6. Comparative Context & Further Reading\n\nLocal Clinical Context:\n${rag.formattedContext}`,
+            contents: prompt,
             config: {
               tools: [{ googleSearch: {} }]
             }
@@ -3968,12 +4347,16 @@ app.post('/api/ai/google-search', async (req: AuthedRequest, res) => {
 
           const text = result.text?.trim();
           if (text) {
+            geminiText = text;
+            geminiModelUsed = model;
+            sourceBreakdown.add('Google Search Grounded');
             const gm: any = result.candidates?.[0]?.groundingMetadata;
             const chunks: any[] = Array.isArray(gm?.groundingChunks) ? gm.groundingChunks : [];
             const supports: any[] = Array.isArray(gm?.groundingSupports) ? gm.groundingSupports : [];
-            const webSearchQueries: string[] = Array.isArray(gm?.webSearchQueries)
-              ? gm.webSearchQueries
-              : [cleanQuery];
+            if (Array.isArray(gm?.webSearchQueries) && gm.webSearchQueries.length > 0) {
+              webSearchQueries = gm.webSearchQueries;
+            }
+            groundedChunksCount = chunks.length;
 
             const chunkExcerpts = new Map<number, string[]>();
             for (const sup of supports) {
@@ -3982,60 +4365,34 @@ app.post('/api/ai/google-search', async (req: AuthedRequest, res) => {
               if (!segText) continue;
               for (const idx of indices) {
                 const list = chunkExcerpts.get(idx) || [];
-                if (list.length < 3 && !list.includes(segText)) {
+                if (list.length < 2 && !list.includes(segText)) {
                   list.push(segText);
                   chunkExcerpts.set(idx, list);
                 }
               }
             }
 
-            const groundedLinks: Array<{ title: string; url: string; snippet: string; domain: string }> = [];
-            const seenUrls = new Set<string>();
-
             chunks.forEach((chunk, idx) => {
               const uri = chunk?.web?.uri;
-              if (!uri || seenUrls.has(uri)) return;
-              seenUrls.add(uri);
+              if (!uri) return;
               let domain = 'web.source';
               try {
                 domain = new URL(uri).hostname;
               } catch {}
               const excerpts = chunkExcerpts.get(idx);
-              const richSnippet =
-                excerpts && excerpts.length > 0
-                  ? excerpts.join(' ')
-                  : `Grounded clinical & scientific reference from ${domain} supporting evidence synthesis for "${cleanQuery}". Click to open the full research dossier in-app.`;
-              groundedLinks.push({
+              geminiGroundedLinks.push({
                 title: chunk?.web?.title || domain,
                 url: uri,
-                snippet: richSnippet,
-                domain
+                snippet:
+                  excerpts && excerpts.length > 0
+                    ? excerpts.join(' ')
+                    : `Live web reference from ${domain} for "${cleanQuery}". Click to digest and read inside the In-App Search Viewer.`,
+                domain,
+                sourceProvider: 'Google Live Web',
+                publicationDate: 'Live Web'
               });
             });
-
-            for (const dl of directLinks) {
-              if (!seenUrls.has(dl.url)) {
-                seenUrls.add(dl.url);
-                groundedLinks.push(dl);
-              }
-            }
-
-            const responsePayload = {
-              success: true,
-              query: cleanQuery,
-              searchQueries: webSearchQueries,
-              searchResults: groundedLinks.slice(0, 14),
-              aiAnalysis: text,
-              model,
-              groundedCount: chunks.length,
-              timestamp: new Date().toISOString()
-            };
-            pruneTtlCache(googleSearchCache, 120);
-            googleSearchCache.set(cacheKey, {
-              expiresAt: Date.now() + GOOGLE_SEARCH_CACHE_TTL_MS,
-              data: responsePayload
-            });
-            return responsePayload;
+            break;
           }
         } catch (err) {
           handleGeminiFailure(err, `/api/ai/google-search (${model})`);
@@ -4043,26 +4400,76 @@ app.post('/api/ai/google-search', async (req: AuthedRequest, res) => {
       }
     }
 
-    const fallbackAnalysis = [
-      `Comprehensive Clinical & Research Briefing: ${cleanQuery}`,
-      '',
-      buildOfflineStructuredResponse(cleanQuery, req.user?.role || 'clinician', rag),
-      '',
-      'Full Reference Links Provided Below: Open any link to inspect the complete structured research dossier inside the In-App Reader.'
-    ].join('\n');
+    // Interleave & deduplicate real diverse sources (Google Grounded + Wikipedia + PubMed + Crossref) first
+    const mergedResults: MultiSourceWebResult[] = [];
+    const seenUrls = new Set<string>();
+    const addResult = (item: MultiSourceWebResult) => {
+      if (!item.url || seenUrls.has(item.url)) return;
+      seenUrls.add(item.url);
+      mergedResults.push(item);
+    };
 
-    return {
+    const maxLen = Math.max(geminiGroundedLinks.length, wikiItems.length, pubmedItems.length, crossrefItems.length);
+    for (let i = 0; i < maxLen; i++) {
+      if (geminiGroundedLinks[i]) addResult(geminiGroundedLinks[i]);
+      if (wikiItems[i]) addResult(wikiItems[i]);
+      if (pubmedItems[i]) addResult(pubmedItems[i]);
+      if (crossrefItems[i]) addResult(crossrefItems[i]);
+    }
+
+    // Append reference portal links as secondary items
+    const portalFallbacks: MultiSourceWebResult[] = [
+      {
+        title: `Google Scholar Index: ${cleanQuery}`,
+        url: `https://scholar.google.com/scholar?q=${encodedQ}`,
+        snippet: `Peer-reviewed academic papers, meta-analyses, and citation graphs for "${cleanQuery}".`,
+        domain: 'scholar.google.com',
+        sourceProvider: 'Google Scholar Portal',
+        publicationDate: 'Live Index'
+      },
+      {
+        title: `WHO Global Guidelines & IRIS: ${cleanQuery}`,
+        url: `https://www.who.int/search?indexCatalogue=genericsearchindex1&searchQuery=${encodedQ}`,
+        snippet: `World Health Organization treatment algorithms and policy briefs matching "${cleanQuery}".`,
+        domain: 'www.who.int',
+        sourceProvider: 'WHO Portal',
+        publicationDate: 'Official Archive'
+      }
+    ];
+    for (const pf of portalFallbacks) addResult(pf);
+
+    // Build digest summary if Gemini wasn't configured or returned empty
+    let digestSummary = geminiText;
+    if (!digestSummary) {
+      const parts: string[] = [];
+      if (wikiItems[0]) parts.push(`Encyclopedia Summary (${wikiItems[0].title.replace(' — Encyclopedia Reference', '')}): ${wikiItems[0].snippet}`);
+      if (pubmedItems[0]) parts.push(`Peer-Reviewed Research: ${pubmedItems[0].title} — ${pubmedItems[0].snippet}`);
+      if (crossrefItems[0]) parts.push(`Academic Publication: ${crossrefItems[0].title} — ${crossrefItems[0].snippet}`);
+      if (rag.entries[0]) parts.push(`Clinical Guideline Highlight (${rag.entries[0].condition}): ${rag.entries[0].summary}`);
+      digestSummary =
+        parts.length > 0
+          ? parts.join('\n\n')
+          : `Multi-source search completed for "${cleanQuery}". Open any verified link below directly inside the In-App Search Viewer.`;
+    }
+
+    const responsePayload = {
       success: true,
-      isFallback: true,
       query: cleanQuery,
-      searchQueries: [cleanQuery],
-      searchResults: directLinks,
-      aiAnalysis: fallbackAnalysis,
-      model: 'ucg-2023-rag-fallback',
-      groundedCount: 0,
-      ...(geminiKeyHealth.issue ? { notice: geminiKeyHealth.message } : {}),
+      searchQueries: webSearchQueries,
+      searchResults: mergedResults.slice(0, 16),
+      aiAnalysis: digestSummary,
+      sourceBreakdown: Array.from(sourceBreakdown),
+      model: geminiModelUsed || 'multi-source-web-aggregator',
+      groundedCount: groundedChunksCount + wikiItems.length + pubmedItems.length + crossrefItems.length,
       timestamp: new Date().toISOString()
     };
+
+    pruneTtlCache(googleSearchCache, 150);
+    googleSearchCache.set(cacheKey, {
+      expiresAt: Date.now() + GOOGLE_SEARCH_CACHE_TTL_MS,
+      data: responsePayload
+    });
+    return responsePayload;
   };
 
   const promise = runSearch();
@@ -4072,6 +4479,188 @@ app.post('/api/ai/google-search', async (req: AuthedRequest, res) => {
     return res.json(payload);
   } finally {
     googleSearchInFlight.delete(cacheKey);
+  }
+});
+
+// SSRF-Safe Server Reader Endpoint for the In-App Search Viewer
+const inAppReaderCache = new Map<string, { expiresAt: number; data: any }>();
+
+app.post('/api/search/read-url', async (req: AuthedRequest, res) => {
+  try {
+    const { url = '', fallbackTitle = '', fallbackSnippet = '' } = req.body || {};
+    const cleanUrl = String(url || '').trim().slice(0, 1400);
+    if (!cleanUrl || !isSafePublicHttpUrl(cleanUrl)) {
+      return res.status(400).json({ error: 'Valid public HTTP/HTTPS URL is required.' });
+    }
+
+    const cacheKey = cleanUrl;
+    const cached = inAppReaderCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return res.json({ ...cached.data, cached: true });
+    }
+
+    const parsedUrl = new URL(cleanUrl);
+    const domain = parsedUrl.hostname.toLowerCase();
+
+    let resolvedTitle = String(fallbackTitle || domain).trim();
+    let description = String(fallbackSnippet || '').trim();
+    let paragraphs: string[] = [];
+    let headings: string[] = [];
+    let relatedLinks: Array<{ title: string; url: string; domain: string }> = [];
+    let fetchMode = 'direct-web';
+
+    // 1. Wikipedia API clean extraction
+    if (domain.includes('wikipedia.org') && parsedUrl.pathname.startsWith('/wiki/') && !parsedUrl.pathname.includes('Special:')) {
+      const pageSlug = parsedUrl.pathname.replace(/^\/wiki\//, '');
+      try {
+        const wikiApiUrl = `https://en.wikipedia.org/w/api.php?action=query&prop=extracts|info&inprop=url&explaintext=1&exsectionformat=plain&titles=${encodeURIComponent(decodeURIComponent(pageSlug))}&format=json`;
+        const wRes = await fetch(wikiApiUrl, {
+          headers: { 'User-Agent': 'DoctorianInAppReader/2.0' },
+          signal: AbortSignal.timeout(4000)
+        });
+        if (wRes.ok) {
+          const wData = (await wRes.json()) as any;
+          const pages = wData?.query?.pages || {};
+          const firstPage = Object.values(pages)[0] as any;
+          if (firstPage && firstPage.extract) {
+            resolvedTitle = firstPage.title || resolvedTitle;
+            const chunks = String(firstPage.extract)
+              .split(/\n{2,}/)
+              .map((s) => s.trim())
+              .filter((s) => s.length > 30);
+            description = chunks[0] || description;
+            paragraphs = chunks.slice(0, 18);
+            fetchMode = 'wikipedia-extract';
+          }
+        }
+      } catch {}
+    }
+
+    // 2. PubMed Abstract clean extraction
+    if (paragraphs.length === 0 && domain.includes('pubmed.ncbi.nlm.nih.gov')) {
+      const pmidMatch = parsedUrl.pathname.match(/\/(\d{5,10})\/?/);
+      if (pmidMatch?.[1]) {
+        const pmid = pmidMatch[1];
+        try {
+          const efUrl = `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pubmed&id=${pmid}&retmode=xml`;
+          const efRes = await fetch(efUrl, {
+            headers: { 'User-Agent': 'DoctorianInAppReader/2.0' },
+            signal: AbortSignal.timeout(4000)
+          });
+          if (efRes.ok) {
+            const xml = await efRes.text();
+            const artTitle = xml.match(/<ArticleTitle>([\s\S]*?)<\/ArticleTitle>/i)?.[1];
+            if (artTitle) resolvedTitle = decodeHtmlEntities(artTitle.replace(/<[^>]+>/g, ' '));
+            const abstractParts: string[] = [];
+            const absRegex = /<AbstractText(?:\s+Label="([^"]*)")?[^>]*>([\s\S]*?)<\/AbstractText>/gi;
+            let am: RegExpExecArray | null;
+            while ((am = absRegex.exec(xml)) !== null) {
+              const label = am[1] ? `${am[1]}: ` : '';
+              const body = decodeHtmlEntities(am[2].replace(/<[^>]+>/g, ' '));
+              if (body) abstractParts.push(`${label}${body}`);
+            }
+            if (abstractParts.length > 0) {
+              description = abstractParts[0];
+              paragraphs = abstractParts;
+              fetchMode = 'pubmed-abstract';
+            }
+          }
+        } catch {}
+      }
+    }
+
+    // 3. Direct SSRF-Safe Public Web Page Fetch
+    if (paragraphs.length === 0) {
+      const fetched = await fetchPublicUrlSafely(cleanUrl, 4500, 3);
+      if (fetched && fetched.res.ok) {
+        const contentType = fetched.res.headers.get('content-type') || '';
+        if (/(text\/html|text\/plain|application\/xhtml|application\/json)/i.test(contentType)) {
+          const rawBody = (await fetched.res.text()).slice(0, 340_000);
+          if (/text\/plain/i.test(contentType)) {
+            paragraphs = rawBody.split(/\n{2,}/).map((p) => p.trim()).filter((p) => p.length > 20).slice(0, 20);
+            fetchMode = 'direct-plain-text';
+          } else {
+            const structured = extractStructuredArticleFromHtml(rawBody, fetched.finalUrl);
+            if (structured.title) resolvedTitle = structured.title;
+            if (structured.description) description = structured.description;
+            paragraphs = structured.paragraphs;
+            headings = structured.headings;
+            relatedLinks = structured.links;
+            fetchMode = paragraphs.length > 0 ? 'direct-html-reader' : 'meta-only';
+          }
+        }
+      }
+    }
+
+    // 4. Gemini URL Context / Grounded Digest if live HTML was JS-blocked or sparse
+    let keyTakeaways: string[] = [];
+    if (paragraphs.length < 2) {
+      const client = getGeminiClient();
+      if (client) {
+        try {
+          const result = await client.models.generateContent({
+            model: getCurrentActiveGeminiModel(),
+            contents: `Inspect and summarize this webpage URL accurately for our In-App Reader: ${cleanUrl}\nTitle context: ${resolvedTitle}\nSnippet: ${description}\n\nReturn strict JSON (no markdown fences): { "summaryParagraphs": ["3-4 concise informative paragraphs summarizing the verified page content"], "keyTakeaways": ["3-4 bullet takeaways"], "headings": ["2-3 topic headings"] }`,
+            config: {
+              tools: [{ urlContext: {} }, { googleSearch: {} }]
+            }
+          });
+          const rawTxt = (result.text || '').trim();
+          const s = rawTxt.indexOf('{');
+          const e = rawTxt.lastIndexOf('}');
+          if (s !== -1 && e > s) {
+            const parsed = JSON.parse(rawTxt.slice(s, e + 1));
+            if (Array.isArray(parsed.summaryParagraphs) && parsed.summaryParagraphs.length > 0) {
+              paragraphs = parsed.summaryParagraphs.map(String);
+              fetchMode = 'url-context-digest';
+            }
+            if (Array.isArray(parsed.keyTakeaways)) {
+              keyTakeaways = parsed.keyTakeaways.map(String).slice(0, 5);
+            }
+            if (Array.isArray(parsed.headings) && headings.length === 0) {
+              headings = parsed.headings.map(String).slice(0, 5);
+            }
+          }
+        } catch (err) {
+          handleGeminiFailure(err, '/api/search/read-url');
+        }
+      }
+    }
+
+    if (paragraphs.length === 0 && description) {
+      paragraphs = [description];
+    }
+    if (keyTakeaways.length === 0 && paragraphs.length > 0) {
+      keyTakeaways = paragraphs.slice(0, 3).map((p) => (p.length > 180 ? `${p.slice(0, 177)}...` : p));
+    }
+
+    const totalWords = paragraphs.join(' ').split(/\s+/).filter(Boolean).length;
+    const readMinutes = Math.max(1, Math.ceil(totalWords / 200));
+
+    const payload = {
+      success: true,
+      url: cleanUrl,
+      domain,
+      title: resolvedTitle,
+      description,
+      headings,
+      paragraphs,
+      keyTakeaways,
+      relatedLinks,
+      readMinutes,
+      fetchMode
+    };
+
+    pruneTtlCache(inAppReaderCache, 120);
+    inAppReaderCache.set(cacheKey, {
+      expiresAt: Date.now() + 15 * 60 * 1000,
+      data: payload
+    });
+
+    return res.json(payload);
+  } catch (err) {
+    console.error('[In-App Reader Error]', err);
+    return res.status(500).json({ error: 'Unable to load URL in app viewer.' });
   }
 });
 
@@ -6586,10 +7175,59 @@ app.get('/api/network/audience-preview', requireNonGuest, (req: AuthedRequest, r
   });
 });
 
+function findCustomCommRoomByChannelOrId(channel?: string | null, recipientId?: string | null): { id: string; name: string; channel: string; created_by?: string } | null {
+  const ch = String(channel || '').trim();
+  const rec = String(recipientId || '').trim();
+  if (!ch && !rec.startsWith('room:')) return null;
+  const row = db
+    .prepare('SELECT id, name, channel, created_by FROM custom_comm_rooms WHERE channel = ? OR id = ? LIMIT 1')
+    .get(ch, rec || `room:${ch}`) as { id: string; name: string; channel: string; created_by?: string } | undefined;
+  if (row) return row;
+  if (ch.startsWith('grp_') || rec.startsWith('room:grp_')) {
+    const resolvedCh = ch.startsWith('grp_') ? ch : rec.slice(5);
+    return { id: `room:${resolvedCh}`, name: resolvedCh, channel: resolvedCh };
+  }
+  return null;
+}
+
+function isUserMemberOfCustomRoom(roomId: string, userId: string): boolean {
+  const row = db
+    .prepare('SELECT 1 FROM custom_comm_room_members WHERE room_id = ? AND user_id = ? LIMIT 1')
+    .get(roomId, userId);
+  return Boolean(row);
+}
+
+function getCustomRoomMemberDetails(roomId: string) {
+  const rows = db
+    .prepare(`
+      SELECT u.id, u.display_name, u.role, u.photo_url, u.address, m.role as group_role
+      FROM custom_comm_room_members m
+      INNER JOIN users u ON u.id = m.user_id
+      WHERE m.room_id = ? AND u.status = 'active' AND u.role != 'guest'
+      ORDER BY CASE WHEN m.role = 'admin' THEN 0 ELSE 1 END, u.display_name ASC
+    `)
+    .all(roomId) as any[];
+  return rows.map((u) => ({
+    id: u.id,
+    displayName: u.display_name,
+    role: u.role,
+    groupRole: u.group_role,
+    photoURL: u.photo_url || undefined,
+    address: u.address || undefined
+  }));
+}
+
 app.get('/api/network/messages', requireNonGuest, (req: AuthedRequest, res) => {
   const channel = typeof req.query.channel === 'string' ? req.query.channel : undefined;
   const peerId = typeof req.query.peerId === 'string' ? req.query.peerId : undefined;
   const eventType = typeof req.query.eventType === 'string' ? req.query.eventType : undefined;
+
+  if (channel) {
+    const room = findCustomCommRoomByChannelOrId(channel, null);
+    if (room && !isUserMemberOfCustomRoom(room.id, req.user!.id)) {
+      return res.status(403).json({ error: 'Access denied: only registered members in this group can view its messages.' });
+    }
+  }
 
   if (isDirectUserTarget(peerId)) {
     const conn = getConnectionBetween(req.user!.id, peerId);
@@ -6635,6 +7273,11 @@ app.post('/api/network/messages', requireNonGuest, (req: AuthedRequest, res) => 
 
   if (!content || !String(content).trim()) {
     return res.status(400).json({ error: 'Message content is required.' });
+  }
+
+  const customRoom = findCustomCommRoomByChannelOrId(String(channel), String(recipientId));
+  if (customRoom && !isUserMemberOfCustomRoom(customRoom.id, req.user!.id)) {
+    return res.status(403).json({ error: 'Access denied: you are not a registered member of this group.' });
   }
 
   const cleanText = String(content).trim().slice(0, 4000);
@@ -6685,7 +7328,7 @@ app.post('/api/network/messages', requireNonGuest, (req: AuthedRequest, res) => 
     const gate = canUsersConverse(req.user!.id, targetUserId);
     if (!gate.allowed) {
       return res.status(403).json({
-        error: gate.reason || 'Send and accept a friend request before messaging this account.',
+        error: gate.reason || 'Send and accept a connection request before messaging this account.',
         connectionRequired: gate.status === 'none' || gate.status === 'pending' || gate.status === 'declined',
         connectionStatus: gate.status,
         blockedForAbuse: gate.status === 'blocked_abuse'
@@ -6770,82 +7413,284 @@ app.post('/api/network/messages', requireNonGuest, (req: AuthedRequest, res) => 
   });
 });
 
-const COMM_CLINICAL_ROOMS = [
-  { id: 'room:general_ward', name: 'General Ward & Triage Channel', channel: 'general_ward', description: 'Live nurse, physician & patient ward coordination' },
-  { id: 'room:emergency_dispatch', name: 'Emergency Dispatch (999 / 112)', channel: 'emergency_dispatch', description: 'Priority ambulance & trauma coordination room' },
-  { id: 'room:pharmacy_desk', name: 'E-Pharmacy & Prescription Desk', channel: 'pharmacy_desk', description: 'Medication dispensing & stock check communications' },
-  { id: 'room:vht_field_mesh', name: 'VHT Rural & Offline Mesh Channel', channel: 'vht_field_mesh', description: 'Store-and-forward village health team relay channel' }
-];
-
+// Plain groups by default: NO hardcoded public rooms. Only groups created by users & visible strictly to their registered members.
 app.get('/api/comm/rooms', requireNonGuest, (req: AuthedRequest, res) => {
-  const customRows = db.prepare('SELECT id, name, channel, description, default_address, default_interests FROM custom_comm_rooms ORDER BY created_at DESC').all() as Array<{ id: string; name: string; channel: string; description: string; default_address?: string; default_interests?: string }>;
-  const mappedCustom = customRows.map((r) => {
+  const customRows = db
+    .prepare(`
+      SELECT r.id, r.name, r.channel, r.description, r.default_address, r.default_interests, r.created_by, m.role as my_role
+      FROM custom_comm_rooms r
+      INNER JOIN custom_comm_room_members m ON m.room_id = r.id
+      WHERE m.user_id = ?
+      ORDER BY r.created_at DESC
+    `)
+    .all(req.user!.id) as Array<{
+      id: string;
+      name: string;
+      channel: string;
+      description: string;
+      default_address?: string;
+      default_interests?: string;
+      created_by?: string;
+      my_role?: string;
+    }>;
+
+  const activeOnline = getOnlineUserIds().size;
+  const rooms = customRows.map((r) => {
     let parsedInts: string[] = [];
     try {
       const p = r.default_interests ? JSON.parse(r.default_interests) : [];
       if (Array.isArray(p)) parsedInts = p.map((x) => String(x)).filter(Boolean);
     } catch {}
+    const countRow = db.prepare('SELECT COUNT(*) as cnt FROM neural_messages WHERE channel = ?').get(r.channel) as { cnt: number };
+    const members = getCustomRoomMemberDetails(r.id);
     return {
       id: r.id,
       name: r.name,
       channel: r.channel,
       description: r.description,
       defaultAddress: r.default_address || undefined,
-      defaultInterests: parsedInts.length > 0 ? parsedInts : undefined
+      defaultInterests: parsedInts.length > 0 ? parsedInts : undefined,
+      createdBy: r.created_by || undefined,
+      myRole: r.my_role || 'member',
+      memberIds: members.map((m) => m.id),
+      members,
+      memberCount: members.length,
+      messageCount: Number(countRow?.cnt || 0),
+      onlineNodes: activeOnline
     };
   });
-  const allRooms = [...COMM_CLINICAL_ROOMS, ...mappedCustom];
-  const counts = new Map<string, number>();
-  for (const r of allRooms) {
-    const row = db
-      .prepare('SELECT COUNT(*) as cnt FROM neural_messages WHERE channel = ?')
-      .get(r.channel) as { cnt: number };
-    counts.set(r.channel, Number(row?.cnt || 0));
-  }
-  const activeOnline = getOnlineUserIds().size;
+
   res.json({
     success: true,
-    rooms: allRooms.map((r) => ({
-      ...r,
-      messageCount: counts.get(r.channel) || 0,
-      onlineNodes: activeOnline
-    })),
+    rooms,
     onlineNodes: activeOnline,
     serverTime: new Date().toISOString()
   });
 });
 
 app.post('/api/comm/rooms', requireNonGuest, (req: AuthedRequest, res) => {
-  const { name, description, category = 'Community', defaultAddress, defaultInterests } = req.body || {};
+  const { name, description, category = 'Community', defaultAddress, defaultInterests, memberIds = [] } = req.body || {};
   const cleanName = String(name || '').trim().slice(0, 64);
   if (!cleanName) {
-    return res.status(400).json({ error: 'Group room name is required.' });
+    return res.status(400).json({ error: 'Group name is required.' });
   }
   const slug = cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 32) || `group_${Date.now()}`;
   const channel = `grp_${slug}_${Date.now().toString(36).slice(-4)}`;
   const id = `room:${channel}`;
-  const cleanDesc = String(description || `${category} coordination & offline mesh group`).trim().slice(0, 160);
+  const cleanDesc = String(description || `${category} private group`).trim().slice(0, 160);
   const cleanAddr = String(defaultAddress || '').trim().slice(0, 120);
   const cleanInts = Array.isArray(defaultInterests)
     ? defaultInterests.map((x: any) => String(x || '').trim()).filter(Boolean).slice(0, 10)
     : [];
+
   db.prepare(`
     INSERT INTO custom_comm_rooms (id, name, channel, description, category, default_address, default_interests, created_by)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   `).run(id, cleanName, channel, cleanDesc, String(category), cleanAddr, JSON.stringify(cleanInts), req.user!.id);
 
+  db.prepare(`
+    INSERT OR IGNORE INTO custom_comm_room_members (room_id, user_id, added_by, role)
+    VALUES (?, ?, ?, 'admin')
+  `).run(id, req.user!.id, req.user!.id);
+
+  const requestedIds = Array.isArray(memberIds)
+    ? Array.from(new Set(memberIds.map((m: any) => String(m || '').trim()).filter((m) => m && m !== req.user!.id)))
+    : [];
+
+  for (const uid of requestedIds) {
+    const validUser = db.prepare("SELECT id FROM users WHERE id = ? AND status = 'active' AND role != 'guest'").get(uid) as { id: string } | undefined;
+    if (validUser) {
+      db.prepare(`
+        INSERT OR IGNORE INTO custom_comm_room_members (room_id, user_id, added_by, role)
+        VALUES (?, ?, ?, 'member')
+      `).run(id, validUser.id, req.user!.id);
+    }
+  }
+
+  const members = getCustomRoomMemberDetails(id);
+  const roomPayload = {
+    id,
+    name: cleanName,
+    channel,
+    description: cleanDesc,
+    defaultAddress: cleanAddr || undefined,
+    defaultInterests: cleanInts.length > 0 ? cleanInts : undefined,
+    createdBy: req.user!.id,
+    myRole: 'admin',
+    memberIds: members.map((m) => m.id),
+    members,
+    memberCount: members.length,
+    messageCount: 0,
+    onlineNodes: getOnlineUserIds().size
+  };
+
+  for (const member of members) {
+    sendFrameToUserSockets(member.id, {
+      type: 'comm:room_created',
+      room: { ...roomPayload, myRole: member.id === req.user!.id ? 'admin' : 'member' }
+    });
+  }
+
   res.status(201).json({
     success: true,
-    room: {
-      id,
-      name: cleanName,
-      channel,
-      description: cleanDesc,
-      defaultAddress: cleanAddr || undefined,
-      defaultInterests: cleanInts.length > 0 ? cleanInts : undefined,
-      messageCount: 0,
-      onlineNodes: getOnlineUserIds().size
+    room: roomPayload
+  });
+});
+
+app.post('/api/comm/rooms/:roomId/members', requireNonGuest, (req: AuthedRequest, res) => {
+  const rawRoomId = decodeURIComponent(String(req.params.roomId || '')).trim();
+  const room = findCustomCommRoomByChannelOrId(rawRoomId, rawRoomId);
+  if (!room) {
+    return res.status(404).json({ error: 'Group not found.' });
+  }
+  if (!isUserMemberOfCustomRoom(room.id, req.user!.id)) {
+    return res.status(403).json({ error: 'Only members of this group can add people.' });
+  }
+  const incomingIds = Array.isArray(req.body?.memberIds)
+    ? req.body.memberIds
+    : req.body?.userId
+    ? [req.body.userId]
+    : [];
+  const cleanIds = Array.from(new Set(incomingIds.map((x: any) => String(x || '').trim()).filter(Boolean)));
+  if (cleanIds.length === 0) {
+    return res.status(400).json({ error: 'Select at least one registered user to add.' });
+  }
+
+  const addedUserIds: string[] = [];
+  for (const uid of cleanIds) {
+    const validUser = db.prepare("SELECT id FROM users WHERE id = ? AND status = 'active' AND role != 'guest'").get(uid) as { id: string } | undefined;
+    if (validUser) {
+      const info = db
+        .prepare('INSERT OR IGNORE INTO custom_comm_room_members (room_id, user_id, added_by, role) VALUES (?, ?, ?, ?)')
+        .run(room.id, validUser.id, req.user!.id, 'member');
+      if (info.changes > 0) addedUserIds.push(validUser.id);
     }
+  }
+
+  const members = getCustomRoomMemberDetails(room.id);
+  for (const member of members) {
+    sendFrameToUserSockets(member.id, {
+      type: 'comm:room_updated',
+      roomId: room.id,
+      addedUserIds,
+      members
+    });
+  }
+
+  return res.json({ success: true, roomId: room.id, addedCount: addedUserIds.length, members, memberCount: members.length });
+});
+
+app.delete('/api/comm/rooms/:roomId/members/:userId', requireNonGuest, (req: AuthedRequest, res) => {
+  const rawRoomId = decodeURIComponent(String(req.params.roomId || '')).trim();
+  const targetUserId = decodeURIComponent(String(req.params.userId || '')).trim();
+  const room = findCustomCommRoomByChannelOrId(rawRoomId, rawRoomId);
+  if (!room) {
+    return res.status(404).json({ error: 'Group not found.' });
+  }
+  if (!isUserMemberOfCustomRoom(room.id, req.user!.id)) {
+    return res.status(403).json({ error: 'Access denied.' });
+  }
+  const callerRow = db
+    .prepare('SELECT role FROM custom_comm_room_members WHERE room_id = ? AND user_id = ?')
+    .get(room.id, req.user!.id) as { role: string } | undefined;
+  const isCreatorOrAdmin = callerRow?.role === 'admin' || room.created_by === req.user!.id;
+  if (targetUserId !== req.user!.id && !isCreatorOrAdmin) {
+    return res.status(403).json({ error: 'Only the group creator can remove other members.' });
+  }
+
+  db.prepare('DELETE FROM custom_comm_room_members WHERE room_id = ? AND user_id = ?').run(room.id, targetUserId);
+  const members = getCustomRoomMemberDetails(room.id);
+  sendFrameToUserSockets(targetUserId, { type: 'comm:room_removed', roomId: room.id });
+  for (const member of members) {
+    sendFrameToUserSockets(member.id, { type: 'comm:room_updated', roomId: room.id, members });
+  }
+  return res.json({ success: true, roomId: room.id, members, memberCount: members.length });
+});
+
+app.post('/api/comm/contacts/match', requireNonGuest, (req: AuthedRequest, res) => {
+  const rawContacts = Array.isArray(req.body?.contacts) ? req.body.contacts.slice(0, 300) : [];
+  if (rawContacts.length === 0) {
+    return res.json({ matches: [], totalChecked: 0 });
+  }
+
+  const users = db
+    .prepare(`
+      SELECT u.id, u.email, u.display_name, u.photo_url, u.role, u.specialty, u.facility, u.address, u.interests, u.phone
+      FROM users u
+      WHERE u.status = 'active' AND u.role != 'guest' AND u.id != ?
+    `)
+    .all(req.user!.id) as any[];
+
+  const onlineSet = getOnlineUserIds();
+  const byEmail = new Map<string, any>();
+  const byPhone = new Map<string, any>();
+  const byPhoneSuffix = new Map<string, any>();
+
+  for (const u of users) {
+    if (u.email) byEmail.set(String(u.email).trim().toLowerCase(), u);
+    const digits = normalizePhoneDigits(u.phone);
+    if (digits.length >= 7) {
+      byPhone.set(digits, u);
+      if (digits.length >= 9) {
+        byPhoneSuffix.set(digits.slice(-9), u);
+      }
+    }
+  }
+
+  const matchedUsers = new Map<string, any>();
+  for (const c of rawContacts) {
+    const emails: string[] = Array.isArray(c?.emails) ? c.emails : c?.email ? [c.email] : [];
+    const phones: string[] = Array.isArray(c?.phones) ? c.phones : c?.phone ? [c.phone] : [];
+    let matchedUser: any = null;
+    let matchedVia: 'email' | 'phone' | null = null;
+
+    for (const em of emails) {
+      const hit = byEmail.get(String(em || '').trim().toLowerCase());
+      if (hit) {
+        matchedUser = hit;
+        matchedVia = 'email';
+        break;
+      }
+    }
+    if (!matchedUser) {
+      for (const ph of phones) {
+        const d = normalizePhoneDigits(ph);
+        if (d.length < 7) continue;
+        const hit = byPhone.get(d) || (d.length >= 9 ? byPhoneSuffix.get(d.slice(-9)) : null);
+        if (hit) {
+          matchedUser = hit;
+          matchedVia = 'phone';
+          break;
+        }
+      }
+    }
+
+    if (matchedUser && !matchedUsers.has(matchedUser.id)) {
+      const conn = getConnectionBetween(req.user!.id, matchedUser.id);
+      const connectionStatus = conn?.status || 'none';
+      const parsedInterests = parseInterestList(matchedUser.interests);
+      matchedUsers.set(matchedUser.id, {
+        id: matchedUser.id,
+        displayName: matchedUser.display_name,
+        contactLabel: String(c?.name || matchedUser.display_name).trim(),
+        matchedVia,
+        photoURL: matchedUser.photo_url || undefined,
+        role: matchedUser.role,
+        specialty: matchedUser.specialty || undefined,
+        address: String(matchedUser.address || matchedUser.facility || '').trim(),
+        interests: parsedInterests.length > 0 ? parsedInterests : parseInterestList(matchedUser.specialty),
+        isOnline: onlineSet.has(matchedUser.id),
+        connectionId: conn?.id || null,
+        connectionStatus,
+        isConnected: connectionStatus === 'accepted',
+        initiatedByMe: conn ? conn.initiated_by === req.user!.id : false
+      });
+    }
+  }
+
+  res.json({
+    matches: Array.from(matchedUsers.values()),
+    totalChecked: rawContacts.length
   });
 });
 
@@ -6868,6 +7713,11 @@ app.post('/api/comm/sync-outbox', requireNonGuest, (req: AuthedRequest, res) => 
 
     const channel = String(item?.channel || 'direct').slice(0, 64);
     const recipientId = item?.recipientId ? String(item.recipientId) : 'all';
+    const customRoom = findCustomCommRoomByChannelOrId(channel, recipientId);
+    if (customRoom && !isUserMemberOfCustomRoom(customRoom.id, req.user!.id)) {
+      rejected.push({ clientMsgId, reason: 'You are not a registered member of this group.' });
+      continue;
+    }
     const targetUserId =
       recipientId && !recipientId.startsWith('role:') && !recipientId.startsWith('room:') && recipientId !== 'all'
         ? recipientId
@@ -6902,7 +7752,7 @@ app.post('/api/comm/sync-outbox', requireNonGuest, (req: AuthedRequest, res) => 
       if (!gate.allowed) {
         rejected.push({
           clientMsgId,
-          reason: gate.reason || 'Accepted friend connection required.'
+          reason: gate.reason || 'Accepted connection required.'
         });
         continue;
       }

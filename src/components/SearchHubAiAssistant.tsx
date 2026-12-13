@@ -8,6 +8,7 @@ import { api } from '../api';
 import { executeHybridWebSearch } from '../utils/offlineWebSearchEngine';
 import { speechEngine } from '../utils/speechEngine';
 import { getAppLanguage, getLanguageFontProfile } from '../utils/translations';
+import { cleanAiResponse } from '../utils/cleanAiResponse';
 import type { UnifiedMedicalItem } from './ResearchEngine';
 
 interface AiChatMessage {
@@ -19,14 +20,42 @@ interface AiChatMessage {
   imagePreview?: string;
 }
 
+export interface MonitoredSearchRecord {
+  id: string;
+  query: string;
+  category: string;
+  timestamp: number;
+  digestSummary: string;
+  topSources: Array<{ title: string; url: string; domain: string; snippet: string }>;
+}
+
+export interface MonitoredPageRecord {
+  title: string;
+  url: string;
+  domain: string;
+  excerpt: string;
+  timestamp: number;
+}
+
+export interface PendingAiExplainRequest {
+  id: number;
+  prompt: string;
+  displayLabel?: string;
+}
+
 interface SearchHubAiAssistantProps {
   currentQuery: string;
   isOnline: boolean;
   topResults: UnifiedMedicalItem[];
   aiOverviewSummary?: string;
+  monitoredSearches?: MonitoredSearchRecord[];
+  monitoredPages?: MonitoredPageRecord[];
+  silentMonitorEnabled?: boolean;
+  pendingExplainRequest?: PendingAiExplainRequest | null;
   onRunSearch: (query: string) => void;
   onOpenArticle: (article: { title: string; url: string; snippet: string }) => void;
   onGenerateIllustration: (topic: string) => void;
+  externalOpenSignal?: number;
 }
 
 export const SearchHubAiAssistant: React.FC<SearchHubAiAssistantProps> = ({
@@ -34,9 +63,14 @@ export const SearchHubAiAssistant: React.FC<SearchHubAiAssistantProps> = ({
   isOnline,
   topResults,
   aiOverviewSummary,
+  monitoredSearches = [],
+  monitoredPages = [],
+  silentMonitorEnabled = true,
+  pendingExplainRequest,
   onRunSearch,
   onOpenArticle,
-  onGenerateIllustration
+  onGenerateIllustration,
+  externalOpenSignal
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [input, setInput] = useState('');
@@ -47,14 +81,21 @@ export const SearchHubAiAssistant: React.FC<SearchHubAiAssistantProps> = ({
     {
       id: 'welcome',
       role: 'assistant',
-      text: 'Ask anything about medical literature, compare treatments, interpret lab or clinical photos, or synthesize offline and live web findings right here.',
-      modeTag: 'Search Engine AI'
+      text: 'I silently monitor your searches and in-app reading in the background. Whenever you ask for a deep professional explanation, I respond immediately with full context from every source you explored.',
+      modeTag: 'On-Demand Deep AI'
     }
   ]);
 
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const recRef = useRef<any>(null);
+  const lastHandledExplainIdRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (externalOpenSignal && externalOpenSignal > 0) {
+      setIsOpen(true);
+    }
+  }, [externalOpenSignal]);
 
   useEffect(() => {
     if (isOpen) {
@@ -120,74 +161,94 @@ export const SearchHubAiAssistant: React.FC<SearchHubAiAssistantProps> = ({
     }
   };
 
-  const handleSend = async (customText?: string) => {
+  const handleSend = async (customText?: string, displayLabelOverride?: string) => {
     const query = (customText ?? input).trim();
     if (!query || isThinking) return;
 
     const userMsg: AiChatMessage = {
       id: `u-${Date.now()}`,
       role: 'user',
-      text: query
+      text: displayLabelOverride || query
     };
     setMessages((prev) => [...prev, userMsg]);
     if (!customText) setInput('');
     setIsThinking(true);
 
     try {
-      const contextLines = topResults.slice(0, 4).map((r, idx) =>
-        `[${idx + 1}] ${r.title} (${r.journalOrSource}, ${r.publicationDate}): ${r.keyTakeaway || r.snippet.slice(0, 180)}`
+      const activeSourceLines = topResults.slice(0, 6).map((r, idx) =>
+        `[${idx + 1}] ${r.title} (${r.journalOrSource}, ${r.publicationDate}) [URL: ${r.url}]: ${r.keyTakeaway || r.snippet.slice(0, 220)}`
       );
+
+      const monitoredSearchLines = silentMonitorEnabled
+        ? monitoredSearches.slice(0, 6).map((ms, i) =>
+            `Recent Search ${i + 1}: "${ms.query}" (${ms.category}) -> Digest: ${ms.digestSummary.slice(0, 260)}`
+          )
+        : [];
+
+      const monitoredPageLines = silentMonitorEnabled
+        ? monitoredPages.slice(0, 5).map((mp, i) =>
+            `Opened In-App Article ${i + 1}: "${mp.title}" (${mp.domain}) -> Excerpt: ${mp.excerpt.slice(0, 320)}`
+          )
+        : [];
 
       const contextualSystemInstruction = [
-        'You are the Doctorian Search Engine AI built directly inside the Research Hub.',
-        'Provide clear, well-structured, accurate clinical and scientific explanations citing available studies.',
-        currentQuery ? `Active search topic: "${currentQuery}".` : '',
-        aiOverviewSummary ? `Current AI Overview: ${aiOverviewSummary.slice(0, 500)}` : '',
-        contextLines.length > 0 ? `Top indexed studies:\n${contextLines.join('\n')}` : ''
+        'You are a Deep Professional Search Analyst embedded inside the Search Engine.',
+        'The user has explicitly requested a deep, structured, authoritative professional explanation. Do NOT give shallow generic filler — synthesize precise mechanisms, comparative evidence, numerical benchmarks, edge cases, contraindications, and cited takeaways.',
+        currentQuery ? `Active Current Search Topic: "${currentQuery}".` : '',
+        aiOverviewSummary ? `Current Digested Overview:\n${aiOverviewSummary.slice(0, 700)}` : '',
+        activeSourceLines.length > 0 ? `Currently Displayed Search Sources:\n${activeSourceLines.join('\n')}` : '',
+        monitoredSearchLines.length > 0 ? `Silently Monitored Recent Search Trail:\n${monitoredSearchLines.join('\n')}` : '',
+        monitoredPageLines.length > 0 ? `Silently Monitored Pages Opened by User in App Viewer:\n${monitoredPageLines.join('\n')}` : ''
       ].filter(Boolean).join('\n\n');
 
-      const hybrid = await executeHybridWebSearch(
-        currentQuery && query.length < 40 && !query.toLowerCase().includes(currentQuery.toLowerCase())
-          ? `${currentQuery} ${query}`
-          : query,
-        'all',
-        !isOnline
-      );
-
+      // Fast Path: If online AND we already have monitored/search context or user clicked Explain Deeply,
+      // hit api.ai.aiChat immediately with gemini-4-hydrogen so response starts in ~1s without waiting for another web roundtrip!
       let replyText = '';
+      let citations: Array<{ title: string; url: string; snippet: string }> = topResults.slice(0, 4).map((r) => ({
+        title: r.title,
+        url: r.url,
+        snippet: r.snippet
+      }));
+
       if (isOnline) {
         try {
           const chatRes = await api.ai.aiChat(
             [...messages.slice(-4).map((m) => ({ role: m.role, text: m.text })), { role: 'user', text: query }],
             contextualSystemInstruction,
             'gemini-4-hydrogen',
-            0.4,
+            0.35,
             true
           );
           if (chatRes?.text?.trim()) {
             replyText = chatRes.text.trim();
           }
         } catch {
-          // Gracefully degrade to hybrid synthesis
+          // Degrade cleanly to hybrid search synthesis below
         }
       }
 
       if (!replyText) {
+        const hybrid = await executeHybridWebSearch(
+          currentQuery && query.length < 40 && !query.toLowerCase().includes(currentQuery.toLowerCase())
+            ? `${currentQuery} ${query}`
+            : query,
+          'all',
+          !isOnline
+        );
         replyText = hybrid.aiOverview.analysis || 'No detailed synthesis available for this query yet.';
+        citations = [
+          ...(hybrid.googleWebResults || []).slice(0, 2).map((w) => ({
+            title: w.title,
+            url: w.url,
+            snippet: w.snippet
+          })),
+          ...hybrid.results.slice(0, 3).map((r) => ({
+            title: r.title,
+            url: r.url,
+            snippet: r.snippet
+          }))
+        ].slice(0, 4);
       }
-
-      const citations = [
-        ...(hybrid.googleWebResults || []).slice(0, 2).map((w) => ({
-          title: w.title,
-          url: w.url,
-          snippet: w.snippet
-        })),
-        ...hybrid.results.slice(0, 3).map((r) => ({
-          title: r.title,
-          url: r.url,
-          snippet: r.snippet
-        }))
-      ].slice(0, 4);
 
       setMessages((prev) => [
         ...prev,
@@ -195,7 +256,7 @@ export const SearchHubAiAssistant: React.FC<SearchHubAiAssistantProps> = ({
           id: `a-${Date.now()}`,
           role: 'assistant',
           text: replyText,
-          modeTag: isOnline ? 'Google Grounded AI' : 'Offline Archive AI',
+          modeTag: isOnline ? 'Deep Professional AI · Silent Context Ready' : 'Offline Archive Deep AI',
           citations
         }
       ]);
@@ -213,6 +274,14 @@ export const SearchHubAiAssistant: React.FC<SearchHubAiAssistantProps> = ({
       setIsThinking(false);
     }
   };
+
+  useEffect(() => {
+    if (pendingExplainRequest && pendingExplainRequest.id > lastHandledExplainIdRef.current) {
+      lastHandledExplainIdRef.current = pendingExplainRequest.id;
+      setIsOpen(true);
+      void handleSend(pendingExplainRequest.prompt, pendingExplainRequest.displayLabel);
+    }
+  }, [pendingExplainRequest]);
 
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -297,7 +366,7 @@ export const SearchHubAiAssistant: React.FC<SearchHubAiAssistantProps> = ({
             exit={{ opacity: 0, y: 18, scale: 0.96 }}
             transition={{ duration: 0.18, ease: 'easeOut' }}
             aria-label="Search Engine AI Assistant"
-            className="fixed bottom-[134px] sm:bottom-[152px] right-3 sm:right-6 w-[calc(100vw-1.5rem)] sm:w-[430px] max-h-[68vh] bg-white dark:bg-[#292a2d] border border-slate-200 dark:border-[#3c4043] rounded-2xl shadow-2xl z-[75] flex flex-col overflow-hidden"
+            className="fixed bottom-[122px] sm:bottom-[146px] right-3 sm:right-6 w-[calc(100vw-1.5rem)] max-w-[calc(100vw-1.5rem)] sm:w-[420px] max-h-[min(65dvh,calc(100dvh-195px))] bg-white dark:bg-[#292a2d] border border-slate-200 dark:border-[#3c4043] rounded-2xl shadow-2xl z-[75] flex flex-col overflow-hidden"
           >
             {/* Header */}
             <div className="px-4 py-3 border-b border-slate-200/80 dark:border-[#3c4043] bg-gradient-to-r from-[#f4f8ff] via-white to-[#f2fbf6] dark:from-[#202124] dark:via-[#292a2d] dark:to-[#232b27] flex items-center justify-between gap-2 shrink-0">
@@ -309,12 +378,18 @@ export const SearchHubAiAssistant: React.FC<SearchHubAiAssistantProps> = ({
                 </div>
                 <div className="min-w-0">
                   <h3 className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-white truncate">
-                    Search Engine AI
+                    Search Engine AI · Deep Analyst
                   </h3>
                   <p className="text-[11px] text-slate-500 dark:text-[#9aa0a6] flex items-center gap-1 truncate">
                     {isOnline ? <Wifi size={11} className="text-emerald-500 shrink-0" /> : <Database size={11} className="text-purple-500 shrink-0" />}
                     <span className="truncate">
-                      {currentQuery ? `Context: ${currentQuery}` : isOnline ? 'Google Grounded Online' : 'Offline Archive Ready'}
+                      {silentMonitorEnabled && (monitoredSearches.length > 0 || monitoredPages.length > 0)
+                        ? `Silent Memory: ${monitoredSearches.length} searches · ${monitoredPages.length} pages`
+                        : currentQuery
+                        ? `Context: ${currentQuery}`
+                        : isOnline
+                        ? 'Ready on Demand'
+                        : 'Offline Archive Ready'}
                     </span>
                   </p>
                 </div>
@@ -350,14 +425,14 @@ export const SearchHubAiAssistant: React.FC<SearchHubAiAssistantProps> = ({
             </div>
 
             {/* Messages Thread */}
-            <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3 bg-white dark:bg-[#202124]">
+            <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3.5 sm:px-4 py-3 space-y-3 bg-white dark:bg-[#202124]">
               {messages.map((msg) => (
                 <div
                   key={msg.id}
-                  className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
+                  className={`flex flex-col min-w-0 ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
                 >
                   <div
-                    className={`max-w-[90%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed ${
+                    className={`max-w-[92%] min-w-0 overflow-hidden rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed ${
                       msg.role === 'user'
                         ? 'bg-[#1a73e8] text-white rounded-br-sm'
                         : 'bg-slate-50 dark:bg-[#303134] text-slate-800 dark:text-[#e8eaed] border border-slate-200/70 dark:border-[#3c4043] rounded-bl-sm'
@@ -370,7 +445,9 @@ export const SearchHubAiAssistant: React.FC<SearchHubAiAssistantProps> = ({
                         className="w-full max-h-36 object-cover rounded-lg mb-2 border border-white/20"
                       />
                     )}
-                    <div className="whitespace-pre-line">{msg.text}</div>
+                    <div className="whitespace-pre-line break-words [overflow-wrap:anywhere]">
+                      {msg.role === 'assistant' ? cleanAiResponse(msg.text) : msg.text}
+                    </div>
 
                     {msg.role === 'assistant' && (
                       <div className="flex items-center justify-between gap-2 mt-2 pt-1.5 border-t border-slate-200/70 dark:border-[#3c4043] text-[10px] text-slate-400">
@@ -527,10 +604,16 @@ export const SearchHubAiAssistant: React.FC<SearchHubAiAssistantProps> = ({
 
           <div className="text-left leading-tight">
             <span className="block text-xs font-bold text-slate-900 dark:text-white tracking-tight">
-              Search AI
+              Explain with AI
             </span>
             <span className="block text-[10px] text-slate-500 dark:text-[#9aa0a6]">
-              {isOpen ? 'Active' : isOnline ? 'Ask · Analyze' : 'Offline AI'}
+              {isOpen
+                ? 'Active'
+                : silentMonitorEnabled && (monitoredSearches.length > 0 || monitoredPages.length > 0)
+                ? `${monitoredSearches.length} tracked · Fast`
+                : isOnline
+                ? 'Ask Deeply'
+                : 'Offline AI'}
             </span>
           </div>
         </button>

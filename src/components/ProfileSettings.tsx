@@ -93,6 +93,7 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
   const [displayName, setDisplayName] = useState(user?.displayName || '');
   const [photoURL, setPhotoURL] = useState(user?.photoURL || '');
   const [phone, setPhone] = useState(user?.phone || '');
+  const [recoveryEmail, setRecoveryEmail] = useState(user?.recoveryEmail || '');
   const [address, setAddress] = useState(user?.address || '');
   const [facility, setFacility] = useState(
     user?.facility || (user as any)?.hospitalAffiliation || ''
@@ -149,6 +150,7 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
     setDisplayName(user.displayName || '');
     setPhotoURL(user.photoURL || '');
     setPhone(user.phone || '');
+    setRecoveryEmail(user.recoveryEmail || '');
     setAddress(user.address || '');
     setFacility(user.facility || (user as any).hospitalAffiliation || '');
     setSpecialty(user.specialty || (user as any).doctorDetails?.specialty || '');
@@ -287,6 +289,7 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
         displayName: displayName.trim(),
         photoURL: photoURL || undefined,
         phone: phone.trim(),
+        recoveryEmail: recoveryEmail.trim(),
         address: address.trim(),
         facility: facility.trim(),
         specialty: specialty.trim(),
@@ -307,6 +310,7 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
         displayName: updated.displayName || displayName.trim(),
         photoURL: updated.photoURL ?? photoURL,
         phone: updated.phone ?? phone.trim(),
+        recoveryEmail: updated.recoveryEmail ?? recoveryEmail.trim(),
         address: updated.address ?? address.trim(),
         facility: updated.facility ?? facility.trim(),
         specialty: updated.specialty ?? specialty.trim(),
@@ -536,10 +540,10 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
               <div>
                 <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                   <User size={18} className="text-emerald-500" />
-                  <span>Profile & Group Chat Routing</span>
+                  <span>Profile &amp; Chat Routing</span>
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Your address and interests automatically route targeted group and broadcast messages to your inbox.
+                  Your address, recovery email, and interests configure account recovery and chat routing.
                 </p>
               </div>
               <input
@@ -580,6 +584,22 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
                     readOnly
                     value={user?.email || ''}
                     className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800/40 text-sm text-slate-500 dark:text-slate-400 cursor-not-allowed"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                  Recovery Email (Backup Gmail for Account Recovery)
+                </label>
+                <div className="relative">
+                  <Mail size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="email"
+                    value={recoveryEmail}
+                    onChange={(e) => setRecoveryEmail(e.target.value)}
+                    placeholder="backup@gmail.com"
+                    className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0b1320] text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
                   />
                 </div>
               </div>
@@ -726,7 +746,7 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
             {/* Interests Tag Selector */}
             <div className="space-y-3 pt-2">
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                Interests & Topics (Powers Group Chat Interest Delivery)
+                Interests &amp; Topics (Powers Chat Interest Delivery)
               </label>
               <div className="flex flex-wrap gap-2">
                 {allInterestOptions.map((tag) => {

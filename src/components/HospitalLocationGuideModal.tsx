@@ -146,12 +146,18 @@ export const HospitalLocationGuideModal: React.FC<HospitalLocationGuideModalProp
                 src={hospital.photoUrl}
                 alt={hospital.name}
                 referrerPolicy="no-referrer"
+                onError={(e) => {
+                  (e.currentTarget as HTMLImageElement).src = '/hospitals/mulago_real.jpg';
+                }}
                 className="w-full h-full object-cover"
               />
               <div className="absolute inset-0 bg-gradient-to-t from-[#03091a] via-transparent to-black/30" />
               <div className="absolute top-3 left-3 flex items-center gap-2">
                 <span className="px-2.5 py-1 rounded-full bg-black/70 border border-cyan-400/50 text-[10px] font-black text-cyan-300 backdrop-blur-sm">
                   {isGpsLive ? '● GPS LIVE' : '● LOCATION SYNCED'}
+                </span>
+                <span className="px-2 py-0.5 rounded-full bg-blue-600/80 text-[9px] font-mono font-bold text-white">
+                  Google Maps Photo
                 </span>
               </div>
               <div className="absolute bottom-3 left-3 right-3">
@@ -382,6 +388,9 @@ export const HospitalLocationGuideModal: React.FC<HospitalLocationGuideModalProp
                         src={item.hospital.photoUrl}
                         alt={item.hospital.name}
                         referrerPolicy="no-referrer"
+                        onError={(e) => {
+                          (e.currentTarget as HTMLImageElement).src = '/hospitals/mulago_real.jpg';
+                        }}
                         className="w-full h-full object-cover"
                       />
                       <div className="absolute inset-0 bg-gradient-to-t from-[#061026] via-transparent to-black/20" />

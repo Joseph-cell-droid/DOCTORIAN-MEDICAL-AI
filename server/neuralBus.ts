@@ -584,6 +584,27 @@ function mapRowToSignal(row: any): PersistedNeuralMessage {
   };
 }
 
+function getCustomRoomMemberIdsForChannel(channel?: string | null, recipientId?: string | null): Set<string> | null {
+  try {
+    const ch = String(channel || '').trim();
+    const rec = String(recipientId || '').trim();
+    if (!ch && !rec.startsWith('room:')) return null;
+    const room = db
+      .prepare('SELECT id FROM custom_comm_rooms WHERE channel = ? OR id = ? LIMIT 1')
+      .get(ch, rec || `room:${ch}`) as { id: string } | undefined;
+    if (!room && !ch.startsWith('grp_')) {
+      return null;
+    }
+    const targetRoomId = room?.id || `room:${ch}`;
+    const rows = db
+      .prepare('SELECT user_id FROM custom_comm_room_members WHERE room_id = ?')
+      .all(targetRoomId) as Array<{ user_id: string }>;
+    return new Set(rows.map((r) => String(r.user_id)));
+  } catch {
+    return null;
+  }
+}
+
 function broadcastToSockets(signal: PersistedNeuralMessage) {
   const frame = JSON.stringify({
     type: `neural:${signal.eventType}`,
@@ -600,6 +621,8 @@ function broadcastToSockets(signal: PersistedNeuralMessage) {
     signal.recipientId !== 'all' &&
     !signal.recipientId.startsWith('role:') &&
     !signal.recipientId.startsWith('room:');
+
+  const groupMemberSet = getCustomRoomMemberIdsForChannel(signal.channel, signal.recipientId);
 
   const isPrivateTargeted =
     signal.targetedOnly === true ||
@@ -620,6 +643,32 @@ function broadcastToSockets(signal: PersistedNeuralMessage) {
 
   for (const client of activeClients) {
     if (client.ws.readyState !== WebSocket.OPEN) continue;
+
+    // Strict member-only delivery for custom groups: ONLY registered members inside that group receive alerts/messages
+    if (groupMemberSet !== null) {
+      if (!groupMemberSet.has(client.userId)) {
+        continue;
+      }
+      if (hasTargeting && signal.senderId !== client.userId) {
+        const matched = doesRecipientMatchTargeting(
+          { address: client.address, interests: client.interests, specialty: client.specialty },
+          {
+            audienceMode: signal.audienceMode,
+            targetAddress: signal.targetAddress,
+            targetInterests: signal.targetInterests
+          }
+        );
+        if (!matched) {
+          continue;
+        }
+      }
+      try {
+        client.ws.send(frame);
+      } catch {
+        // Ignore broken pipes
+      }
+      continue;
+    }
 
     // Strict participant-only delivery for private doctor/mentor sensor & call alarms
     if (isPrivateTargeted) {
@@ -946,6 +995,15 @@ export function queryNeuralMessages(opts: {
   userRole?: string;
   limit?: number;
 }): PersistedNeuralMessage[] {
+  if (opts.channel) {
+    const channelMembers = getCustomRoomMemberIdsForChannel(opts.channel, null);
+    if (channelMembers !== null) {
+      if (!opts.userId || !channelMembers.has(opts.userId)) {
+        return [];
+      }
+    }
+  }
+
   const conditions: string[] = [];
   const params: any[] = [];
 
@@ -978,6 +1036,13 @@ export function queryNeuralMessages(opts: {
     .all(...params, limit) as any[];
 
   const mapped = rows.reverse().map(mapRowToSignal).filter((sig) => {
+    // Exclude private custom group messages from general feeds unless the viewer is a member of that group
+    if (!opts.channel) {
+      const members = getCustomRoomMemberIdsForChannel(sig.channel, sig.recipientId);
+      if (members !== null && (!opts.userId || !members.has(opts.userId))) {
+        return false;
+      }
+    }
     const isPrivate =
       sig.targetedOnly === true ||
       sig.payload?.targetedOnly === true ||

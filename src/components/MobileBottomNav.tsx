@@ -88,11 +88,11 @@ export const ALL_APP_PAGES: PageItem[] = [
   },
   {
     id: 'server_network',
-    label: 'Group Messenger & Mesh',
-    subtitle: 'Online & offline group chat + SMS',
+    label: 'Chat',
+    subtitle: 'Online & offline chats + SMS',
     category: 'core',
     icon: <MessageSquare size={20} className="text-emerald-600" />,
-    badge: 'GROUP',
+    badge: 'CHAT',
   },
   {
     id: 'symptoms',
@@ -672,14 +672,14 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
             )}
           </div>
 
-          {/* 4. Group Chat */}
+          {/* 4. Chat */}
           <button
             type="button"
             onClick={() => {
               setIsSwitcherOpen(false);
               onNavigate('server_network');
             }}
-            aria-label={t('Group Chat')}
+            aria-label={t('Chat')}
             className="flex-1 min-h-[48px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition-all cursor-pointer active:scale-95"
           >
             <div
@@ -696,7 +696,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
                 isSmsActive ? 'font-bold text-emerald-700 dark:text-emerald-300' : 'font-medium text-slate-500 dark:text-slate-400'
               }`}
             >
-              {t('Group Chat')}
+              {t('Chat')}
             </span>
           </button>
 

@@ -525,12 +525,12 @@ export const LiveAlarmNotificationCenter: React.FC<LiveAlarmNotificationCenterPr
               transition={{ duration: 0.16 }}
               className={
                 hideTrigger
-                  ? 'fixed left-3 right-3 bottom-20 sm:left-auto sm:right-6 sm:bottom-24 sm:w-[420px] bg-white dark:bg-[#07112a] rounded-3xl shadow-2xl border border-slate-200 dark:border-cyan-500/30 overflow-hidden z-[150]'
-                  : 'fixed left-2.5 right-2.5 top-14 sm:absolute sm:left-auto sm:right-0 sm:top-auto sm:mt-3 sm:w-[410px] bg-white dark:bg-[#07112a] rounded-3xl shadow-2xl border border-slate-200 dark:border-cyan-500/25 overflow-hidden z-50'
+                  ? 'fixed left-3 right-3 bottom-20 sm:left-auto sm:right-6 sm:bottom-24 sm:w-[420px] bg-white dark:bg-[#192742] rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-700/80 overflow-hidden z-[150]'
+                  : 'fixed left-2.5 right-2.5 top-14 sm:absolute sm:left-auto sm:right-0 sm:top-auto sm:mt-3 sm:w-[410px] bg-white dark:bg-[#192742] rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-700/80 overflow-hidden z-50'
               }
             >
               {/* Header & Mode Switcher */}
-              <div className="px-4 pt-3.5 pb-3 border-b border-slate-100 dark:border-slate-800/80 space-y-2.5 bg-slate-50/70 dark:bg-[#0a183b]/70">
+              <div className="px-4 pt-3.5 pb-3 border-b border-slate-100 dark:border-slate-700/70 space-y-2.5 bg-slate-50/70 dark:bg-[#1f3050]/85">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
                     <div className="w-8 h-8 rounded-xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center text-cyan-600 dark:text-cyan-300 shrink-0">
@@ -625,7 +625,7 @@ export const LiveAlarmNotificationCenter: React.FC<LiveAlarmNotificationCenterPr
               {activeTab === 'feed' ? (
                 <div>
                   {/* Filter Bar */}
-                  <div className="px-3.5 py-2 border-b border-slate-100 dark:border-slate-800/70 flex items-center justify-between gap-2 bg-white dark:bg-[#07112a]">
+                  <div className="px-3.5 py-2 border-b border-slate-100 dark:border-slate-700/70 flex items-center justify-between gap-2 bg-white dark:bg-[#192742]">
                     <div className="flex items-center gap-1">
                       {(
                         [
@@ -759,7 +759,7 @@ export const LiveAlarmNotificationCenter: React.FC<LiveAlarmNotificationCenterPr
                   </div>
 
                   {/* Footer Actions */}
-                  <div className="px-4 py-2.5 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2 bg-slate-50/70 dark:bg-[#0a183b]/70">
+                  <div className="px-4 py-2.5 border-t border-slate-100 dark:border-slate-700/70 flex items-center justify-between gap-2 bg-slate-50/70 dark:bg-[#1f3050]/85">
                     <button
                       type="button"
                       onClick={markAllAsRead}

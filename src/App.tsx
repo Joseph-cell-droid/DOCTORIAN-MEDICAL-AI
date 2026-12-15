@@ -116,7 +116,6 @@ import {
   startAutoBackgroundAlarmEngine,
   evaluateVitalsForAutomaticAlarm
 } from './utils/doctorMentorAlarmEngine';
-import { useAppUpdate } from './utils/appUpdateManager';
 
 function safeLazy<P extends object = any>(
   importFn: () => Promise<any>,
@@ -261,6 +260,7 @@ const AppointmentsView = safeLazy(() => import("./components/AppointmentsView"),
 
 const josephPortrait = "/portraits/akora_joseph.jpg";
 import { AmbientBubbleBackground } from "./components/AmbientBubbleBackground";
+import { SmartScrollAssist } from "./components/SmartScrollAssist";
 import { Soundscape } from "./utils/soundscape";
 import type { HealthTip } from "./components/HealthTipModal";
 import {
@@ -306,22 +306,21 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
   render() {
     if (this.state.hasError) {
       return (
-        <div className="h-screen w-screen bg-slate-950 flex flex-col items-center justify-center p-6 text-center overflow-auto font-sans relative selection:bg-cyan-500 selection:text-white">
-          {/* Animated Neural Background Gradients */}
-          <div className="absolute top-1/4 left-1/4 w-96 h-96 bg-cyan-500/10 rounded-full blur-[120px] pointer-events-none animate-pulse" />
+        <div className="h-screen w-screen bg-[#131d31] flex flex-col items-center justify-center p-6 text-center overflow-auto font-sans relative selection:bg-cyan-500 selection:text-white">
+          {/* Soft Atmospheric Background Gradients */}
+          <div className="absolute top-1/4 left-1/4 w-96 h-96 bg-cyan-500/10 rounded-full blur-[120px] pointer-events-none" />
           <div className="absolute bottom-1/4 right-1/4 w-96 h-96 bg-indigo-500/10 rounded-full blur-[120px] pointer-events-none" />
 
-          <div className="max-w-2xl w-full bg-slate-900/90 backdrop-blur-2xl shadow-2xl rounded-[3rem] border border-cyan-500/20 p-8 md:p-12 relative overflow-hidden flex flex-col items-center">
+          <div className="max-w-2xl w-full bg-[#1b2944]/95 backdrop-blur-2xl shadow-2xl rounded-[3rem] border border-slate-700/70 p-8 md:p-12 relative overflow-hidden flex flex-col items-center">
             
             {/* Top Badge */}
-            <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-cyan-500/10 border border-cyan-500/30 text-cyan-400 text-xs font-mono font-bold uppercase tracking-widest mb-6">
-              <span className="w-2 h-2 rounded-full bg-cyan-400 animate-ping" />
-              Doctorian Neural OS v3.5.0 • Smart Recovery
+            <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-cyan-500/10 border border-cyan-500/25 text-cyan-300 text-xs font-mono font-bold uppercase tracking-widest mb-6">
+              Doctorian Neural OS v3.5.0 · Smart Recovery
             </div>
 
             {/* Icon header */}
-            <div className="w-20 h-20 rounded-3xl bg-gradient-to-br from-cyan-500/20 to-blue-500/20 flex items-center justify-center text-cyan-400 mb-6 relative z-10 border border-cyan-500/40 shadow-inner">
-              <ShieldAlert size={36} className="animate-bounce" />
+            <div className="w-20 h-20 rounded-3xl bg-gradient-to-br from-cyan-500/20 to-blue-500/20 flex items-center justify-center text-cyan-400 mb-6 relative z-10 border border-cyan-500/35 shadow-inner">
+              <ShieldAlert size={36} />
             </div>
 
             <h1 className="text-3xl font-black text-white mb-3 relative z-10 tracking-tight">
@@ -504,7 +503,7 @@ const viewNamesMap: Record<string, string> = {
   illustrator: '3D Anatomical & Surgical Illustrator',
   diagnostic_lab: 'Diagnostic Laboratory Analyser',
   emergency: 'Emergency SOS & Trauma Response',
-  training: 'Neural Model Training Engine',
+  training: 'African Languages AI & Sunbird Studio',
   tasks: 'Clinical System Queue & Tasks',
   clinical_roadmap: 'Clinical Appointments & Consultations',
   anomaly_detail: 'Clinical Anomaly Diagnostics',
@@ -529,7 +528,7 @@ const viewNamesMap: Record<string, string> = {
 };
 
 export default function App() {
-  const appUpdate = useAppUpdate();
+  const APP_DISPLAY_VERSION = '3.5.0';
   const [updateFeedbackMsg, setUpdateFeedbackMsg] = useState<string | null>(null);
   const [isAndroid, setIsAndroid] = useState(false);
   const [isTutorialOpen, setIsTutorialOpen] = useState(false);
@@ -1088,7 +1087,7 @@ export default function App() {
     };
   }, [currentLanguage]);
 
-  const [currentView, _setCurrentView] = useState<'home' | 'ambient_scribe' | 'monitor' | 'features' | 'about' | 'learn_more' | 'records' | 'profile' | 'admin' | 'specialist' | 'neuro' | 'vitality' | 'meds' | 'fitness' | 'symptoms' | 'biosecurity' | 'ai_nexus' | 'illustrator' | 'diagnostic_lab' | 'emergency' | 'emergency_sms' | 'training' | 'tasks' | 'clinical_roadmap' | 'anomaly_detail' | 'health_matrix' | 'autonomous_sync' | 'dev_portal' | 'gsm_sms_gateway' | 'billing' | 'health_trace' | 'biomatic' | 'genomic_longevity' | 'systems_hub' | 'doctors_dashboard' | 'server_network' | 'nextgen_tech' | 'app_medics' | 'settings' | 'smart_watch' | ResourceType>('home');
+  const [currentView, _setCurrentView] = useState<'home' | 'ambient_scribe' | 'monitor' | 'features' | 'about' | 'learn_more' | 'records' | 'profile' | 'admin' | 'specialist' | 'neuro' | 'vitality' | 'meds' | 'fitness' | 'symptoms' | 'biosecurity' | 'ai_nexus' | 'illustrator' | 'diagnostic_lab' | 'emergency' | 'emergency_sms' | 'training' | 'tasks' | 'clinical_roadmap' | 'anomaly_detail' | 'health_matrix' | 'autonomous_sync' | 'dev_portal' | 'gsm_sms_gateway' | 'billing' | 'health_trace' | 'biomatic' | 'genomic_longevity' | 'systems_hub' | 'doctors_dashboard' | 'server_network' | 'nextgen_tech' | 'app_medics' | 'settings' | 'telemedicine' | 'smart_watch' | ResourceType>('home');
   const nearestHospitalData = useNearestHospital();
   const [isDoctorianProfileModalOpen, setIsDoctorianProfileModalOpen] = useState(false);
   const [isDoctorVerifyOpen, setIsDoctorVerifyOpen] = useState(false);
@@ -1163,6 +1162,12 @@ export default function App() {
       setIsAdminAuthenticated(true);
     }
 
+    const viewport = document.getElementById('app-scroll-viewport');
+    const prevScrollMap = (window as any).__doctorianViewScroll || ((window as any).__doctorianViewScroll = {});
+    if (viewport && currentView) {
+      prevScrollMap[currentView] = viewport.scrollTop;
+    }
+
     _setCurrentView(target);
     recordUserInterest(String(target));
 
@@ -1179,11 +1184,11 @@ export default function App() {
       };
     });
 
-    // Restores viewport scroll to the top for seamless navigation
-    window.scrollTo({ top: 0, behavior: 'instant' as any });
-    const viewport = document.getElementById('app-scroll-viewport');
+    // Smoothly scroll to top for seamless navigation (respects reduced-motion CSS)
     if (viewport) {
-      viewport.scrollTop = 0;
+      viewport.scrollTo({ top: 0, behavior: 'smooth' });
+    } else {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     }
     if (!currentLanguage.startsWith('English')) {
       window.setTimeout(() => window.dispatchEvent(new CustomEvent('local_translations_updated')), 120);
@@ -1193,31 +1198,47 @@ export default function App() {
 
   const handleGoPrev = () => {
     if (navigationHistory.index <= 0) return;
+    const viewport = document.getElementById('app-scroll-viewport');
+    const prevScrollMap = (window as any).__doctorianViewScroll || ((window as any).__doctorianViewScroll = {});
+    if (viewport && currentView) {
+      prevScrollMap[currentView] = viewport.scrollTop;
+    }
     const nextIndex = navigationHistory.index - 1;
     const previousView = navigationHistory.stack[nextIndex];
     setNavigationHistory((prev) => ({ ...prev, index: nextIndex }));
     _setCurrentView(previousView);
 
-    window.scrollTo({ top: 0, behavior: 'instant' as any });
-    const viewport = document.getElementById('app-scroll-viewport');
-    if (viewport) {
-      viewport.scrollTop = 0;
-    }
+    const restoredTop = typeof prevScrollMap[previousView] === 'number' ? prevScrollMap[previousView] : 0;
+    requestAnimationFrame(() => {
+      if (viewport) {
+        viewport.scrollTo({ top: restoredTop, behavior: 'smooth' });
+      } else {
+        window.scrollTo({ top: restoredTop, behavior: 'smooth' });
+      }
+    });
     addToast(`Previous: ${viewNamesMap[previousView] || previousView}`, 'info');
   };
 
   const handleGoNext = () => {
     if (navigationHistory.index >= navigationHistory.stack.length - 1) return;
+    const viewport = document.getElementById('app-scroll-viewport');
+    const prevScrollMap = (window as any).__doctorianViewScroll || ((window as any).__doctorianViewScroll = {});
+    if (viewport && currentView) {
+      prevScrollMap[currentView] = viewport.scrollTop;
+    }
     const nextIndex = navigationHistory.index + 1;
     const forwardView = navigationHistory.stack[nextIndex];
     setNavigationHistory((prev) => ({ ...prev, index: nextIndex }));
     _setCurrentView(forwardView);
 
-    window.scrollTo({ top: 0, behavior: 'instant' as any });
-    const viewport = document.getElementById('app-scroll-viewport');
-    if (viewport) {
-      viewport.scrollTop = 0;
-    }
+    const restoredTop = typeof prevScrollMap[forwardView] === 'number' ? prevScrollMap[forwardView] : 0;
+    requestAnimationFrame(() => {
+      if (viewport) {
+        viewport.scrollTo({ top: restoredTop, behavior: 'smooth' });
+      } else {
+        window.scrollTo({ top: restoredTop, behavior: 'smooth' });
+      }
+    });
     addToast(`Next: ${viewNamesMap[forwardView] || forwardView}`, 'info');
   };
 
@@ -1329,11 +1350,13 @@ export default function App() {
   const [lastInsightFetchAt, setLastInsightFetchAt] = useState<number>(0);
   const [isDarkMode, setIsDarkMode] = useState(() => {
     if (typeof window !== 'undefined') {
-      const saved = localStorage.getItem('medical_dark_mode');
-      if (saved !== null) return saved === 'true';
-      return true;
+      const savedDoctorian = localStorage.getItem('doctorian_dark_mode');
+      if (savedDoctorian !== null) return savedDoctorian === 'true';
+      const savedLegacy = localStorage.getItem('medical_dark_mode');
+      if (savedLegacy !== null) return savedLegacy === 'true';
+      return false;
     }
-    return true;
+    return false;
   });
   const [isEyeCareMode, setIsEyeCareMode] = useState(() => {
     if (typeof window !== 'undefined') {
@@ -1924,9 +1947,10 @@ export default function App() {
       document.documentElement.classList.remove('dark');
     }
     localStorage.setItem('doctorian_dark_mode', isDarkMode.toString());
+    localStorage.setItem('medical_dark_mode', isDarkMode.toString());
     const themeMeta = document.querySelector('meta[name="theme-color"]');
     if (themeMeta) {
-      themeMeta.setAttribute('content', isDarkMode ? '#020817' : '#ffffff');
+      themeMeta.setAttribute('content', isDarkMode ? '#1d2e50' : '#eef5ff');
     }
   }, [isDarkMode]);
 
@@ -2167,8 +2191,9 @@ export default function App() {
       }).catch(console.error);
     }
 
-    // Defer light primary route warming until well after first paint & interaction so boot is instant
+    // Warm fast boot routes cleanly, then quietly pre-cache ALL remaining app features for complete offline capability
     let preloadCancelled = false;
+    let secondaryTimer: number | null = null;
     const warmPrimaryRoutes = async () => {
       if (preloadCancelled) return;
       const isForcedOffline = localStorage.getItem('medical_forced_offline') === 'true';
@@ -2177,17 +2202,26 @@ export default function App() {
       try {
         const { prefetchAllAppModules } = await import('./utils/offlineModulePreloader');
         await prefetchAllAppModules({ quickBoot: true });
+        if (preloadCancelled) return;
+        secondaryTimer = window.setTimeout(() => {
+          if (preloadCancelled || !navigator.onLine || localStorage.getItem('medical_forced_offline') === 'true') return;
+          if ('requestIdleCallback' in window) {
+            (window as any).requestIdleCallback(() => void prefetchAllAppModules({ includeSecondary: true }), { timeout: 4000 });
+          } else {
+            void prefetchAllAppModules({ includeSecondary: true });
+          }
+        }, 1200);
       } catch {
         // Silently ignore background warm errors; safeLazy loads modules on demand
       }
     };
     const idleTimer = window.setTimeout(() => {
       if ('requestIdleCallback' in window) {
-        (window as any).requestIdleCallback(() => void warmPrimaryRoutes(), { timeout: 3000 });
+        (window as any).requestIdleCallback(() => void warmPrimaryRoutes(), { timeout: 2500 });
       } else {
         void warmPrimaryRoutes();
       }
-    }, 4500);
+    }, 2200);
     const handleReconnectPreload = () => {
       void warmPrimaryRoutes();
     };
@@ -2216,6 +2250,7 @@ export default function App() {
     return () => {
       preloadCancelled = true;
       window.clearTimeout(idleTimer);
+      if (secondaryTimer !== null) window.clearTimeout(secondaryTimer);
       window.removeEventListener('online', handleReconnectPreload);
       window.removeEventListener('offline_action_queued', handleActionQueued);
       window.removeEventListener('offline_actions_synced', handleActionsSynced);
@@ -2958,9 +2993,6 @@ export default function App() {
               >
                 {tab.icon}
                 <span>{translate(tab.label, currentLanguage)}</span>
-                {isTabActive && (
-                  <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse shrink-0" />
-                )}
               </button>
             );
 
@@ -3007,7 +3039,7 @@ export default function App() {
     }
     return (
       <ErrorBoundary>
-        <Suspense fallback={<div className="min-h-screen bg-[#03091a] doctorian-canvas" />}>
+        <Suspense fallback={<div className="min-h-screen bg-[#eef5ff] dark:bg-[#1d2e50] doctorian-canvas" />}>
           <ModernAuthPage
             isDarkMode={isDarkMode}
             onToggleTheme={() => setIsDarkMode(!isDarkMode)}
@@ -3131,7 +3163,7 @@ export default function App() {
           </div>
         </div>
       )}
-      <div id="app-root-container" className="h-screen h-[100dvh] doctorian-canvas font-sans text-slate-900 dark:text-slate-100 selection:bg-blue-100 dark:selection:bg-blue-900 selection:text-blue-900 dark:selection:text-blue-100 transition-colors duration-300 flex flex-col overflow-hidden relative">
+      <div id="app-root-container" className="h-screen h-[100dvh] bg-[#edf4ff] dark:bg-[#1b2d50] font-sans text-slate-900 dark:text-slate-100 selection:bg-blue-100 dark:selection:bg-blue-900 selection:text-blue-900 dark:selection:text-blue-100 transition-colors duration-300 flex flex-col overflow-hidden relative">
         <AmbientBubbleBackground isDarkMode={isDarkMode} currentView={currentView} />
         <div ref={navigationContainerRef} className="fixed inset-0 z-[140] pointer-events-none" />
       <a 
@@ -3142,10 +3174,10 @@ export default function App() {
       </a>
 
       {/* Unified Android-Style Native Shell (No Desktop/Tablet Left Sidebar) */}
-      <div id="app-main-layout-wrapper" className="flex-1 flex flex-col h-full min-h-0 relative doctorian-canvas overflow-hidden z-10">
+      <div id="app-main-layout-wrapper" className="flex-1 flex flex-col h-full min-h-0 relative bg-transparent overflow-hidden z-10">
 
 
-        <div id="app-scroll-viewport" className={`flex-1 flex flex-col h-full min-h-0 overflow-x-hidden custom-scrollbar relative scroll-smooth overscroll-y-contain ${
+        <div id="app-scroll-viewport" className={`flex-1 flex flex-col h-full min-h-0 overflow-x-hidden smart-scroll-viewport custom-scrollbar relative scroll-smooth overscroll-y-contain ${
           currentView === 'ai_nexus' ? 'overflow-hidden' : 'overflow-y-auto'
         }`}>
         <div className="sticky top-0 z-[60] w-full flex flex-col pointer-events-none">
@@ -4049,10 +4081,67 @@ export default function App() {
             <AppSettingsPage
               onNavigate={setCurrentView}
               user={user}
+              onUpdateUser={(u) => setUser(u)}
+              onOpenTelemedicine={() => {
+                setTelehealthRoomId(undefined);
+                setTelehealthPeerInfo(null);
+                setIsTelehealthOpen(true);
+              }}
               addToast={(msg, type) => addToast(msg, type || 'info')}
               isDarkMode={isDarkMode}
               onToggleTheme={() => setIsDarkMode(!isDarkMode)}
             />
+          </motion.div>
+        ) : currentView === 'telemedicine' ? (
+          <motion.div
+            key="telemedicine"
+            initial={{ opacity: 0, scale: 0.98 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={{ opacity: 0, scale: 1.02 }}
+            className="w-full max-w-4xl mx-auto p-4 sm:p-8"
+          >
+            <div className="doctorian-thick-card p-6 sm:p-8 space-y-5 text-slate-900 dark:text-white">
+              <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 dark:border-blue-900/50 pb-4">
+                <div>
+                  <span className="text-[11px] font-black uppercase tracking-widest text-emerald-600 dark:text-emerald-400">
+                    HD Encrypted Clinical Video Relay
+                  </span>
+                  <h2 className="text-xl sm:text-2xl font-black mt-1">
+                    Doctorian Telemedicine Consultation Suite
+                  </h2>
+                  <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-300 mt-1">
+                    Connect with duty clinicians across Uganda or start an ambient SOAP consultation room.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCurrentView('home')}
+                  className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  Back to Home
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTelehealthRoomId(undefined);
+                    setTelehealthPeerInfo(null);
+                    setIsTelehealthOpen(true);
+                  }}
+                  className="doctorian-cta-btn px-6 py-3 rounded-2xl text-sm font-black cursor-pointer"
+                >
+                  Launch Live Video Consultation
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCurrentView('clinical_roadmap')}
+                  className="px-5 py-3 rounded-2xl border border-slate-200 dark:border-slate-700 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  Manage Scheduled Appointments
+                </button>
+              </div>
+            </div>
           </motion.div>
         ) : currentView === 'smart_watch' ? (
           <motion.div
@@ -4114,7 +4203,7 @@ export default function App() {
                       <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.9)]" />
                     </span>
                     <span className="font-mono text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-md bg-cyan-500/10 dark:bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 border border-cyan-500/30">
-                      v{appUpdate.currentVersion} · Mesh Live
+                      v{APP_DISPLAY_VERSION} · Mesh Live
                     </span>
                   </div>
 
@@ -4561,26 +4650,22 @@ export default function App() {
             animate={{ y: 0, opacity: 1 }}
             exit={{ y: '100%', opacity: 0.95 }}
             transition={{ type: 'spring', damping: 28, stiffness: 220 }}
-            className="relative w-full max-h-[85vh] bg-gradient-to-b from-white/95 to-slate-50/98 dark:from-slate-900/95 dark:to-slate-950/98 backdrop-blur-2xl rounded-t-[3rem] shadow-[0_-15px_50px_rgba(0,0,0,0.12)] dark:shadow-[0_-15px_50px_rgba(0,0,0,0.65)] overflow-hidden border-t-2 border-slate-100 dark:border-slate-800/80 flex flex-col pointer-events-auto pb-10"
+            className="relative w-full max-h-[85vh] bg-gradient-to-b from-white/98 to-slate-50/98 dark:from-[#1b2944]/98 dark:to-[#162238]/98 backdrop-blur-2xl rounded-t-3xl shadow-[0_-15px_50px_rgba(0,0,0,0.12)] dark:shadow-[0_-15px_50px_rgba(0,0,0,0.45)] overflow-hidden border-t border-slate-200 dark:border-slate-700/70 flex flex-col pointer-events-auto pb-10"
           >
             {/* Visual Pull Tab */}
-            <div className="w-14 h-1.5 bg-slate-200 dark:bg-slate-700/80 rounded-full mx-auto my-3.5 shrink-0 animate-pulse" />
+            <div className="w-12 h-1.5 bg-slate-300 dark:bg-slate-600/80 rounded-full mx-auto my-3 shrink-0" />
             
             {/* Drawer Header */}
-            <div className="px-8 pb-4 border-b border-slate-100 dark:border-slate-800/60 flex items-center justify-between shrink-0 bg-white/50 dark:bg-slate-900/40">
-              <div className="flex items-center gap-3.5">
-                <div className="relative p-3 bg-blue-50/80 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 rounded-2xl shadow-[inset_0_1px_2px_rgba(59,130,246,0.1)] border border-blue-100/40 dark:border-blue-900/30">
-                  <LayoutGrid size={20} className="relative z-10 animate-pulse" />
-                  <span className="absolute inset-0 rounded-2xl bg-blue-500/10 animate-ping opacity-75" />
+            <div className="px-6 pb-3.5 border-b border-slate-100 dark:border-slate-700/60 flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-3">
+                <div className="p-2.5 bg-blue-50 dark:bg-blue-500/15 text-blue-600 dark:text-blue-300 rounded-xl border border-blue-100 dark:border-blue-400/20">
+                  <LayoutGrid size={19} />
                 </div>
                 <div>
-                  <h3 className="text-base font-black text-slate-900 dark:text-white uppercase tracking-tight flex items-center gap-2">
-                    Systems Core
-                    <span className="text-[8px] font-extrabold px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/15 animate-pulse ml-1">
-                      LIVE
-                    </span>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white tracking-tight">
+                    Clinical Systems
                   </h3>
-                  <p className="text-[9px] font-black text-slate-400 dark:text-slate-500 uppercase tracking-widest">{user?.displayName || 'Authorized Session'}</p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">{user?.displayName || 'Authorized Session'}</p>
                 </div>
               </div>
               <button
@@ -4998,6 +5083,7 @@ export default function App() {
       </SafeNavErrorBoundary>
     )}
 
+    <SmartScrollAssist currentView={currentView} />
     <TwoFactorAlertModal user={user} onToast={addToast} />
 
   </div>

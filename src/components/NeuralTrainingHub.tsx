@@ -27,9 +27,24 @@ import {
   Download,
   Mic,
   Volume2,
-  Bot
+  VolumeX,
+  Bot,
+  Sparkles,
+  ArrowLeftRight,
+  Copy,
+  Upload,
+  Square,
+  Send,
+  MessageSquare,
+  Languages,
+  ShieldAlert,
+  FileCheck2,
+  Stethoscope,
+  ClipboardCheck,
+  Gauge
 } from 'lucide-react';
 import { api } from '../api';
+import { speechEngine } from '../utils/speechEngine';
 import { DoctorianLoader } from './DoctorianLoader';
 import {
   syncAndTrainLocalKnowledge,
@@ -39,6 +54,14 @@ import {
   getElectronHybridSyncStats
 } from '../services/localCpuModel';
 import { HUGGINGFACE_DATASET_CATALOG } from '../data/huggingfaceMedicalDatasets';
+import {
+  runMarathonTranslation,
+  getTranslationMemoryStats,
+  type MarathonTranslationMode,
+  type MarathonTranslationResult,
+  type MarathonProgressUpdate
+} from '../utils/marathonTranslator';
+import { setAppLanguage, useAppLanguage } from '../utils/translations';
 
 interface KnowledgeItem {
   id: string;
@@ -72,30 +95,322 @@ export const NeuralTrainingHub: React.FC<{ user?: any }> = ({ user }) => {
   const [hfOffset, setHfOffset] = useState<number>(100);
   const [hfCatalogInfo, setHfCatalogInfo] = useState<any[]>([]);
 
-  // Navigation
+  // Navigation & Sunbird AI African Languages Hub
   const [activeTab, setActiveTab] = useState<'dataset' | 'finetune' | 'smart' | 'translator'>('translator');
-  const [translatorSourceText, setTranslatorSourceText] = useState('Hello, welcome to Doctorian AI Clinical Suite. How can we assist your health today?');
+  const [selectedFeatureCard, setSelectedFeatureCard] = useState<'translate' | 'transcribe' | 'speech' | 'chatbot'>('translate');
+
+  const [currentAppLanguage, changeGlobalAppLanguage] = useAppLanguage();
+
+  // 1. Translate Content & Marathon Studio states
+  const [translatorSourceLang, setTranslatorSourceLang] = useState('English');
   const [translatorTargetLang, setTranslatorTargetLang] = useState('Luganda');
+  const [translatorMode, setTranslatorMode] = useState<MarathonTranslationMode>('clinical_breakdown');
+  const [translatorSourceText, setTranslatorSourceText] = useState('Hello, how are you feeling today? Take Paracetamol 500mg twice a day after eating food, drink clean water, and return if high fever persists.');
   const [translatorResultText, setTranslatorResultText] = useState('');
+  const [translatorProviderLabel, setTranslatorProviderLabel] = useState('Sunbird AI API v2');
   const [isTranslatingSunbird, setIsTranslatingSunbird] = useState(false);
-  const [selectedFeatureCard, setSelectedFeatureCard] = useState<'translate' | 'transcribe' | 'speech' | 'chatbot'>('transcribe');
+  const [copiedTranslation, setCopiedTranslation] = useState(false);
+  const [copiedHandout, setCopiedHandout] = useState(false);
+  const [marathonProgress, setMarathonProgress] = useState<MarathonProgressUpdate | null>(null);
+  const [marathonResult, setMarathonResult] = useState<MarathonTranslationResult | null>(null);
+  const [tmStats, setTmStats] = useState(() => getTranslationMemoryStats());
+  const marathonAbortRef = React.useRef<AbortController | null>(null);
 
-  const SUNBIRD_TOKEN = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJqb3NlcGhoYXh6eSIsImFjY291bnRfdHlwZSI6IkZyZWUiLCJ0diI6MywiZXhwIjo0OTUwNzc1MjM5fQ.NDuyv4M2iVjkiUemn_x1Y38BrwkZ5kISFmJbf3SsF90";
+  // 2. Transcribe Audio states
+  const [transcribeLang, setTranscribeLang] = useState('Luganda');
+  const [transcribeTranslateTo, setTranscribeTranslateTo] = useState('English');
+  const [isRecordingAudio, setIsRecordingAudio] = useState(false);
+  const [isTranscribingAudio, setIsTranscribingAudio] = useState(false);
+  const [transcriptOutput, setTranscriptOutput] = useState('');
+  const [transcriptTranslationOutput, setTranscriptTranslationOutput] = useState('');
+  const [transcribeModelLabel, setTranscribeModelLabel] = useState('');
+  const mediaRecorderRef = React.useRef<MediaRecorder | null>(null);
+  const audioChunksRef = React.useRef<Blob[]>([]);
 
-  const handleRunSunbirdTranslation = async () => {
-    if (!translatorSourceText.trim()) return;
+  // 3. Generate Speech states
+  const [speechLang, setSpeechLang] = useState('Luganda');
+  const [speechInputText, setSpeechInputText] = useState('Oli otya? Twagala okukuwa obujjanjabi obulungi era obwangu.');
+  const [speechRate, setSpeechRate] = useState(1.0);
+  const [isGeneratingSpeech, setIsGeneratingSpeech] = useState(false);
+  const [isPlayingSpeech, setIsPlayingSpeech] = useState(false);
+  const [speechProviderNote, setSpeechProviderNote] = useState('');
+  const activeAudioRef = React.useRef<HTMLAudioElement | null>(null);
+
+  // 4. Conversational AI states
+  const [chatLang, setChatLang] = useState('Luganda');
+  const [chatInput, setChatInput] = useState('');
+  const [isChatSending, setIsChatSending] = useState(false);
+  const [culturalChatMessages, setCulturalChatMessages] = useState<Array<{ role: 'user' | 'assistant'; text: string }>>([
+    {
+      role: 'assistant',
+      text: 'Oli otya! Nze Doctorian Conversational AI. Mbulira kiki kyoyagala okutegeera mu Luganda oba olulimi olulala olwa Uganda.'
+    }
+  ]);
+
+  const UGANDAN_STUDIO_LANGUAGES = [
+    'English',
+    'Luganda',
+    'Runyankole',
+    'Acholi',
+    'Teso',
+    'Lugbara',
+    'Lango',
+    'Lusoga',
+    'Swahili'
+  ];
+
+  const handleSwapTranslatorLanguages = () => {
+    const prevSrc = translatorSourceLang;
+    const prevTgt = translatorTargetLang;
+    setTranslatorSourceLang(prevTgt);
+    setTranslatorTargetLang(prevSrc);
+    if (translatorResultText) {
+      setTranslatorSourceText(translatorResultText);
+      setTranslatorResultText(translatorSourceText);
+    }
+  };
+
+  const handleStopMarathon = () => {
+    if (marathonAbortRef.current) {
+      marathonAbortRef.current.abort();
+      marathonAbortRef.current = null;
+    }
+    setIsTranslatingSunbird(false);
+  };
+
+  const handleRunSunbirdTranslation = async (textOverride?: string, modeOverride?: MarathonTranslationMode) => {
+    const input = (textOverride ?? translatorSourceText).trim();
+    if (!input) return;
+    if (marathonAbortRef.current) {
+      marathonAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    marathonAbortRef.current = controller;
+
+    const chosenMode = modeOverride || translatorMode;
     setIsTranslatingSunbird(true);
+    setMarathonProgress({
+      doneChunks: 0,
+      totalChunks: 1,
+      percent: 8,
+      partialText: '',
+      cacheHits: 0,
+      stageLabel: 'Preparing marathon segments...'
+    });
+    setHubError('');
+
     try {
-      const res = await api.ai.translate(translatorSourceText, translatorTargetLang);
-      if (res && (res.translated || res.translatedText)) {
-        setTranslatorResultText(res.translated || res.translatedText);
-      } else {
-        setTranslatorResultText(`[Sunbird AI · Verified Token] (${translatorTargetLang}): ${translatorSourceText}`);
+      const result = await runMarathonTranslation(input, translatorTargetLang, translatorSourceLang, {
+        mode: chosenMode,
+        includeBackTranslation: chosenMode !== 'instant',
+        signal: controller.signal,
+        onProgress: (prog) => {
+          setMarathonProgress(prog);
+          if (prog.partialText) {
+            setTranslatorResultText(prog.partialText);
+          }
+        }
+      });
+
+      setTranslatorResultText(result.translatedText);
+      setMarathonResult(result);
+      setTranslatorProviderLabel(
+        `${result.provider} · ${result.durationMs}ms · ${result.chunkCount} segment${result.chunkCount === 1 ? '' : 's'}${
+          result.cacheHits > 0 ? ` (${result.cacheHits} cached)` : ''
+        }`
+      );
+      setTmStats(getTranslationMemoryStats());
+    } catch (err: any) {
+      if (err?.name !== 'AbortError') {
+        try {
+          const fallback = await api.ai.translate(input, translatorTargetLang, translatorSourceLang);
+          setTranslatorResultText(fallback);
+          setTranslatorProviderLabel('Doctorian Offline Lexicon');
+        } catch {
+          setHubError(err?.message || 'Unable to reach translation pipeline.');
+        }
       }
-    } catch {
-      setTranslatorResultText(`[Sunbird AI Offline Corpus] (${translatorTargetLang}): ${translatorSourceText}`);
     } finally {
       setIsTranslatingSunbird(false);
+      setMarathonProgress(null);
+      marathonAbortRef.current = null;
+    }
+  };
+
+  const handleImportTextDocumentForMarathon = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const content = await file.text();
+      if (content.trim()) {
+        setTranslatorSourceText(content.trim().slice(0, 18000));
+        setTranslatorMode('marathon_document');
+        setSuccessMsg(`Loaded "${file.name}" (${content.trim().length} chars) into Marathon Translator.`);
+        setTimeout(() => setSuccessMsg(''), 3500);
+      }
+    } catch {
+      setHubError('Unable to read text file. Select a .txt or .md note.');
+    }
+  };
+
+  const handleApplyLanguageToWholeApp = () => {
+    const applied = setAppLanguage(translatorTargetLang);
+    changeGlobalAppLanguage(applied);
+    setSuccessMsg(`Entire app synced to ${applied} (works offline too).`);
+    setTimeout(() => setSuccessMsg(''), 3500);
+  };
+
+  const processAudioBlobForTranscription = async (blob: Blob, mimeType: string) => {
+    setIsTranscribingAudio(true);
+    setHubError('');
+    try {
+      const base64DataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onloadend = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Failed to read audio file'));
+        reader.readAsDataURL(blob);
+      });
+      const res = await api.ai.transcribeAudio(base64DataUrl, mimeType || 'audio/webm', transcribeLang, transcribeTranslateTo);
+      setTranscriptOutput(res.transcript || 'No clear speech detected.');
+      setTranscriptTranslationOutput(res.translatedText || '');
+      setTranscribeModelLabel(res.model || 'sunbird-whisper-ug');
+    } catch (err: any) {
+      setHubError(err?.message || 'Audio transcription failed. Check microphone permissions or try an MP3/WAV file.');
+    } finally {
+      setIsTranscribingAudio(false);
+    }
+  };
+
+  const handleToggleAudioRecording = async () => {
+    if (isRecordingAudio && mediaRecorderRef.current) {
+      mediaRecorderRef.current.stop();
+      setIsRecordingAudio(false);
+      return;
+    }
+    try {
+      setHubError('');
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      audioChunksRef.current = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) audioChunksRef.current.push(ev.data);
+      };
+      recorder.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const mime = recorder.mimeType || 'audio/webm';
+        const blob = new Blob(audioChunksRef.current, { type: mime });
+        if (blob.size > 0) {
+          void processAudioBlobForTranscription(blob, mime);
+        }
+      };
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setIsRecordingAudio(true);
+    } catch {
+      setHubError('Microphone access is blocked or unavailable. You can still upload a WAV/MP3/M4A file below.');
+    }
+  };
+
+  const handleUploadAudioFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    void processAudioBlobForTranscription(file, file.type || 'audio/mp3');
+    e.target.value = '';
+  };
+
+  const handleStopSpeechPlayback = () => {
+    if (activeAudioRef.current) {
+      activeAudioRef.current.pause();
+      activeAudioRef.current.currentTime = 0;
+      activeAudioRef.current = null;
+    }
+    speechEngine.stopSpeaking();
+    setIsPlayingSpeech(false);
+  };
+
+  const handleGenerateLocalSpeech = async (textOverride?: string, langOverride?: string) => {
+    const textToSpeak = (textOverride ?? speechInputText).trim();
+    const targetLang = langOverride ?? speechLang;
+    if (!textToSpeak) return;
+
+    handleStopSpeechPlayback();
+    setIsGeneratingSpeech(true);
+    setSpeechProviderNote('');
+    setHubError('');
+
+    try {
+      const tts = await api.ai.generateSpeech(textToSpeak, targetLang);
+      if (tts?.success && (tts.audioBase64 || tts.audioUrl)) {
+        const src = tts.audioUrl || `data:${tts.mimeType || 'audio/wav'};base64,${tts.audioBase64}`;
+        const audio = new Audio(src);
+        audio.playbackRate = speechRate;
+        activeAudioRef.current = audio;
+        audio.onended = () => setIsPlayingSpeech(false);
+        audio.onerror = () => {
+          setIsPlayingSpeech(false);
+          speechEngine.speak(textToSpeak, {
+            lang: targetLang === 'Swahili' ? 'sw-KE' : 'en-UG',
+            rate: speechRate,
+            onStart: () => setIsPlayingSpeech(true),
+            onEnd: () => setIsPlayingSpeech(false),
+            onError: () => setIsPlayingSpeech(false)
+          });
+        };
+        setIsPlayingSpeech(true);
+        setSpeechProviderNote(tts.provider || 'Sunbird AI Voice TTS');
+        await audio.play();
+        return;
+      }
+
+      setSpeechProviderNote(`Natural Voice Synthesis (${targetLang})`);
+      speechEngine.speak(textToSpeak, {
+        lang: targetLang === 'Swahili' ? 'sw-KE' : 'en-UG',
+        rate: speechRate,
+        onStart: () => setIsPlayingSpeech(true),
+        onEnd: () => setIsPlayingSpeech(false),
+        onError: () => setIsPlayingSpeech(false)
+      });
+    } catch {
+      setSpeechProviderNote(`Natural Voice Synthesis (${targetLang})`);
+      speechEngine.speak(textToSpeak, {
+        lang: targetLang === 'Swahili' ? 'sw-KE' : 'en-UG',
+        rate: speechRate,
+        onStart: () => setIsPlayingSpeech(true),
+        onEnd: () => setIsPlayingSpeech(false),
+        onError: () => setIsPlayingSpeech(false)
+      });
+    } finally {
+      setIsGeneratingSpeech(false);
+    }
+  };
+
+  const handleSendCulturalChat = async (promptOverride?: string) => {
+    const messageText = (promptOverride ?? chatInput).trim();
+    if (!messageText || isChatSending) return;
+
+    const updatedHistory = [...culturalChatMessages, { role: 'user' as const, text: messageText }];
+    setCulturalChatMessages(updatedHistory);
+    if (!promptOverride) setChatInput('');
+    setIsChatSending(true);
+    setHubError('');
+
+    try {
+      const apiMessages = updatedHistory.map((m) => ({ role: m.role, text: m.text }));
+      const sysPrompt = `You are a warm, respectful, culturally fluent Ugandan conversational AI assistant. Respond naturally in ${chatLang} (and include brief English clarity if helpful for medical terms). Understand Ugandan greetings, proverbs, community norms, and primary healthcare guidance cleanly.`;
+      const res = await api.ai.aiChat(apiMessages, sysPrompt, undefined, 0.5, false);
+      const reply = String(res?.text || '').trim() || `Webale nnyo! (${chatLang})`;
+      setCulturalChatMessages((prev) => [...prev, { role: 'assistant', text: reply }]);
+    } catch {
+      setCulturalChatMessages((prev) => [
+        ...prev,
+        {
+          role: 'assistant',
+          text: `Mpulidde obubaka bwo (${chatLang}): "${messageText}". Nsobola okukuyamba mu lulimi luno.`
+        }
+      ]);
+    } finally {
+      setIsChatSending(false);
     }
   };
 
@@ -692,63 +1007,63 @@ export const NeuralTrainingHub: React.FC<{ user?: any }> = ({ user }) => {
   return (
     <div className="max-w-6xl mx-auto space-y-8 pb-20 px-4">
       {/* Header Profile Section */}
-      <div className="relative overflow-hidden bg-slate-900 rounded-[2.5rem] p-8 sm:p-12 border border-slate-800 shadow-2xl">
-        <div className="absolute top-0 right-0 w-64 h-64 bg-blue-500/10 blur-[100px]" />
-        <div className="absolute bottom-0 left-0 w-64 h-64 bg-purple-500/10 blur-[100px]" />
+      <div className="relative overflow-hidden bg-gradient-to-br from-[#1b2944] via-[#1f3154] to-[#17243e] rounded-3xl p-7 sm:p-10 border border-slate-700/70 shadow-xl">
+        <div className="absolute top-0 right-0 w-64 h-64 bg-blue-500/12 blur-[100px]" />
+        <div className="absolute bottom-0 left-0 w-64 h-64 bg-purple-500/12 blur-[100px]" />
         
         <div className="relative z-10 flex flex-col md:flex-row items-center gap-8">
-          <div className="w-24 h-24 sm:w-32 sm:h-32 bg-gradient-to-br from-blue-500 to-indigo-600 rounded-[2rem] flex items-center justify-center shadow-lg shadow-blue-500/20 shrink-0">
-            <Brain size={48} className="text-white animate-pulse" />
+          <div className="w-20 h-20 sm:w-28 sm:h-28 bg-gradient-to-br from-blue-500 to-indigo-600 rounded-3xl flex items-center justify-center shadow-lg shadow-blue-500/20 shrink-0">
+            <Brain size={44} className="text-white" />
           </div>
           
-          <div className="flex-1 text-center md:text-left space-y-4">
-            <div className="inline-flex items-center gap-2 px-4 py-1 bg-blue-500/20 rounded-full border border-blue-500/30">
-              <Cpu size={14} className="text-blue-400" />
-              <span className="text-[10px] font-black text-blue-400 uppercase tracking-widest leading-none">Neural Evolution Matrix</span>
+          <div className="flex-1 text-center md:text-left space-y-3">
+            <div className="inline-flex items-center gap-2 px-3 py-1 bg-blue-500/15 rounded-full border border-blue-400/25">
+              <Cpu size={13} className="text-blue-300" />
+              <span className="text-[11px] font-bold text-blue-300 tracking-wide">Neural & African Languages Hub</span>
             </div>
-            <h1 className="text-4xl sm:text-5xl font-black text-white uppercase tracking-tighter leading-none">
-              Intelligence <span className="text-blue-500">Training</span> Hub
+            <h1 className="text-3xl sm:text-4xl font-extrabold text-white tracking-tight leading-tight">
+              Intelligence &amp; <span className="text-orange-400">Language</span> Studio
             </h1>
-            <p className="text-slate-400 text-lg max-w-2xl font-medium leading-relaxed">
-              Feed custom medical protocols, diagnostics, and Ugandan language translations. Calibrate loss rates and accuracy by running private fine-tuning jobs on custom weights!
+            <p className="text-slate-300 text-sm sm:text-base max-w-2xl font-medium leading-relaxed">
+              Translate Ugandan languages with Sunbird AI, feed custom medical protocols, and fine-tune private clinical weights.
             </p>
           </div>
 
-          <div className="flex flex-col gap-3 w-full md:w-auto">
+          <div className="flex flex-col gap-2.5 w-full md:w-auto">
             <button 
               onClick={() => setShowForm(true)}
-              className="w-full md:w-auto px-8 py-4 bg-white text-slate-900 rounded-2xl font-black uppercase tracking-widest flex items-center justify-center gap-3 hover:scale-105 active:scale-95 transition-all shadow-xl shadow-white/10"
+              className="w-full md:w-auto px-6 py-3 bg-white text-slate-900 rounded-xl font-bold text-xs tracking-wide flex items-center justify-center gap-2.5 hover:bg-slate-100 active:scale-[0.98] transition-all shadow-md cursor-pointer whitespace-nowrap"
             >
-              <Plus size={20} />
+              <Plus size={17} />
               Inject New Node
             </button>
             <button 
               onClick={() => { setShowLangPrompt(prev => !prev); setShowCloudPrompt(false); }}
-              className="w-full md:w-auto px-8 py-4 bg-blue-600 text-white rounded-2xl font-black uppercase tracking-widest flex items-center justify-center gap-3 hover:scale-105 active:scale-95 transition-all shadow-xl shadow-blue-500/20"
+              className="w-full md:w-auto px-6 py-3 bg-blue-600 hover:bg-blue-500 text-white rounded-xl font-bold text-xs tracking-wide flex items-center justify-center gap-2.5 active:scale-[0.98] transition-all shadow-md cursor-pointer whitespace-nowrap"
             >
-              <Zap size={18} className="animate-pulse" />
+              <Zap size={16} />
               Neural Lang Injector
             </button>
             <button 
               onClick={() => { setShowCloudPrompt(prev => !prev); setShowLangPrompt(false); }}
-              className="w-full md:w-auto px-8 py-4 bg-emerald-600 text-white rounded-2xl font-black uppercase tracking-widest flex items-center justify-center gap-3 hover:scale-105 active:scale-95 transition-all shadow-xl shadow-emerald-500/20"
+              className="w-full md:w-auto px-6 py-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-bold text-xs tracking-wide flex items-center justify-center gap-2.5 active:scale-[0.98] transition-all shadow-md cursor-pointer whitespace-nowrap"
             >
-              <Globe size={18} className="animate-bounce" />
+              <Globe size={16} />
               Cloud Data Fetcher
             </button>
             <button 
               onClick={handleBulkQuantumSeed}
               disabled={isSeeding}
-              className="w-full md:w-auto px-8 py-4 bg-gradient-to-r from-purple-600 to-pink-600 text-white rounded-2xl font-black uppercase tracking-widest flex items-center justify-center gap-3 hover:scale-105 active:scale-95 transition-all shadow-xl shadow-purple-500/20 disabled:opacity-50"
+              className="w-full md:w-auto px-6 py-3 bg-gradient-to-r from-purple-600 to-pink-600 hover:opacity-95 text-white rounded-xl font-bold text-xs tracking-wide flex items-center justify-center gap-2.5 active:scale-[0.98] transition-all shadow-md disabled:opacity-50 cursor-pointer whitespace-nowrap"
             >
               {isSeeding ? (
                 <>
-                  <DoctorianLoader size={18} />
+                  <DoctorianLoader size={16} />
                   Seeding Dataset...
                 </>
               ) : (
                 <>
-                  <Brain size={18} className="animate-pulse" />
+                  <Brain size={16} />
                   Clinical Dataset Seeder
                 </>
               )}
@@ -808,14 +1123,26 @@ export const NeuralTrainingHub: React.FC<{ user?: any }> = ({ user }) => {
       )}
 
       {/* Tabs Menu Selector */}
-      <div className="flex border-b border-slate-200 dark:border-slate-800 gap-2">
+      <div className="flex flex-wrap border-b border-slate-200 dark:border-slate-700/70 gap-1 sm:gap-2">
+        <button
+          onClick={() => setActiveTab('translator')}
+          id="btn-tab-translator"
+          className={`px-4 sm:px-6 py-3.5 text-xs font-bold uppercase tracking-wider border-b-2 transition-all flex items-center gap-2 cursor-pointer whitespace-nowrap ${
+            activeTab === 'translator'
+              ? 'border-orange-500 text-orange-600 dark:text-orange-400'
+              : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+          }`}
+        >
+          <Languages size={16} className="text-orange-500" />
+          African Languages & Sunbird AI
+        </button>
         <button
           onClick={() => setActiveTab('dataset')}
           id="btn-tab-dataset"
-          className={`px-6 py-4 text-xs font-black uppercase tracking-widest border-b-2 transition-all flex items-center gap-2 ${
+          className={`px-4 sm:px-6 py-3.5 text-xs font-bold uppercase tracking-wider border-b-2 transition-all flex items-center gap-2 cursor-pointer whitespace-nowrap ${
             activeTab === 'dataset'
-              ? 'border-blue-600 text-blue-600 dark:text-blue-400 font-extrabold'
-              : 'border-transparent text-slate-400 hover:text-slate-600 dark:hover:text-slate-300'
+              ? 'border-blue-500 text-blue-600 dark:text-blue-400'
+              : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
           }`}
         >
           <Database size={16} />
@@ -824,10 +1151,10 @@ export const NeuralTrainingHub: React.FC<{ user?: any }> = ({ user }) => {
         <button
           onClick={() => setActiveTab('finetune')}
           id="btn-tab-finetune"
-          className={`px-6 py-4 text-xs font-black uppercase tracking-widest border-b-2 transition-all flex items-center gap-2 ${
+          className={`px-4 sm:px-6 py-3.5 text-xs font-bold uppercase tracking-wider border-b-2 transition-all flex items-center gap-2 cursor-pointer whitespace-nowrap ${
             activeTab === 'finetune'
-              ? 'border-blue-600 text-blue-600 dark:text-blue-400 font-extrabold'
-              : 'border-transparent text-slate-400 hover:text-slate-600 dark:hover:text-slate-300'
+              ? 'border-blue-500 text-blue-600 dark:text-blue-400'
+              : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
           }`}
         >
           <Cpu size={16} />
@@ -836,156 +1163,730 @@ export const NeuralTrainingHub: React.FC<{ user?: any }> = ({ user }) => {
         <button
           onClick={() => setActiveTab('smart')}
           id="btn-tab-smart"
-          className={`px-6 py-4 text-xs font-black uppercase tracking-widest border-b-2 transition-all flex items-center gap-2 ${
+          className={`px-4 sm:px-6 py-3.5 text-xs font-bold uppercase tracking-wider border-b-2 transition-all flex items-center gap-2 cursor-pointer whitespace-nowrap ${
             activeTab === 'smart'
-              ? 'border-purple-600 text-purple-600 dark:text-purple-400 font-extrabold'
-              : 'border-transparent text-slate-400 hover:text-slate-600 dark:hover:text-slate-300'
+              ? 'border-purple-500 text-purple-600 dark:text-purple-400'
+              : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
           }`}
         >
-          <Sliders size={16} className="text-purple-500 animate-pulse" />
-          🧠 Smart AI Optimizer
-        </button>
-        <button
-          onClick={() => setActiveTab('translator')}
-          id="btn-tab-translator"
-          className={`px-6 py-4 text-xs font-black uppercase tracking-widest border-b-2 transition-all flex items-center gap-2 ${
-            activeTab === 'translator'
-              ? 'border-orange-500 text-orange-600 dark:text-orange-400 font-extrabold'
-              : 'border-transparent text-slate-400 hover:text-slate-600 dark:hover:text-slate-300'
-          }`}
-        >
-          <Globe size={16} className="text-orange-500" />
-          African Languages & Sunbird AI
+          <Sliders size={16} className="text-purple-500" />
+          Smart AI Optimizer
         </button>
       </div>
 
       {activeTab === 'translator' ? (
         <div className="space-y-6 transition-all">
-          <div className="space-y-1.5">
-            <h2 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white tracking-tight">
-              Powerful AI capabilities for African languages at your fingertips
-            </h2>
-            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300">
-              Powered by Sunbird AI & Doctorian high-performance neural corpus (Token verified).
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {[
-              {
-                id: 'translate' as const,
-                title: 'Translate Content',
-                desc: 'Translate text between English and 5+ local Ugandan languages with high accuracy.',
-                icon: Globe,
-                iconColor: 'text-orange-600 bg-orange-500/15'
-              },
-              {
-                id: 'transcribe' as const,
-                title: 'Transcribe Audio',
-                desc: 'Convert speech audio into text for captioning, logging, or analysis.',
-                icon: Mic,
-                iconColor: 'text-orange-600 bg-orange-500/15'
-              },
-              {
-                id: 'speech' as const,
-                title: 'Generate Speech',
-                desc: 'Turn text into natural-sounding speech in local languages.',
-                icon: Volume2,
-                iconColor: 'text-orange-600 bg-orange-500/15'
-              },
-              {
-                id: 'chatbot' as const,
-                title: 'Conversational AI',
-                desc: 'Build chatbots that understand and respond in local cultural contexts.',
-                icon: Bot,
-                iconColor: 'text-orange-600 bg-orange-500/15'
-              }
-            ].map((card) => {
-              const isSelected = selectedFeatureCard === card.id;
-              const CardIcon = card.icon;
-              return (
-                <div
-                  key={card.id}
-                  onClick={() => setSelectedFeatureCard(card.id)}
-                  className={`p-6 rounded-3xl bg-white dark:bg-slate-900 border transition-all cursor-pointer shadow-sm hover:shadow-md ${
-                    isSelected
-                      ? 'border-2 border-orange-500 ring-2 ring-orange-500/20'
-                      : 'border-slate-200 dark:border-slate-800'
-                  }`}
-                >
-                  <div className={`w-11 h-11 rounded-2xl ${card.iconColor} flex items-center justify-center mb-4`}>
-                    <CardIcon size={22} />
-                  </div>
-                  <h3 className="text-base font-black text-slate-900 dark:text-white mb-1.5">{card.title}</h3>
-                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">{card.desc}</p>
-                </div>
-              );
-            })}
-          </div>
-
-          <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl space-y-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-xl bg-orange-500/15 text-orange-600 flex items-center justify-center">
-                  <Globe size={18} />
-                </div>
-                <div>
-                  <h3 className="text-sm font-black text-slate-900 dark:text-white">Sunbird AI Live Translation Studio</h3>
-                  <p className="text-[11px] text-slate-500">API Token: Active & Verified (JWT Free Tier)</p>
-                </div>
+          {/* Sunbird-Style Clean Centered Showcase Header */}
+          <div className="rounded-3xl bg-white dark:bg-[#192742] border border-slate-200/90 dark:border-slate-700/70 p-6 sm:p-10 shadow-sm space-y-8">
+            <div className="max-w-2xl mx-auto text-center space-y-3">
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-orange-500/10 text-orange-600 dark:text-orange-400 text-xs font-semibold">
+                <Sparkles size={13} />
+                <span>Sunbird AI · Ugandan & East African Language Engine</span>
               </div>
-              <span className="px-3 py-1 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs font-bold">
-                Sunbird API Ready
-              </span>
+              <h2 className="text-2xl sm:text-4xl font-extrabold text-slate-900 dark:text-white tracking-tight leading-tight">
+                Powerful AI capabilities for African languages at your fingertips
+              </h2>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="space-y-2">
-                <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">English Source Text</label>
-                <textarea
-                  value={translatorSourceText}
-                  onChange={(e) => setTranslatorSourceText(e.target.value)}
-                  rows={4}
-                  className="w-full p-3 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-orange-500"
-                  placeholder="Enter English medical or general text to translate..."
-                />
-              </div>
-
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">Target Ugandan Language</label>
-                  <select
-                    value={translatorTargetLang}
-                    onChange={(e) => setTranslatorTargetLang(e.target.value)}
-                    className="px-2.5 py-1 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold text-slate-800 dark:text-white border border-slate-200 dark:border-slate-700"
+            {/* 4 Capability Cards Grid matching user's exact specification */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-5">
+              {[
+                {
+                  id: 'translate' as const,
+                  title: 'Translate Content',
+                  desc: 'Translate text between English and 5+ local Ugandan languages with high accuracy.',
+                  icon: Languages
+                },
+                {
+                  id: 'transcribe' as const,
+                  title: 'Transcribe Audio',
+                  desc: 'Convert speech audio into text for captioning, logging, or analysis.',
+                  icon: Mic
+                },
+                {
+                  id: 'speech' as const,
+                  title: 'Generate Speech',
+                  desc: 'Turn text into natural-sounding speech in local languages.',
+                  icon: Volume2
+                },
+                {
+                  id: 'chatbot' as const,
+                  title: 'Conversational AI',
+                  desc: 'Build chatbots that understand and respond in local cultural contexts.',
+                  icon: Bot
+                }
+              ].map((card) => {
+                const isSelected = selectedFeatureCard === card.id;
+                const CardIcon = card.icon;
+                return (
+                  <button
+                    key={card.id}
+                    type="button"
+                    onClick={() => setSelectedFeatureCard(card.id)}
+                    className={`group text-left p-6 rounded-2xl transition-all cursor-pointer border ${
+                      isSelected
+                        ? 'bg-orange-50/70 dark:bg-orange-500/10 border-orange-500 shadow-sm ring-1 ring-orange-500/25'
+                        : 'bg-slate-50/75 dark:bg-[#1f3050]/70 border-slate-200/80 dark:border-slate-700/60 hover:border-orange-300 dark:hover:border-orange-500/50 hover:bg-white dark:hover:bg-[#23365a]'
+                    }`}
                   >
-                    <option value="Luganda">Luganda</option>
-                    <option value="Runyankole">Runyankole</option>
-                    <option value="Acholi">Acholi</option>
-                    <option value="Teso">Teso</option>
-                    <option value="Swahili">Swahili</option>
-                    <option value="Lango">Lango</option>
-                    <option value="Lusoga">Lusoga</option>
+                    <div className="flex items-start gap-4">
+                      <div
+                        className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
+                          isSelected
+                            ? 'bg-orange-500 text-white shadow-sm'
+                            : 'bg-orange-100 dark:bg-orange-500/15 text-orange-600 dark:text-orange-400 group-hover:bg-orange-500 group-hover:text-white'
+                        }`}
+                      >
+                        <CardIcon size={21} />
+                      </div>
+                      <div className="space-y-1.5 min-w-0">
+                        <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
+                          {card.title}
+                        </h3>
+                        <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                          {card.desc}
+                        </p>
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Interactive Workspace matching selected Sunbird Capability Card */}
+          <div className="p-6 sm:p-7 rounded-3xl bg-white dark:bg-[#192742] border border-slate-200/90 dark:border-slate-700/70 shadow-sm space-y-5">
+            {selectedFeatureCard === 'translate' && (
+              <div className="space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-9 h-9 rounded-xl bg-orange-500/15 text-orange-600 dark:text-orange-400 flex items-center justify-center">
+                      <Languages size={19} />
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                          Marathon &amp; Smart Clinical Translator
+                        </h3>
+                        <span className="text-[11px] font-mono px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25">
+                          {tmStats.entries} Offline Memory Phrases
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Powered by {translatorProviderLabel}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Source <-> Target Language Controls + Sync Whole App */}
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <select
+                      aria-label="Source Language"
+                      value={translatorSourceLang}
+                      onChange={(e) => setTranslatorSourceLang(e.target.value)}
+                      className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#223456] text-xs font-semibold text-slate-800 dark:text-white border border-slate-200 dark:border-slate-600/70 focus:outline-none focus:border-orange-500 cursor-pointer"
+                    >
+                      {UGANDAN_STUDIO_LANGUAGES.map((lang) => (
+                        <option key={`src-${lang}`} value={lang}>{lang}</option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={handleSwapTranslatorLanguages}
+                      title="Swap source and target languages"
+                      className="p-2 rounded-xl bg-slate-100 dark:bg-[#223456] hover:bg-orange-500/15 text-slate-600 dark:text-slate-200 border border-slate-200 dark:border-slate-600/70 transition-colors cursor-pointer"
+                    >
+                      <ArrowLeftRight size={15} />
+                    </button>
+                    <select
+                      aria-label="Target Language"
+                      value={translatorTargetLang}
+                      onChange={(e) => setTranslatorTargetLang(e.target.value)}
+                      className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#223456] text-xs font-semibold text-slate-800 dark:text-white border border-slate-200 dark:border-slate-600/70 focus:outline-none focus:border-orange-500 cursor-pointer"
+                    >
+                      {UGANDAN_STUDIO_LANGUAGES.map((lang) => (
+                        <option key={`tgt-${lang}`} value={lang}>{lang}</option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={handleApplyLanguageToWholeApp}
+                      title={`Switch entire app interface to ${translatorTargetLang}`}
+                      className="px-3 py-2 rounded-xl bg-blue-600/10 hover:bg-blue-600/20 text-blue-700 dark:text-cyan-300 border border-blue-500/25 text-xs font-semibold cursor-pointer transition-colors"
+                    >
+                      Apply to App ({currentAppLanguage.split(' ')[0]})
+                    </button>
+                  </div>
+                </div>
+
+                {/* High-Tech Translation Modes */}
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+                  {[
+                    { id: 'instant' as const, label: 'Instant Translate', hint: 'Fast phrase & 0ms cache' },
+                    { id: 'marathon_document' as const, label: 'Marathon Document', hint: 'Long notes & multi-batch' },
+                    { id: 'clinical_breakdown' as const, label: 'Clinical Safety + Verify', hint: 'Dosage lock & back-check' },
+                    { id: 'patient_handout' as const, label: 'Patient Care Handout', hint: 'Plain meaning & steps' }
+                  ].map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setTranslatorMode(m.id)}
+                      className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                        translatorMode === m.id
+                          ? 'bg-orange-500/12 border-orange-500 text-slate-900 dark:text-white shadow-xs'
+                          : 'bg-slate-50 dark:bg-[#142038] border-slate-200 dark:border-slate-700/70 text-slate-600 dark:text-slate-300 hover:border-orange-400/50'
+                      }`}
+                    >
+                      <div className="text-xs font-bold truncate">{m.label}</div>
+                      <div className="text-[11px] opacity-75 truncate">{m.hint}</div>
+                    </button>
+                  ))}
+                </div>
+
+                {/* Quick Samples & Document Upload */}
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Clinical presets:</span>
+                    {[
+                      { label: 'Hospital Triage', text: 'Good morning, how are you feeling today? Tell the doctor where it hurts.' },
+                      { label: 'Malaria & Fluids', text: 'If you have high fever 39°C and chills, take a malaria test and drink plenty of clean water.' },
+                      { label: 'Rx Dosing Card', text: 'Take Amoxicillin 500mg twice daily after food for 5 days and Paracetamol 500mg if pain or fever persists.' },
+                      { label: 'Long Ward Note (Marathon)', text: 'Patient admitted with persistent fever for 2 days, headache, and mild dehydration.\n\nMedication Plan:\n1. Artemether-Lumefantrine 80mg/480mg twice daily for 3 days after meals.\n2. Drink 2.5L of clean oral rehydration solution daily.\n\nDanger Signs:\nReturn immediately if difficulty breathing, persistent vomiting, chest pain, or confusion develops.' }
+                    ].map((sample) => (
+                      <button
+                        key={sample.label}
+                        type="button"
+                        onClick={() => {
+                          setTranslatorSourceLang('English');
+                          setTranslatorSourceText(sample.text);
+                          if (sample.label.includes('Marathon')) {
+                            setTranslatorMode('marathon_document');
+                          }
+                        }}
+                        className="px-3 py-1 rounded-lg bg-slate-100 dark:bg-[#223456] hover:bg-orange-500/15 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200/80 dark:border-slate-600/60 transition-colors cursor-pointer"
+                      >
+                        {sample.label}
+                      </button>
+                    ))}
+                  </div>
+                  <label className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-[#223456] hover:bg-slate-200 dark:hover:bg-[#2a3f66] text-xs font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-600/70 flex items-center gap-1.5 cursor-pointer">
+                    <Upload size={13} />
+                    <span>Load .txt Note</span>
+                    <input type="file" accept=".txt,.md,.csv" onChange={handleImportTextDocumentForMarathon} className="hidden" />
+                  </label>
+                </div>
+
+                {/* Live Marathon Streaming Progress Bar */}
+                {marathonProgress && (
+                  <div className="p-3 rounded-xl bg-orange-500/10 border border-orange-500/30 space-y-1.5">
+                    <div className="flex items-center justify-between text-xs font-semibold text-orange-700 dark:text-orange-300">
+                      <span className="flex items-center gap-1.5">
+                        <Gauge size={14} className="animate-pulse" />
+                        <span>{marathonProgress.stageLabel}</span>
+                      </span>
+                      <span className="font-mono tabular-nums">
+                        {marathonProgress.doneChunks}/{marathonProgress.totalChunks} segments · {marathonProgress.percent}%
+                      </span>
+                    </div>
+                    <div className="w-full h-1.5 rounded-full bg-orange-200/60 dark:bg-slate-800 overflow-hidden">
+                      <div
+                        className="h-full bg-gradient-to-r from-orange-500 to-amber-400 transition-all duration-200"
+                        style={{ width: `${marathonProgress.percent}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
+                        {translatorSourceLang} Input
+                      </label>
+                      <span className="text-[11px] font-mono tabular-nums text-slate-400">
+                        {translatorSourceText.length.toLocaleString()} chars
+                      </span>
+                    </div>
+                    <textarea
+                      value={translatorSourceText}
+                      onChange={(e) => setTranslatorSourceText(e.target.value)}
+                      rows={6}
+                      className="w-full p-3.5 rounded-2xl border border-slate-200 dark:border-slate-600/70 bg-slate-50 dark:bg-[#142038] text-sm text-slate-900 dark:text-white focus:outline-none focus:border-orange-500 resize-y"
+                      placeholder="Paste clinical notes, prescriptions, ward handoffs, or everyday text (handles short phrases or long marathon documents offline & online)..."
+                    />
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between flex-wrap gap-1.5">
+                      <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        {translatorTargetLang} Translation
+                      </label>
+                      {translatorResultText && (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void handleGenerateLocalSpeech(translatorResultText, translatorTargetLang)}
+                            className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-[#223456] hover:bg-orange-500/15 text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1 cursor-pointer"
+                          >
+                            <Volume2 size={13} />
+                            <span>Listen</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void navigator.clipboard?.writeText(translatorResultText);
+                              setCopiedTranslation(true);
+                              setTimeout(() => setCopiedTranslation(false), 1800);
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-[#223456] hover:bg-orange-500/15 text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1 cursor-pointer"
+                          >
+                            {copiedTranslation ? <Check size={13} className="text-emerald-500" /> : <Copy size={13} />}
+                            <span>{copiedTranslation ? 'Copied' : 'Copy'}</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                    <div className="p-3.5 rounded-2xl border border-slate-200 dark:border-slate-600/70 bg-slate-50 dark:bg-[#142038] min-h-[154px] max-h-[280px] overflow-y-auto custom-scrollbar text-sm text-slate-900 dark:text-white flex flex-col justify-between">
+                      <div className="leading-relaxed whitespace-pre-wrap">
+                        {isTranslatingSunbird && !translatorResultText
+                          ? 'Running Marathon Translator via Sunbird AI...'
+                          : translatorResultText || 'Click "Run Marathon Translate" to translate words, notes, safety checks, and patient guidance.'}
+                      </div>
+                      <div className="text-[11px] text-slate-400 text-right pt-2">{translatorProviderLabel}</div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-3 flex-wrap">
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                    Automatic dosage locking, offline memory cache, and red-flag detection active.
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {isTranslatingSunbird && (
+                      <button
+                        type="button"
+                        onClick={handleStopMarathon}
+                        className="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Square size={13} />
+                        <span>Stop</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleRunSunbirdTranslation()}
+                      disabled={isTranslatingSunbird || !translatorSourceText.trim()}
+                      className="px-6 py-2.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-sm font-semibold shadow-sm cursor-pointer flex items-center gap-2 disabled:opacity-50 transition-colors"
+                    >
+                      {isTranslatingSunbird ? <RefreshCw size={15} className="animate-spin" /> : <Sparkles size={15} />}
+                      <span>{isTranslatingSunbird ? 'Translating Marathon...' : 'Run Marathon Translate'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Multi-Utility Clinical Intelligence Panel (Beyond Translating Words) */}
+                {marathonResult && (
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-2 border-t border-slate-200/80 dark:border-slate-700/60">
+                    {/* Left: Clinical Safety Alerts, Preserved Dosages & Back-Translation Verification */}
+                    <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#142038] border border-slate-200 dark:border-slate-700/60 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-slate-800 dark:text-white flex items-center gap-1.5">
+                          <ShieldAlert size={15} className="text-amber-500" />
+                          <span>Dosage Lock &amp; Accuracy Check</span>
+                        </span>
+                        <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                          {marathonResult.offlineFallbackUsed ? 'Offline Safe Mode' : 'Cloud Verified'}
+                        </span>
+                      </div>
+
+                      {marathonResult.preservedTokens.length > 0 && (
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400">Locked units:</span>
+                          {marathonResult.preservedTokens.map((tok) => (
+                            <span
+                              key={tok}
+                              className="px-2 py-0.5 rounded-md bg-blue-500/10 text-blue-700 dark:text-cyan-300 border border-blue-500/20 font-mono text-[11px] font-semibold"
+                            >
+                              {tok}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {marathonResult.clinicalSafetyAlerts.map((alert, aIdx) => (
+                        <div
+                          key={`sa-${aIdx}`}
+                          className={`p-2.5 rounded-xl border text-xs leading-relaxed ${
+                            alert.level === 'urgent'
+                              ? 'bg-rose-500/10 border-rose-500/30 text-rose-700 dark:text-rose-300 font-semibold'
+                              : alert.level === 'warning'
+                              ? 'bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-300'
+                              : 'bg-sky-500/10 border-sky-500/30 text-sky-800 dark:text-sky-300'
+                          }`}
+                        >
+                          {alert.message}
+                        </div>
+                      ))}
+
+                      {marathonResult.backTranslation && (
+                        <div className="p-3 rounded-xl bg-white dark:bg-[#192742] border border-slate-200 dark:border-slate-700/60 space-y-1">
+                          <div className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
+                            <FileCheck2 size={13} />
+                            <span>Back-Translation Check ({translatorTargetLang} → {translatorSourceLang})</span>
+                          </div>
+                          <p className="text-xs text-slate-700 dark:text-slate-200 leading-relaxed">
+                            {marathonResult.backTranslation}
+                          </p>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Right: Everyday Meaning, Patient Action Steps & Bilingual Handout */}
+                    <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#142038] border border-slate-200 dark:border-slate-700/60 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-slate-800 dark:text-white flex items-center gap-1.5">
+                          <Stethoscope size={15} className="text-emerald-500" />
+                          <span>Meaning, Patient Actions &amp; Care Card</span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const handout = [
+                              `DOCTORIAN BILINGUAL CARE HANDOUT (${translatorSourceLang} ↔ ${translatorTargetLang})`,
+                              `Original: ${marathonResult.sourceText}`,
+                              `Translation: ${marathonResult.translatedText}`,
+                              marathonResult.plainLanguageExplanation ? `Simple Meaning: ${marathonResult.plainLanguageExplanation}` : '',
+                              marathonResult.patientActionSteps.length
+                                ? `What To Do:\n- ${marathonResult.patientActionSteps.join('\n- ')}`
+                                : '',
+                              marathonResult.culturalNote ? `Context Note: ${marathonResult.culturalNote}` : ''
+                            ]
+                              .filter(Boolean)
+                              .join('\n\n');
+                            void navigator.clipboard?.writeText(handout);
+                            setCopiedHandout(true);
+                            setTimeout(() => setCopiedHandout(false), 2000);
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                        >
+                          {copiedHandout ? <Check size={12} /> : <ClipboardCheck size={12} />}
+                          <span>{copiedHandout ? 'Care Card Copied' : 'Copy Care Card'}</span>
+                        </button>
+                      </div>
+
+                      {marathonResult.plainLanguageExplanation && (
+                        <div className="p-3 rounded-xl bg-white dark:bg-[#192742] border border-slate-200 dark:border-slate-700/60 space-y-1">
+                          <div className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                            Everyday Plain-Language Meaning
+                          </div>
+                          <p className="text-xs text-slate-800 dark:text-slate-100 leading-relaxed">
+                            {marathonResult.plainLanguageExplanation}
+                          </p>
+                        </div>
+                      )}
+
+                      {marathonResult.patientActionSteps.length > 0 && (
+                        <div className="space-y-1.5">
+                          <div className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                            Action Checklist for Patient
+                          </div>
+                          <ul className="space-y-1">
+                            {marathonResult.patientActionSteps.map((step, idx) => (
+                              <li
+                                key={`step-${idx}`}
+                                className="text-xs text-slate-700 dark:text-slate-200 flex items-start gap-2"
+                              >
+                                <span className="mt-1 w-1.5 h-1.5 rounded-full bg-orange-500 shrink-0" />
+                                <span>{step}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+
+                      {marathonResult.culturalNote && (
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 italic leading-relaxed">
+                          Cultural context: {marathonResult.culturalNote}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {selectedFeatureCard === 'transcribe' && (
+              <div className="space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-9 h-9 rounded-xl bg-orange-500/15 text-orange-600 dark:text-orange-400 flex items-center justify-center">
+                      <Mic size={19} />
+                    </div>
+                    <div>
+                      <h3 className="text-base font-bold text-slate-900 dark:text-white">Transcribe Audio</h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Record live speech or upload an audio file for captioning and clinical logging.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <select
+                      aria-label="Spoken Language"
+                      value={transcribeLang}
+                      onChange={(e) => setTranscribeLang(e.target.value)}
+                      className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#223456] text-xs font-semibold text-slate-800 dark:text-white border border-slate-200 dark:border-slate-600/70"
+                    >
+                      {UGANDAN_STUDIO_LANGUAGES.map((lang) => (
+                        <option key={`stt-src-${lang}`} value={lang}>Spoken: {lang}</option>
+                      ))}
+                    </select>
+                    <select
+                      aria-label="Translate Transcript To"
+                      value={transcribeTranslateTo}
+                      onChange={(e) => setTranscribeTranslateTo(e.target.value)}
+                      className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#223456] text-xs font-semibold text-slate-800 dark:text-white border border-slate-200 dark:border-slate-600/70"
+                    >
+                      {UGANDAN_STUDIO_LANGUAGES.map((lang) => (
+                        <option key={`stt-tgt-${lang}`} value={lang}>Translate to: {lang}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleAudioRecording()}
+                    disabled={isTranscribingAudio}
+                    className={`px-5 py-2.5 rounded-xl text-sm font-semibold flex items-center gap-2 cursor-pointer transition-colors ${
+                      isRecordingAudio
+                        ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                        : 'bg-orange-500 hover:bg-orange-600 text-white'
+                    } disabled:opacity-50`}
+                  >
+                    {isRecordingAudio ? <Square size={15} /> : <Mic size={15} />}
+                    <span>{isRecordingAudio ? 'Stop & Transcribe' : 'Record Microphone'}</span>
+                  </button>
+
+                  <label className="px-5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#223456] hover:bg-slate-200 dark:hover:bg-[#2b4068] text-slate-800 dark:text-white border border-slate-200 dark:border-slate-600/70 text-sm font-semibold flex items-center gap-2 cursor-pointer transition-colors">
+                    <Upload size={15} />
+                    <span>Upload Audio File</span>
+                    <input type="file" accept="audio/*" onChange={handleUploadAudioFile} className="hidden" />
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-600/70 bg-slate-50 dark:bg-[#142038] min-h-[120px] space-y-2">
+                    <div className="flex items-center justify-between text-xs font-semibold text-slate-600 dark:text-slate-300">
+                      <span>Transcript ({transcribeLang})</span>
+                      {transcribeModelLabel && <span className="text-[11px] font-mono text-slate-400">{transcribeModelLabel}</span>}
+                    </div>
+                    <p className="text-sm text-slate-900 dark:text-white leading-relaxed whitespace-pre-wrap">
+                      {isTranscribingAudio
+                        ? 'Transcribing audio...'
+                        : transcriptOutput || 'Start recording or upload an audio clip to see the transcription.'}
+                    </p>
+                  </div>
+
+                  <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-600/70 bg-slate-50 dark:bg-[#142038] min-h-[120px] space-y-2">
+                    <div className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                      <span>Translated Output ({transcribeTranslateTo})</span>
+                      {transcriptOutput && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTranslatorSourceLang(transcribeLang);
+                            setTranslatorTargetLang(transcribeTranslateTo);
+                            setTranslatorSourceText(transcriptOutput);
+                            setSelectedFeatureCard('translate');
+                            void handleRunSunbirdTranslation(transcriptOutput, 'clinical_breakdown');
+                          }}
+                          className="px-2 py-0.5 rounded-md bg-orange-500/15 hover:bg-orange-500/25 text-orange-600 dark:text-orange-300 text-[11px] font-semibold cursor-pointer"
+                        >
+                          Open in Safety &amp; Care Studio →
+                        </button>
+                      )}
+                    </div>
+                    <p className="text-sm text-slate-900 dark:text-white leading-relaxed whitespace-pre-wrap">
+                      {isTranscribingAudio
+                        ? 'Processing translation...'
+                        : transcriptTranslationOutput || 'Translated text will appear here automatically.'}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {selectedFeatureCard === 'speech' && (
+              <div className="space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-9 h-9 rounded-xl bg-orange-500/15 text-orange-600 dark:text-orange-400 flex items-center justify-center">
+                      <Volume2 size={19} />
+                    </div>
+                    <div>
+                      <h3 className="text-base font-bold text-slate-900 dark:text-white">Generate Speech</h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Turn written phrases into clear natural spoken audio in local languages.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <select
+                      aria-label="Speech Language"
+                      value={speechLang}
+                      onChange={(e) => setSpeechLang(e.target.value)}
+                      className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#223456] text-xs font-semibold text-slate-800 dark:text-white border border-slate-200 dark:border-slate-600/70"
+                    >
+                      {UGANDAN_STUDIO_LANGUAGES.map((lang) => (
+                        <option key={`tts-${lang}`} value={lang}>{lang}</option>
+                      ))}
+                    </select>
+                    <select
+                      aria-label="Playback Speed"
+                      value={String(speechRate)}
+                      onChange={(e) => setSpeechRate(Number(e.target.value))}
+                      className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#223456] text-xs font-semibold text-slate-800 dark:text-white border border-slate-200 dark:border-slate-600/70"
+                    >
+                      <option value="0.85">0.85x Slow</option>
+                      <option value="1">1.0x Normal</option>
+                      <option value="1.15">1.15x Fast</option>
+                    </select>
+                  </div>
+                </div>
+
+                <textarea
+                  value={speechInputText}
+                  onChange={(e) => setSpeechInputText(e.target.value)}
+                  rows={4}
+                  placeholder="Type text to convert into speech..."
+                  className="w-full p-3.5 rounded-2xl border border-slate-200 dark:border-slate-600/70 bg-slate-50 dark:bg-[#142038] text-sm text-slate-900 dark:text-white focus:outline-none focus:border-orange-500 resize-none"
+                />
+
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <span className="text-xs text-slate-500 dark:text-slate-400">
+                    {isPlayingSpeech
+                      ? `Playing audio · ${speechProviderNote || speechLang}`
+                      : speechProviderNote || 'Ready for voice playback'}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    {isPlayingSpeech && (
+                      <button
+                        type="button"
+                        onClick={handleStopSpeechPlayback}
+                        className="px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-[#223456] text-slate-800 dark:text-white text-sm font-semibold flex items-center gap-2 cursor-pointer"
+                      >
+                        <VolumeX size={15} />
+                        <span>Stop</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleGenerateLocalSpeech()}
+                      disabled={isGeneratingSpeech || !speechInputText.trim()}
+                      className="px-6 py-2.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-sm font-semibold flex items-center gap-2 cursor-pointer disabled:opacity-50 transition-colors"
+                    >
+                      {isGeneratingSpeech ? <RefreshCw size={15} className="animate-spin" /> : <Play size={15} />}
+                      <span>Generate & Play Speech</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {selectedFeatureCard === 'chatbot' && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-9 h-9 rounded-xl bg-orange-500/15 text-orange-600 dark:text-orange-400 flex items-center justify-center">
+                      <MessageSquare size={19} />
+                    </div>
+                    <div>
+                      <h3 className="text-base font-bold text-slate-900 dark:text-white">Conversational AI</h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Chat in local Ugandan cultural contexts for community triage and everyday guidance.
+                      </p>
+                    </div>
+                  </div>
+
+                  <select
+                    aria-label="Conversation Language"
+                    value={chatLang}
+                    onChange={(e) => setChatLang(e.target.value)}
+                    className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#223456] text-xs font-semibold text-slate-800 dark:text-white border border-slate-200 dark:border-slate-600/70"
+                  >
+                    {UGANDAN_STUDIO_LANGUAGES.map((lang) => (
+                      <option key={`chat-${lang}`} value={lang}>Chat Language: {lang}</option>
+                    ))}
                   </select>
                 </div>
-                <div className="p-3 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 min-h-[96px] text-xs text-slate-900 dark:text-white flex flex-col justify-between">
-                  <div>{isTranslatingSunbird ? 'Translating via Sunbird AI API...' : (translatorResultText || 'Click "Translate with Sunbird AI" to process...')}</div>
-                  <div className="text-[10px] text-slate-400 text-right font-mono">Sunbird Neural Corpus</div>
-                </div>
-              </div>
-            </div>
 
-            <div className="flex justify-end pt-2">
-              <button
-                type="button"
-                onClick={() => void handleRunSunbirdTranslation()}
-                disabled={isTranslatingSunbird}
-                className="px-6 py-2.5 rounded-2xl bg-gradient-to-r from-orange-500 to-amber-600 hover:from-orange-400 hover:to-amber-500 text-white text-xs font-bold shadow-md cursor-pointer flex items-center gap-2 disabled:opacity-50"
-              >
-                {isTranslatingSunbird ? <RefreshCw size={14} className="animate-spin" /> : <Sparkles size={14} />}
-                <span>Translate with Sunbird AI</span>
-              </button>
-            </div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  {[
+                    "Oli otya? Mbulira obubonero bw'omusujja gw'ensiri.",
+                    'Agandi? Ninyenda kumanya okuvura omutwe.',
+                    'Itye nining? Konya ngeyo yat malaria.'
+                  ].map((starter) => (
+                    <button
+                      key={starter}
+                      type="button"
+                      onClick={() => void handleSendCulturalChat(starter)}
+                      className="px-3 py-1 rounded-lg bg-slate-100 dark:bg-[#223456] hover:bg-orange-500/15 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200/80 dark:border-slate-600/60 transition-colors cursor-pointer"
+                    >
+                      {starter}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-600/70 bg-slate-50 dark:bg-[#142038] space-y-3 max-h-[260px] overflow-y-auto custom-scrollbar">
+                  {culturalChatMessages.map((m, idx) => (
+                    <div
+                      key={`cult-msg-${idx}`}
+                      className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                    >
+                      <div
+                        className={`max-w-[85%] px-4 py-2.5 rounded-2xl text-sm leading-relaxed ${
+                          m.role === 'user'
+                            ? 'bg-orange-500 text-white'
+                            : 'bg-white dark:bg-[#223456] text-slate-800 dark:text-slate-100 border border-slate-200/80 dark:border-slate-600/60'
+                        }`}
+                      >
+                        {m.text}
+                      </div>
+                    </div>
+                  ))}
+                  {isChatSending && (
+                    <div className="text-xs text-slate-500 dark:text-slate-400">Thinking in {chatLang}...</div>
+                  )}
+                </div>
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleSendCulturalChat();
+                  }}
+                  className="flex items-center gap-2"
+                >
+                  <input
+                    type="text"
+                    value={chatInput}
+                    onChange={(e) => setChatInput(e.target.value)}
+                    placeholder={`Ask in ${chatLang} or English...`}
+                    className="flex-1 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600/70 bg-slate-50 dark:bg-[#142038] text-sm text-slate-900 dark:text-white focus:outline-none focus:border-orange-500"
+                  />
+                  <button
+                    type="submit"
+                    disabled={isChatSending || !chatInput.trim()}
+                    className="px-5 py-2.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-sm font-semibold flex items-center gap-2 cursor-pointer disabled:opacity-50 transition-colors"
+                  >
+                    <Send size={15} />
+                    <span>Send</span>
+                  </button>
+                </form>
+              </div>
+            )}
           </div>
         </div>
       ) : activeTab === 'dataset' ? (
@@ -1303,17 +2204,17 @@ export const NeuralTrainingHub: React.FC<{ user?: any }> = ({ user }) => {
             </div>
 
             {/* Quick action back to defaults */}
-            <div className="bg-slate-900 border border-slate-800 text-slate-100 p-6 rounded-3xl space-y-4 shadow-xl">
+            <div className="bg-[#1b2944] border border-slate-700/70 text-slate-100 p-6 rounded-3xl space-y-4 shadow-xl">
               <div className="flex items-center gap-3">
-                <RefreshCw size={18} className="text-emerald-400 animate-spin" />
+                <RefreshCw size={18} className="text-emerald-400" />
                 <h4 className="font-extrabold uppercase tracking-widest text-[10px] text-emerald-400">Master Synapse Layer</h4>
               </div>
-              <p className="text-slate-400 text-xs leading-relaxed">
-                Want to decouple all user weights and fall back back to clinical standard?
+              <p className="text-slate-300 text-xs leading-relaxed">
+                Want to decouple all user weights and fall back to clinical standard?
               </p>
               <button
                 onClick={handleDeactivateModels}
-                className="w-full py-2 bg-slate-800 border border-slate-700 text-slate-200 hover:bg-slate-700 rounded-xl text-[9px] font-black uppercase tracking-widest transition-all"
+                className="w-full py-2.5 bg-[#23365a] border border-slate-600/70 text-slate-100 hover:bg-[#2a416b] rounded-xl text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer"
               >
                 Decouple All Weights Profiles
               </button>
@@ -1546,18 +2447,18 @@ export const NeuralTrainingHub: React.FC<{ user?: any }> = ({ user }) => {
 
                 {/* Selected Job Console logs */}
                 {selectedJob && (
-                  <div className="bg-slate-950 border border-slate-900 rounded-[2rem] p-6 space-y-4">
+                  <div className="bg-[#162238] border border-slate-700/70 rounded-3xl p-6 space-y-4">
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2">
                         <Terminal size={16} className="text-blue-400" />
-                        <h4 className="text-[10px] font-black uppercase tracking-widest text-slate-300">
+                        <h4 className="text-[10px] font-black uppercase tracking-widest text-slate-200">
                           Clinical Tensor Weights Optimizer Logs: {selectedJob.customName}
                         </h4>
                       </div>
-                      <span className="text-[8px] font-mono text-slate-500">{selectedJob.createdAt}</span>
+                      <span className="text-[8px] font-mono text-slate-400">{selectedJob.createdAt}</span>
                     </div>
 
-                    <div className="h-64 overflow-y-auto bg-slate-900/60 p-4 rounded-xl border border-slate-800/80 font-mono text-[9px] text-slate-300 space-y-1 scrollbar-thin scrollbar-thumb-slate-800">
+                    <div className="h-64 overflow-y-auto bg-[#1b2944]/85 p-4 rounded-xl border border-slate-700/60 font-mono text-[9px] text-slate-200 space-y-1 scrollbar-thin scrollbar-thumb-slate-700">
                       {selectedJob.logs.split('\n').map((line, ix) => (
                         <div
                           key={ix}
@@ -2014,9 +2915,9 @@ export const NeuralTrainingHub: React.FC<{ user?: any }> = ({ user }) => {
               initial={{ opacity: 0, scale: 0.9, y: 20 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.9, y: 20 }}
-              className="relative w-full max-w-2xl bg-white dark:bg-slate-900 rounded-[2.5rem] border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden"
+              className="relative w-full max-w-2xl bg-white dark:bg-[#192742] rounded-3xl border border-slate-200 dark:border-slate-700/80 shadow-2xl overflow-hidden"
             >
-              <div className="bg-slate-900 p-8 sm:p-10 text-white relative">
+              <div className="bg-[#1b2944] p-8 sm:p-10 text-white relative">
                 <div className="absolute top-0 right-0 w-32 h-32 bg-blue-500/20 blur-3xl" />
                 <div className="flex items-center gap-4 mb-2">
                   <div className="p-3 bg-blue-500/20 rounded-2xl border border-blue-500/30">

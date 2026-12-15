@@ -68,26 +68,31 @@ export const DoctorianWelcomeCanvas: React.FC<DoctorianWelcomeCanvasProps> = ({
   const temp = arduino?.temperature || 36.8;
 
   return (
-    <div className="flex flex-col items-center px-2 sm:px-4 py-4 sm:py-6 my-auto max-w-3xl lg:max-w-4xl mx-auto w-full min-w-0 space-y-5 sm:space-y-6">
-      {/* Open-Canvas Clinical Greeting */}
+    <div className="flex flex-col items-center px-3 sm:px-4 py-6 sm:py-10 my-auto max-w-3xl lg:max-w-4xl mx-auto w-full min-w-0 space-y-6 sm:space-y-8">
+      {/* Open-Canvas Clinical Greeting - Gemini & ChatGPT aesthetic */}
       <motion.div
-        initial={{ opacity: 0, y: 6 }}
+        initial={{ opacity: 0, y: 10 }}
         animate={{ opacity: 1, y: 0 }}
-        className="w-full min-w-0 space-y-2 text-left sm:text-center"
+        transition={{ duration: 0.3 }}
+        className="w-full min-w-0 space-y-3 text-left sm:text-center"
       >
-        <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600 dark:text-cyan-400 tracking-wide">
-          <Sparkles size={13} />
-          <span>{activeModelName}</span>
+        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-500/10 dark:bg-cyan-500/15 border border-blue-500/20 dark:border-cyan-400/30 text-xs font-semibold text-blue-600 dark:text-cyan-300">
+          <Sparkles size={13} className="text-blue-500 dark:text-cyan-400 animate-pulse" />
+          <span>{activeModelName} · Clinical Reasoning Core</span>
         </div>
 
-        <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight break-words">
-          Hello {userName} — {t('How can I help today?')}
+        <h2 className="text-2xl sm:text-4xl font-extrabold tracking-tight break-words bg-gradient-to-r from-slate-900 via-blue-900 to-slate-800 dark:from-white dark:via-cyan-100 dark:to-sky-300 bg-clip-text text-transparent">
+          Hello, {userName}
         </h2>
 
-        {/* Clean Unboxed Live Telemetry & Protocol Readout */}
-        <div className="inline-flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400 flex-wrap sm:justify-center">
+        <p className="text-sm sm:text-base font-medium text-slate-600 dark:text-slate-300">
+          {t('Where would you like to start with your clinical care today?')}
+        </p>
+
+        {/* Clean Live Bio-Telemetry & Protocol Capsule */}
+        <div className="inline-flex items-center gap-2.5 sm:gap-3.5 px-3.5 py-1.5 rounded-full bg-slate-100/80 dark:bg-[#142342]/75 border border-slate-200/80 dark:border-cyan-500/25 text-xs text-slate-500 dark:text-slate-400 flex-wrap sm:justify-center backdrop-blur-md shadow-xs">
           <span className="inline-flex items-center gap-1">
-            <Heart size={12} className="text-rose-500 dark:text-rose-400" />
+            <Heart size={12} className="text-rose-500 dark:text-rose-400 animate-pulse" />
             <span>HR</span>
             <strong className="text-slate-800 dark:text-slate-200 font-mono tabular-nums">{hr} bpm</strong>
           </span>
@@ -105,48 +110,51 @@ export const DoctorianWelcomeCanvas: React.FC<DoctorianWelcomeCanvasProps> = ({
           {isUgandaMOHActive && (
             <>
               <span className="text-slate-300 dark:text-slate-700">·</span>
-              <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-medium">
+              <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-semibold">
                 <BookOpen size={12} />
-                <span>UCG Guidelines Active</span>
+                <span>MOH Guidelines Active</span>
               </span>
             </>
           )}
         </div>
       </motion.div>
 
-      {/* Cardless Hairline Suggested Consultations */}
+      {/* Modern 4-Card Prompt Grid - ChatGPT/Gemini card styling */}
       <motion.div
-        initial={{ opacity: 0, y: 8 }}
+        initial={{ opacity: 0, y: 12 }}
         animate={{ opacity: 1, y: 0 }}
-        transition={{ delay: 0.04 }}
-        className="w-full grid grid-cols-1 sm:grid-cols-2 gap-x-6 divide-y sm:divide-y-0 border-t border-b border-slate-200/80 dark:border-slate-800/80"
+        transition={{ delay: 0.08, duration: 0.3 }}
+        className="w-full grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4"
       >
-        {quickConsultations.map((item, idx) => {
+        {quickConsultations.map((item) => {
           const Icon = item.icon;
-          const borderBottomClass = idx < 2 ? 'sm:border-b sm:border-slate-200/70 sm:dark:border-slate-800/70' : '';
           return (
-            <button
+            <motion.button
+              whileHover={{ y: -2 }}
+              whileTap={{ scale: 0.98 }}
               key={item.id}
               type="button"
               onClick={() => onSelectPrompt(item.prompt)}
-              className={`py-3.5 px-2 text-left group cursor-pointer flex items-start gap-3 hover:bg-slate-100/60 dark:hover:bg-slate-800/30 transition-colors rounded-lg min-w-0 ${borderBottomClass}`}
+              className="p-4 sm:p-5 text-left rounded-2xl bg-white/80 dark:bg-[#12213d]/80 hover:bg-slate-50 dark:hover:bg-[#182b4f] border border-slate-200/90 dark:border-cyan-400/25 hover:border-blue-400 dark:hover:border-cyan-400 shadow-sm hover:shadow-md transition-all flex flex-col justify-between gap-3 group cursor-pointer backdrop-blur-md"
             >
-              <Icon size={16} className={`${item.accent} shrink-0 mt-0.5`} />
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center justify-between gap-2">
-                  <h4 className="text-xs sm:text-[13px] font-semibold text-slate-900 dark:text-slate-100 group-hover:text-blue-600 dark:group-hover:text-cyan-300 transition-colors break-words">
-                    {t(item.title)}
-                  </h4>
-                  <ArrowUpRight
-                    size={13}
-                    className="text-slate-400 group-hover:text-blue-600 dark:group-hover:text-cyan-400 shrink-0 transition-transform group-hover:translate-x-0.5"
-                  />
+              <div className="flex items-start justify-between gap-3 w-full">
+                <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
+                  <Icon size={18} className={item.accent} />
                 </div>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-snug line-clamp-2 break-words">
+                <div className="w-7 h-7 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400 group-hover:text-blue-600 dark:group-hover:text-cyan-300 transition-colors shrink-0">
+                  <ArrowUpRight size={14} className="group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform" />
+                </div>
+              </div>
+
+              <div className="space-y-1 min-w-0">
+                <h4 className="text-sm font-bold text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-cyan-300 transition-colors">
+                  {t(item.title)}
+                </h4>
+                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed line-clamp-2">
                   {item.description}
                 </p>
               </div>
-            </button>
+            </motion.button>
           );
         })}
       </motion.div>

@@ -105,7 +105,7 @@ export const ModernizedDashboardView: React.FC<ModernizedDashboardViewProps> = (
 
             {/* Input Pill */}
             <form onSubmit={handleQuerySubmit} className="pt-2 sm:pt-3">
-              <div className="relative flex items-center bg-[#071330]/90 backdrop-blur-md rounded-full border border-cyan-400/30 shadow-inner p-1.5 focus-within:border-cyan-400 focus-within:ring-2 focus-within:ring-cyan-400/30 transition-all">
+              <div className="relative flex items-center bg-[#192742]/92 backdrop-blur-md rounded-full border border-cyan-400/35 shadow-inner p-1.5 focus-within:border-cyan-400 focus-within:ring-2 focus-within:ring-cyan-400/30 transition-all">
                 <Sparkles size={18} className="text-cyan-400 ml-3 shrink-0" />
                 <input
                   type="text"
@@ -133,9 +133,9 @@ export const ModernizedDashboardView: React.FC<ModernizedDashboardViewProps> = (
       </div>
 
       {/* 3. Modern Real Storage & Hardware Vault Card */}
-      <div className="p-4 sm:p-5 rounded-2xl sm:rounded-3xl bg-gradient-to-br from-[#0a1226]/95 via-[#0d1733]/90 to-[#070d1e]/95 border border-slate-750/70 hover:border-blue-500/40 shadow-xl backdrop-blur-xl transition-all duration-300">
+      <div className="p-4 sm:p-5 rounded-2xl sm:rounded-3xl bg-gradient-to-br from-[#1b2944]/95 via-[#1e2f50]/92 to-[#16233d]/95 border border-slate-700/70 hover:border-blue-500/40 shadow-xl backdrop-blur-xl transition-all duration-300">
         {/* Top Header Row */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 border-b border-slate-800/80">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 border-b border-slate-700/70">
           <div className="flex items-center gap-3.5 min-w-0">
             <div className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 shadow-lg relative ${
               storageQuota.isFull || storageQuota.percentUsed >= 100

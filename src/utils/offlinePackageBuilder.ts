@@ -464,9 +464,9 @@ export async function syncCompleteOfflineApp(
 
   if (typeof window !== 'undefined' && 'caches' in window) {
     try {
-      const shellCache = await caches.open('doctorian-shell-v10');
-      const runtimeCache = await caches.open('doctorian-runtime-v10');
-      const apiCache = await caches.open('doctorian-api-v10');
+      const shellCache = await caches.open('doctorian-shell-v11');
+      const runtimeCache = await caches.open('doctorian-runtime-v11');
+      const apiCache = await caches.open('doctorian-api-v11');
 
       const total = Math.max(1, urls.length);
       let completed = 0;

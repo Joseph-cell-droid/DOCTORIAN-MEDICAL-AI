@@ -256,14 +256,132 @@ function getScopeScoreBoost(item: UnifiedMedicalItem, scope: SearchEvidenceScope
   return 0;
 }
 
+// Fast In-Memory LRU Cache for instant sub-millisecond query & tab switching
+const HYBRID_QUERY_CACHE = new Map<string, { result: HybridSearchResult; cachedAt: number }>();
+const HYBRID_CACHE_TTL_MS = 5 * 60 * 1000;
+const HYBRID_CACHE_MAX = 40;
+
+function getCacheKey(query: string, category: string, scope: SearchEvidenceScope, intelligenceSystem: string): string {
+  return `${query.trim().toLowerCase()}|${category.toLowerCase()}|${scope}|${intelligenceSystem}`;
+}
+
+function getCachedHybridResult(key: string): HybridSearchResult | null {
+  const hit = HYBRID_QUERY_CACHE.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.cachedAt > HYBRID_CACHE_TTL_MS) {
+    HYBRID_QUERY_CACHE.delete(key);
+    return null;
+  }
+  // Refresh LRU order
+  HYBRID_QUERY_CACHE.delete(key);
+  HYBRID_QUERY_CACHE.set(key, hit);
+  return hit.result;
+}
+
+function setCachedHybridResult(key: string, result: HybridSearchResult): void {
+  if (HYBRID_QUERY_CACHE.size >= HYBRID_CACHE_MAX) {
+    const oldestKey = HYBRID_QUERY_CACHE.keys().next().value;
+    if (oldestKey) HYBRID_QUERY_CACHE.delete(oldestKey);
+  }
+  HYBRID_QUERY_CACHE.set(key, { result, cachedAt: Date.now() });
+}
+
+export interface SearchAutocompleteSuggestion {
+  text: string;
+  subtitle: string;
+  kind: 'recent' | 'guideline' | 'drug' | 'trial' | 'web';
+}
+
 /**
- * Searches the unified offline library with synonym expansion, BM25-weighted field scoring, and scope boost
+ * Ultra-fast (<2ms) local typeahead autocomplete across recent searches, WHO/UCG guidelines,
+ * essential drugs, clinical trials, and indexed web topics.
+ */
+export function getInstantSearchSuggestions(
+  partialQuery: string,
+  recentSearches: string[] = [],
+  limit: number = 7
+): SearchAutocompleteSuggestion[] {
+  const q = partialQuery.trim().toLowerCase();
+  const seen = new Set<string>();
+  const out: SearchAutocompleteSuggestion[] = [];
+
+  for (const r of recentSearches) {
+    const clean = r.trim();
+    if (!clean) continue;
+    if (!q || clean.toLowerCase().includes(q)) {
+      const k = clean.toLowerCase();
+      if (!seen.has(k)) {
+        seen.add(k);
+        out.push({ text: clean, subtitle: 'Recent search', kind: 'recent' });
+      }
+    }
+    if (out.length >= 3 && q.length < 2) break;
+  }
+
+  if (q.length >= 1) {
+    const all = getAllUnifiedOfflineItems();
+    const { coreTokens } = expandSmartSearchTokens(q);
+    const matches: Array<{ item: UnifiedMedicalItem; score: number }> = [];
+
+    for (const item of all) {
+      const titleLow = item.title.toLowerCase();
+      const specLow = item.specialty.toLowerCase();
+      let score = 0;
+      if (titleLow.startsWith(q)) score += 60;
+      else if (titleLow.includes(q)) score += 35;
+      if (specLow.includes(q)) score += 20;
+      for (const tok of coreTokens) {
+        if (titleLow.includes(tok)) score += 15;
+        else if (specLow.includes(tok)) score += 8;
+      }
+      if (score > 0) matches.push({ item, score });
+    }
+
+    matches.sort((a, b) => b.score - a.score);
+
+    for (const { item } of matches) {
+      const displayTitle = item.title.split(' — ')[0].trim();
+      const key = displayTitle.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push({
+          text: displayTitle,
+          subtitle: `${item.journalOrSource} · ${item.specialty}`,
+          kind: item.type === 'pharma' ? 'drug' : item.type === 'guideline' ? 'guideline' : item.type === 'trial' ? 'trial' : 'web'
+        });
+      }
+      if (out.length >= limit) break;
+    }
+  }
+
+  return out.slice(0, limit);
+}
+
+function getIntelligenceSystemBoost(item: UnifiedMedicalItem, intelligenceSystem: string): number {
+  switch (intelligenceSystem) {
+    case 'who_guidelines':
+      return item.type === 'guideline' || item.url.includes('who.int') || item.url.includes('health.go.ug') ? 22 : 0;
+    case 'pubmed_trials':
+      return item.type === 'trial' || item.url.includes('pubmed') || Boolean(item.doi) ? 24 : 0;
+    case 'pharmacopeia':
+      return item.type === 'pharma' || Boolean(item.pharmaDetails) ? 26 : 0;
+    case 'autonomous_rag':
+      return item.category === 'genomics' || Boolean(item.omicsDetails) || Boolean(item.keyTakeaway) ? 18 : 0;
+    default:
+      return 0;
+  }
+}
+
+/**
+ * Searches the unified offline library with synonym expansion, BM25-weighted field scoring,
+ * evidence scope filter, and active intelligence system boost
  */
 export function searchOfflineLibrary(
   query: string,
   category: string = 'all',
   limit: number = 25,
-  scope: SearchEvidenceScope = 'all'
+  scope: SearchEvidenceScope = 'all',
+  intelligenceSystem: string = 'multi_source'
 ): UnifiedMedicalItem[] {
   const all = getAllUnifiedOfflineItems();
   const { coreTokens, synonymTokens, cleanLower } = expandSmartSearchTokens(query);
@@ -313,6 +431,7 @@ export function searchOfflineLibrary(
 
       if (score > 0) {
         score += getScopeScoreBoost(item, scope);
+        score += getIntelligenceSystemBoost(item, intelligenceSystem);
       }
 
       return { item, score };
@@ -355,6 +474,7 @@ function buildCompactDigestSummary(
 
 /**
  * Executes a full hybrid search:
+ * 0. Checks sub-millisecond LRU cache first for instant browser-beating switch speed
  * 1. Instant local BM25+synonym index match
  * 2. Live multi-source external search (Google Grounding + Wikipedia + PubMed + Crossref)
  * 3. Digests results concisely without blocking UX with intrusive conversational AI chat
@@ -364,7 +484,8 @@ export async function executeHybridWebSearch(
   category: string = 'all',
   forceOffline: boolean = false,
   onInitialLocalResults?: (initial: HybridSearchResult) => void,
-  evidenceScope: SearchEvidenceScope = 'all'
+  evidenceScope: SearchEvidenceScope = 'all',
+  intelligenceSystem: string = 'multi_source'
 ): Promise<HybridSearchResult> {
   const startTime = performance.now();
   const cleanQ = query.trim();
@@ -372,8 +493,23 @@ export async function executeHybridWebSearch(
   const isBrowserOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
   const shouldTryOnline = isBrowserOnline && !forceOffline;
 
+  const cacheKey = getCacheKey(cleanQ, category, evidenceScope, intelligenceSystem);
+  const fastCacheHit = getCachedHybridResult(cacheKey);
+  if (fastCacheHit && (!shouldTryOnline || fastCacheHit.isOnline)) {
+    const cacheElapsed = Math.max(0.01, Math.round((performance.now() - startTime) / 10) / 100);
+    const instantResult: HybridSearchResult = {
+      ...fastCacheHit,
+      searchTimeSeconds: cacheElapsed,
+      cachedFromArchive: true
+    };
+    if (onInitialLocalResults) {
+      onInitialLocalResults(instantResult);
+    }
+    return instantResult;
+  }
+
   // 1. Search expanded local database
-  const offlineMatches = searchOfflineLibrary(cleanQ, category, 20, evidenceScope);
+  const offlineMatches = searchOfflineLibrary(cleanQ, category, 20, evidenceScope, intelligenceSystem);
 
   // 2. Search persistent IndexedDB archive
   let archivedWebPages: ArchivedWebPage[] = [];
@@ -492,7 +628,7 @@ export async function executeHybridWebSearch(
 
         const elapsed = Math.round((performance.now() - startTime) / 10) / 100;
 
-        return {
+        const onlineResult: HybridSearchResult = {
           isOnline: true,
           query: cleanQ,
           searchTimeSeconds: elapsed,
@@ -508,6 +644,8 @@ export async function executeHybridWebSearch(
           sourceBreakdown: (res as any).sourceBreakdown || ['Live Web', 'Wikipedia', 'PubMed', 'Crossref', 'Indexed Archive'],
           cachedFromArchive: false
         };
+        setCachedHybridResult(cacheKey, onlineResult);
+        return onlineResult;
       }
     } catch (onlineErr) {
       console.warn('[HybridSearch] Online fetch failed, falling back to offline archive', onlineErr);
@@ -568,7 +706,7 @@ export async function executeHybridWebSearch(
 
   const elapsed = Math.round((performance.now() - startTime) / 10) / 100;
 
-  return {
+  const offlineResult: HybridSearchResult = {
     isOnline: false,
     query: cleanQ,
     searchTimeSeconds: elapsed,
@@ -584,6 +722,8 @@ export async function executeHybridWebSearch(
     sourceBreakdown: ['Offline Knowledge Vault', 'Indexed Web Archive'],
     cachedFromArchive: Boolean(cachedSynth)
   };
+  setCachedHybridResult(cacheKey, offlineResult);
+  return offlineResult;
 }
 
 /**

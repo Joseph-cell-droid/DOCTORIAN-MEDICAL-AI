@@ -5,11 +5,13 @@ import {
   Copy, Check, Volume2, VolumeX, ThumbsUp, ThumbsDown,
   RotateCcw, Sparkles, ShieldAlert, ArrowUpRight,
   CheckCircle2, ArrowRight, ChevronDown, ChevronUp, BrainCircuit,
-  Dna, Info, BookOpen
+  Dna, Info, BookOpen, Languages, X, RefreshCw
 } from 'lucide-react';
 import { cleanAiResponse, extractInteractiveSuggestions } from '../utils/cleanAiResponse';
 import { OFFICIAL_CLINICAL_DISCLAIMER } from './common/MedicalDisclaimer';
 import { ClinicalGuidelineEntry } from '../data/ugandaGuidelinesCorpus';
+import { runMarathonTranslation, type MarathonTranslationResult } from '../utils/marathonTranslator';
+import { SUPPORTED_LANGUAGES } from '../utils/translations';
 
 export interface StructuredItem {
   icon: 'pill' | 'thermometer' | 'alert' | 'heart';
@@ -34,6 +36,7 @@ export interface ChatMessage {
   thoughtContent?: string;
   citations?: ClinicalGuidelineEntry[];
   outdatedWarnings?: string[];
+  attachments?: Array<{ name: string; type: string; dataUrl?: string }>;
 }
 
 export interface ParsedPrescriptionItem {
@@ -574,15 +577,58 @@ export const ModernBotResponseSpace: React.FC<ModernBotResponseSpaceProps> = ({
   const [correctionInput, setCorrectionInput] = useState('');
   const [showReasoning, setShowReasoning] = useState(false);
   const [showCitations, setShowCitations] = useState(false);
+  const [showTranslateMenu, setShowTranslateMenu] = useState(false);
+  const [isTranslatingMsg, setIsTranslatingMsg] = useState(false);
+  const [translatedResult, setTranslatedResult] = useState<MarathonTranslationResult | null>(null);
+  const [translatedCopied, setTranslatedCopied] = useState(false);
+  const translateAbortRef = React.useRef<AbortController | null>(null);
 
   const cleanedText = useMemo(() => cleanAiResponse(msg.text), [msg.text]);
   const interactiveSuggestions = useMemo(() => extractInteractiveSuggestions(cleanedText), [cleanedText]);
   const parsedSections = useMemo(() => parseClinicalTextIntoSections(msg.text), [msg.text]);
 
+  React.useEffect(() => {
+    return () => {
+      translateAbortRef.current?.abort();
+    };
+  }, []);
+
   const handleCopy = () => {
     navigator.clipboard.writeText(cleanedText);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
+  };
+
+  const handleTranslateMessage = async (targetLanguage: string) => {
+    setShowTranslateMenu(false);
+    if (!cleanedText.trim()) return;
+    translateAbortRef.current?.abort();
+    const controller = new AbortController();
+    translateAbortRef.current = controller;
+    setIsTranslatingMsg(true);
+    try {
+      const res = await runMarathonTranslation(cleanedText, targetLanguage, 'English (US)', {
+        mode: 'clinical_breakdown',
+        signal: controller.signal,
+      });
+      if (!controller.signal.aborted) {
+        setTranslatedResult(res);
+      }
+    } catch {
+      // ignore cancelled/transient error
+    } finally {
+      if (translateAbortRef.current === controller) {
+        translateAbortRef.current = null;
+      }
+      setIsTranslatingMsg(false);
+    }
+  };
+
+  const handleCopyTranslation = () => {
+    if (!translatedResult?.translatedText) return;
+    navigator.clipboard.writeText(translatedResult.translatedText);
+    setTranslatedCopied(true);
+    setTimeout(() => setTranslatedCopied(false), 2000);
   };
 
   const handleFeedback = (type: 'up' | 'down') => {
@@ -1038,6 +1084,50 @@ export const ModernBotResponseSpace: React.FC<ModernBotResponseSpaceProps> = ({
             </button>
           )}
 
+          {/* Inline Translate Trigger & Dropdown */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setShowTranslateMenu((prev) => !prev)}
+              disabled={isTranslatingMsg}
+              className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg transition-colors cursor-pointer text-[11px] font-medium whitespace-nowrap ${
+                translatedResult
+                  ? 'text-emerald-700 dark:text-emerald-300 bg-emerald-500/10'
+                  : 'hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-slate-800/60'
+              }`}
+              title="Translate clinical response"
+            >
+              {isTranslatingMsg ? (
+                <RefreshCw size={13} className="animate-spin text-blue-600 dark:text-cyan-400" />
+              ) : (
+                <Languages size={13} />
+              )}
+              <span>{isTranslatingMsg ? 'Translating...' : translatedResult ? `Translated · ${translatedResult.targetLang}` : 'Translate'}</span>
+            </button>
+
+            {showTranslateMenu && (
+              <>
+                <div className="fixed inset-0 z-30" onClick={() => setShowTranslateMenu(false)} />
+                <div className="absolute left-0 bottom-full mb-1.5 w-52 max-h-60 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0d1930] shadow-xl p-1.5 z-40">
+                  <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                    Translate Response To
+                  </div>
+                  {SUPPORTED_LANGUAGES.map((lang) => (
+                    <button
+                      key={lang.code}
+                      type="button"
+                      onClick={() => handleTranslateMessage(lang.code)}
+                      className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-blue-50 dark:hover:bg-slate-800 flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <span className="truncate">{lang.nativeLabel}</span>
+                      <span className="text-[10px] text-slate-400">{lang.shortLabel}</span>
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+
           <div className="flex items-center gap-0.5 ml-auto">
             <button
               type="button"
@@ -1079,6 +1169,74 @@ export const ModernBotResponseSpace: React.FC<ModernBotResponseSpaceProps> = ({
           </AnimatePresence>
         </div>
       )}
+
+      {/* 4.25 Inline Clinical Translation Result Panel */}
+      <AnimatePresence>
+        {!msg.isStreaming && translatedResult && (
+          <motion.div
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: 'auto' }}
+            exit={{ opacity: 0, height: 0 }}
+            className="overflow-hidden pt-2 border-t border-emerald-500/25 space-y-2.5"
+          >
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                <Languages size={14} />
+                <span>Translated to {translatedResult.targetLang}</span>
+                <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500">
+                  · {translatedResult.provider}
+                </span>
+              </div>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => onSpeak(translatedResult.translatedText)}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 cursor-pointer whitespace-nowrap"
+                >
+                  <Volume2 size={12} />
+                  <span>Listen</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCopyTranslation}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 cursor-pointer whitespace-nowrap"
+                >
+                  {translatedCopied ? <Check size={12} className="text-emerald-500" /> : <Copy size={12} />}
+                  <span>{translatedCopied ? 'Copied' : 'Copy'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTranslatedResult(null)}
+                  className="p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+                  title="Close translation"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            </div>
+
+            <div className="text-xs sm:text-sm leading-relaxed text-slate-800 dark:text-slate-100 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+              {translatedResult.translatedText}
+            </div>
+
+            {translatedResult.patientActionSteps.length > 0 && (
+              <div className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
+                <div className="font-semibold text-slate-800 dark:text-slate-200">
+                  Key Action Steps:
+                </div>
+                {translatedResult.patientActionSteps.map((step, idx) => (
+                  <div key={idx} className="flex items-start gap-1.5">
+                    <span className="font-mono text-[11px] text-emerald-600 dark:text-emerald-400 shrink-0">
+                      {idx + 1}.
+                    </span>
+                    <span>{step}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* 4.5 Cardless Inline Mistake-Correction Form (Opens on ThumbsDown) */}
       <AnimatePresence>

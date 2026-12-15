@@ -1,15 +1,23 @@
-// Doctorian Service Worker v10 — Fast Online Loading + Full Offline App Shell, Call Alarms, Fonts & API Resilience
-const SHELL_CACHE = 'doctorian-shell-v10';
-const RUNTIME_CACHE = 'doctorian-runtime-v10';
-const API_CACHE = 'doctorian-api-v10';
+// Doctorian Service Worker v11 — Fast Online Loading + Full Offline App Shell, All Media, Translation & Clinical API Resilience
+const SHELL_CACHE = 'doctorian-shell-v11';
+const RUNTIME_CACHE = 'doctorian-runtime-v11';
+const API_CACHE = 'doctorian-api-v11';
 
 const PRECACHE_ASSETS = [
   '/',
   '/index.html',
   '/manifest.webmanifest',
+  '/favicon.ico',
+  '/favicon.png',
   '/logo.svg',
   '/logo.png',
+  '/doctorian-logo.png',
+  '/doctorian_auth_bg.jpg',
+  '/uganda_hospital_building.jpg',
   '/apple-touch-icon.png',
+  '/pwa_logo.png',
+  '/pwa-maskable-192x192.png',
+  '/pwa-maskable-512x512.png',
   '/logo-512.png',
   '/logo-192.png',
   '/logo-144.png',
@@ -20,8 +28,11 @@ const PRECACHE_ASSETS = [
   '/rx_capsule_3d.png',
   '/rx_doctor_telemed.png',
   '/rx_patient_avatar.png',
+  '/pharmacy_photo.png',
+  '/pharmacy_content.png',
   '/african_doctor_female.png',
   '/african_doctor_male.png',
+  '/african_doctor_videocall.png',
   '/portraits/dr_sarah_nakalema.jpg',
   '/portraits/dr_emmanuel_kato.jpg',
   '/portraits/dr_achan_grace.jpg',
@@ -35,6 +46,12 @@ const PRECACHE_ASSETS = [
   '/evidence/doctorian_community_medic_use.jpg',
   '/hospitals/mulago_real.jpg',
   '/hospitals/nakasero_real.jpg',
+  '/hospitals/mbarara.jpg',
+  '/hospitals/gulu.jpg',
+  '/hospitals/mbale.jpg',
+  '/hospitals/jinja.jpg',
+  '/hospitals/lira.jpg',
+  '/hospitals/arua.jpg',
   '/downloads/Doctorian-Offline-Package-Suite.json'
 ];
 
@@ -54,6 +71,11 @@ const CACHEABLE_API_PREFIXES = [
   '/api/billing/plans',
   '/api/neural/events',
   '/api/pharmacy/',
+  '/api/hospitals',
+  '/api/records',
+  '/api/medications',
+  '/api/workouts',
+  '/api/tasks',
   '/api/offline-assets',
   '/api/ai/status'
 ];
@@ -206,7 +228,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 5. Vite dev modules (/src/, /@vite/, /node_modules/) -> Bypass SW completely so ?v= dependency hashes always match live server
+  // 5. Vite dev modules (/src/, /@vite/, /node_modules/) -> Bypass SW in live dev, or allow browser cache when offline
   if (
     url.pathname.startsWith('/src/') ||
     url.pathname.startsWith('/node_modules/') ||
@@ -244,15 +266,16 @@ self.addEventListener('message', (event) => {
   if (event.data.type === 'PRECACHE_URLS' && Array.isArray(event.data.urls)) {
     const urls = event.data.urls.filter((u) => typeof u === 'string' && (!u.includes('/downloads/Doctorian-') || u.endsWith('.json')));
     event.waitUntil(
-      caches.open(RUNTIME_CACHE).then((cache) =>
-        Promise.allSettled(
-          urls.map((u) =>
-            caches.match(u).then((hit) => {
+      Promise.allSettled(
+        urls.map((u) => {
+          const bucket = u.startsWith('/api/') ? API_CACHE : RUNTIME_CACHE;
+          return caches.open(bucket).then((cache) =>
+            cache.match(u).then((hit) => {
               if (hit && !u.startsWith('/api/')) return hit;
               return cache.add(u).catch(() => null);
             })
-          )
-        )
+          );
+        })
       )
     );
   }

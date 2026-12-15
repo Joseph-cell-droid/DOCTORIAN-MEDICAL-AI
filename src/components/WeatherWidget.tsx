@@ -1,23 +1,44 @@
 import React, { useState, useEffect } from 'react';
-import { Cloud, Sun, CloudRain, CloudLightning, Wind, Thermometer, MapPin, AlertCircle } from 'lucide-react';
+import {
+  Cloud,
+  Sun,
+  CloudRain,
+  CloudLightning,
+  Wind,
+  Droplets,
+  MapPin,
+  AlertCircle,
+  RefreshCw,
+  Gauge,
+  CloudSun
+} from 'lucide-react';
 import { DoctorianLoader } from './DoctorianLoader';
 import { motion, AnimatePresence } from 'motion/react';
 
 interface WeatherData {
   temp: number;
+  feelsLike: number;
   condition: string;
   humidity: number;
   windSpeed: number;
+  pressure: number;
+  uvMax: number;
   locationName: string;
 }
 
 const WeatherIcon = ({ condition }: { condition: string }) => {
   switch (condition) {
-    case 'Clear': return <Sun className="text-amber-500" />;
-    case 'Partly Cloudy': return <Cloud className="text-blue-400" />;
-    case 'Rainy': case 'Rain Showers': return <CloudRain className="text-blue-600" />;
-    case 'Thunderstorm': return <CloudLightning className="text-purple-600" />;
-    default: return <Cloud className="text-slate-400" />;
+    case 'Clear Sky':
+      return <Sun size={28} className="text-amber-400" />;
+    case 'Partly Cloudy':
+      return <CloudSun size={28} className="text-amber-300" />;
+    case 'Rainy':
+    case 'Rain Showers':
+      return <CloudRain size={28} className="text-sky-400" />;
+    case 'Thunderstorm':
+      return <CloudLightning size={28} className="text-indigo-400" />;
+    default:
+      return <Cloud size={28} className="text-slate-300" />;
   }
 };
 
@@ -30,48 +51,68 @@ export const WeatherWidget: React.FC = () => {
     fetchWeather();
   }, []);
 
+  const getWeatherCondition = (code: number) => {
+    if (code === 0) return 'Clear Sky';
+    if (code >= 1 && code <= 3) return 'Partly Cloudy';
+    if (code >= 45 && code <= 48) return 'Foggy';
+    if (code >= 51 && code <= 67) return 'Rainy';
+    if (code >= 71 && code <= 77) return 'Snowy';
+    if (code >= 80 && code <= 82) return 'Rain Showers';
+    if (code >= 95) return 'Thunderstorm';
+    return 'Fair Weather';
+  };
+
   const fetchWeather = () => {
     setLoading(true);
     setError(null);
 
-    const proceedWithCoords = async (latitude: number, longitude: number, isFallback: boolean = false) => {
+    const proceedWithCoords = async (latitude: number, longitude: number, isFallback = false) => {
       try {
-        // Get weather from Open-Meteo
         const weatherRes = await fetch(
-          `https://api.open-meteo.com/v1/forecast?latitude=${latitude}&longitude=${longitude}&current_weather=true&hourly=relativehumidity_2m`
+          `https://api.open-meteo.com/v1/forecast?latitude=${latitude}&longitude=${longitude}&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,surface_pressure,wind_speed_10m&daily=uv_index_max&timezone=auto`
         );
-        const weatherData = await weatherRes.json();
+        const data = await weatherRes.json();
+        const cur = data.current || {};
 
-        let locationName = "Kampala, Uganda";
+        let locationName = 'Kampala, Uganda';
         if (!isFallback) {
           try {
-            // Get location name from OSM Nominatim (reverse geocoding)
             const geoRes = await fetch(
               `https://nominatim.openstreetmap.org/reverse?format=json&lat=${latitude}&lon=${longitude}`
             );
             const geoData = await geoRes.json();
-            locationName = geoData.address.city || geoData.address.town || geoData.address.village || geoData.address.suburb || "Remote Area";
-          } catch (e) {
-            locationName = "Detected Location";
+            locationName =
+              geoData.address?.city ||
+              geoData.address?.town ||
+              geoData.address?.village ||
+              geoData.address?.suburb ||
+              'Current GPS';
+          } catch {
+            locationName = 'Current GPS';
           }
         }
 
+        const temp = Math.round(cur.temperature_2m ?? 25);
         setWeather({
-          temp: Math.round(weatherData.current_weather.temperature),
-          condition: getWeatherCondition(weatherData.current_weather.weathercode),
-          humidity: weatherData.hourly.relativehumidity_2m[0],
-          windSpeed: weatherData.current_weather.windspeed,
+          temp,
+          feelsLike: Math.round(cur.apparent_temperature ?? temp),
+          condition: getWeatherCondition(Number(cur.weather_code ?? 1)),
+          humidity: Math.round(cur.relative_humidity_2m ?? 65),
+          windSpeed: Math.round(cur.wind_speed_10m ?? 11),
+          pressure: Math.round(cur.surface_pressure ?? 1013),
+          uvMax: Math.round(data.daily?.uv_index_max?.[0] ?? 7),
           locationName
         });
-      } catch (err) {
-        console.warn("Weather fetch failed, utilizing baseline climate parameters:", err);
-        // baseline Kampala climate values
+      } catch {
         setWeather({
-          temp: 24,
+          temp: 25,
+          feelsLike: 26,
           condition: 'Partly Cloudy',
-          humidity: 68,
-          windSpeed: 12,
-          locationName: "Kampala, Uganda"
+          humidity: 66,
+          windSpeed: 11,
+          pressure: 1014,
+          uvMax: 7,
+          locationName: 'Kampala, Uganda'
         });
       } finally {
         setLoading(false);
@@ -79,54 +120,43 @@ export const WeatherWidget: React.FC = () => {
     };
 
     if (!navigator.geolocation) {
-      console.warn("Geolocation not supported. Falling back to Kampala, Uganda coordinates.");
-      proceedWithCoords(0.3476, 32.5825, true);
+      void proceedWithCoords(0.3476, 32.5825, true);
       return;
     }
 
     navigator.geolocation.getCurrentPosition(
       (position) => {
-        proceedWithCoords(position.coords.latitude, position.coords.longitude, false);
+        void proceedWithCoords(position.coords.latitude, position.coords.longitude, false);
       },
-      (err) => {
-        console.warn("Geolocation access denied or failed. Falling back to Kampala, Uganda coordinates:", err);
-        proceedWithCoords(0.3476, 32.5825, true);
+      () => {
+        void proceedWithCoords(0.3476, 32.5825, true);
       },
-      { timeout: 10000 }
+      { timeout: 8000 }
     );
   };
 
-  const getWeatherCondition = (code: number) => {
-    if (code === 0) return 'Clear';
-    if (code >= 1 && code <= 3) return 'Partly Cloudy';
-    if (code >= 45 && code <= 48) return 'Foggy';
-    if (code >= 51 && code <= 67) return 'Rainy';
-    if (code >= 71 && code <= 77) return 'Snowy';
-    if (code >= 80 && code <= 82) return 'Rain Showers';
-    if (code >= 95) return 'Thunderstorm';
-    return 'Cloudy';
-  };
-
   return (
-    <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-[2.5rem] p-6 shadow-sm overflow-hidden relative">
+    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 shadow-sm overflow-hidden relative">
       <div className="flex items-center justify-between mb-4">
-        <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-widest flex items-center gap-2">
-          <Wind size={14} className="text-blue-500" />
-          Environmental Matrix
+        <h4 className="text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-2">
+          <CloudSun size={15} className="text-sky-500" />
+          <span>Local Climate Station</span>
         </h4>
         {weather && (
-          <button 
+          <button
+            type="button"
             onClick={fetchWeather}
-            className="text-[10px] font-bold text-blue-600 uppercase hover:underline"
+            className="text-xs font-semibold text-blue-600 dark:text-sky-400 hover:underline flex items-center gap-1 cursor-pointer"
           >
-            Resync
+            <RefreshCw size={12} />
+            <span>Sync</span>
           </button>
         )}
       </div>
 
       <AnimatePresence mode="wait">
         {loading ? (
-          <motion.div 
+          <motion.div
             key="loading"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -134,10 +164,10 @@ export const WeatherWidget: React.FC = () => {
             className="flex flex-col items-center justify-center py-8"
           >
             <DoctorianLoader className="mb-2" size={24} />
-            <span className="text-[10px] font-black text-slate-400 uppercase">Synchronizing Satellites...</span>
+            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Syncing atmospheric data...</span>
           </motion.div>
         ) : error ? (
-          <motion.div 
+          <motion.div
             key="error"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -145,77 +175,76 @@ export const WeatherWidget: React.FC = () => {
             className="flex flex-col items-center justify-center py-8 text-center"
           >
             <AlertCircle className="text-rose-500 mb-2" size={24} />
-            <p className="text-xs font-bold text-slate-600 dark:text-slate-400 mb-4">{error}</p>
-            <button 
+            <p className="text-xs font-semibold text-slate-600 dark:text-slate-400 mb-3">{error}</p>
+            <button
+              type="button"
               onClick={fetchWeather}
-              className="px-4 py-2 bg-slate-100 dark:bg-slate-800 rounded-xl text-[10px] font-black uppercase tracking-widest text-slate-600 dark:text-white"
+              className="px-4 py-2 bg-slate-100 dark:bg-slate-800 rounded-xl text-xs font-bold text-slate-700 dark:text-white cursor-pointer"
             >
-              Retry Access
+              Retry
             </button>
           </motion.div>
         ) : weather ? (
-          <motion.div 
+          <motion.div
             key="content"
-            initial={{ opacity: 0, y: 10 }}
+            initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
             className="space-y-4"
           >
-            <div className="flex items-center justify-between">
-              <div>
-                <div className="flex items-center gap-2 text-slate-900 dark:text-white mb-1">
-                  <MapPin size={12} className="text-rose-500" />
-                  <span className="text-xs font-black uppercase truncate max-w-[150px]">{weather.locationName}</span>
+            <div className="p-4 rounded-2xl bg-gradient-to-br from-sky-500 to-blue-600 text-white flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-xs font-semibold opacity-90">
+                  <MapPin size={12} className="shrink-0" />
+                  <span className="truncate">{weather.locationName}</span>
                 </div>
-                <div className="text-3xl font-black tracking-tighter text-slate-900 dark:text-white flex items-baseline gap-1">
-                  {weather.temp}
-                  <span className="text-xl">°C</span>
+                <div className="text-3xl font-black tracking-tight tabular-nums mt-1">
+                  {weather.temp}°C
                 </div>
-                <p className="text-[10px] font-bold text-slate-500 uppercase">{weather.condition}</p>
+                <p className="text-xs font-medium opacity-90">
+                  {weather.condition} · Feels {weather.feelsLike}°C
+                </p>
               </div>
-              <div className="w-16 h-16 bg-slate-50 dark:bg-slate-800 rounded-3xl flex items-center justify-center scale-110">
+              <div className="w-14 h-14 bg-white/15 backdrop-blur-sm rounded-2xl flex items-center justify-center shrink-0">
                 <WeatherIcon condition={weather.condition} />
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3 pt-4 border-t border-slate-50 dark:border-slate-800">
-              <div className="flex items-center gap-3">
-                <div className="p-2 bg-blue-50 dark:bg-blue-900/20 rounded-xl">
-                  <Thermometer size={14} className="text-blue-600" />
+            <div className="grid grid-cols-3 gap-2.5 pt-1">
+              <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800">
+                <div className="flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
+                  <Droplets size={12} className="text-sky-500" />
+                  <span>RH</span>
                 </div>
-                <div>
-                  <p className="text-[8px] font-black text-slate-400 uppercase leading-none mb-1">Humidity</p>
-                  <p className="text-xs font-black text-slate-900 dark:text-white">{weather.humidity}%</p>
-                </div>
+                <p className="text-sm font-bold tabular-nums text-slate-900 dark:text-white mt-0.5">{weather.humidity}%</p>
               </div>
-              <div className="flex items-center gap-3">
-                <div className="p-2 bg-emerald-50 dark:bg-emerald-900/20 rounded-xl">
-                  <Wind size={14} className="text-emerald-600" />
+              <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800">
+                <div className="flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
+                  <Wind size={12} className="text-emerald-500" />
+                  <span>Wind</span>
                 </div>
-                <div>
-                  <p className="text-[8px] font-black text-slate-400 uppercase leading-none mb-1">Wind</p>
-                  <p className="text-xs font-black text-slate-900 dark:text-white">{weather.windSpeed} km/h</p>
+                <p className="text-sm font-bold tabular-nums text-slate-900 dark:text-white mt-0.5">{weather.windSpeed} km/h</p>
+              </div>
+              <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800">
+                <div className="flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
+                  <Gauge size={12} className="text-indigo-500" />
+                  <span>UV / hPa</span>
                 </div>
+                <p className="text-sm font-bold tabular-nums text-slate-900 dark:text-white mt-0.5">{weather.uvMax} UV</p>
               </div>
             </div>
 
-            <div className="p-3 bg-blue-50/50 dark:bg-blue-900/10 rounded-2xl border border-blue-100 dark:border-blue-800/50">
-              <p className="text-[9px] font-bold text-blue-700 dark:text-blue-400 leading-tight">
-                {weather.temp > 30 
-                  ? "Neural Alert: High hydration required. Avoid external exertion." 
-                  : weather.temp < 15 
-                    ? "Neural Alert: Thermal optimization required. Boost immune system."
-                    : "Environmental parameters optimal for cognitive performance."}
+            <div className="p-3 bg-blue-50/70 dark:bg-blue-950/25 rounded-2xl border border-blue-100 dark:border-blue-900/40">
+              <p className="text-xs font-medium text-blue-800 dark:text-blue-300 leading-snug">
+                {weather.temp > 30
+                  ? 'Elevated heat index: maintain hydration and avoid prolonged afternoon exposure.'
+                  : weather.humidity >= 80
+                  ? 'High humidity: watch vector breeding sites and keep indoor air circulating.'
+                  : `Pressure ${weather.pressure} hPa · Conditions optimal for community clinic operations.`}
               </p>
             </div>
           </motion.div>
         ) : null}
       </AnimatePresence>
-
-      {/* Decorative pulse */}
-      <div className="absolute top-2 right-2 flex items-center gap-1.5 px-2 py-1 bg-emerald-500/10 rounded-full">
-        <div className="w-1 h-1 bg-emerald-500 rounded-full animate-pulse" />
-        <span className="text-[7px] font-black text-emerald-600 dark:text-emerald-400 uppercase tracking-widest">Live Link</span>
-      </div>
     </div>
   );
 };

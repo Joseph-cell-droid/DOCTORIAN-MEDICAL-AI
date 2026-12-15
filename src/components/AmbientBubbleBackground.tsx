@@ -349,48 +349,48 @@ export const AmbientBubbleBackground: React.FC<AmbientBubbleBackgroundProps> = m
       data-view-category={densityProfile.category}
       className={`fixed inset-0 pointer-events-none overflow-hidden z-[1] select-none transition-opacity duration-1000 ${className}`}
     >
-      {/* Premium Modern Atmosphere Backdrop */}
+      {/* Signature Airy Clinical Sky (Light) & Luminous Twilight Sapphire (Dark) Backdrop */}
       <div 
         className={`absolute inset-0 transition-all duration-700 ${
           isDarkMode 
-            ? 'bg-[#060a12]' 
-            : 'bg-[#f8fafc]'
+            ? 'bg-gradient-to-br from-[#1b2d50] via-[#223760] to-[#1a2a4a]' 
+            : 'bg-gradient-to-br from-[#edf4ff] via-[#f6f9ff] to-[#e4efff]'
         }`}
       />
 
-      {/* Cyber-Medical Aurora Glow Orbs */}
+      {/* Ambient Aurora Mesh Orbs */}
       <div 
-        className={`absolute -top-[15%] -left-[10%] w-[55vw] h-[55vw] rounded-full blur-[140px] pointer-events-none transition-all duration-1000 ${
+        className={`absolute -top-[16%] -left-[10%] w-[58vw] h-[58vw] rounded-full blur-[130px] pointer-events-none transition-all duration-1000 ${
           isDarkMode
-            ? 'bg-radial from-blue-600/18 via-cyan-500/10 to-transparent'
-            : 'bg-radial from-blue-400/15 via-cyan-300/10 to-transparent'
-        } ${isMinimal ? 'opacity-40' : 'opacity-100'}`}
+            ? 'bg-radial from-sky-400/24 via-cyan-400/14 to-transparent'
+            : 'bg-radial from-sky-400/22 via-blue-400/12 to-transparent'
+        } ${isMinimal ? 'opacity-45' : 'opacity-100'}`}
       />
       <div 
-        className={`absolute -bottom-[15%] -right-[10%] w-[50vw] h-[50vw] rounded-full blur-[150px] pointer-events-none transition-all duration-1000 ${
+        className={`absolute -bottom-[16%] -right-[10%] w-[54vw] h-[54vw] rounded-full blur-[140px] pointer-events-none transition-all duration-1000 ${
           isDarkMode
-            ? 'bg-radial from-indigo-600/16 via-purple-600/10 to-transparent'
-            : 'bg-radial from-indigo-300/15 via-purple-200/10 to-transparent'
-        } ${isMinimal ? 'opacity-40' : 'opacity-100'}`}
+            ? 'bg-radial from-indigo-400/22 via-blue-500/14 to-transparent'
+            : 'bg-radial from-indigo-300/20 via-teal-300/12 to-transparent'
+        } ${isMinimal ? 'opacity-45' : 'opacity-100'}`}
       />
 
       {/* Center Antigravity Soft Radial Glow with Adaptive View Intensity */}
-      <div className={`absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full blur-[140px] pointer-events-none transition-all duration-1000 ${
+      <div className={`absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full blur-[130px] pointer-events-none transition-all duration-1000 ${
         isMinimal
-          ? 'w-[450px] h-[450px] opacity-30'
-          : 'w-[720px] h-[720px] opacity-90'
+          ? 'w-[460px] h-[460px] opacity-35'
+          : 'w-[760px] h-[760px] opacity-90'
       } ${
         isDarkMode 
-          ? 'bg-radial from-cyan-500/10 via-blue-600/8 to-transparent' 
-          : 'bg-radial from-blue-400/12 via-indigo-200/10 to-transparent'
+          ? 'bg-radial from-cyan-400/16 via-blue-500/10 to-transparent' 
+          : 'bg-radial from-blue-400/15 via-cyan-200/14 to-transparent'
       }`} />
 
-      {/* Precision Micro-Lattice & Dot-Matrix Grid */}
-      <div className={`absolute inset-0 bg-[linear-gradient(to_right,rgba(15,23,42,0.035)_1px,transparent_1px),linear-gradient(to_bottom,rgba(15,23,42,0.035)_1px,transparent_1px)] dark:bg-[linear-gradient(to_right,rgba(255,255,255,0.025)_1px,transparent_1px),linear-gradient(to_bottom,rgba(255,255,255,0.025)_1px,transparent_1px)] bg-[size:36px_36px] transition-opacity duration-700 ${
+      {/* Precision Micro-Lattice Grid */}
+      <div className={`absolute inset-0 bg-[linear-gradient(to_right,rgba(37,99,235,0.04)_1px,transparent_1px),linear-gradient(to_bottom,rgba(37,99,235,0.04)_1px,transparent_1px)] dark:bg-[linear-gradient(to_right,rgba(148,197,255,0.045)_1px,transparent_1px),linear-gradient(to_bottom,rgba(148,197,255,0.045)_1px,transparent_1px)] bg-[size:36px_36px] transition-opacity duration-700 ${
         isMinimal 
-          ? 'opacity-40' 
+          ? 'opacity-45' 
           : 'opacity-100'
-      } [mask-image:radial-gradient(ellipse_at_center,black_75%,transparent_100%)]`} />
+      } [mask-image:radial-gradient(ellipse_at_center,black_78%,transparent_100%)]`} />
 
       {/* Google Antigravity Particle Field Canvas */}
       <canvas 
@@ -398,8 +398,8 @@ export const AmbientBubbleBackground: React.FC<AmbientBubbleBackgroundProps> = m
         className="absolute inset-0 w-full h-full pointer-events-none z-10"
       />
 
-      {/* Vignette frame overlay */}
-      <div className="absolute inset-0 bg-radial from-transparent via-transparent to-slate-900/10 dark:to-slate-950/50 pointer-events-none" />
+      {/* Gentle edge framing (no heavy black darkening vignette) */}
+      <div className="absolute inset-0 bg-radial from-transparent via-transparent to-blue-900/[0.04] dark:to-[#0f1a33]/20 pointer-events-none" />
     </div>
   );
 });

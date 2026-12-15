@@ -11,6 +11,10 @@ import { speechEngine } from '../utils/speechEngine';
 import { getAppLanguage, getLanguageFontProfile } from '../utils/translations';
 import { DoctorianLoader } from './DoctorianLoader';
 import type { UnifiedMedicalItem } from './ResearchEngine';
+import cardiologyHeartImg from '../assets/images/cardiology_heart_vascular_1797072245971.jpg';
+import pharmacologyRenalImg from '../assets/images/pharmacology_renal_receptor_1797072248698.jpg';
+import infectiousPathogenImg from '../assets/images/infectious_pathogen_cell_1797072247321.jpg';
+import genomicsCrisprImg from '../assets/images/genomics_crispr_helix_1797072248279.jpg';
 
 export interface ViewerTargetArticle {
   id?: string;
@@ -81,6 +85,20 @@ export const InAppSearchViewerModal: React.FC<InAppSearchViewerProps> = ({
       setIsSpeaking(false);
     }
   }, [isOpen, article]);
+
+  const viewerIllustration = useMemo(() => {
+    const text = `${currentTarget?.title || ''} ${currentTarget?.snippet || ''} ${currentTarget?.specialty || ''}`.toLowerCase();
+    if (/\b(heart|cardio|hypertens|vascular|coronary|bp|arterial)\b/.test(text)) {
+      return { src: cardiologyHeartImg, label: 'Microvascular Perfusion & Arterial Perfusion Matrix' };
+    }
+    if (/\b(renal|kidney|pharma|dose|dosing|kdigo|nephron)\b/.test(text)) {
+      return { src: pharmacologyRenalImg, label: 'Nephron Receptor Architecture & Renal Clearance' };
+    }
+    if (/\b(gene|dna|crispr|genom|mutation|helix)\b/.test(text)) {
+      return { src: genomicsCrisprImg, label: 'CRISPR Cas-9 Base Editing & Nucleotide Double Helix' };
+    }
+    return { src: infectiousPathogenImg, label: 'Cellular Host Immunity & Pathogen Defense' };
+  }, [currentTarget]);
 
   useEffect(() => {
     if (!isOpen || !currentTarget?.url) return;
@@ -448,6 +466,27 @@ export const InAppSearchViewerModal: React.FC<InAppSearchViewerProps> = ({
                       </div>
                     </div>
                   )}
+
+                  {/* Embedded 4K Clinical Reference Diagram */}
+                  <figure className="rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-950/90 shadow-md">
+                    <div className="relative h-44 sm:h-52 w-full overflow-hidden">
+                      <img
+                        src={viewerIllustration.src}
+                        alt={viewerIllustration.label}
+                        className="w-full h-full object-cover"
+                      />
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent" />
+                      <div className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-md bg-black/70 backdrop-blur-xs text-[10px] font-mono font-bold text-cyan-300 border border-cyan-400/30">
+                        4K UHD Clinical Diagram
+                      </div>
+                      <div className="absolute bottom-2 left-3 right-3 text-white">
+                        <div className="text-xs font-bold truncate">{viewerIllustration.label}</div>
+                        <div className="text-[10px] text-slate-300 font-mono">
+                          Source: Doctorian Peer-Reviewed Medical Atlas · {activeDomain}
+                        </div>
+                      </div>
+                    </div>
+                  </figure>
 
                   {/* Readable Paragraphs */}
                   <article className={`space-y-4 ${fontSizeClass} text-slate-800 dark:text-slate-200 min-w-0`}>

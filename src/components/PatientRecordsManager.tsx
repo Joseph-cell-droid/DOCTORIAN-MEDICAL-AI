@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -10,14 +10,18 @@ import {
   Clock,
   CloudOff,
   Copy,
+  Download,
+  Edit3,
   FilePlus2,
   FileText,
   FlaskConical,
   HeartPulse,
   History,
+  Languages,
   Lock,
   Pill,
   Plus,
+  Printer,
   RefreshCw,
   Search,
   ShieldAlert,
@@ -32,6 +36,11 @@ import {
 } from 'lucide-react';
 import { api, type User } from '../api';
 import type { EhrSyncConflictItem, EhrSyncQueueItem } from '../utils/ehrOfflineVault';
+import { downloadFHIRJson } from '../utils/fhirExporter';
+import {
+  VitalSignsTrendStrip,
+  PatientCareTranslatorPanel
+} from './PatientVitalsSparklineAndTranslator';
 
 interface PatientRecordsManagerProps {
   user?: User | null;
@@ -97,6 +106,7 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
   const [hospitals, setHospitals] = useState<any[]>([]);
   const [activeHospitalId, setActiveHospitalId] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [filterHospitalId, setFilterHospitalId] = useState('');
   const [filterRiskTier, setFilterRiskTier] = useState('all');
   const [page, setPage] = useState(1);
@@ -108,6 +118,7 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
   const [selectedId, setSelectedId] = useState<string>('');
   const [record, setRecord] = useState<any>(null);
   const [loadingRecord, setLoadingRecord] = useState(false);
+  const [isRefreshingRecord, setIsRefreshingRecord] = useState(false);
   const [recordError, setRecordError] = useState<string | null>(null);
   const [activeSection, setActiveSection] = useState<RecordSection>('overview');
 
@@ -117,9 +128,34 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
   const [syncing, setSyncing] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
 
+  // Power tools: Timeline filter, Multilingual Dossier Translator & Demographics Editor
+  const [timelineQuery, setTimelineQuery] = useState('');
+  const [timelineKindFilter, setTimelineKindFilter] = useState<string>('all');
+  const [showTranslatorPanel, setShowTranslatorPanel] = useState(false);
+  const [showEditProfileModal, setShowEditProfileModal] = useState(false);
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [editProfileForm, setEditProfileForm] = useState({
+    fullName: '',
+    age: '',
+    gender: 'Female',
+    district: '',
+    phone: '',
+    email: '',
+    bloodGroup: 'O+',
+    allergiesSummary: '',
+    chronicConditionsSummary: ''
+  });
+
   // Modals & Form states
   const [showRegisterModal, setShowRegisterModal] = useState(false);
   const [duplicateMatches, setDuplicateMatches] = useState<any[]>([]);
+
+  // Performance refs: cached patient records, single-shot hospitals, race-condition guard
+  const recordCacheRef = useRef<Map<string, { data: any; logs: any[]; ts: number }>>(new Map());
+  const hospitalsLoadedRef = useRef(false);
+  const latestRecordReqRef = useRef(0);
+  const selectedIdRef = useRef('');
+  selectedIdRef.current = selectedId;
   const [regForm, setRegForm] = useState({
     fullName: '',
     age: '30',
@@ -210,6 +246,33 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
   const canAdministerMed = ['doctor', 'nurse', 'pharmacist', 'system_admin'].includes(normalizedRole);
   const canBreakGlass = ['doctor', 'nurse', 'hospital_admin', 'system_admin'].includes(normalizedRole);
 
+  // Debounce directory search so rapid typing batches into one API call
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchQuery.trim());
+    }, 220);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
+  // Clear in-memory record cache when active hospital facility context changes
+  useEffect(() => {
+    recordCacheRef.current.clear();
+  }, [activeHospitalId]);
+
+  const loadHospitalsOnce = useCallback(async () => {
+    if (hospitalsLoadedRef.current) return;
+    try {
+      const hospList = await api.ehr.listHospitals();
+      setHospitals(hospList);
+      hospitalsLoadedRef.current = true;
+      if (hospList[0]?.id) {
+        setRegForm((prev) => (prev.homeHospitalId ? prev : { ...prev, homeHospitalId: hospList[0].id }));
+      }
+    } catch {
+      // Non-fatal fallback
+    }
+  }, []);
+
   const refreshOfflineState = useCallback(async () => {
     const q = await api.ehr.getOfflineQueue();
     setOfflineQueue(q);
@@ -219,13 +282,8 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
   const loadDirectoryAndHospitals = useCallback(async () => {
     setLoadingList(true);
     try {
-      const hospList = await api.ehr.listHospitals();
-      setHospitals(hospList);
-      if (!regForm.homeHospitalId && hospList[0]?.id) {
-        setRegForm((prev) => ({ ...prev, homeHospitalId: hospList[0].id }));
-      }
       const res = await api.ehr.searchPatients({
-        q: searchQuery,
+        q: debouncedSearch,
         hospitalId: filterHospitalId || undefined,
         riskTier: filterRiskTier,
         page,
@@ -236,7 +294,7 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
       setPatients(list);
       setTotalPatients(res?.total || list.length);
       setTotalPages(res?.pages || 1);
-      if (!selectedId && list[0]?.id) {
+      if (!selectedIdRef.current && list[0]?.id) {
         setSelectedId(list[0].id);
       }
     } catch (err: any) {
@@ -244,32 +302,85 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
     } finally {
       setLoadingList(false);
     }
-  }, [searchQuery, filterHospitalId, filterRiskTier, page, activeHospitalId, selectedId, regForm.homeHospitalId, notify]);
+  }, [debouncedSearch, filterHospitalId, filterRiskTier, page, activeHospitalId, notify]);
 
   const loadFullRecord = useCallback(
-    async (idToLoad: string) => {
+    async (idToLoad: string, opts?: { forceRefresh?: boolean }) => {
       if (!idToLoad) return;
-      setLoadingRecord(true);
-      setRecordError(null);
+      const cacheKey = `${idToLoad}::${activeHospitalId || 'home'}`;
+      const cached = recordCacheRef.current.get(cacheKey);
+      const isFresh = cached && Date.now() - cached.ts < 15000;
+
+      if (cached && !opts?.forceRefresh) {
+        setRecord(cached.data);
+        setAuditLogs(cached.logs);
+        setRecordError(null);
+        setLoadingRecord(false);
+        if (isFresh) return;
+        setIsRefreshingRecord(true);
+      } else {
+        setLoadingRecord(true);
+        setRecordError(null);
+      }
+
+      const reqSeq = ++latestRecordReqRef.current;
       try {
         const data = await api.ehr.getPatientRecord(idToLoad, activeHospitalId || undefined);
+        const logsRes = await api.ehr
+          .listAuditLogs({ patientId: data?.patient?.id || idToLoad, limit: 20 })
+          .catch(() => ({ logs: [] }));
+        if (reqSeq !== latestRecordReqRef.current) return;
+
+        const logsList = Array.isArray(logsRes?.logs) ? logsRes.logs : [];
+        if (recordCacheRef.current.size >= 30) {
+          const oldestKey = recordCacheRef.current.keys().next().value;
+          if (oldestKey) recordCacheRef.current.delete(oldestKey);
+        }
+        recordCacheRef.current.set(cacheKey, { data, logs: logsList, ts: Date.now() });
         setRecord(data);
-        const logsRes = await api.ehr.listAuditLogs({ patientId: data?.patient?.id || idToLoad, limit: 20 }).catch(() => ({ logs: [] }));
-        setAuditLogs(Array.isArray(logsRes?.logs) ? logsRes.logs : []);
+        setAuditLogs(logsList);
       } catch (err: any) {
-        setRecord(null);
-        setRecordError(err?.message || 'Unable to retrieve patient record under active hospital permissions.');
+        if (reqSeq !== latestRecordReqRef.current) return;
+        if (!cached) {
+          setRecord(null);
+          setRecordError(err?.message || 'Unable to retrieve patient record under active hospital permissions.');
+        }
       } finally {
-        setLoadingRecord(false);
+        if (reqSeq === latestRecordReqRef.current) {
+          setLoadingRecord(false);
+          setIsRefreshingRecord(false);
+        }
       }
     },
     [activeHospitalId]
   );
 
+  const prefetchRecord = useCallback(
+    (idToPrefetch: string) => {
+      if (!idToPrefetch) return;
+      const cacheKey = `${idToPrefetch}::${activeHospitalId || 'home'}`;
+      const cached = recordCacheRef.current.get(cacheKey);
+      if (cached && Date.now() - cached.ts < 30000) return;
+      void api.ehr
+        .getPatientRecord(idToPrefetch, activeHospitalId || undefined)
+        .then((data) => {
+          if (data?.patient) {
+            recordCacheRef.current.set(cacheKey, { data, logs: cached?.logs || [], ts: Date.now() });
+          }
+        })
+        .catch(() => {});
+    },
+    [activeHospitalId]
+  );
+
+  useEffect(() => {
+    void loadHospitalsOnce();
+    void refreshOfflineState();
+  }, [loadHospitalsOnce, refreshOfflineState]);
+
   useEffect(() => {
     void loadDirectoryAndHospitals();
-    void refreshOfflineState();
-  }, [loadDirectoryAndHospitals, refreshOfflineState]);
+  }, [loadDirectoryAndHospitals]);
 
   useEffect(() => {
     if (selectedId) {
@@ -315,7 +426,7 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
         setDuplicateMatches([]);
         setSelectedId(res.patient.id);
         await loadDirectoryAndHospitals();
-        await loadFullRecord(res.patient.id);
+        await loadFullRecord(res.patient.id, { forceRefresh: true });
       }
     } catch (err: any) {
       notify(err?.message || 'Registration failed', 'error');
@@ -344,7 +455,7 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
       } else {
         notify('Consultation SOAP record finalized.', 'success');
         setConsultForm({ specialty: 'General Medicine', subjective: '', objective: '', assessment: '', plan: '', followUpDate: '', followUpInstructions: '' });
-        await loadFullRecord(record.patient.id);
+        await loadFullRecord(record.patient.id, { forceRefresh: true });
       }
     } catch (err: any) {
       notify(err?.message || 'Failed to save consultation', 'error');
@@ -375,7 +486,7 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
       } else {
         notify(`Vital signs recorded (${res.vitals?.status_flag || 'Saved'}).`, 'success');
         setVitalsForm((prev) => ({ ...prev, notes: '' }));
-        await loadFullRecord(record.patient.id);
+        await loadFullRecord(record.patient.id, { forceRefresh: true });
         await loadDirectoryAndHospitals();
       }
     } catch (err: any) {
@@ -393,7 +504,7 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
       });
       notify(`Prescription created for ${rxForm.medicationName}`, 'success');
       setRxForm({ medicationName: '', dosage: '', frequency: 'Twice Daily', route: 'Oral', duration: '7 Days', quantity: '14', instructions: '' });
-      await loadFullRecord(record.patient.id);
+      await loadFullRecord(record.patient.id, { forceRefresh: true });
     } catch (err: any) {
       notify(err?.message || 'Failed to create prescription', 'error');
     }
@@ -403,7 +514,7 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
     try {
       await api.ehr.logMedicationAdmin(rx.id, { doseGiven: rx.dosage, route: rx.route || 'Oral', status: 'given' });
       notify(`Logged dose administration for ${rx.medication_name}`, 'success');
-      await loadFullRecord(record.patient.id);
+      await loadFullRecord(record.patient.id, { forceRefresh: true });
     } catch (err: any) {
       notify(err?.message || 'Failed to log medication dose', 'error');
     }
@@ -432,7 +543,7 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
         notify(`Lab result published: ${labForm.testName}`, 'success');
       }
       setLabForm((prev) => ({ ...prev, testName: '', resultValue: '', unit: '', referenceRange: '' }));
-      await loadFullRecord(record.patient.id);
+      await loadFullRecord(record.patient.id, { forceRefresh: true });
     } catch (err: any) {
       notify(err?.message || 'Failed to save laboratory record', 'error');
     }
@@ -466,7 +577,7 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
         notify('Encrypted medical document attached.', 'success');
       }
       setDxAllergyForm((prev) => ({ ...prev, title: '', icd11Code: '', notes: '' }));
-      await loadFullRecord(record.patient.id);
+      await loadFullRecord(record.patient.id, { forceRefresh: true });
     } catch (err: any) {
       notify(err?.message || 'Unable to save clinical entry', 'error');
     }
@@ -492,7 +603,7 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
         grantForm.grantType === 'emergency_break_glass' ? 'warning' : 'success'
       );
       setGrantForm((prev) => ({ ...prev, reason: '' }));
-      await loadFullRecord(targetPatientId);
+      await loadFullRecord(targetPatientId, { forceRefresh: true });
     } catch (err: any) {
       notify(err?.message || 'Permission grant rejected', 'error');
     }
@@ -502,7 +613,7 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
     try {
       await api.ehr.revokeAccessGrant(grantId);
       notify('Hospital access grant revoked.', 'info');
-      if (record?.patient?.id) await loadFullRecord(record.patient.id);
+      if (record?.patient?.id) await loadFullRecord(record.patient.id, { forceRefresh: true });
     } catch (err: any) {
       notify(err?.message || 'Failed to revoke grant', 'error');
     }
@@ -517,7 +628,7 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
         `Sync complete: ${res.applied?.length || 0} applied, ${res.deduplicated?.length || 0} deduplicated, ${res.conflicts?.length || 0} conflicts.`,
         res.conflicts?.length ? 'warning' : 'success'
       );
-      if (record?.patient?.id) await loadFullRecord(record.patient.id);
+      if (record?.patient?.id) await loadFullRecord(record.patient.id, { forceRefresh: true });
     } catch (err: any) {
       notify(err?.message || 'Offline sync failed', 'error');
     } finally {
@@ -530,7 +641,7 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
       await api.ehr.resolveSyncConflict(conflictId, strategy);
       await refreshOfflineState();
       notify(`Conflict resolved (${strategy.replace(/_/g, ' ')}) without losing history.`, 'success');
-      if (record?.patient?.id) await loadFullRecord(record.patient.id);
+      if (record?.patient?.id) await loadFullRecord(record.patient.id, { forceRefresh: true });
     } catch (err: any) {
       notify(err?.message || 'Failed to resolve conflict', 'error');
     }
@@ -555,11 +666,118 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
     notify('Queued AES-256-GCM encrypted offline clinical observation.', 'success');
   };
 
+  const handleExportFhir = () => {
+    if (!record?.patient) return;
+    const p = record.patient;
+    const latestVitals = (record.vitalSigns || [])[0];
+    const latestDx = (record.diagnoses || [])[0];
+    downloadFHIRJson({
+      patient: {
+        id: p.doctorianId || p.id,
+        name: p.fullName || 'Patient',
+        age: Number(p.age) || 30,
+        gender: p.gender || 'Unknown',
+        address: p.district || 'Kampala',
+        phone: p.phone,
+        bloodType: p.bloodGroup,
+        allergies: p.allergiesSummary
+      },
+      vitals: latestVitals
+        ? {
+            sysBP: Number(latestVitals.systolic_bp) || undefined,
+            diaBP: Number(latestVitals.diastolic_bp) || undefined,
+            heartRate: Number(latestVitals.heart_rate) || undefined,
+            temperature: Number(latestVitals.temperature) || undefined,
+            spo2: Number(latestVitals.spo2) || undefined,
+            respiratoryRate: latestVitals.respiratory_rate ? Number(latestVitals.respiratory_rate) : undefined
+          }
+        : undefined,
+      diagnosis: latestDx ? `${latestDx.icd11_code ? `[${latestDx.icd11_code}] ` : ''}${latestDx.title}` : undefined,
+      medications: (record.prescriptions || []).map((rx: any) => ({
+        name: rx.medication_name,
+        dosage: rx.dosage,
+        frequency: rx.frequency,
+        duration: rx.duration,
+        instructions: rx.route
+      })),
+      doctorName: user?.displayName || user?.doctorName || 'Attending Clinician'
+    });
+    notify(`Exported FHIR R4 bundle for ${p.fullName}`, 'success');
+  };
+
+  const handleOpenEditProfile = () => {
+    if (!record?.patient) return;
+    const p = record.patient;
+    setEditProfileForm({
+      fullName: p.fullName || '',
+      age: String(p.age ?? '30'),
+      gender: p.gender || 'Female',
+      district: p.district || 'Kampala',
+      phone: p.phone || '',
+      email: record.account?.email || p.email || '',
+      bloodGroup: p.bloodGroup || 'O+',
+      allergiesSummary: p.allergiesSummary || 'None documented',
+      chronicConditionsSummary: p.chronicConditionsSummary || 'None documented'
+    });
+    setShowEditProfileModal(true);
+  };
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!record?.patient?.id) return;
+    setSavingProfile(true);
+    try {
+      const res = await api.ehr.updatePatientDemographics(record.patient.id, {
+        fullName: editProfileForm.fullName,
+        age: Number(editProfileForm.age) || 30,
+        gender: editProfileForm.gender,
+        district: editProfileForm.district,
+        phone: editProfileForm.phone,
+        email: editProfileForm.email,
+        bloodGroup: editProfileForm.bloodGroup,
+        allergiesSummary: editProfileForm.allergiesSummary,
+        chronicConditionsSummary: editProfileForm.chronicConditionsSummary,
+        baseVersion: record.patient.version,
+        doctorianId: record.patient.doctorianId
+      });
+      if (res.queuedOffline) {
+        notify('Demographics update encrypted & queued offline.', 'info');
+        await refreshOfflineState();
+      } else {
+        notify('Patient demographics updated.', 'success');
+        await loadFullRecord(record.patient.id, { forceRefresh: true });
+        await loadDirectoryAndHospitals();
+      }
+      setShowEditProfileModal(false);
+    } catch (err: any) {
+      notify(err?.message || 'Failed to update patient demographics', 'error');
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
   const stats = record?.statistics || {};
   const patient = record?.patient;
 
+  const filteredTimeline = useMemo(() => {
+    const items = Array.isArray(record?.timeline) ? record.timeline : [];
+    const q = timelineQuery.trim().toLowerCase();
+    return items.filter((item: any) => {
+      const kindMatch =
+        timelineKindFilter === 'all' ||
+        String(item.kind || '').toLowerCase().includes(timelineKindFilter);
+      if (!kindMatch) return false;
+      if (!q) return true;
+      return (
+        String(item.title || '').toLowerCase().includes(q) ||
+        String(item.summary || '').toLowerCase().includes(q) ||
+        String(item.actor || '').toLowerCase().includes(q)
+      );
+    });
+  }, [record?.timeline, timelineQuery, timelineKindFilter]);
+
   return (
-    <div className="min-h-screen bg-[#F8FAFC] text-[#0B1F3A] flex flex-col">
+    <div className="min-h-screen bg-[#F8FAFC] dark:bg-[#060f22] text-[#0B1F3A] dark:text-slate-100 flex flex-col">
       {/* Top Clinical Header Bar (replaces bottom nav cleanly on Patient Records view) */}
       <header className="sticky top-0 z-30 bg-[#0B1F3A] text-white border-b border-[#163661]">
         <div className="max-w-[1440px] mx-auto px-3 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
@@ -633,9 +851,9 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
       <div className="max-w-[1440px] w-full mx-auto px-3 sm:px-6 py-4 sm:py-6 flex-1 grid grid-cols-1 lg:grid-cols-12 gap-5">
         {/* Left Column: Patient Directory & Search */}
         <aside className="lg:col-span-4 xl:col-span-3 flex flex-col gap-3">
-          <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+          <div className="bg-white dark:bg-[#0b1730] border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm font-bold text-[#0B1F3A]">Patient Directory</h2>
+              <h2 className="text-sm font-bold text-[#0B1F3A] dark:text-white">Patient Directory</h2>
               {canRegisterPatient && (
                 <button
                   type="button"
@@ -643,7 +861,7 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
                     setDuplicateMatches([]);
                     setShowRegisterModal(true);
                   }}
-                  className="min-h-[40px] px-3 rounded-lg bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[40px] px-3 rounded-lg bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <UserPlus className="w-3.5 h-3.5" />
                   New ID
@@ -662,7 +880,7 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
                   setPage(1);
                 }}
                 placeholder="Search name, phone, or DRI-UG-..."
-                className="w-full min-h-[44px] pl-9 pr-3 rounded-lg border border-slate-300 text-sm text-[#0B1F3A] focus:outline-none focus:border-[#0D9488]"
+                className="w-full min-h-[44px] pl-9 pr-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-[#0B1F3A] dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-[#0D9488]"
               />
             </div>
 
@@ -674,7 +892,7 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
                   setFilterHospitalId(e.target.value);
                   setPage(1);
                 }}
-                className="min-h-[40px] px-2 rounded-lg border border-slate-300 text-xs text-slate-700 bg-white"
+                className="min-h-[40px] px-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900"
               >
                 <option value="">All Hospitals</option>
                 {hospitals.map((h) => (
@@ -688,7 +906,7 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
                   setFilterRiskTier(e.target.value);
                   setPage(1);
                 }}
-                className="min-h-[40px] px-2 rounded-lg border border-slate-300 text-xs text-slate-700 bg-white"
+                className="min-h-[40px] px-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900"
               >
                 <option value="all">All Risk Tiers</option>
                 <option value="Stable">Stable</option>
@@ -698,11 +916,18 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
             </div>
 
             {/* Directory List */}
-            <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg overflow-hidden">
+            <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
               {loadingList ? (
-                <div className="p-4 text-xs text-slate-500">Loading patient directory...</div>
+                <div className="p-3 space-y-2.5">
+                  {[0, 1, 2, 3].map((sk) => (
+                    <div key={sk} className="animate-pulse space-y-1.5 py-1">
+                      <div className="h-3.5 w-2/3 bg-slate-200 dark:bg-slate-800 rounded" />
+                      <div className="h-2.5 w-1/2 bg-slate-100 dark:bg-slate-800/60 rounded" />
+                    </div>
+                  ))}
+                </div>
               ) : patients.length === 0 ? (
-                <div className="p-4 text-xs text-slate-500">
+                <div className="p-4 text-xs text-slate-500 dark:text-slate-400">
                   No accessible records matched your search or active hospital scope.
                 </div>
               ) : (
@@ -712,31 +937,34 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
                     <button
                       key={p.id}
                       type="button"
+                      onMouseEnter={() => prefetchRecord(p.id)}
                       onClick={() => setSelectedId(p.id)}
                       className={`w-full text-left p-3 min-h-[56px] transition-colors cursor-pointer ${
-                        isSelected ? 'bg-[#0B1F3A] text-white' : 'bg-white hover:bg-slate-50 text-[#0B1F3A]'
+                        isSelected
+                          ? 'bg-[#0B1F3A] dark:bg-blue-600 text-white'
+                          : 'bg-white dark:bg-[#0b1730] hover:bg-slate-50 dark:hover:bg-slate-900/70 text-[#0B1F3A] dark:text-slate-100'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-sm font-bold truncate">{p.fullName}</span>
                         <span
-                          className={`text-[11px] font-semibold px-1.5 py-0.5 rounded ${
+                          className={`text-[11px] font-semibold px-1.5 py-0.5 rounded shrink-0 ${
                             p.riskTier === 'Critical'
                               ? 'bg-red-600 text-white'
                               : p.riskTier === 'Attention'
                               ? 'bg-amber-500 text-white'
                               : isSelected
                               ? 'bg-[#0D9488] text-white'
-                              : 'bg-teal-50 text-teal-800'
+                              : 'bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300'
                           }`}
                         >
                           {p.riskTier}
                         </span>
                       </div>
-                      <div className={`mt-1 text-xs font-mono tabular-nums ${isSelected ? 'text-teal-300' : 'text-[#0D9488]'}`}>
+                      <div className={`mt-1 text-xs font-mono tabular-nums ${isSelected ? 'text-teal-300' : 'text-[#0D9488] dark:text-cyan-400'}`}>
                         {p.doctorianId}
                       </div>
-                      <div className={`mt-0.5 text-[11px] truncate ${isSelected ? 'text-slate-300' : 'text-slate-500'}`}>
+                      <div className={`mt-0.5 text-[11px] truncate ${isSelected ? 'text-slate-200' : 'text-slate-500 dark:text-slate-400'}`}>
                         {p.hospitalName} · {p.district}
                       </div>
                     </button>
@@ -745,23 +973,23 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
               )}
             </div>
 
-            <div className="flex items-center justify-between text-xs text-slate-600 pt-1">
-              <span>{totalPatients} matching record(s)</span>
+            <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400 pt-1">
+              <span className="tabular-nums">{totalPatients} matching record(s)</span>
               <div className="flex items-center gap-1">
                 <button
                   type="button"
                   disabled={page <= 1}
                   onClick={() => setPage((p) => Math.max(1, p - 1))}
-                  className="px-2.5 py-1.5 rounded border border-slate-300 disabled:opacity-40 cursor-pointer"
+                  className="px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 disabled:opacity-40 cursor-pointer"
                 >
                   Prev
                 </button>
-                <span className="px-2 font-mono">{page}/{totalPages}</span>
+                <span className="px-2 font-mono tabular-nums">{page}/{totalPages}</span>
                 <button
                   type="button"
                   disabled={page >= totalPages}
                   onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                  className="px-2.5 py-1.5 rounded border border-slate-300 disabled:opacity-40 cursor-pointer"
+                  className="px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 disabled:opacity-40 cursor-pointer"
                 >
                   Next
                 </button>
@@ -770,9 +998,9 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
           </div>
 
           {/* Encrypted Sync Status Box */}
-          <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-2.5">
+          <div className="bg-white dark:bg-[#0b1730] border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-2.5">
             <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-xs font-bold text-[#0B1F3A]">
+              <div className="flex items-center gap-2 text-xs font-bold text-[#0B1F3A] dark:text-white">
                 {typeof navigator !== 'undefined' && navigator.onLine ? (
                   <Wifi className="w-4 h-4 text-[#0D9488]" />
                 ) : (
@@ -780,13 +1008,13 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
                 )}
                 AES-256-GCM Offline Vault
               </div>
-              <span className="text-[11px] font-mono text-slate-500">{offlineQueue.length} queued</span>
+              <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">{offlineQueue.length} queued</span>
             </div>
-            <p className="text-[11px] text-slate-500">
-              Device ID: <span className="font-mono text-slate-700">{api.ehr.getDeviceId().slice(0, 16)}...</span>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Device ID: <span className="font-mono text-slate-700 dark:text-slate-300">{api.ehr.getDeviceId().slice(0, 16)}...</span>
             </p>
             {syncConflicts.length > 0 && (
-              <div className="p-2 rounded bg-amber-50 border border-amber-200 text-xs text-amber-800 font-medium">
+              <div className="p-2 rounded bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200 font-medium">
                 {syncConflicts.length} version conflict(s) require clinical review
               </div>
             )}
@@ -794,7 +1022,7 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
               type="button"
               onClick={handleSyncNow}
               disabled={syncing}
-              className="w-full min-h-[44px] rounded-lg bg-[#0B1F3A] hover:bg-[#13325C] text-white text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
+              className="w-full min-h-[44px] rounded-lg bg-[#0B1F3A] dark:bg-slate-800 hover:bg-[#13325C] dark:hover:bg-slate-700 text-white text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
               {syncing ? 'Synchronizing...' : 'Sync Encrypted Queue'}
@@ -804,22 +1032,33 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
 
         {/* Right Column: Detailed Patient Dossier */}
         <section className="lg:col-span-8 xl:col-span-9 space-y-4">
-          {loadingRecord ? (
-            <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-sm text-slate-600">
-              Loading clinical record and enforcing hospital access policies...
+          {loadingRecord && !record ? (
+            <div className="bg-white dark:bg-[#0b1730] border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4 animate-pulse">
+              <div className="flex items-center justify-between gap-4">
+                <div className="space-y-2 flex-1">
+                  <div className="h-6 w-56 bg-slate-200 dark:bg-slate-800 rounded" />
+                  <div className="h-4 w-80 bg-slate-100 dark:bg-slate-800/70 rounded" />
+                </div>
+                <div className="h-16 w-56 bg-slate-100 dark:bg-slate-800/60 rounded-lg" />
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2">
+                {[0, 1, 2, 3].map((k) => (
+                  <div key={k} className="h-16 rounded-lg bg-slate-100 dark:bg-slate-900" />
+                ))}
+              </div>
             </div>
           ) : recordError ? (
-            <div className="bg-white border border-red-200 rounded-xl p-6 space-y-4">
+            <div className="bg-white dark:bg-[#0b1730] border border-red-200 dark:border-red-900 rounded-xl p-6 space-y-4">
               <div className="flex items-start gap-3">
                 <Lock className="w-6 h-6 text-red-600 shrink-0 mt-0.5" />
                 <div>
-                  <h3 className="text-base font-bold text-[#0B1F3A]">Cross-Hospital Access Restricted</h3>
-                  <p className="text-sm text-slate-600 mt-1">{recordError}</p>
+                  <h3 className="text-base font-bold text-[#0B1F3A] dark:text-white">Cross-Hospital Access Restricted</h3>
+                  <p className="text-sm text-slate-600 dark:text-slate-300 mt-1">{recordError}</p>
                 </div>
               </div>
               {canBreakGlass && selectedId && (
-                <form onSubmit={handleGrantAccess} className="p-4 rounded-lg bg-amber-50 border border-amber-200 space-y-3">
-                  <div className="flex items-center gap-2 text-xs font-bold text-amber-900 uppercase tracking-wider">
+                <form onSubmit={handleGrantAccess} className="p-4 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 space-y-3">
+                  <div className="flex items-center gap-2 text-xs font-bold text-amber-900 dark:text-amber-200 uppercase tracking-wider">
                     <ShieldAlert className="w-4 h-4 text-red-600" />
                     Emergency Break-Glass Override (Mandatory Audit &amp; Admin Alert)
                   </div>
@@ -830,7 +1069,7 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
                       value={grantForm.reason}
                       onChange={(e) => setGrantForm((prev) => ({ ...prev, grantType: 'emergency_break_glass', hospitalId: activeHospitalId || prev.hospitalId, reason: e.target.value }))}
                       placeholder="Enter emergency clinical justification (min 8 chars)..."
-                      className="min-h-[44px] px-3 rounded-lg border border-amber-300 bg-white text-sm"
+                      className="min-h-[44px] px-3 rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 text-sm text-slate-900 dark:text-white"
                     />
                     <button
                       type="submit"
@@ -844,30 +1083,35 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
               )}
             </div>
           ) : !patient ? (
-            <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-sm text-slate-500">
+            <div className="bg-white dark:bg-[#0b1730] border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center text-sm text-slate-500 dark:text-slate-400">
               Select a patient from the directory or register a permanent Doctorian ID to view clinical records.
             </div>
           ) : (
             <>
               {/* Patient Identity & Account Header Card */}
-              <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4">
+              <div className="bg-white dark:bg-[#0b1730] border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 space-y-4">
                 <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
                   <div className="space-y-1.5">
                     <div className="flex flex-wrap items-center gap-2.5">
-                      <h2 className="text-xl sm:text-2xl font-bold text-[#0B1F3A]">{patient.fullName}</h2>
+                      <h2 className="text-xl sm:text-2xl font-bold text-[#0B1F3A] dark:text-white">{patient.fullName}</h2>
                       <RiskStatusBadge status={patient.riskTier} />
+                      {isRefreshingRecord && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#0D9488] dark:text-cyan-400">
+                          <RefreshCw className="w-3 h-3 animate-spin" /> Syncing
+                        </span>
+                      )}
                       {record.fromOfflineVault && (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-xs font-medium">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium">
                           <CloudOff className="w-3.5 h-3.5" /> Offline Vault Cache
                         </span>
                       )}
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600">
+                    <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 dark:text-slate-300">
                       <button
                         type="button"
                         onClick={() => handleCopyDri(patient.doctorianId)}
-                        className="inline-flex items-center gap-1.5 font-mono font-bold text-[#0D9488] bg-teal-50 border border-teal-200 px-2.5 py-1 rounded cursor-pointer"
+                        className="inline-flex items-center gap-1.5 font-mono font-bold text-[#0D9488] dark:text-cyan-300 bg-teal-50 dark:bg-teal-950/50 border border-teal-200 dark:border-teal-800 px-2.5 py-1 rounded cursor-pointer"
                         title="Copy permanent Doctorian ID"
                       >
                         <span>{patient.doctorianId}</span>
@@ -875,69 +1119,111 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
                         {copiedId && <span className="text-[10px]">Copied</span>}
                       </button>
                       <span>{patient.age ? `${patient.age} yrs` : 'Age N/A'} · {patient.gender} · Blood {patient.bloodGroup}</span>
-                      <span>Verification: <strong className="text-[#0B1F3A]">{patient.identityVerificationStatus}</strong></span>
+                      <span>Verification: <strong className="text-[#0B1F3A] dark:text-white">{patient.identityVerificationStatus}</strong></span>
                       <span className="font-mono tabular-nums">Record v{patient.version || 1}</span>
                     </div>
                   </div>
 
                   {/* Hospital Affiliation & Access Mode */}
-                  <div className="bg-[#F8FAFC] border border-slate-200 rounded-lg p-3 text-xs space-y-1 min-w-[240px]">
-                    <div className="font-bold text-[#0B1F3A] flex items-center gap-1.5">
+                  <div className="bg-[#F8FAFC] dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-lg p-3 text-xs space-y-1 min-w-[240px]">
+                    <div className="font-bold text-[#0B1F3A] dark:text-white flex items-center gap-1.5">
                       <Building2 className="w-3.5 h-3.5 text-[#0D9488]" />
                       {record.hospital?.name || 'Mulago National Referral Hospital'}
                     </div>
-                    <div className="text-slate-600">
+                    <div className="text-slate-600 dark:text-slate-300">
                       Facility Code: <span className="font-mono">{record.hospital?.code || 'MULAGO-NRH'}</span> · {patient.district}
                     </div>
-                    <div className="text-[#0D9488] font-medium">
+                    <div className="text-[#0D9488] dark:text-cyan-400 font-medium">
                       Access Mode: {String(record.access?.mode || 'home_hospital').replace(/_/g, ' ')}
                     </div>
                   </div>
                 </div>
 
                 {/* Linked Account & Safety Banner */}
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2 border-t border-slate-100 text-xs">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
                   <div>
-                    <span className="text-slate-500 block">Account &amp; Contact</span>
-                    <span className="font-semibold text-[#0B1F3A]">
+                    <span className="text-slate-500 dark:text-slate-400 block">Account &amp; Contact</span>
+                    <span className="font-semibold text-[#0B1F3A] dark:text-slate-100">
                       {record.account?.email || patient.email || 'Unlinked clinical dossier'} · {patient.phone || 'No phone'}
                     </span>
                   </div>
                   <div>
-                    <span className="text-slate-500 block">Documented Allergies</span>
-                    <span className="font-semibold text-red-700">{patient.allergiesSummary || 'None documented'}</span>
+                    <span className="text-slate-500 dark:text-slate-400 block">Documented Allergies</span>
+                    <span className="font-semibold text-red-700 dark:text-rose-400">{patient.allergiesSummary || 'None documented'}</span>
                   </div>
                   <div>
-                    <span className="text-slate-500 block">Chronic Conditions &amp; Follow-up</span>
-                    <span className="font-semibold text-[#0B1F3A]">
+                    <span className="text-slate-500 dark:text-slate-400 block">Chronic Conditions &amp; Follow-up</span>
+                    <span className="font-semibold text-[#0B1F3A] dark:text-slate-100">
                       {patient.chronicConditionsSummary || 'None documented'}
                       {stats.nextFollowUpDate ? ` · Next visit ${stats.nextFollowUpDate}` : ''}
                     </span>
                   </div>
                 </div>
 
+                {/* Clinical Dossier Action Bar */}
+                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 print:hidden">
+                  <button
+                    type="button"
+                    onClick={() => setShowTranslatorPanel((v) => !v)}
+                    className={`min-h-[38px] px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                      showTranslatorPanel
+                        ? 'bg-[#0D9488] border-[#0D9488] text-white'
+                        : 'border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-[#0D9488]'
+                    }`}
+                  >
+                    <Languages className="w-3.5 h-3.5" />
+                    <span>Translate Care Plan</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExportFhir}
+                    className="min-h-[38px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-blue-500 text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Export FHIR R4</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="min-h-[38px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-blue-500 text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>Print Summary</span>
+                  </button>
+                  {canConsult && (
+                    <button
+                      type="button"
+                      onClick={handleOpenEditProfile}
+                      className="min-h-[38px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-blue-500 text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      <span>Edit Profile</span>
+                    </button>
+                  )}
+                </div>
+
                 {/* 4 Clinical Statistics Tiles */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2">
-                  <div className="border border-slate-200 rounded-lg p-3 bg-[#F8FAFC]">
-                    <div className="text-[11px] font-semibold text-slate-500 uppercase">Active Prescriptions</div>
-                    <div className="text-xl font-bold font-mono tabular-nums text-[#0B1F3A] mt-0.5">{stats.activePrescriptions ?? 0}</div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
+                  <div className="border border-slate-200 dark:border-slate-800 rounded-lg p-3 bg-[#F8FAFC] dark:bg-slate-900/60">
+                    <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase">Active Prescriptions</div>
+                    <div className="text-xl font-bold font-mono tabular-nums text-[#0B1F3A] dark:text-white mt-0.5">{stats.activePrescriptions ?? 0}</div>
                   </div>
-                  <div className="border border-slate-200 rounded-lg p-3 bg-[#F8FAFC]">
-                    <div className="text-[11px] font-semibold text-slate-500 uppercase">Consultations</div>
-                    <div className="text-xl font-bold font-mono tabular-nums text-[#0B1F3A] mt-0.5">{stats.consultationsCount ?? 0}</div>
+                  <div className="border border-slate-200 dark:border-slate-800 rounded-lg p-3 bg-[#F8FAFC] dark:bg-slate-900/60">
+                    <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase">Consultations</div>
+                    <div className="text-xl font-bold font-mono tabular-nums text-[#0B1F3A] dark:text-white mt-0.5">{stats.consultationsCount ?? 0}</div>
                   </div>
-                  <div className="border border-slate-200 rounded-lg p-3 bg-[#F8FAFC]">
-                    <div className="text-[11px] font-semibold text-slate-500 uppercase">Vital Signs Logs</div>
-                    <div className="text-xl font-bold font-mono tabular-nums text-[#0B1F3A] mt-0.5">{stats.vitalsCount ?? 0}</div>
+                  <div className="border border-slate-200 dark:border-slate-800 rounded-lg p-3 bg-[#F8FAFC] dark:bg-slate-900/60">
+                    <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase">Vital Signs Logs</div>
+                    <div className="text-xl font-bold font-mono tabular-nums text-[#0B1F3A] dark:text-white mt-0.5">{stats.vitalsCount ?? 0}</div>
                   </div>
-                  <div className="border border-slate-200 rounded-lg p-3 bg-[#F8FAFC]">
-                    <div className="text-[11px] font-semibold text-slate-500 uppercase">Laboratory Results</div>
-                    <div className="text-xl font-bold font-mono tabular-nums text-[#0D9488] mt-0.5">{stats.labResultsCount ?? 0}</div>
+                  <div className="border border-slate-200 dark:border-slate-800 rounded-lg p-3 bg-[#F8FAFC] dark:bg-slate-900/60">
+                    <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase">Laboratory Results</div>
+                    <div className="text-xl font-bold font-mono tabular-nums text-[#0D9488] dark:text-cyan-400 mt-0.5">{stats.labResultsCount ?? 0}</div>
                   </div>
                 </div>
 
                 {stats.nextFollowUpPlan && (
-                  <div className="flex items-start gap-2.5 p-3 rounded-lg bg-teal-50 border border-teal-200 text-xs text-teal-950">
+                  <div className="flex items-start gap-2.5 p-3 rounded-lg bg-teal-50 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 text-xs text-teal-950 dark:text-teal-200">
                     <CalendarClock className="w-4 h-4 text-[#0D9488] shrink-0 mt-0.5" />
                     <div>
                       <span className="font-bold">Follow-Up Care Plan ({stats.nextFollowUpDate || 'Scheduled'}): </span>
@@ -947,8 +1233,15 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
                 )}
               </div>
 
+              {showTranslatorPanel && (
+                <PatientCareTranslatorPanel
+                  record={record}
+                  onClose={() => setShowTranslatorPanel(false)}
+                />
+              )}
+
               {/* Section Navigation Tabs (Android-friendly horizontal scroll, 44px height) */}
-              <nav aria-label="Patient record sections" className="flex overflow-x-auto gap-1.5 bg-white border border-slate-200 rounded-xl p-1.5">
+              <nav aria-label="Patient record sections" className="flex overflow-x-auto gap-1.5 bg-white dark:bg-[#0b1730] border border-slate-200 dark:border-slate-800 rounded-xl p-1.5">
                 {[
                   { id: 'overview', label: 'History & Diagnoses', icon: History },
                   { id: 'consultations', label: 'Consultations', icon: Stethoscope },
@@ -965,11 +1258,13 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
                       key={tab.id}
                       type="button"
                       onClick={() => setActiveSection(tab.id as RecordSection)}
-                      className={`min-h-[44px] px-3.5 rounded-lg text-xs font-semibold flex items-center gap-2 shrink-0 transition-colors cursor-pointer ${
-                        active ? 'bg-[#0B1F3A] text-white' : 'text-slate-700 hover:bg-slate-100'
+                      className={`min-h-[44px] px-3.5 rounded-lg text-xs font-semibold flex items-center gap-2 shrink-0 whitespace-nowrap transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[#0B1F3A] dark:bg-blue-600 text-white'
+                          : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70'
                       }`}
                     >
-                      <Icon className={`w-4 h-4 ${active ? 'text-[#14B8A6]' : 'text-slate-500'}`} />
+                      <Icon className={`w-4 h-4 ${active ? 'text-[#14B8A6] dark:text-cyan-200' : 'text-slate-500 dark:text-slate-400'}`} />
                       <span>{tab.label}</span>
                     </button>
                   );
@@ -978,111 +1273,145 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
 
               {/* SECTION 1: CHRONOLOGICAL HISTORY, DIAGNOSES, ALLERGIES & DOCUMENTS */}
               {activeSection === 'overview' && (
-                <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-                  <div className="xl:col-span-7 bg-white border border-slate-200 rounded-xl p-4 space-y-3">
-                    <h3 className="text-sm font-bold text-[#0B1F3A]">Chronological Clinical Timeline</h3>
-                    {(record.timeline || []).length === 0 ? (
-                      <p className="text-xs text-slate-500">No chronological clinical events recorded yet.</p>
-                    ) : (
-                      <div className="divide-y divide-slate-100">
-                        {record.timeline.map((item: any) => (
-                          <div key={item.id} className="py-3 flex items-start justify-between gap-3">
-                            <div>
-                              <div className="text-xs font-bold text-[#0B1F3A]">{item.title}</div>
-                              <div className="text-xs text-slate-600 mt-0.5">{item.summary}</div>
-                              <div className="text-[11px] text-slate-400 mt-1">
-                                Recorded by {item.actor} · <span className="font-mono">{String(item.timestamp || '').slice(0, 16).replace('T', ' ')}</span>
+                <div className="space-y-4">
+                  <VitalSignsTrendStrip vitalSigns={record.vitalSigns || []} />
+                  <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+                    <div className="xl:col-span-7 bg-white dark:bg-[#0b1730] border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h3 className="text-sm font-bold text-[#0B1F3A] dark:text-white">Chronological Clinical Timeline</h3>
+                        <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                          {filteredTimeline.length} event{filteredTimeline.length !== 1 ? 's' : ''}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="relative flex-1 min-w-[180px]">
+                          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                          <input
+                            type="text"
+                            value={timelineQuery}
+                            onChange={(e) => setTimelineQuery(e.target.value)}
+                            placeholder="Filter timeline events..."
+                            className="w-full min-h-[36px] pl-8 pr-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+                          />
+                        </div>
+                        <select
+                          aria-label="Filter timeline category"
+                          value={timelineKindFilter}
+                          onChange={(e) => setTimelineKindFilter(e.target.value)}
+                          className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs text-slate-700 dark:text-slate-200"
+                        >
+                          <option value="all">All Types</option>
+                          <option value="consultation">Consultations</option>
+                          <option value="vitals">Vitals</option>
+                          <option value="prescription">Prescriptions</option>
+                          <option value="lab">Labs</option>
+                        </select>
+                      </div>
+
+                      {filteredTimeline.length === 0 ? (
+                        <p className="text-xs text-slate-500 dark:text-slate-400 py-4">No clinical events matched your filter.</p>
+                      ) : (
+                        <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                          {filteredTimeline.map((item: any) => (
+                            <div key={item.id} className="py-3 flex items-start justify-between gap-3">
+                              <div>
+                                <div className="text-xs font-bold text-[#0B1F3A] dark:text-white">{item.title}</div>
+                                <div className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">{item.summary}</div>
+                                <div className="text-[11px] text-slate-400 dark:text-slate-500 mt-1">
+                                  Recorded by {item.actor} · <span className="font-mono tabular-nums">{String(item.timestamp || '').slice(0, 16).replace('T', ' ')}</span>
+                                </div>
+                              </div>
+                              <span
+                                className={`text-[11px] font-semibold px-2 py-0.5 rounded shrink-0 ${
+                                  item.severity === 'critical'
+                                    ? 'bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-rose-300 border border-red-200 dark:border-red-800'
+                                    : item.severity === 'warning'
+                                    ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800'
+                                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                                }`}
+                              >
+                                {item.kind}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="xl:col-span-5 space-y-4">
+                      <div className="bg-white dark:bg-[#0b1730] border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
+                        <h3 className="text-sm font-bold text-[#0B1F3A] dark:text-white">Active Diagnoses &amp; Allergies</h3>
+                        <div className="space-y-2 text-xs">
+                          {(record.diagnoses || []).map((d: any) => (
+                            <div key={d.id} className="p-2.5 rounded-lg bg-[#F8FAFC] dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800">
+                              <div className="font-bold text-[#0B1F3A] dark:text-white">
+                                {d.icd11_code ? `[${d.icd11_code}] ` : ''}{d.title}
+                              </div>
+                              <div className="text-slate-500 dark:text-slate-400 mt-0.5">Status: {d.clinical_status} · Severity: {d.severity}</div>
+                            </div>
+                          ))}
+                          {(record.allergies || []).map((a: any) => (
+                            <div key={a.id} className="p-2.5 rounded-lg bg-red-50 dark:bg-rose-950/35 border border-red-200 dark:border-rose-800">
+                              <div className="font-bold text-red-800 dark:text-rose-300">Allergy: {a.allergen}</div>
+                              <div className="text-red-700 dark:text-rose-200 mt-0.5">{a.reaction} ({a.severity})</div>
+                            </div>
+                          ))}
+                          {(record.documents || []).map((doc: any) => (
+                            <div key={doc.id} className="p-2.5 rounded-lg bg-teal-50 dark:bg-teal-950/35 border border-teal-200 dark:border-teal-800">
+                              <div className="font-bold text-teal-900 dark:text-teal-200 flex items-center gap-1.5">
+                                <FileText className="w-3.5 h-3.5" /> {doc.title}
+                              </div>
+                              <div className="text-[11px] font-mono text-teal-700 dark:text-teal-400 mt-0.5">
+                                {doc.encryption_alg} · SHA256 {String(doc.checksum_sha256 || '').slice(0, 12)}
                               </div>
                             </div>
-                            <span
-                              className={`text-[11px] font-semibold px-2 py-0.5 rounded shrink-0 ${
-                                item.severity === 'critical'
-                                  ? 'bg-red-50 text-red-700 border border-red-200'
-                                  : item.severity === 'warning'
-                                  ? 'bg-amber-50 text-amber-800 border border-amber-200'
-                                  : 'bg-slate-100 text-slate-700'
-                              }`}
+                          ))}
+                        </div>
+
+                        {canConsult && (
+                          <form onSubmit={handleSubmitDxAllergyDoc} className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                            <div className="text-xs font-bold text-[#0B1F3A] dark:text-white">Add Diagnosis, Allergy or Document</div>
+                            <select
+                              value={dxAllergyForm.kind}
+                              onChange={(e) => setDxAllergyForm((p) => ({ ...p, kind: e.target.value as any }))}
+                              className="w-full min-h-[40px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
                             >
-                              {item.kind}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="xl:col-span-5 space-y-4">
-                    <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
-                      <h3 className="text-sm font-bold text-[#0B1F3A]">Active Diagnoses &amp; Allergies</h3>
-                      <div className="space-y-2 text-xs">
-                        {(record.diagnoses || []).map((d: any) => (
-                          <div key={d.id} className="p-2.5 rounded-lg bg-[#F8FAFC] border border-slate-200">
-                            <div className="font-bold text-[#0B1F3A]">
-                              {d.icd11_code ? `[${d.icd11_code}] ` : ''}{d.title}
-                            </div>
-                            <div className="text-slate-500 mt-0.5">Status: {d.clinical_status} · Severity: {d.severity}</div>
-                          </div>
-                        ))}
-                        {(record.allergies || []).map((a: any) => (
-                          <div key={a.id} className="p-2.5 rounded-lg bg-red-50 border border-red-200">
-                            <div className="font-bold text-red-800">Allergy: {a.allergen}</div>
-                            <div className="text-red-700 mt-0.5">{a.reaction} ({a.severity})</div>
-                          </div>
-                        ))}
-                        {(record.documents || []).map((doc: any) => (
-                          <div key={doc.id} className="p-2.5 rounded-lg bg-teal-50 border border-teal-200">
-                            <div className="font-bold text-teal-900 flex items-center gap-1.5">
-                              <FileText className="w-3.5 h-3.5" /> {doc.title}
-                            </div>
-                            <div className="text-[11px] font-mono text-teal-700 mt-0.5">
-                              {doc.encryption_alg} · SHA256 {String(doc.checksum_sha256 || '').slice(0, 12)}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-
-                      {canConsult && (
-                        <form onSubmit={handleSubmitDxAllergyDoc} className="pt-3 border-t border-slate-100 space-y-2">
-                          <div className="text-xs font-bold text-[#0B1F3A]">Add Diagnosis, Allergy or Document</div>
-                          <select
-                            value={dxAllergyForm.kind}
-                            onChange={(e) => setDxAllergyForm((p) => ({ ...p, kind: e.target.value as any }))}
-                            className="w-full min-h-[40px] px-2.5 rounded-lg border border-slate-300 text-xs bg-white"
-                          >
-                            <option value="diagnosis">Diagnosis (ICD-11)</option>
-                            <option value="allergy">Allergy Alert</option>
-                            <option value="document">Encrypted Medical Document</option>
-                          </select>
-                          <input
-                            required
-                            value={dxAllergyForm.title}
-                            onChange={(e) => setDxAllergyForm((p) => ({ ...p, title: e.target.value }))}
-                            placeholder={dxAllergyForm.kind === 'allergy' ? 'Allergen (e.g. Penicillin)' : 'Title'}
-                            className="w-full min-h-[40px] px-2.5 rounded-lg border border-slate-300 text-xs"
-                          />
-                          {dxAllergyForm.kind === 'diagnosis' && (
+                              <option value="diagnosis">Diagnosis (ICD-11)</option>
+                              <option value="allergy">Allergy Alert</option>
+                              <option value="document">Encrypted Medical Document</option>
+                            </select>
                             <input
-                              value={dxAllergyForm.icd11Code}
-                              onChange={(e) => setDxAllergyForm((p) => ({ ...p, icd11Code: e.target.value }))}
-                              placeholder="ICD-11 code (optional, e.g. 1F40)"
-                              className="w-full min-h-[40px] px-2.5 rounded-lg border border-slate-300 text-xs font-mono"
+                              required
+                              value={dxAllergyForm.title}
+                              onChange={(e) => setDxAllergyForm((p) => ({ ...p, title: e.target.value }))}
+                              placeholder={dxAllergyForm.kind === 'allergy' ? 'Allergen (e.g. Penicillin)' : 'Title'}
+                              className="w-full min-h-[40px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
                             />
-                          )}
-                          <textarea
-                            rows={2}
-                            value={dxAllergyForm.notes}
-                            onChange={(e) => setDxAllergyForm((p) => ({ ...p, notes: e.target.value }))}
-                            placeholder="Clinical notes / reaction / document text"
-                            className="w-full p-2.5 rounded-lg border border-slate-300 text-xs"
-                          />
-                          <button
-                            type="submit"
-                            className="w-full min-h-[44px] rounded-lg bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-semibold cursor-pointer"
-                          >
-                            Save Entry
-                          </button>
-                        </form>
-                      )}
+                            {dxAllergyForm.kind === 'diagnosis' && (
+                              <input
+                                value={dxAllergyForm.icd11Code}
+                                onChange={(e) => setDxAllergyForm((p) => ({ ...p, icd11Code: e.target.value }))}
+                                placeholder="ICD-11 code (optional, e.g. 1F40)"
+                                className="w-full min-h-[40px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono text-slate-900 dark:text-white"
+                              />
+                            )}
+                            <textarea
+                              rows={2}
+                              value={dxAllergyForm.notes}
+                              onChange={(e) => setDxAllergyForm((p) => ({ ...p, notes: e.target.value }))}
+                              placeholder="Clinical notes / reaction / document text"
+                              className="w-full p-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+                            />
+                            <button
+                              type="submit"
+                              className="w-full min-h-[44px] rounded-lg bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-semibold cursor-pointer"
+                            >
+                              Save Entry
+                            </button>
+                          </form>
+                        )}
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -1091,24 +1420,24 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
               {/* SECTION 2: CONSULTATIONS */}
               {activeSection === 'consultations' && (
                 <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-                  <div className="xl:col-span-7 bg-white border border-slate-200 rounded-xl p-4 space-y-3">
-                    <h3 className="text-sm font-bold text-[#0B1F3A]">Consultation History (SOAP)</h3>
+                  <div className="xl:col-span-7 bg-white dark:bg-[#0b1730] border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
+                    <h3 className="text-sm font-bold text-[#0B1F3A] dark:text-white">Consultation History (SOAP)</h3>
                     {(record.consultations || []).length === 0 ? (
-                      <p className="text-xs text-slate-500">No consultations recorded yet.</p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">No consultations recorded yet.</p>
                     ) : (
                       <div className="space-y-3">
                         {record.consultations.map((c: any) => (
-                          <div key={c.id} className="border border-slate-200 rounded-lg p-3.5 bg-[#F8FAFC] space-y-1.5 text-xs">
-                            <div className="flex items-center justify-between">
-                              <span className="font-bold text-[#0B1F3A]">{c.clinician_name} · {c.specialty}</span>
-                              <span className="font-mono text-slate-500">{String(c.created_at || '').slice(0, 16)}</span>
+                          <div key={c.id} className="border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 bg-[#F8FAFC] dark:bg-slate-900/70 space-y-1.5 text-xs text-slate-700 dark:text-slate-200">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-bold text-[#0B1F3A] dark:text-white">{c.clinician_name} · {c.specialty}</span>
+                              <span className="font-mono text-slate-500 dark:text-slate-400">{String(c.created_at || '').slice(0, 16)}</span>
                             </div>
                             {c.subjective && <p><strong>S:</strong> {c.subjective}</p>}
                             {c.objective && <p><strong>O:</strong> {c.objective}</p>}
                             {c.assessment && <p><strong>A:</strong> {c.assessment}</p>}
                             {c.plan && <p><strong>P:</strong> {c.plan}</p>}
                             {c.follow_up_date && (
-                              <div className="text-[#0D9488] font-semibold">
+                              <div className="text-[#0D9488] dark:text-teal-400 font-semibold">
                                 Follow-Up: {c.follow_up_date} {c.follow_up_instructions ? `— ${c.follow_up_instructions}` : ''}
                               </div>
                             )}
@@ -1119,13 +1448,13 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
                   </div>
 
                   {canConsult && (
-                    <form onSubmit={(e) => handleAddConsultation(e, false)} className="xl:col-span-5 bg-white border border-slate-200 rounded-xl p-4 space-y-3">
-                      <h3 className="text-sm font-bold text-[#0B1F3A]">Record Clinical Consultation</h3>
+                    <form onSubmit={(e) => handleAddConsultation(e, false)} className="xl:col-span-5 bg-white dark:bg-[#0b1730] border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
+                      <h3 className="text-sm font-bold text-[#0B1F3A] dark:text-white">Record Clinical Consultation</h3>
                       <input
                         value={consultForm.specialty}
                         onChange={(e) => setConsultForm((p) => ({ ...p, specialty: e.target.value }))}
                         placeholder="Specialty / Department"
-                        className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 text-xs"
+                        className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
                       />
                       <textarea
                         rows={2}
@@ -1133,14 +1462,14 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
                         value={consultForm.subjective}
                         onChange={(e) => setConsultForm((p) => ({ ...p, subjective: e.target.value }))}
                         placeholder="Subjective (Chief complaint & history)"
-                        className="w-full p-2.5 rounded-lg border border-slate-300 text-xs"
+                        className="w-full p-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
                       />
                       <textarea
                         rows={2}
                         value={consultForm.objective}
                         onChange={(e) => setConsultForm((p) => ({ ...p, objective: e.target.value }))}
                         placeholder="Objective (Physical exam findings)"
-                        className="w-full p-2.5 rounded-lg border border-slate-300 text-xs"
+                        className="w-full p-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
                       />
                       <textarea
                         rows={2}
@@ -1148,7 +1477,7 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
                         value={consultForm.assessment}
                         onChange={(e) => setConsultForm((p) => ({ ...p, assessment: e.target.value }))}
                         placeholder="Assessment & clinical impression"
-                        className="w-full p-2.5 rounded-lg border border-slate-300 text-xs"
+                        className="w-full p-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
                       />
                       <textarea
                         rows={2}
@@ -1156,30 +1485,30 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
                         value={consultForm.plan}
                         onChange={(e) => setConsultForm((p) => ({ ...p, plan: e.target.value }))}
                         placeholder="Treatment & follow-up plan"
-                        className="w-full p-2.5 rounded-lg border border-slate-300 text-xs"
+                        className="w-full p-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
                       />
                       <div className="grid grid-cols-2 gap-2">
                         <input
                           type="date"
                           value={consultForm.followUpDate}
                           onChange={(e) => setConsultForm((p) => ({ ...p, followUpDate: e.target.value }))}
-                          className="min-h-[42px] px-2.5 rounded-lg border border-slate-300 text-xs"
+                          className="min-h-[42px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
                         />
                         <input
                           value={consultForm.followUpInstructions}
                           onChange={(e) => setConsultForm((p) => ({ ...p, followUpInstructions: e.target.value }))}
                           placeholder="Follow-up note"
-                          className="min-h-[42px] px-2.5 rounded-lg border border-slate-300 text-xs"
+                          className="min-h-[42px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
                         />
                       </div>
                       <div className="grid grid-cols-2 gap-2">
-                        <button type="submit" className="min-h-[44px] rounded-lg bg-[#0B1F3A] text-white text-xs font-semibold cursor-pointer">
+                        <button type="submit" className="min-h-[44px] rounded-lg bg-[#0B1F3A] dark:bg-blue-600 text-white text-xs font-semibold cursor-pointer">
                           Save Consultation
                         </button>
                         <button
                           type="button"
                           onClick={(e) => handleAddConsultation(e, true)}
-                          className="min-h-[44px] rounded-lg border border-[#0D9488] text-[#0D9488] text-xs font-semibold cursor-pointer"
+                          className="min-h-[44px] rounded-lg border border-[#0D9488] text-[#0D9488] dark:text-teal-400 text-xs font-semibold cursor-pointer"
                         >
                           Queue Offline
                         </button>
@@ -1192,22 +1521,22 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
               {/* SECTION 3: PRESCRIPTIONS & MAR */}
               {activeSection === 'prescriptions' && (
                 <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-                  <div className="xl:col-span-7 bg-white border border-slate-200 rounded-xl p-4 space-y-3">
-                    <h3 className="text-sm font-bold text-[#0B1F3A]">Prescriptions &amp; Medication Administration</h3>
+                  <div className="xl:col-span-7 bg-white dark:bg-[#0b1730] border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
+                    <h3 className="text-sm font-bold text-[#0B1F3A] dark:text-white">Prescriptions &amp; Medication Administration</h3>
                     {(record.prescriptions || []).length === 0 ? (
-                      <p className="text-xs text-slate-500">No prescriptions found.</p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">No prescriptions found.</p>
                     ) : (
                       <div className="space-y-2.5">
                         {record.prescriptions.map((rx: any) => (
-                          <div key={rx.id} className="border border-slate-200 rounded-lg p-3 bg-[#F8FAFC] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div key={rx.id} className="border border-slate-200 dark:border-slate-800 rounded-lg p-3 bg-[#F8FAFC] dark:bg-slate-900/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                             <div className="text-xs space-y-0.5">
-                              <div className="font-bold text-[#0B1F3A] text-sm">
-                                {rx.medication_name} · <span className="font-mono text-[#0D9488]">{rx.dosage}</span>
+                              <div className="font-bold text-[#0B1F3A] dark:text-white text-sm">
+                                {rx.medication_name} · <span className="font-mono text-[#0D9488] dark:text-teal-400">{rx.dosage}</span>
                               </div>
-                              <div className="text-slate-600">
+                              <div className="text-slate-600 dark:text-slate-300">
                                 {rx.frequency} · {rx.route} · {rx.duration} · Prescriber: {rx.prescriber_name}
                               </div>
-                              {rx.instructions && <div className="text-slate-500">{rx.instructions}</div>}
+                              {rx.instructions && <div className="text-slate-500 dark:text-slate-400">{rx.instructions}</div>}
                             </div>
                             {canAdministerMed && (
                               <button
@@ -1226,14 +1555,14 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
                   </div>
 
                   {canPrescribe && (
-                    <form onSubmit={handleAddPrescription} className="xl:col-span-5 bg-white border border-slate-200 rounded-xl p-4 space-y-3">
-                      <h3 className="text-sm font-bold text-[#0B1F3A]">Issue New Prescription</h3>
+                    <form onSubmit={handleAddPrescription} className="xl:col-span-5 bg-white dark:bg-[#0b1730] border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
+                      <h3 className="text-sm font-bold text-[#0B1F3A] dark:text-white">Issue New Prescription</h3>
                       <input
                         required
                         value={rxForm.medicationName}
                         onChange={(e) => setRxForm((p) => ({ ...p, medicationName: e.target.value }))}
                         placeholder="Medication name (e.g. Artemether-Lumefantrine)"
-                        className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 text-xs"
+                        className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
                       />
                       <div className="grid grid-cols-2 gap-2">
                         <input
@@ -1241,14 +1570,14 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
                           value={rxForm.dosage}
                           onChange={(e) => setRxForm((p) => ({ ...p, dosage: e.target.value }))}
                           placeholder="Dosage (e.g. 500mg)"
-                          className="min-h-[42px] px-3 rounded-lg border border-slate-300 text-xs"
+                          className="min-h-[42px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
                         />
                         <input
                           required
                           value={rxForm.frequency}
                           onChange={(e) => setRxForm((p) => ({ ...p, frequency: e.target.value }))}
                           placeholder="Frequency"
-                          className="min-h-[42px] px-3 rounded-lg border border-slate-300 text-xs"
+                          className="min-h-[42px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
                         />
                       </div>
                       <div className="grid grid-cols-3 gap-2">
@@ -1256,21 +1585,21 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
                           value={rxForm.route}
                           onChange={(e) => setRxForm((p) => ({ ...p, route: e.target.value }))}
                           placeholder="Route"
-                          className="min-h-[42px] px-2.5 rounded-lg border border-slate-300 text-xs"
+                          className="min-h-[42px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
                         />
                         <input
                           required
                           value={rxForm.duration}
                           onChange={(e) => setRxForm((p) => ({ ...p, duration: e.target.value }))}
                           placeholder="Duration"
-                          className="min-h-[42px] px-2.5 rounded-lg border border-slate-300 text-xs"
+                          className="min-h-[42px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
                         />
                         <input
                           type="number"
                           value={rxForm.quantity}
                           onChange={(e) => setRxForm((p) => ({ ...p, quantity: e.target.value }))}
                           placeholder="Qty"
-                          className="min-h-[42px] px-2.5 rounded-lg border border-slate-300 text-xs font-mono"
+                          className="min-h-[42px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono text-slate-900 dark:text-white"
                         />
                       </div>
                       <textarea
@@ -1278,9 +1607,9 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
                         value={rxForm.instructions}
                         onChange={(e) => setRxForm((p) => ({ ...p, instructions: e.target.value }))}
                         placeholder="Clinical administration instructions"
-                        className="w-full p-2.5 rounded-lg border border-slate-300 text-xs"
+                        className="w-full p-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
                       />
-                      <button type="submit" className="w-full min-h-[44px] rounded-lg bg-[#0B1F3A] text-white text-xs font-semibold cursor-pointer">
+                      <button type="submit" className="w-full min-h-[44px] rounded-lg bg-[#0B1F3A] dark:bg-blue-600 text-white text-xs font-semibold cursor-pointer">
                         Authorize &amp; Save Prescription
                       </button>
                     </form>
@@ -1290,128 +1619,131 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
 
               {/* SECTION 4: VITAL SIGNS */}
               {activeSection === 'vitals' && (
-                <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-                  <div className="xl:col-span-7 bg-white border border-slate-200 rounded-xl p-4 space-y-3 overflow-x-auto">
-                    <h3 className="text-sm font-bold text-[#0B1F3A]">Vital Signs Telemetry</h3>
-                    <table className="w-full text-xs text-left">
-                      <thead className="bg-[#F8FAFC] text-slate-600 border-b border-slate-200">
-                        <tr>
-                          <th className="p-2.5">BP (mmHg)</th>
-                          <th className="p-2.5">HR</th>
-                          <th className="p-2.5">SpO2</th>
-                          <th className="p-2.5">Temp</th>
-                          <th className="p-2.5">Status</th>
-                          <th className="p-2.5">Recorded</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
-                        {(record.vitalSigns || []).map((v: any) => (
-                          <tr key={v.id}>
-                            <td className="p-2.5 font-bold text-[#0B1F3A]">{v.systolic_bp}/{v.diastolic_bp}</td>
-                            <td className="p-2.5">{v.heart_rate} bpm</td>
-                            <td className="p-2.5">{v.spo2}%</td>
-                            <td className="p-2.5">{v.temperature}°C</td>
-                            <td className="p-2.5 font-sans"><RiskStatusBadge status={v.status_flag} /></td>
-                            <td className="p-2.5 text-slate-500">{String(v.recorded_at || '').slice(0, 16)}</td>
+                <div className="space-y-4">
+                  <VitalSignsTrendStrip vitalSigns={record.vitalSigns || []} />
+                  <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+                    <div className="xl:col-span-7 bg-white dark:bg-[#0b1730] border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3 overflow-x-auto">
+                      <h3 className="text-sm font-bold text-[#0B1F3A] dark:text-white">Vital Signs Telemetry</h3>
+                      <table className="w-full text-xs text-left">
+                        <thead className="bg-[#F8FAFC] dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
+                          <tr>
+                            <th className="p-2.5">BP (mmHg)</th>
+                            <th className="p-2.5">HR</th>
+                            <th className="p-2.5">SpO2</th>
+                            <th className="p-2.5">Temp</th>
+                            <th className="p-2.5">Status</th>
+                            <th className="p-2.5">Recorded</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-mono tabular-nums">
+                          {(record.vitalSigns || []).map((v: any) => (
+                            <tr key={v.id}>
+                              <td className="p-2.5 font-bold text-[#0B1F3A] dark:text-white">{v.systolic_bp}/{v.diastolic_bp}</td>
+                              <td className="p-2.5">{v.heart_rate} bpm</td>
+                              <td className="p-2.5">{v.spo2}%</td>
+                              <td className="p-2.5">{v.temperature}°C</td>
+                              <td className="p-2.5 font-sans"><RiskStatusBadge status={v.status_flag} /></td>
+                              <td className="p-2.5 text-slate-500 dark:text-slate-400">{String(v.recorded_at || '').slice(0, 16)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
 
-                  <form onSubmit={(e) => handleAddVitals(e, false)} className="xl:col-span-5 bg-white border border-slate-200 rounded-xl p-4 space-y-3">
-                    <h3 className="text-sm font-bold text-[#0B1F3A]">Record Vital Observations</h3>
-                    <div className="grid grid-cols-2 gap-2 text-xs">
-                      <label className="space-y-1">
-                        <span className="text-slate-600">Systolic BP</span>
-                        <input type="number" required value={vitalsForm.systolicBp} onChange={(e) => setVitalsForm((p) => ({ ...p, systolicBp: e.target.value }))} className="w-full min-h-[42px] px-2.5 rounded-lg border border-slate-300 font-mono" />
-                      </label>
-                      <label className="space-y-1">
-                        <span className="text-slate-600">Diastolic BP</span>
-                        <input type="number" required value={vitalsForm.diastolicBp} onChange={(e) => setVitalsForm((p) => ({ ...p, diastolicBp: e.target.value }))} className="w-full min-h-[42px] px-2.5 rounded-lg border border-slate-300 font-mono" />
-                      </label>
-                      <label className="space-y-1">
-                        <span className="text-slate-600">Heart Rate (bpm)</span>
-                        <input type="number" required value={vitalsForm.heartRate} onChange={(e) => setVitalsForm((p) => ({ ...p, heartRate: e.target.value }))} className="w-full min-h-[42px] px-2.5 rounded-lg border border-slate-300 font-mono" />
-                      </label>
-                      <label className="space-y-1">
-                        <span className="text-slate-600">SpO2 (%)</span>
-                        <input type="number" required value={vitalsForm.spo2} onChange={(e) => setVitalsForm((p) => ({ ...p, spo2: e.target.value }))} className="w-full min-h-[42px] px-2.5 rounded-lg border border-slate-300 font-mono" />
-                      </label>
-                      <label className="space-y-1">
-                        <span className="text-slate-600">Temperature (°C)</span>
-                        <input type="number" step="0.1" required value={vitalsForm.temperature} onChange={(e) => setVitalsForm((p) => ({ ...p, temperature: e.target.value }))} className="w-full min-h-[42px] px-2.5 rounded-lg border border-slate-300 font-mono" />
-                      </label>
-                      <label className="space-y-1">
-                        <span className="text-slate-600">Resp Rate</span>
-                        <input type="number" value={vitalsForm.respiratoryRate} onChange={(e) => setVitalsForm((p) => ({ ...p, respiratoryRate: e.target.value }))} className="w-full min-h-[42px] px-2.5 rounded-lg border border-slate-300 font-mono" />
-                      </label>
-                    </div>
-                    <input
-                      value={vitalsForm.notes}
-                      onChange={(e) => setVitalsForm((p) => ({ ...p, notes: e.target.value }))}
-                      placeholder="Clinical observation notes"
-                      className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 text-xs"
-                    />
-                    <div className="grid grid-cols-2 gap-2">
-                      <button type="submit" className="min-h-[44px] rounded-lg bg-[#0B1F3A] text-white text-xs font-semibold cursor-pointer">
-                        Save Vitals
-                      </button>
-                      <button
-                        type="button"
-                        onClick={(e) => handleAddVitals(e, true)}
-                        className="min-h-[44px] rounded-lg border border-[#0D9488] text-[#0D9488] text-xs font-semibold cursor-pointer"
-                      >
-                        Queue Offline
-                      </button>
-                    </div>
-                  </form>
+                    <form onSubmit={(e) => handleAddVitals(e, false)} className="xl:col-span-5 bg-white dark:bg-[#0b1730] border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
+                      <h3 className="text-sm font-bold text-[#0B1F3A] dark:text-white">Record Vital Observations</h3>
+                      <div className="grid grid-cols-2 gap-2 text-xs">
+                        <label className="space-y-1">
+                          <span className="text-slate-600 dark:text-slate-300">Systolic BP</span>
+                          <input type="number" required value={vitalsForm.systolicBp} onChange={(e) => setVitalsForm((p) => ({ ...p, systolicBp: e.target.value }))} className="w-full min-h-[42px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-slate-900 dark:text-white" />
+                        </label>
+                        <label className="space-y-1">
+                          <span className="text-slate-600 dark:text-slate-300">Diastolic BP</span>
+                          <input type="number" required value={vitalsForm.diastolicBp} onChange={(e) => setVitalsForm((p) => ({ ...p, diastolicBp: e.target.value }))} className="w-full min-h-[42px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-slate-900 dark:text-white" />
+                        </label>
+                        <label className="space-y-1">
+                          <span className="text-slate-600 dark:text-slate-300">Heart Rate (bpm)</span>
+                          <input type="number" required value={vitalsForm.heartRate} onChange={(e) => setVitalsForm((p) => ({ ...p, heartRate: e.target.value }))} className="w-full min-h-[42px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-slate-900 dark:text-white" />
+                        </label>
+                        <label className="space-y-1">
+                          <span className="text-slate-600 dark:text-slate-300">SpO2 (%)</span>
+                          <input type="number" required value={vitalsForm.spo2} onChange={(e) => setVitalsForm((p) => ({ ...p, spo2: e.target.value }))} className="w-full min-h-[42px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-slate-900 dark:text-white" />
+                        </label>
+                        <label className="space-y-1">
+                          <span className="text-slate-600 dark:text-slate-300">Temperature (°C)</span>
+                          <input type="number" step="0.1" required value={vitalsForm.temperature} onChange={(e) => setVitalsForm((p) => ({ ...p, temperature: e.target.value }))} className="w-full min-h-[42px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-slate-900 dark:text-white" />
+                        </label>
+                        <label className="space-y-1">
+                          <span className="text-slate-600 dark:text-slate-300">Resp Rate</span>
+                          <input type="number" value={vitalsForm.respiratoryRate} onChange={(e) => setVitalsForm((p) => ({ ...p, respiratoryRate: e.target.value }))} className="w-full min-h-[42px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-slate-900 dark:text-white" />
+                        </label>
+                      </div>
+                      <input
+                        value={vitalsForm.notes}
+                        onChange={(e) => setVitalsForm((p) => ({ ...p, notes: e.target.value }))}
+                        placeholder="Clinical observation notes"
+                        className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+                      />
+                      <div className="grid grid-cols-2 gap-2">
+                        <button type="submit" className="min-h-[44px] rounded-lg bg-[#0B1F3A] dark:bg-blue-600 text-white text-xs font-semibold cursor-pointer">
+                          Save Vitals
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => handleAddVitals(e, true)}
+                          className="min-h-[44px] rounded-lg border border-[#0D9488] text-[#0D9488] dark:text-cyan-400 text-xs font-semibold cursor-pointer"
+                        >
+                          Queue Offline
+                        </button>
+                      </div>
+                    </form>
+                  </div>
                 </div>
               )}
 
               {/* SECTION 5: LABORATORY */}
               {activeSection === 'labs' && (
                 <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-                  <div className="xl:col-span-7 bg-white border border-slate-200 rounded-xl p-4 space-y-3">
-                    <h3 className="text-sm font-bold text-[#0B1F3A]">Laboratory Orders &amp; Results</h3>
+                  <div className="xl:col-span-7 bg-white dark:bg-[#0b1730] border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
+                    <h3 className="text-sm font-bold text-[#0B1F3A] dark:text-white">Laboratory Orders &amp; Results</h3>
                     {(record.labResults || []).map((lb: any) => (
-                      <div key={lb.id} className="border border-slate-200 rounded-lg p-3 bg-[#F8FAFC] flex items-center justify-between gap-3 text-xs">
+                      <div key={lb.id} className="border border-slate-200 dark:border-slate-800 rounded-lg p-3 bg-[#F8FAFC] dark:bg-slate-900/70 flex items-center justify-between gap-3 text-xs">
                         <div>
-                          <div className="font-bold text-[#0B1F3A]">{lb.test_name} ({lb.category})</div>
-                          <div className="font-mono mt-0.5 text-[#0D9488]">
+                          <div className="font-bold text-[#0B1F3A] dark:text-white">{lb.test_name} ({lb.category})</div>
+                          <div className="font-mono mt-0.5 text-[#0D9488] dark:text-teal-400">
                             Result: {lb.result_value} {lb.unit} · Ref: {lb.reference_range}
                           </div>
-                          <div className="text-slate-500 mt-0.5">By {lb.performed_by} · {String(lb.reported_at || '').slice(0, 16)}</div>
+                          <div className="text-slate-500 dark:text-slate-400 mt-0.5">By {lb.performed_by} · {String(lb.reported_at || '').slice(0, 16)}</div>
                         </div>
                         <RiskStatusBadge status={lb.interpretation === 'Normal' ? 'Stable' : lb.interpretation} />
                       </div>
                     ))}
                     {(record.labOrders || []).map((ord: any) => (
-                      <div key={ord.id} className="border border-slate-200 rounded-lg p-3 text-xs flex items-center justify-between">
+                      <div key={ord.id} className="border border-slate-200 dark:border-slate-800 rounded-lg p-3 text-xs flex items-center justify-between">
                         <div>
-                          <span className="font-bold text-[#0B1F3A]">Order: {ord.test_name}</span>
-                          <span className="text-slate-500 ml-2">({ord.priority}) · Ordered by {ord.ordered_by_name}</span>
+                          <span className="font-bold text-[#0B1F3A] dark:text-white">Order: {ord.test_name}</span>
+                          <span className="text-slate-500 dark:text-slate-400 ml-2">({ord.priority}) · Ordered by {ord.ordered_by_name}</span>
                         </div>
-                        <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-medium">{ord.status}</span>
+                        <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-medium">{ord.status}</span>
                       </div>
                     ))}
                   </div>
 
                   {canOrderOrPostLab && (
-                    <form onSubmit={handleSubmitLab} className="xl:col-span-5 bg-white border border-slate-200 rounded-xl p-4 space-y-3">
-                      <h3 className="text-sm font-bold text-[#0B1F3A]">Lab Order / Result Entry</h3>
+                    <form onSubmit={handleSubmitLab} className="xl:col-span-5 bg-white dark:bg-[#0b1730] border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
+                      <h3 className="text-sm font-bold text-[#0B1F3A] dark:text-white">Lab Order / Result Entry</h3>
                       <div className="grid grid-cols-2 gap-2">
                         <button
                           type="button"
                           onClick={() => setLabForm((p) => ({ ...p, mode: 'result' }))}
-                          className={`min-h-[40px] rounded-lg text-xs font-semibold cursor-pointer ${labForm.mode === 'result' ? 'bg-[#0B1F3A] text-white' : 'border border-slate-300'}`}
+                          className={`min-h-[40px] rounded-lg text-xs font-semibold cursor-pointer ${labForm.mode === 'result' ? 'bg-[#0B1F3A] dark:bg-blue-600 text-white' : 'border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200'}`}
                         >
                           Publish Result
                         </button>
                         <button
                           type="button"
                           onClick={() => setLabForm((p) => ({ ...p, mode: 'order' }))}
-                          className={`min-h-[40px] rounded-lg text-xs font-semibold cursor-pointer ${labForm.mode === 'order' ? 'bg-[#0B1F3A] text-white' : 'border border-slate-300'}`}
+                          className={`min-h-[40px] rounded-lg text-xs font-semibold cursor-pointer ${labForm.mode === 'order' ? 'bg-[#0B1F3A] dark:bg-blue-600 text-white' : 'border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200'}`}
                         >
                           Create Order
                         </button>
@@ -1421,13 +1753,13 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
                         value={labForm.testName}
                         onChange={(e) => setLabForm((p) => ({ ...p, testName: e.target.value }))}
                         placeholder="Test name (e.g. Complete Blood Count)"
-                        className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 text-xs"
+                        className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
                       />
                       <input
                         value={labForm.category}
                         onChange={(e) => setLabForm((p) => ({ ...p, category: e.target.value }))}
                         placeholder="Category"
-                        className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 text-xs"
+                        className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
                       />
                       {labForm.mode === 'result' && (
                         <>
@@ -1437,13 +1769,13 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
                               value={labForm.resultValue}
                               onChange={(e) => setLabForm((p) => ({ ...p, resultValue: e.target.value }))}
                               placeholder="Result value"
-                              className="min-h-[42px] px-3 rounded-lg border border-slate-300 text-xs font-mono"
+                              className="min-h-[42px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono text-slate-900 dark:text-white"
                             />
                             <input
                               value={labForm.unit}
                               onChange={(e) => setLabForm((p) => ({ ...p, unit: e.target.value }))}
                               placeholder="Unit (e.g. g/dL)"
-                              className="min-h-[42px] px-3 rounded-lg border border-slate-300 text-xs"
+                              className="min-h-[42px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
                             />
                           </div>
                           <div className="grid grid-cols-2 gap-2">
@@ -1451,12 +1783,12 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
                               value={labForm.referenceRange}
                               onChange={(e) => setLabForm((p) => ({ ...p, referenceRange: e.target.value }))}
                               placeholder="Reference range"
-                              className="min-h-[42px] px-3 rounded-lg border border-slate-300 text-xs"
+                              className="min-h-[42px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
                             />
                             <select
                               value={labForm.interpretation}
                               onChange={(e) => setLabForm((p) => ({ ...p, interpretation: e.target.value }))}
-                              className="min-h-[42px] px-2.5 rounded-lg border border-slate-300 text-xs bg-white"
+                              className="min-h-[42px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
                             >
                               <option value="Normal">Normal</option>
                               <option value="Attention">Attention</option>
@@ -1465,7 +1797,7 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
                           </div>
                         </>
                       )}
-                      <button type="submit" className="w-full min-h-[44px] rounded-lg bg-[#0D9488] text-white text-xs font-semibold cursor-pointer">
+                      <button type="submit" className="w-full min-h-[44px] rounded-lg bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-semibold cursor-pointer">
                         {labForm.mode === 'order' ? 'Submit Lab Order' : 'Publish Lab Result'}
                       </button>
                     </form>
@@ -1476,20 +1808,20 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
               {/* SECTION 6: MULTI-HOSPITAL CONSENT, BREAK-GLASS & IMMUTABLE AUDIT */}
               {activeSection === 'permissions' && (
                 <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-                  <div className="xl:col-span-6 bg-white border border-slate-200 rounded-xl p-4 space-y-4">
-                    <h3 className="text-sm font-bold text-[#0B1F3A]">Cross-Hospital Access Grants &amp; Consent</h3>
+                  <div className="xl:col-span-6 bg-white dark:bg-[#0b1730] border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-4">
+                    <h3 className="text-sm font-bold text-[#0B1F3A] dark:text-white">Cross-Hospital Access Grants &amp; Consent</h3>
                     <div className="space-y-2">
                       {(record.accessGrants || []).length === 0 ? (
-                        <p className="text-xs text-slate-500">No external hospital access grants active. Home hospital isolation enforced.</p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">No external hospital access grants active. Home hospital isolation enforced.</p>
                       ) : (
                         record.accessGrants.map((g: any) => (
-                          <div key={g.id} className="border border-slate-200 rounded-lg p-3 bg-[#F8FAFC] flex items-start justify-between gap-2 text-xs">
+                          <div key={g.id} className="border border-slate-200 dark:border-slate-800 rounded-lg p-3 bg-[#F8FAFC] dark:bg-slate-900/70 flex items-start justify-between gap-2 text-xs">
                             <div>
-                              <div className="font-bold text-[#0B1F3A]">
+                              <div className="font-bold text-[#0B1F3A] dark:text-white">
                                 {g.hospital_name || g.hospital_id} · {g.grant_type}
                               </div>
-                              <div className="text-slate-600 mt-0.5">{g.reason}</div>
-                              <div className="text-[11px] font-mono text-slate-500 mt-1">
+                              <div className="text-slate-600 dark:text-slate-300 mt-0.5">{g.reason}</div>
+                              <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-1">
                                 Expires: {g.expires_at ? String(g.expires_at).slice(0, 16) : 'Indefinite'} {g.revoked_at ? '· REVOKED' : ''}
                               </div>
                             </div>
@@ -1497,7 +1829,7 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
                               <button
                                 type="button"
                                 onClick={() => handleRevokeGrant(g.id)}
-                                className="min-h-[36px] px-2.5 rounded border border-red-200 text-red-700 hover:bg-red-50 text-xs font-semibold cursor-pointer"
+                                className="min-h-[36px] px-2.5 rounded border border-red-200 dark:border-rose-800 text-red-700 dark:text-rose-300 hover:bg-red-50 dark:hover:bg-rose-950/40 text-xs font-semibold cursor-pointer"
                               >
                                 Revoke
                               </button>
@@ -1507,12 +1839,12 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
                       )}
                     </div>
 
-                    <form onSubmit={handleGrantAccess} className="pt-3 border-t border-slate-100 space-y-2.5">
-                      <div className="text-xs font-bold text-[#0B1F3A]">Authorize Cross-Hospital Sharing / Break-Glass</div>
+                    <form onSubmit={handleGrantAccess} className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+                      <div className="text-xs font-bold text-[#0B1F3A] dark:text-white">Authorize Cross-Hospital Sharing / Break-Glass</div>
                       <select
                         value={grantForm.hospitalId}
                         onChange={(e) => setGrantForm((p) => ({ ...p, hospitalId: e.target.value }))}
-                        className="w-full min-h-[42px] px-2.5 rounded-lg border border-slate-300 text-xs bg-white"
+                        className="w-full min-h-[42px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
                       >
                         {hospitals.map((h) => (
                           <option key={h.id} value={h.id}>{h.name} ({h.district})</option>
@@ -1522,7 +1854,7 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
                         <select
                           value={grantForm.grantType}
                           onChange={(e) => setGrantForm((p) => ({ ...p, grantType: e.target.value as any }))}
-                          className="min-h-[42px] px-2.5 rounded-lg border border-slate-300 text-xs bg-white"
+                          className="min-h-[42px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
                         >
                           <option value="explicit_consent">Explicit Patient Consent</option>
                           <option value="referral">Inter-Hospital Referral</option>
@@ -1533,14 +1865,14 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
                           value={grantForm.expiresInHours}
                           onChange={(e) => setGrantForm((p) => ({ ...p, expiresInHours: e.target.value }))}
                           placeholder="Hours (e.g. 72)"
-                          className="min-h-[42px] px-2.5 rounded-lg border border-slate-300 text-xs font-mono"
+                          className="min-h-[42px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono text-slate-900 dark:text-white"
                         />
                       </div>
                       <div className="flex flex-wrap gap-1.5">
                         {CLINICAL_SCOPES.map((sc) => {
                           const checked = grantForm.scopes.includes(sc.id);
                           return (
-                            <label key={sc.id} className="inline-flex items-center gap-1 text-[11px] bg-slate-50 border border-slate-200 px-2 py-1 rounded cursor-pointer">
+                            <label key={sc.id} className="inline-flex items-center gap-1 text-[11px] bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 px-2 py-1 rounded cursor-pointer">
                               <input
                                 type="checkbox"
                                 checked={checked}
@@ -1561,12 +1893,12 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
                         value={grantForm.reason}
                         onChange={(e) => setGrantForm((p) => ({ ...p, reason: e.target.value }))}
                         placeholder="Consent or emergency justification..."
-                        className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 text-xs"
+                        className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
                       />
                       <button
                         type="submit"
                         className={`w-full min-h-[44px] rounded-lg text-white text-xs font-semibold cursor-pointer ${
-                          grantForm.grantType === 'emergency_break_glass' ? 'bg-red-700 hover:bg-red-800' : 'bg-[#0B1F3A] hover:bg-[#13325C]'
+                          grantForm.grantType === 'emergency_break_glass' ? 'bg-red-700 hover:bg-red-800' : 'bg-[#0B1F3A] dark:bg-blue-600 hover:bg-[#13325C] dark:hover:bg-blue-500'
                         }`}
                       >
                         {grantForm.grantType === 'emergency_break_glass' ? 'Log Emergency Break-Glass Override' : 'Issue Hospital Access Grant'}
@@ -1574,17 +1906,17 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
                     </form>
                   </div>
 
-                  <div className="xl:col-span-6 bg-white border border-slate-200 rounded-xl p-4 space-y-3">
-                    <h3 className="text-sm font-bold text-[#0B1F3A]">Tamper-Evident Immutable Audit Log</h3>
+                  <div className="xl:col-span-6 bg-white dark:bg-[#0b1730] border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
+                    <h3 className="text-sm font-bold text-[#0B1F3A] dark:text-white">Tamper-Evident Immutable Audit Log</h3>
                     <div className="space-y-2 max-h-[480px] overflow-y-auto">
                       {auditLogs.map((a) => (
-                        <div key={a.id} className={`p-2.5 rounded-lg border text-xs ${a.break_glass ? 'bg-red-50 border-red-200' : 'bg-[#F8FAFC] border-slate-200'}`}>
+                        <div key={a.id} className={`p-2.5 rounded-lg border text-xs ${a.break_glass ? 'bg-red-50 dark:bg-rose-950/35 border-red-200 dark:border-rose-800' : 'bg-[#F8FAFC] dark:bg-slate-900/70 border-slate-200 dark:border-slate-800'}`}>
                           <div className="flex items-center justify-between gap-2">
-                            <span className="font-bold text-[#0B1F3A]">{a.action}</span>
-                            <span className="font-mono text-[11px] text-slate-500">{String(a.created_at || '').slice(0, 19)}</span>
+                            <span className="font-bold text-[#0B1F3A] dark:text-white">{a.action}</span>
+                            <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">{String(a.created_at || '').slice(0, 19)}</span>
                           </div>
-                          <div className="text-slate-600 mt-0.5">{a.details}</div>
-                          <div className="text-[11px] font-mono text-slate-400 mt-1">
+                          <div className="text-slate-600 dark:text-slate-300 mt-0.5">{a.details}</div>
+                          <div className="text-[11px] font-mono text-slate-400 dark:text-slate-500 mt-1">
                             {a.actor_email} ({a.actor_role}) · Hash {String(a.entry_hash || '').slice(0, 14)}...
                           </div>
                         </div>
@@ -1597,28 +1929,28 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
               {/* SECTION 7: ENCRYPTED OFFLINE SYNC & CONFLICT RESOLUTION */}
               {activeSection === 'offline_sync' && (
                 <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-                  <div className="xl:col-span-6 bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+                  <div className="xl:col-span-6 bg-white dark:bg-[#0b1730] border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
                     <div className="flex items-center justify-between">
-                      <h3 className="text-sm font-bold text-[#0B1F3A]">Encrypted Offline Outbox ({offlineQueue.length})</h3>
+                      <h3 className="text-sm font-bold text-[#0B1F3A] dark:text-white">Encrypted Offline Outbox ({offlineQueue.length})</h3>
                       <button
                         type="button"
                         onClick={handleQueueConflictDemo}
-                        className="min-h-[38px] px-3 rounded-lg border border-[#0D9488] text-[#0D9488] text-xs font-semibold cursor-pointer"
+                        className="min-h-[38px] px-3 rounded-lg border border-[#0D9488] text-[#0D9488] dark:text-teal-400 text-xs font-semibold cursor-pointer"
                       >
                         Queue Encrypted Sample
                       </button>
                     </div>
                     {offlineQueue.length === 0 ? (
-                      <p className="text-xs text-slate-500">All clinical updates are synchronized with the central EHR cluster.</p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">All clinical updates are synchronized with the central EHR cluster.</p>
                     ) : (
                       <div className="space-y-2">
                         {offlineQueue.map((item) => (
-                          <div key={item.id} className="p-3 rounded-lg bg-[#F8FAFC] border border-slate-200 text-xs">
+                          <div key={item.id} className="p-3 rounded-lg bg-[#F8FAFC] dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 text-xs">
                             <div className="flex items-center justify-between">
-                              <span className="font-bold text-[#0B1F3A]">{item.entityType} · {item.operation}</span>
-                              <span className="font-mono text-[11px] text-[#0D9488]">base v{item.baseVersion}</span>
+                              <span className="font-bold text-[#0B1F3A] dark:text-white">{item.entityType} · {item.operation}</span>
+                              <span className="font-mono text-[11px] text-[#0D9488] dark:text-teal-400">base v{item.baseVersion}</span>
                             </div>
-                            <div className="font-mono text-[11px] text-slate-500 mt-1">
+                            <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 mt-1">
                               UUID: {item.id.slice(0, 16)} · Idem: {item.idempotencyKey.slice(0, 14)}
                             </div>
                           </div>
@@ -1629,23 +1961,23 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
                       type="button"
                       onClick={handleSyncNow}
                       disabled={syncing || offlineQueue.length === 0}
-                      className="w-full min-h-[44px] rounded-lg bg-[#0B1F3A] disabled:opacity-40 text-white text-xs font-semibold cursor-pointer"
+                      className="w-full min-h-[44px] rounded-lg bg-[#0B1F3A] dark:bg-blue-600 disabled:opacity-40 text-white text-xs font-semibold cursor-pointer"
                     >
                       {syncing ? 'Synchronizing Batch...' : 'Flush Encrypted Sync Queue to Server'}
                     </button>
                   </div>
 
-                  <div className="xl:col-span-6 bg-white border border-slate-200 rounded-xl p-4 space-y-3">
-                    <h3 className="text-sm font-bold text-[#0B1F3A]">Non-Destructive Conflict Resolution</h3>
+                  <div className="xl:col-span-6 bg-white dark:bg-[#0b1730] border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
+                    <h3 className="text-sm font-bold text-[#0B1F3A] dark:text-white">Non-Destructive Conflict Resolution</h3>
                     {[...(record.syncConflicts || []), ...syncConflicts].length === 0 ? (
-                      <p className="text-xs text-slate-500">No version conflicts detected. Historical clinical records remain intact.</p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">No version conflicts detected. Historical clinical records remain intact.</p>
                     ) : (
                       <div className="space-y-3">
                         {[...(record.syncConflicts || []), ...syncConflicts].map((c: any) => {
                           const cid = c.id || c.conflictId;
                           return (
-                            <div key={cid} className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-xs space-y-2">
-                              <div className="font-bold text-amber-950">
+                            <div key={cid} className="p-3.5 rounded-lg bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800 text-xs space-y-2">
+                              <div className="font-bold text-amber-950 dark:text-amber-200">
                                 {c.entity_type || c.entityType} Version Mismatch (Client v{c.base_version ?? c.baseVersion} vs Server v{c.server_version ?? c.serverVersion})
                               </div>
                               <div className="flex flex-wrap gap-2">
@@ -1659,14 +1991,14 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => handleResolveConflict(cid, 'kept_server')}
-                                  className="min-h-[38px] px-3 rounded bg-[#0B1F3A] text-white font-semibold cursor-pointer"
+                                  className="min-h-[38px] px-3 rounded bg-[#0B1F3A] dark:bg-blue-600 text-white font-semibold cursor-pointer"
                                 >
                                   Keep Server Record
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => handleResolveConflict(cid, 'accepted_client')}
-                                  className="min-h-[38px] px-3 rounded border border-slate-400 bg-white text-[#0B1F3A] font-semibold cursor-pointer"
+                                  className="min-h-[38px] px-3 rounded border border-slate-400 dark:border-slate-600 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white font-semibold cursor-pointer"
                                 >
                                   Apply Client Update
                                 </button>
@@ -1684,31 +2016,137 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
         </section>
       </div>
 
+      {/* Edit Patient Demographics Modal */}
+      {showEditProfileModal && patient && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveProfile}
+            className="bg-white dark:bg-[#0b1730] border border-slate-200 dark:border-slate-700 rounded-xl max-w-lg w-full max-h-[90vh] overflow-y-auto p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <div>
+                <h3 className="text-base font-bold text-[#0B1F3A] dark:text-white">Edit Patient Profile &amp; Safety Flags</h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 font-mono">{patient.doctorianId}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowEditProfileModal(false)}
+                className="p-2 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <input
+                required
+                value={editProfileForm.fullName}
+                onChange={(e) => setEditProfileForm((p) => ({ ...p, fullName: e.target.value }))}
+                placeholder="Full Name *"
+                className="sm:col-span-2 min-h-[42px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+              />
+              <input
+                type="number"
+                value={editProfileForm.age}
+                onChange={(e) => setEditProfileForm((p) => ({ ...p, age: e.target.value }))}
+                placeholder="Age"
+                className="min-h-[42px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-slate-900 dark:text-white"
+              />
+              <select
+                value={editProfileForm.gender}
+                onChange={(e) => setEditProfileForm((p) => ({ ...p, gender: e.target.value }))}
+                className="min-h-[42px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+              >
+                <option value="Female">Female</option>
+                <option value="Male">Male</option>
+                <option value="Other">Other</option>
+              </select>
+              <input
+                value={editProfileForm.district}
+                onChange={(e) => setEditProfileForm((p) => ({ ...p, district: e.target.value }))}
+                placeholder="District"
+                className="min-h-[42px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+              />
+              <input
+                value={editProfileForm.phone}
+                onChange={(e) => setEditProfileForm((p) => ({ ...p, phone: e.target.value }))}
+                placeholder="Phone"
+                className="min-h-[42px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+              />
+              <input
+                value={editProfileForm.email}
+                onChange={(e) => setEditProfileForm((p) => ({ ...p, email: e.target.value }))}
+                placeholder="Email address"
+                className="min-h-[42px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+              />
+              <select
+                value={editProfileForm.bloodGroup}
+                onChange={(e) => setEditProfileForm((p) => ({ ...p, bloodGroup: e.target.value }))}
+                className="min-h-[42px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+              >
+                {['O+', 'O-', 'A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'Unknown'].map((bg) => (
+                  <option key={bg} value={bg}>Blood {bg}</option>
+                ))}
+              </select>
+              <input
+                value={editProfileForm.allergiesSummary}
+                onChange={(e) => setEditProfileForm((p) => ({ ...p, allergiesSummary: e.target.value }))}
+                placeholder="Known Allergies"
+                className="sm:col-span-2 min-h-[42px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+              />
+              <input
+                value={editProfileForm.chronicConditionsSummary}
+                onChange={(e) => setEditProfileForm((p) => ({ ...p, chronicConditionsSummary: e.target.value }))}
+                placeholder="Chronic Conditions"
+                className="sm:col-span-2 min-h-[42px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowEditProfileModal(false)}
+                className="min-h-[44px] px-4 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingProfile}
+                className="min-h-[44px] px-5 rounded-lg bg-[#0D9488] hover:bg-[#0F766E] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+              >
+                {savingProfile ? 'Saving...' : 'Save Changes'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* Register Permanent Doctorian Patient Identity Modal */}
       {showRegisterModal && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-xl max-w-lg w-full max-h-[90vh] overflow-y-auto p-5 space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+          <div className="bg-white dark:bg-[#0b1730] border border-slate-200 dark:border-slate-700 rounded-xl max-w-lg w-full max-h-[90vh] overflow-y-auto p-5 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
               <div>
-                <h3 className="text-base font-bold text-[#0B1F3A]">Register Permanent Doctorian ID</h3>
-                <p className="text-xs text-slate-500">Generates immutable DRI-UG-XXXXXXX portable across Ugandan hospitals</p>
+                <h3 className="text-base font-bold text-[#0B1F3A] dark:text-white">Register Permanent Doctorian ID</h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">Generates immutable DRI-UG-XXXXXXX portable across Ugandan hospitals</p>
               </div>
-              <button type="button" onClick={() => setShowRegisterModal(false)} className="p-2 text-slate-400 hover:text-slate-700 cursor-pointer">
+              <button type="button" onClick={() => setShowRegisterModal(false)} className="p-2 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             {duplicateMatches.length > 0 && (
-              <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-300 space-y-2 text-xs">
-                <div className="font-bold text-amber-950 flex items-center gap-1.5">
+              <div className="p-3.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 space-y-2 text-xs">
+                <div className="font-bold text-amber-950 dark:text-amber-200 flex items-center gap-1.5">
                   <AlertTriangle className="w-4 h-4 text-amber-700" />
                   Duplicate Identity Guard: Matching patient found!
                 </div>
                 {duplicateMatches.map((m) => (
-                  <div key={m.patient.id} className="p-2.5 bg-white rounded border border-amber-200 flex items-center justify-between gap-2">
+                  <div key={m.patient.id} className="p-2.5 bg-white dark:bg-slate-900 rounded border border-amber-200 dark:border-amber-800 flex items-center justify-between gap-2">
                     <div>
-                      <div className="font-bold text-[#0B1F3A]">{m.patient.fullName} ({m.patient.doctorianId})</div>
-                      <div className="text-slate-500">{m.reasons.join(' · ')} · Confidence {Math.round(m.score * 100)}%</div>
+                      <div className="font-bold text-[#0B1F3A] dark:text-white">{m.patient.fullName} ({m.patient.doctorianId})</div>
+                      <div className="text-slate-500 dark:text-slate-400">{m.reasons.join(' · ')} · Confidence {Math.round(m.score * 100)}%</div>
                     </div>
                     <button
                       type="button"
@@ -1722,7 +2160,7 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
                 <button
                   type="button"
                   onClick={() => handleRegisterIdentity(true)}
-                  className="w-full min-h-[40px] rounded border border-amber-700 text-amber-900 font-semibold cursor-pointer"
+                  className="w-full min-h-[40px] rounded border border-amber-700 text-amber-900 dark:text-amber-200 font-semibold cursor-pointer"
                 >
                   Confirm Distinct Patient &amp; Create Separate ID
                 </button>
@@ -1735,19 +2173,19 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
                 value={regForm.fullName}
                 onChange={(e) => setRegForm((p) => ({ ...p, fullName: e.target.value }))}
                 placeholder="Full Name *"
-                className="sm:col-span-2 min-h-[42px] px-3 rounded-lg border border-slate-300"
+                className="sm:col-span-2 min-h-[42px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
               />
               <input
                 type="number"
                 value={regForm.age}
                 onChange={(e) => setRegForm((p) => ({ ...p, age: e.target.value }))}
                 placeholder="Age"
-                className="min-h-[42px] px-3 rounded-lg border border-slate-300 font-mono"
+                className="min-h-[42px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-slate-900 dark:text-white"
               />
               <select
                 value={regForm.gender}
                 onChange={(e) => setRegForm((p) => ({ ...p, gender: e.target.value }))}
-                className="min-h-[42px] px-2.5 rounded-lg border border-slate-300 bg-white"
+                className="min-h-[42px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
               >
                 <option value="Female">Female</option>
                 <option value="Male">Male</option>
@@ -1757,30 +2195,30 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
                 value={regForm.district}
                 onChange={(e) => setRegForm((p) => ({ ...p, district: e.target.value }))}
                 placeholder="District (e.g. Kampala)"
-                className="min-h-[42px] px-3 rounded-lg border border-slate-300"
+                className="min-h-[42px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
               />
               <input
                 value={regForm.phone}
                 onChange={(e) => setRegForm((p) => ({ ...p, phone: e.target.value }))}
                 placeholder="Phone (+256 7XX...)"
-                className="min-h-[42px] px-3 rounded-lg border border-slate-300"
+                className="min-h-[42px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
               />
               <input
                 value={regForm.email}
                 onChange={(e) => setRegForm((p) => ({ ...p, email: e.target.value }))}
                 placeholder="Email address"
-                className="min-h-[42px] px-3 rounded-lg border border-slate-300"
+                className="min-h-[42px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
               />
               <input
                 value={regForm.nationalId}
                 onChange={(e) => setRegForm((p) => ({ ...p, nationalId: e.target.value }))}
                 placeholder="Uganda NIN (AES-256 encrypted)"
-                className="min-h-[42px] px-3 rounded-lg border border-slate-300 font-mono"
+                className="min-h-[42px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-slate-900 dark:text-white"
               />
               <select
                 value={regForm.bloodGroup}
                 onChange={(e) => setRegForm((p) => ({ ...p, bloodGroup: e.target.value }))}
-                className="min-h-[42px] px-2.5 rounded-lg border border-slate-300 bg-white"
+                className="min-h-[42px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
               >
                 {['O+', 'O-', 'A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'Unknown'].map((bg) => (
                   <option key={bg} value={bg}>Blood {bg}</option>
@@ -1789,7 +2227,7 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
               <select
                 value={regForm.homeHospitalId}
                 onChange={(e) => setRegForm((p) => ({ ...p, homeHospitalId: e.target.value }))}
-                className="min-h-[42px] px-2.5 rounded-lg border border-slate-300 bg-white"
+                className="min-h-[42px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
               >
                 {hospitals.map((h) => (
                   <option key={h.id} value={h.id}>{h.name}</option>
@@ -1799,24 +2237,24 @@ export const PatientRecordsManager: React.FC<PatientRecordsManagerProps> = ({
                 value={regForm.allergiesSummary}
                 onChange={(e) => setRegForm((p) => ({ ...p, allergiesSummary: e.target.value }))}
                 placeholder="Known Allergies"
-                className="sm:col-span-2 min-h-[42px] px-3 rounded-lg border border-slate-300"
+                className="sm:col-span-2 min-h-[42px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
               />
               <input
                 value={regForm.chronicConditionsSummary}
                 onChange={(e) => setRegForm((p) => ({ ...p, chronicConditionsSummary: e.target.value }))}
                 placeholder="Chronic Conditions"
-                className="sm:col-span-2 min-h-[42px] px-3 rounded-lg border border-slate-300"
+                className="sm:col-span-2 min-h-[42px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
               />
             </div>
 
             <div className="flex justify-end gap-2 pt-2">
-              <button type="button" onClick={() => setShowRegisterModal(false)} className="min-h-[44px] px-4 rounded-lg border border-slate-300 text-xs font-semibold cursor-pointer">
+              <button type="button" onClick={() => setShowRegisterModal(false)} className="min-h-[44px] px-4 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
                 Cancel
               </button>
               <button
                 type="button"
                 onClick={() => handleRegisterIdentity(false)}
-                className="min-h-[44px] px-5 rounded-lg bg-[#0B1F3A] hover:bg-[#13325C] text-white text-xs font-semibold cursor-pointer"
+                className="min-h-[44px] px-5 rounded-lg bg-[#0B1F3A] dark:bg-blue-600 hover:bg-[#13325C] text-white text-xs font-semibold cursor-pointer"
               >
                 Verify &amp; Assign DRI-UG ID
               </button>

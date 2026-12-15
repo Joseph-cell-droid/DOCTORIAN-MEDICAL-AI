@@ -38,7 +38,7 @@ export const MedicalAISplash: React.FC<MedicalAISplashProps> = ({
   }, [autoCloseTimeout, onDismiss]);
 
   return (
-    <div className="relative w-full min-h-screen bg-[#03091a] doctorian-canvas text-white flex flex-col justify-between items-center px-6 py-8 overflow-hidden select-none">
+    <div className="relative w-full min-h-screen bg-[#1b2d50] doctorian-canvas text-white flex flex-col justify-between items-center px-6 py-8 overflow-hidden select-none">
       {/* Subtle Ambient Bioluminescent Spotlights */}
       <div
         className="absolute inset-0 pointer-events-none opacity-30"

@@ -35,7 +35,7 @@ export interface SolarEvaluationResult {
 const STORAGE_KEY = 'doctorian_theme_scheduler_config_v1';
 
 export const DEFAULT_THEME_SCHEDULER_CONFIG: ThemeSchedulerConfig = {
-  enabled: true,
+  enabled: false,
   mode: 'solar',
   customSunrise: '06:30',
   customSunset: '19:30',

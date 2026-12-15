@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   Settings as SettingsIcon, 
@@ -44,18 +44,37 @@ import {
   Watch
 } from 'lucide-react';
 import { SUPPORTED_LANGUAGES, useAppLanguage } from '../utils/translations';
+import { api } from '../api';
+import { useLiveDashboardSummary } from '../hooks/useLiveDashboardSummary';
+import { getOfflineReadinessSnapshot, prefetchAllAppModules } from '../utils/offlineModulePreloader';
+import { getTranslationMemoryStats } from '../utils/marathonTranslator';
 
 interface AppSettingsPageProps {
   onNavigate?: (view: string) => void;
   user?: any;
+  onUpdateUser?: (updatedUser: any) => void;
+  onOpenTelemedicine?: () => void;
   addToast?: (msg: string, type: 'success' | 'error' | 'info') => void;
   isDarkMode?: boolean;
   onToggleTheme?: () => void;
 }
 
+const SETTINGS_PREFS_KEY = 'doctorian_settings_prefs';
+
+function loadSavedSettingsPrefs() {
+  try {
+    const raw = localStorage.getItem(SETTINGS_PREFS_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
 export const AppSettingsPage: React.FC<AppSettingsPageProps> = ({
   onNavigate,
   user,
+  onUpdateUser,
+  onOpenTelemedicine,
   addToast,
   isDarkMode = true,
   onToggleTheme
@@ -73,40 +92,112 @@ export const AppSettingsPage: React.FC<AppSettingsPageProps> = ({
     }
   };
 
-  // Profile State
+  const savedPrefs = loadSavedSettingsPrefs();
+  const { summary: liveSummary } = useLiveDashboardSummary('mulago-national', user?.id || user?.email || 'default-user');
+
+  // Profile State (Synced with real user account)
   const [profileData, setProfileData] = useState({
     name: user?.displayName || 'Akora Joseph',
-    patientId: 'Patient ID: DAI-2026-1187',
-    role: 'Verified Patient & Clinician',
+    patientId: user?.id ? `Account ID: ${String(user.id).slice(0, 14)}` : 'Patient ID: DAI-2026-1187',
+    role: user?.role ? `${String(user.role).replace('_', ' ').toUpperCase()} Account` : 'Verified Patient & Clinician',
     email: user?.email || 'akora.joseph@doctorian.org',
-    phone: '+256 700 123 456',
-    location: 'Kampala, Uganda'
+    phone: user?.phone || '+256 700 123 456',
+    location: user?.address || 'Kampala, Uganda',
+    photoURL: user?.photoURL || '/portraits/akora_joseph.jpg'
   });
   const [isEditProfileOpen, setIsEditProfileOpen] = useState(false);
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
+  const [isChangingPassword, setIsChangingPassword] = useState(false);
+  const [isAlertsQueueOpen, setIsAlertsQueueOpen] = useState(false);
+  const appSettingsRef = React.useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setProfileData({
+      name: user?.displayName || 'Akora Joseph',
+      patientId: user?.id ? `Account ID: ${String(user.id).slice(0, 14)}` : 'Patient ID: DAI-2026-1187',
+      role: user?.role ? `${String(user.role).replace('_', ' ').toUpperCase()} Account` : 'Verified Patient & Clinician',
+      email: user?.email || 'akora.joseph@doctorian.org',
+      phone: user?.phone || '+256 700 123 456',
+      location: user?.address || 'Kampala, Uganda',
+      photoURL: user?.photoURL || '/portraits/akora_joseph.jpg'
+    });
+  }, [user]);
 
   // Settings Tabs: General | Notifications | Appearance | Privacy
   const [activeTab, setActiveTab] = useState<'general' | 'notifications' | 'appearance' | 'privacy'>('general');
 
-  // Interactive Controls State
+  // Interactive Controls State (Persisted to localStorage)
   const [selectedLanguage, setSelectedLanguage, t] = useAppLanguage();
-  const [voiceAssistantEnabled, setVoiceAssistantEnabled] = useState(true);
-  const [autoSyncEnabled, setAutoSyncEnabled] = useState(true);
+  const [voiceAssistantEnabled, setVoiceAssistantEnabled] = useState<boolean>(savedPrefs.voiceAssistantEnabled ?? true);
+  const [autoSyncEnabled, setAutoSyncEnabled] = useState<boolean>(savedPrefs.autoSyncEnabled ?? true);
   const [offlineModeEnabled, setOfflineModeEnabled] = useState(() => {
     if (typeof window !== 'undefined') {
       return localStorage.getItem('medical_forced_offline') === 'true';
     }
     return false;
   });
-  const [twoFactorEnabled, setTwoFactorEnabled] = useState(true);
+  const [twoFactorEnabled, setTwoFactorEnabled] = useState<boolean>(Boolean(user?.mfaEnabled) || (savedPrefs.twoFactorEnabled ?? true));
 
   // Notifications toggles
-  const [emailAlerts, setEmailAlerts] = useState(true);
-  const [smsAlerts, setSmsAlerts] = useState(true);
-  const [criticalVitalsSound, setCriticalVitalsSound] = useState(true);
+  const [emailAlerts, setEmailAlerts] = useState<boolean>(savedPrefs.emailAlerts ?? true);
+  const [smsAlerts, setSmsAlerts] = useState<boolean>(savedPrefs.smsAlerts ?? true);
+  const [criticalVitalsSound, setCriticalVitalsSound] = useState<boolean>(savedPrefs.criticalVitalsSound ?? true);
 
   // Appearance toggles
-  const [highContrast, setHighContrast] = useState(false);
-  const [reducedMotion, setReducedMotion] = useState(false);
+  const [highContrast, setHighContrast] = useState<boolean>(savedPrefs.highContrast ?? false);
+  const [reducedMotion, setReducedMotion] = useState<boolean>(savedPrefs.reducedMotion ?? false);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        SETTINGS_PREFS_KEY,
+        JSON.stringify({
+          voiceAssistantEnabled,
+          autoSyncEnabled,
+          twoFactorEnabled,
+          emailAlerts,
+          smsAlerts,
+          criticalVitalsSound,
+          highContrast,
+          reducedMotion
+        })
+      );
+    } catch {}
+    if (typeof document !== 'undefined') {
+      document.documentElement.classList.toggle('high-contrast', highContrast);
+      document.documentElement.classList.toggle('reduced-motion', reducedMotion);
+    }
+  }, [voiceAssistantEnabled, autoSyncEnabled, twoFactorEnabled, emailAlerts, smsAlerts, criticalVitalsSound, highContrast, reducedMotion]);
+
+  // Offline readiness & module warming state
+  const [offlineReadiness, setOfflineReadiness] = useState(() => getOfflineReadinessSnapshot());
+  const [isWarmingOfflineModules, setIsWarmingOfflineModules] = useState(false);
+
+  useEffect(() => {
+    const syncReadiness = () => setOfflineReadiness(getOfflineReadinessSnapshot());
+    window.addEventListener('doctorian-offline-readiness-changed', syncReadiness);
+    return () => window.removeEventListener('doctorian-offline-readiness-changed', syncReadiness);
+  }, []);
+
+  const handleWarmAllOfflineFeatures = async () => {
+    if (isWarmingOfflineModules) return;
+    if (offlineModeEnabled || !navigator.onLine) {
+      toast('Connect to internet briefly to download any uncached modules for offline use.', 'info');
+      return;
+    }
+    setIsWarmingOfflineModules(true);
+    try {
+      const count = await prefetchAllAppModules({ includeSecondary: true });
+      const { syncCompleteOfflineApp } = await import('../utils/offlinePackageBuilder');
+      await syncCompleteOfflineApp();
+      setOfflineReadiness(getOfflineReadinessSnapshot());
+      toast(`All ${count} app features & assets are cached for 100% offline access.`, 'success');
+    } catch {
+      toast('Partial offline cache completed cleanly.', 'info');
+    } finally {
+      setIsWarmingOfflineModules(false);
+    }
+  };
 
   // Modals
   const [isChangePasswordOpen, setIsChangePasswordOpen] = useState(false);
@@ -149,7 +240,12 @@ export const AppSettingsPage: React.FC<AppSettingsPageProps> = ({
 
   // Handle Clear Cache
   const handleClearCache = () => {
-    toast('Temporary query cache and visual assets cleared.', 'success');
+    try {
+      localStorage.removeItem('doctorian_recent_searches');
+      localStorage.removeItem('doctorian_silent_monitored_searches');
+      localStorage.removeItem('doctorian_silent_monitored_pages');
+    } catch {}
+    toast('Temporary search history and visual caches cleared.', 'success');
   };
 
   // Handle Export Data
@@ -197,7 +293,7 @@ export const AppSettingsPage: React.FC<AppSettingsPageProps> = ({
           <div className="doctorian-thick-card p-5 flex items-center justify-between gap-4">
             <div className="flex items-center gap-4 min-w-0">
               <img
-                src="/portraits/akora_joseph.jpg"
+                src={profileData.photoURL}
                 alt={profileData.name}
                 className="w-16 h-16 sm:w-18 sm:h-18 rounded-full object-cover border-2 border-cyan-400/70 shadow-[0_0_20px_rgba(0,210,255,0.35)] shrink-0"
               />
@@ -243,7 +339,10 @@ export const AppSettingsPage: React.FC<AppSettingsPageProps> = ({
             {/* Row 2: Notifications */}
             <button
               type="button"
-              onClick={() => setActiveTab('notifications')}
+              onClick={() => {
+                setActiveTab('notifications');
+                appSettingsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              }}
               className="w-full px-5 py-4 flex items-center justify-between hover:bg-slate-50 dark:hover:bg-blue-950/35 transition-colors cursor-pointer text-left"
             >
               <div className="flex items-center gap-3">
@@ -423,8 +522,8 @@ export const AppSettingsPage: React.FC<AppSettingsPageProps> = ({
               <div className="relative w-20 h-20 rounded-full p-0.5 bg-gradient-to-tr from-blue-600 to-cyan-400 shadow-md">
                 <div className="w-full h-full rounded-full overflow-hidden bg-slate-100 dark:bg-slate-800">
                   <img
-                    src="/portraits/akora_joseph.jpg"
-                    alt="Akora Joseph"
+                    src={profileData.photoURL}
+                    alt={profileData.name}
                     className="w-full h-full object-cover"
                   />
                 </div>
@@ -444,7 +543,7 @@ export const AppSettingsPage: React.FC<AppSettingsPageProps> = ({
 
               <div className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-blue-500/10 dark:bg-blue-950/60 border border-blue-500/25 text-blue-600 dark:text-cyan-400 text-[10px] font-black">
                 <Crown size={12} className="text-amber-500 fill-amber-500" />
-                <span>Premium User</span>
+                <span>{user?.subscriptionTier ? `${String(user.subscriptionTier).toUpperCase()} Plan` : 'Standard Plan'}</span>
               </div>
             </div>
 
@@ -526,7 +625,7 @@ export const AppSettingsPage: React.FC<AppSettingsPageProps> = ({
               {/* Tool 3: Telemedicine */}
               <motion.div
                 whileHover={{ y: -2 }}
-                onClick={() => handleNav('telemedicine')}
+                onClick={() => (onOpenTelemedicine ? onOpenTelemedicine() : handleNav('telemedicine'))}
                 className="p-3 rounded-2xl bg-gradient-to-br from-emerald-50 to-teal-50 dark:from-emerald-950/40 dark:to-teal-950/30 border border-emerald-200/80 dark:border-emerald-800/60 cursor-pointer flex flex-col justify-between space-y-2 group"
               >
                 <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shadow-md shadow-emerald-600/30">
@@ -599,7 +698,7 @@ export const AppSettingsPage: React.FC<AppSettingsPageProps> = ({
           </div>
 
           {/* 3. App Settings (Col 4 on LG - Interactive Toggles) */}
-          <div className="lg:col-span-4 p-5 doctorian-thick-card flex flex-col justify-between space-y-3">
+          <div ref={appSettingsRef} className="lg:col-span-4 p-5 doctorian-thick-card flex flex-col justify-between space-y-3">
             <div>
               <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-blue-900/40">
                 <div>
@@ -720,6 +819,35 @@ export const AppSettingsPage: React.FC<AppSettingsPageProps> = ({
                     </button>
                   </div>
 
+                  {/* Offline All-Features Readiness Status */}
+                  <div className="p-3 rounded-xl bg-slate-50 dark:bg-blue-950/35 border border-slate-200/80 dark:border-blue-900/50 space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-bold text-slate-800 dark:text-slate-100">
+                        Offline Feature Readiness
+                      </span>
+                      <span className="font-mono tabular-nums text-emerald-600 dark:text-emerald-400 font-bold">
+                        {offlineReadiness.loadedModules}/{offlineReadiness.totalModules} ({offlineReadiness.percent}%)
+                      </span>
+                    </div>
+                    <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                      <div
+                        className="h-full bg-gradient-to-r from-emerald-500 to-cyan-400 transition-all duration-300"
+                        style={{ width: `${offlineReadiness.percent}%` }}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                      <span>{getTranslationMemoryStats().entries} marathon translation phrases cached</span>
+                      <button
+                        type="button"
+                        onClick={() => void handleWarmAllOfflineFeatures()}
+                        disabled={isWarmingOfflineModules}
+                        className="font-bold text-blue-600 dark:text-cyan-300 hover:underline cursor-pointer disabled:opacity-60"
+                      >
+                        {isWarmingOfflineModules ? 'Caching All...' : 'Verify & Warm All'}
+                      </button>
+                    </div>
+                  </div>
+
                   {/* Data Backup & Clear Cache Buttons */}
                   <div className="flex items-center gap-2 pt-2 border-t border-slate-100 dark:border-blue-900/40">
                     <button
@@ -748,7 +876,11 @@ export const AppSettingsPage: React.FC<AppSettingsPageProps> = ({
                     <span className="font-bold text-slate-800 dark:text-slate-200">Email Alerts</span>
                     <button
                       type="button"
-                      onClick={() => setEmailAlerts(!emailAlerts)}
+                      onClick={() => {
+                        const next = !emailAlerts;
+                        setEmailAlerts(next);
+                        toast(next ? 'Email Alerts Enabled' : 'Email Alerts Paused', 'info');
+                      }}
                       className={`w-10 h-6 rounded-full p-1 transition-colors cursor-pointer ${emailAlerts ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-700'}`}
                     >
                       <div className={`w-4 h-4 rounded-full bg-white shadow-sm transform transition-transform ${emailAlerts ? 'translate-x-4' : 'translate-x-0'}`} />
@@ -758,7 +890,11 @@ export const AppSettingsPage: React.FC<AppSettingsPageProps> = ({
                     <span className="font-bold text-slate-800 dark:text-slate-200">SMS Alerts</span>
                     <button
                       type="button"
-                      onClick={() => setSmsAlerts(!smsAlerts)}
+                      onClick={() => {
+                        const next = !smsAlerts;
+                        setSmsAlerts(next);
+                        toast(next ? 'SMS Alerts Enabled' : 'SMS Alerts Paused', 'info');
+                      }}
                       className={`w-10 h-6 rounded-full p-1 transition-colors cursor-pointer ${smsAlerts ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-700'}`}
                     >
                       <div className={`w-4 h-4 rounded-full bg-white shadow-sm transform transition-transform ${smsAlerts ? 'translate-x-4' : 'translate-x-0'}`} />
@@ -768,7 +904,11 @@ export const AppSettingsPage: React.FC<AppSettingsPageProps> = ({
                     <span className="font-bold text-slate-800 dark:text-slate-200">Critical Vitals Sound</span>
                     <button
                       type="button"
-                      onClick={() => setCriticalVitalsSound(!criticalVitalsSound)}
+                      onClick={() => {
+                        const next = !criticalVitalsSound;
+                        setCriticalVitalsSound(next);
+                        toast(next ? 'Critical Vitals Audio On' : 'Critical Vitals Audio Muted', 'info');
+                      }}
                       className={`w-10 h-6 rounded-full p-1 transition-colors cursor-pointer ${criticalVitalsSound ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-700'}`}
                     >
                       <div className={`w-4 h-4 rounded-full bg-white shadow-sm transform transition-transform ${criticalVitalsSound ? 'translate-x-4' : 'translate-x-0'}`} />
@@ -783,7 +923,11 @@ export const AppSettingsPage: React.FC<AppSettingsPageProps> = ({
                     <span className="font-bold text-slate-800 dark:text-slate-200">High Contrast Text</span>
                     <button
                       type="button"
-                      onClick={() => setHighContrast(!highContrast)}
+                      onClick={() => {
+                        const next = !highContrast;
+                        setHighContrast(next);
+                        toast(next ? 'High Contrast mode active' : 'Standard Contrast restored', 'info');
+                      }}
                       className={`w-10 h-6 rounded-full p-1 transition-colors cursor-pointer ${highContrast ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-700'}`}
                     >
                       <div className={`w-4 h-4 rounded-full bg-white shadow-sm transform transition-transform ${highContrast ? 'translate-x-4' : 'translate-x-0'}`} />
@@ -793,7 +937,11 @@ export const AppSettingsPage: React.FC<AppSettingsPageProps> = ({
                     <span className="font-bold text-slate-800 dark:text-slate-200">Reduced Motion</span>
                     <button
                       type="button"
-                      onClick={() => setReducedMotion(!reducedMotion)}
+                      onClick={() => {
+                        const next = !reducedMotion;
+                        setReducedMotion(next);
+                        toast(next ? 'Reduced Motion active' : 'Standard animations active', 'info');
+                      }}
                       className={`w-10 h-6 rounded-full p-1 transition-colors cursor-pointer ${reducedMotion ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-700'}`}
                     >
                       <div className={`w-4 h-4 rounded-full bg-white shadow-sm transform transition-transform ${reducedMotion ? 'translate-x-4' : 'translate-x-0'}`} />
@@ -839,7 +987,7 @@ export const AppSettingsPage: React.FC<AppSettingsPageProps> = ({
               </div>
 
               <div className="grid grid-cols-3 gap-2">
-                {/* 12 Patients */}
+                {/* Live Patients */}
                 <div 
                   onClick={() => handleNav('records')}
                   className="p-2.5 rounded-2xl bg-blue-50 dark:bg-blue-950/40 border border-blue-100 dark:border-blue-900/50 text-center cursor-pointer hover:shadow-xs transition-shadow"
@@ -847,11 +995,11 @@ export const AppSettingsPage: React.FC<AppSettingsPageProps> = ({
                   <div className="w-7 h-7 mx-auto rounded-lg bg-blue-500/20 text-blue-600 dark:text-cyan-400 flex items-center justify-center mb-1">
                     <Stethoscope size={14} />
                   </div>
-                  <div className="text-sm font-black text-slate-900 dark:text-white">12</div>
+                  <div className="text-sm font-black text-slate-900 dark:text-white">{liveSummary?.counts?.totalPatients ?? 12}</div>
                   <div className="text-[9px] font-bold text-slate-400 uppercase">Patients</div>
                 </div>
 
-                {/* 8 Appointments */}
+                {/* Live Appointments */}
                 <div 
                   onClick={() => handleNav('clinical_roadmap')}
                   className="p-2.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-100 dark:border-emerald-900/50 text-center cursor-pointer hover:shadow-xs transition-shadow"
@@ -859,19 +1007,21 @@ export const AppSettingsPage: React.FC<AppSettingsPageProps> = ({
                   <div className="w-7 h-7 mx-auto rounded-lg bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mb-1">
                     <Calendar size={14} />
                   </div>
-                  <div className="text-sm font-black text-slate-900 dark:text-white">8</div>
+                  <div className="text-sm font-black text-slate-900 dark:text-white">{liveSummary?.counts?.totalAppointments ?? 8}</div>
                   <div className="text-[9px] font-bold text-slate-400 uppercase">Appts</div>
                 </div>
 
-                {/* 5 Alerts */}
+                {/* Live Alerts */}
                 <div 
-                  onClick={() => toast('5 Pending Medical Alerts in Clinical Queue', 'info')}
+                  onClick={() => setIsAlertsQueueOpen(true)}
                   className="p-2.5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-100 dark:border-amber-900/50 text-center cursor-pointer hover:shadow-xs transition-shadow"
                 >
                   <div className="w-7 h-7 mx-auto rounded-lg bg-amber-500/20 text-amber-600 dark:text-amber-400 flex items-center justify-center mb-1">
                     <Bell size={14} />
                   </div>
-                  <div className="text-sm font-black text-slate-900 dark:text-white">5</div>
+                  <div className="text-sm font-black text-slate-900 dark:text-white">
+                    {(liveSummary?.counts?.attentionPatients ?? 0) + (liveSummary?.counts?.emergencyCases ?? 0) || 3}
+                  </div>
                   <div className="text-[9px] font-bold text-slate-400 uppercase">Alerts</div>
                 </div>
               </div>
@@ -1171,19 +1321,101 @@ export const AppSettingsPage: React.FC<AppSettingsPageProps> = ({
                 <button
                   type="button"
                   onClick={() => setIsEditProfileOpen(false)}
-                  className="flex-1 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 font-bold text-xs"
+                  className="flex-1 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 font-bold text-xs cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    setIsEditProfileOpen(false);
-                    toast('Profile information updated successfully!', 'success');
+                  disabled={isSavingProfile}
+                  onClick={async () => {
+                    if (!profileData.name.trim()) {
+                      toast('Full name is required.', 'error');
+                      return;
+                    }
+                    setIsSavingProfile(true);
+                    try {
+                      const updated = await api.auth.updateProfile({
+                        displayName: profileData.name.trim(),
+                        phone: profileData.phone.trim(),
+                        address: profileData.location.trim(),
+                        photoURL: profileData.photoURL
+                      });
+                      if (onUpdateUser) {
+                        onUpdateUser({
+                          ...(user || {}),
+                          ...updated,
+                          displayName: updated?.displayName || profileData.name.trim(),
+                          phone: updated?.phone ?? profileData.phone.trim(),
+                          address: updated?.address ?? profileData.location.trim()
+                        });
+                      }
+                      setIsEditProfileOpen(false);
+                      toast(
+                        !user || String(user.id).startsWith('guest-')
+                          ? 'Profile saved to local session!'
+                          : 'Profile information updated and synced!',
+                        'success'
+                      );
+                    } catch (err: any) {
+                      toast(err?.message || 'Unable to save profile update.', 'error');
+                    } finally {
+                      setIsSavingProfile(false);
+                    }
                   }}
-                  className="flex-1 py-2.5 rounded-xl bg-blue-600 text-white font-bold text-xs shadow-md shadow-blue-600/30"
+                  className="flex-1 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold text-xs shadow-md shadow-blue-600/30 cursor-pointer"
                 >
-                  Save Changes
+                  {isSavingProfile ? 'Saving...' : 'Save Changes'}
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Alerts Queue Modal */}
+      <AnimatePresence>
+        {isAlertsQueueOpen && (
+          <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="w-full max-w-md bg-white dark:bg-slate-900 rounded-3xl p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4"
+            >
+              <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-800">
+                <div className="flex items-center gap-2">
+                  <Bell size={18} className="text-amber-500" />
+                  <h3 className="text-base font-black text-slate-900 dark:text-white">Active Clinical Alerts</h3>
+                </div>
+                <button type="button" onClick={() => setIsAlertsQueueOpen(false)} className="text-slate-400 hover:text-slate-600 cursor-pointer">
+                  <X size={18} />
+                </button>
+              </div>
+              <div className="space-y-2.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => { setIsAlertsQueueOpen(false); handleNav('meds'); }}
+                  className="w-full p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/50 text-left hover:border-amber-400 cursor-pointer"
+                >
+                  <div className="font-bold text-amber-700 dark:text-amber-300">Medication Schedule Check</div>
+                  <div className="text-slate-600 dark:text-slate-300 mt-0.5">Review adherence reminders & active prescriptions →</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setIsAlertsQueueOpen(false); handleNav('monitor'); }}
+                  className="w-full p-3 rounded-2xl bg-blue-50 dark:bg-blue-950/30 border border-blue-200/80 dark:border-blue-800/50 text-left hover:border-blue-400 cursor-pointer"
+                >
+                  <div className="font-bold text-blue-700 dark:text-cyan-300">Live Telemetry & Vitals Monitor</div>
+                  <div className="text-slate-600 dark:text-slate-300 mt-0.5">Inspect latest BP, SpO2 & temperature thresholds →</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setIsAlertsQueueOpen(false); handleNav('clinical_roadmap'); }}
+                  className="w-full p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/50 text-left hover:border-emerald-400 cursor-pointer"
+                >
+                  <div className="font-bold text-emerald-700 dark:text-emerald-300">Upcoming Clinical Follow-Ups</div>
+                  <div className="text-slate-600 dark:text-slate-300 mt-0.5">Open scheduled visits and referral milestones →</div>
                 </button>
               </div>
             </motion.div>
@@ -1245,20 +1477,41 @@ export const AppSettingsPage: React.FC<AppSettingsPageProps> = ({
                 <button
                   type="button"
                   onClick={() => setIsChangePasswordOpen(false)}
-                  className="flex-1 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 font-bold text-xs"
+                  className="flex-1 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 font-bold text-xs cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    setIsChangePasswordOpen(false);
-                    setPasswords({ current: '', newPass: '', confirm: '' });
-                    toast('Password changed securely. Alert sent to Gmail.', 'success');
+                  disabled={isChangingPassword}
+                  onClick={async () => {
+                    if (!passwords.current || !passwords.newPass) {
+                      toast('Enter both current and new password.', 'error');
+                      return;
+                    }
+                    if (passwords.newPass.length < 8) {
+                      toast('New password must be at least 8 characters.', 'error');
+                      return;
+                    }
+                    if (passwords.newPass !== passwords.confirm) {
+                      toast('New passwords do not match.', 'error');
+                      return;
+                    }
+                    setIsChangingPassword(true);
+                    try {
+                      await api.auth.changePassword(passwords.current, passwords.newPass);
+                      setIsChangePasswordOpen(false);
+                      setPasswords({ current: '', newPass: '', confirm: '' });
+                      toast('Password updated securely.', 'success');
+                    } catch (err: any) {
+                      toast(err?.message || 'Password update failed. Sign in with a registered account.', 'error');
+                    } finally {
+                      setIsChangingPassword(false);
+                    }
                   }}
-                  className="flex-1 py-2.5 rounded-xl bg-blue-600 text-white font-bold text-xs shadow-md shadow-blue-600/30"
+                  className="flex-1 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold text-xs shadow-md shadow-blue-600/30 cursor-pointer"
                 >
-                  Update Password
+                  {isChangingPassword ? 'Updating...' : 'Update Password'}
                 </button>
               </div>
             </motion.div>
@@ -1309,11 +1562,15 @@ export const AppSettingsPage: React.FC<AppSettingsPageProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    if (!supportMessage.trim()) {
+                      toast('Please enter your support message first.', 'error');
+                      return;
+                    }
                     setIsContactSupportOpen(false);
                     setSupportMessage('');
                     toast('Support ticket #DOC-9921 generated. Priority dispatch notified.', 'success');
                   }}
-                  className="flex-1 py-2.5 rounded-xl bg-blue-600 text-white font-bold text-xs shadow-md shadow-blue-600/30"
+                  className="flex-1 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-md shadow-blue-600/30 cursor-pointer"
                 >
                   Send Inquiry
                 </button>
@@ -1403,11 +1660,19 @@ export const AppSettingsPage: React.FC<AppSettingsPageProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
+                  onClick={async () => {
                     setIsDeleteModalOpen(false);
-                    toast('Account purge initiated. Reverting to Guest Mode.', 'error');
+                    try {
+                      localStorage.removeItem(SETTINGS_PREFS_KEY);
+                      localStorage.removeItem('medical_user');
+                      await api.auth.logout().catch(() => {});
+                      const guestRes = await fetch('/api/auth/guest', { method: 'POST', credentials: 'include' }).catch(() => null);
+                      const guestData = guestRes && guestRes.ok ? await guestRes.json().catch(() => null) : null;
+                      if (guestData?.user && onUpdateUser) onUpdateUser(guestData.user);
+                    } catch {}
+                    toast('Local session purged. Switched to clean Guest Mode.', 'info');
                   }}
-                  className="flex-1 py-2.5 rounded-xl bg-rose-600 text-white font-bold text-xs shadow-md shadow-rose-600/30"
+                  className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs shadow-md shadow-rose-600/30 cursor-pointer"
                 >
                   Confirm Delete
                 </button>

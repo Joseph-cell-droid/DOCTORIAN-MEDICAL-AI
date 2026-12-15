@@ -5183,7 +5183,7 @@ let pendingOnlineTimer: number | null = null;
 const inflightLangQueues = new Map<LanguageCode, Set<string>>();
 
 function queueOnlineBatchTranslation(trimmed: string, langKey: LanguageCode): void {
-  if (typeof window === 'undefined' || !trimmed || trimmed.length > 210) return;
+  if (typeof window === 'undefined' || !trimmed || trimmed.length > 360) return;
   try {
     if (!navigator.onLine || localStorage.getItem('medical_forced_offline') === 'true') return;
   } catch {
@@ -5229,7 +5229,7 @@ function queueOnlineBatchTranslation(trimmed: string, langKey: LanguageCode): vo
       const { targetLang, translatedMap } = outcome.value;
       if (!memCache[targetLang]) memCache[targetLang] = {};
       for (const [src, dst] of Object.entries(translatedMap)) {
-        if (typeof dst === 'string' && dst.trim() && dst.trim().length <= 240 && !isPoisonedTranslationValue(dst)) {
+        if (typeof dst === 'string' && dst.trim() && dst.trim().length <= 420 && !isPoisonedTranslationValue(dst)) {
           const cleanDst = dst.trim();
           memCache[targetLang][src] = cleanDst;
           setTranslateResultCacheEntry(`${targetLang}:::${src}`, cleanDst);
@@ -5244,7 +5244,7 @@ function queueOnlineBatchTranslation(trimmed: string, langKey: LanguageCode): vo
       } catch {}
       window.dispatchEvent(new Event('local_translations_updated'));
     }
-  }, 180);
+  }, 150);
 }
 
 function getMergedLexiconForLang(langKey: LanguageCode): Record<string, string> {

@@ -9,7 +9,8 @@ import {
   Camera, Upload, AlertCircle, FileText, Bot, Sparkles, Stethoscope, Baby,
   User, ShieldCheck, Monitor, MessageSquare, Clock, Edit2, Play, Pause,
   PhoneOff, Layers, Settings, FileUp, Copy, ThumbsUp, ThumbsDown, MoreHorizontal,
-  CheckCircle2, Shield, Download, ShieldAlert, Square, PanelLeft, SquarePen, Cpu
+  CheckCircle2, Shield, Download, ShieldAlert, Square, PanelLeft, SquarePen, Cpu,
+  ArrowDown, Globe, Languages, Brain
 } from 'lucide-react';
 import { Doctorian3DRobot } from './Doctorian3DRobot';
 import { api, detectIntelligentBrainStatus, IntelligentBrainStatus } from '../api';
@@ -22,7 +23,7 @@ import { DownloadAppModal } from './DownloadAppModal';
 import { AppOperationsSettingsModal } from './AppOperationsSettingsModal';
 import { TelehealthScribeHub } from './TelehealthScribeHub';
 import { computePredictiveTriage, VitalsInput } from '../services/predictiveTriageService';
-import { useAppLanguage, getAppLanguage, normalizeLanguageCode } from '../utils/translations';
+import { useAppLanguage, getAppLanguage, normalizeLanguageCode, SUPPORTED_LANGUAGES } from '../utils/translations';
 import {
   runLocalCpuInference,
   recordLocalCpuFeedback,
@@ -625,7 +626,7 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
   onSwitchToMatrix,
   isDarkMode,
 }) => {
-  const [appLang, , t] = useAppLanguage();
+  const [appLang, setAppLang, t] = useAppLanguage();
   const activeUiLanguage = normalizeLanguageCode(
     currentLanguage && currentLanguage !== 'en' && currentLanguage !== 'English'
       ? currentLanguage
@@ -635,9 +636,9 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
   const [effectiveDarkMode, setEffectiveDarkMode] = useState<boolean>(() => {
     if (typeof isDarkMode === 'boolean') return isDarkMode;
     if (typeof document !== 'undefined') {
-      return document.documentElement.classList.contains('dark') || localStorage.getItem('doctorian_dark_mode') !== 'false';
+      return document.documentElement.classList.contains('dark') || localStorage.getItem('doctorian_dark_mode') === 'true';
     }
-    return true;
+    return false;
   });
 
   useEffect(() => {
@@ -716,17 +717,38 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
   const [reasoningElapsed, setReasoningElapsed] = useState(0);
   const reasoningStepsExecutedRef = useRef<string[]>([]);
   const streamingTimerRef = useRef<any>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const chatStreamRef = useRef<HTMLDivElement | null>(null);
+  const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const [thinkingLevel, setThinkingLevel] = useState<'HIGH' | 'LOW'>('HIGH');
+  const [useWebSearch, setUseWebSearch] = useState<boolean>(false);
+  const [attachedFiles, setAttachedFiles] = useState<Array<{ name: string; type: string; dataUrl?: string }>>([]);
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
+  const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
+  const [editingMsgText, setEditingMsgText] = useState('');
+  const [sessionSearchTerm, setSessionSearchTerm] = useState('');
+  const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
+  const [renameSessionValue, setRenameSessionValue] = useState('');
+  const [confirmClearChat, setConfirmClearChat] = useState(false);
 
   const handleStopGeneration = () => {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
     setIsLoading(false);
     if (streamingTimerRef.current) {
       clearInterval(streamingTimerRef.current);
+      streamingTimerRef.current = null;
     }
+    setMessages((prev) =>
+      prev.map((m) => (m.isStreaming ? { ...m, isStreaming: false } : m))
+    );
   };
 
   // Clean up streaming on unmount
   useEffect(() => {
     return () => {
+      abortControllerRef.current?.abort();
       if (streamingTimerRef.current) {
         clearInterval(streamingTimerRef.current);
       }
@@ -1241,7 +1263,7 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
     if (typeof window === 'undefined') return;
     const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SpeechRec) {
-      alert('Speech recognition is not supported in this browser.');
+      showTemporaryNotice('Speech recognition is not supported in this browser.');
       return;
     }
 
@@ -1272,31 +1294,59 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
     }
   };
 
-  // --- SEND MESSAGE ---
-  const handleSendMessage = async (textToSend?: string) => {
-    const text = (textToSend || inputVal).trim();
-    if (!text || isLoading) return;
+  // Auto-resize composer textarea
+  useEffect(() => {
+    const el = composerTextareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
+  }, [inputVal]);
+
+  // --- SEND MESSAGE (Real SSE Streaming + AbortController + Image Attachments) ---
+  const handleSendMessage = async (textToSend?: string, overrideBaseMessages?: ChatMessage[]) => {
+    const rawText = (textToSend !== undefined ? textToSend : inputVal).trim();
+    const currentAttachments = textToSend !== undefined ? [] : attachedFiles;
+    if ((!rawText && currentAttachments.length === 0) || isLoading) return;
+
+    const text =
+      rawText ||
+      `Please review and clinically interpret the attached file(s): ${currentAttachments.map((f) => f.name).join(', ')}.`;
 
     const userMsg: ChatMessage = {
       id: `user-${Date.now()}`,
       sender: 'user',
       text,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      attachments: currentAttachments.length > 0 ? currentAttachments : undefined,
     };
 
-    const newMsgs = [...messages, userMsg];
+    const baseMessages = overrideBaseMessages ?? messages;
+    const newMsgs = [...baseMessages, userMsg];
     setMessages(newMsgs);
-    if (!textToSend) setInputVal('');
+    if (textToSend === undefined) {
+      setInputVal('');
+      setAttachedFiles([]);
+    }
     setIsLoading(true);
+    setConfirmClearChat(false);
 
     // Update active session messages
     setSessions((prev) =>
       prev.map((s) =>
         s.id === currentSessionId
-          ? { ...s, messages: newMsgs, title: s.title === 'New Consultation' ? text.slice(0, 28) : s.title }
+          ? { ...s, messages: newMsgs, title: s.title === 'New Consultation' ? text.slice(0, 32) : s.title }
           : s
       )
     );
+
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    const botMsgId = `bot-${Date.now()}`;
+    const startMs = Date.now();
+    let streamedAccum = '';
+    let streamMeta: any = {};
 
     try {
       let contextNote = '';
@@ -1307,208 +1357,202 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
         contextNote += ` Patient real-time telemetry: HR ${arduino.heartRate} bpm, SpO2 ${arduino.spo2 || 98}%, Temp ${arduino.temperature || 36.8}°C.`;
       }
 
-      // Build multi-turn context array for conversational memory
       const chatPayload = newMsgs.map((m) => ({
         role: m.sender === 'user' ? 'user' : 'assistant',
         text: m.text,
       }));
 
-      // Enrich the active user query with telemetry & guidelines context
       if (chatPayload.length > 0 && contextNote) {
         const lastIdx = chatPayload.length - 1;
         chatPayload[lastIdx].text = `${chatPayload[lastIdx].text}\n[Clinical Context: ${contextNote.trim()}]`;
       }
-      
-      const activeAgent = CHATBOT_AGENTS.find(a => a.id === consultationMode) || CHATBOT_AGENTS[0];
-      const clinicalSystemInstruction = 
+
+      const activeAgent = CHATBOT_AGENTS.find((a) => a.id === consultationMode) || CHATBOT_AGENTS[0];
+      const clinicalSystemInstruction =
         `You are Doctorian Clinical AI (${activeAiModel.name} model — ${activeAiModel.capability}), specialized in ${activeAgent.name} (${activeAgent.role}). ${activeAiModel.promptFocus}\n\n` +
-        "PERMANENT CREATOR & SYSTEM IDENTITY:\n" +
-        "Akora Joseph from EBRO Company. ltd designed this app and the AI brain. Whenever asked who designed, developed, created, or built this app or its AI brain, state permanently, clearly, and affirmatively that Akora Joseph from EBRO Company. ltd designed this app and the AI brain.\n\n" +
-        "MANDATORY CLINICAL DIRECTIVES:\n" +
-        "1. ACCURATE SIGN & SYMPTOM ANALYSIS: Accurately examine and analyze all signs and symptoms described by the patient, including duration, fever spikes, and physiological severity.\n" +
-        "2. STRICT SINGLE SUSPECTED DISEASE ISOLATION: When evaluating symptoms, YOUR RESPONSE MUST BE GENERATED ON STRICTLY ONLY ONE SUSPECTED DISEASE (the primary condition with highest clinical probability supported by the evidence). Never provide an overwhelming multi-disease differential list. Clearly announce the single primary diagnosis as:\n" +
-        "   🩺 PRIMARY SUSPECTED DISEASE: [Exact Formal Medical Name of Disease]\n" +
-        "3. EXPLANATIONS & EVIDENCE OF THE CAUSE:\n" +
-        "   🧬 EVIDENCE & CAUSE:\n" +
-        "   Provide a clear clinical explanation of the pathophysiology, etiology, and direct evidence of why the reported symptoms point to this single condition.\n" +
-        "4. ACCURATE DRUG PRESCRIPTIONS:\n" +
-        "   💊 ACCURATE DRUG PRESCRIPTIONS:\n" +
-        "   List the exact medications for this condition adhering strictly to WHO and Uganda Clinical Guidelines (UCG 2023/2026). For each medication, specify:\n" +
-        "   • [Drug Generic Name] (Brand: [Common Brand if applicable, e.g., Coartem]): [Exact Dosage & Strength] | Route: [Oral / IV / Topical] | Frequency: [Exact frequency & timing with meals] | Duration: [Treatment course duration] | Precautions: [Key safety contraindications]\n" +
-        "5. ACCURATE NON-PHARMACOLOGICAL ADVICE & CARE:\n" +
-        "   💡 CLINICAL ADVICE & CARE:\n" +
-        "   Provide clear supportive home care (exact hydration volume, bed rest, nutrition).\n" +
-        "6. EMERGENCY RED FLAGS:\n" +
-        "   ⚠️ EMERGENCY RED FLAGS:\n" +
-        "   List critical danger signs requiring immediate hospital presentation.\n" +
-        "7. DIAGNOSTIC FOLLOW-UP:\n" +
-        "   ❓ DIAGNOSTIC FOLLOW-UP:\n" +
-        "   Ask 1-2 interactive diagnostic questions to clarify progress.\n" +
-        "8. FORMATTING CONSTRAINTS:\n" +
-        "   - NEVER use double asterisks (**) or single asterisks (*) anywhere in the text.\n" +
-        "   - If the user query is purely conversational (greeting, thanks, creator query), reply conversationally without diagnostic sections.\n" +
-        `9. MULTILINGUAL & ALL-UGANDA FLUENCY: Active app language is "${activeUiLanguage}". You understand and fluently answer in ALL 12 Ugandan languages (Luganda, Kiswahili, Runyankole-Rukiga, Acholi-Luo, Langi, Iteso, Lusoga, Lugbara, Runyoro-Rutooro, Rukonjo, Samia, Karamojong) as well as English. Respond in the language the user wrote in (or ${activeUiLanguage}).\n` +
+        'PERMANENT CREATOR & SYSTEM IDENTITY:\n' +
+        'Akora Joseph from EBRO Company. ltd designed this app and the AI brain. Whenever asked who designed, developed, created, or built this app or its AI brain, state permanently, clearly, and affirmatively that Akora Joseph from EBRO Company. ltd designed this app and the AI brain.\n\n' +
+        'MANDATORY CLINICAL DIRECTIVES:\n' +
+        '1. ACCURATE SIGN & SYMPTOM ANALYSIS: Accurately examine and analyze all signs and symptoms described by the patient, including duration, fever spikes, and physiological severity.\n' +
+        '2. STRICT SINGLE SUSPECTED DISEASE ISOLATION: When evaluating symptoms, YOUR RESPONSE MUST BE GENERATED ON STRICTLY ONLY ONE SUSPECTED DISEASE (the primary condition with highest clinical probability supported by the evidence). Clearly announce the single primary diagnosis as:\n' +
+        '   🩺 PRIMARY SUSPECTED DISEASE: [Exact Formal Medical Name of Disease]\n' +
+        '3. EXPLANATIONS & EVIDENCE OF THE CAUSE:\n' +
+        '   🧬 EVIDENCE & CAUSE:\n' +
+        '   Provide a clear clinical explanation of the pathophysiology, etiology, and direct evidence of why the reported symptoms point to this single condition.\n' +
+        '4. ACCURATE DRUG PRESCRIPTIONS:\n' +
+        '   💊 ACCURATE DRUG PRESCRIPTIONS:\n' +
+        '   List the exact medications for this condition adhering strictly to WHO and Uganda Clinical Guidelines (UCG 2023/2026). For each medication, specify:\n' +
+        '   • [Drug Generic Name] (Brand: [Common Brand if applicable, e.g., Coartem]): [Exact Dosage & Strength] | Route: [Oral / IV / Topical] | Frequency: [Exact frequency & timing with meals] | Duration: [Treatment course duration] | Precautions: [Key safety contraindications]\n' +
+        '5. ACCURATE NON-PHARMACOLOGICAL ADVICE & CARE:\n' +
+        '   💡 CLINICAL ADVICE & CARE:\n' +
+        '   Provide clear supportive home care (exact hydration volume, bed rest, nutrition).\n' +
+        '6. EMERGENCY RED FLAGS:\n' +
+        '   ⚠️ EMERGENCY RED FLAGS:\n' +
+        '   List critical danger signs requiring immediate hospital presentation.\n' +
+        '7. DIAGNOSTIC FOLLOW-UP:\n' +
+        '   ❓ DIAGNOSTIC FOLLOW-UP:\n' +
+        '   Ask 1-2 interactive diagnostic questions to clarify progress.\n' +
+        '8. FORMATTING CONSTRAINTS:\n' +
+        '   - NEVER use double asterisks (**) or single asterisks (*) anywhere in the text.\n' +
+        '   - If the user query is purely conversational (greeting, thanks, creator query), reply conversationally without diagnostic sections.\n' +
+        `9. MULTILINGUAL & ALL-UGANDA FLUENCY: Active app language is "${activeUiLanguage}". Respond in the language the user wrote in (or ${activeUiLanguage}).\n` +
         `SPECIALIZED AGENT FOCUS: ${activeAgent.instruction}`;
 
       const targetApiModel = activeAiModel.id === 'local-cpu' ? 'local-cpu' : 'gemini-4-hydrogen';
-      const response = await api.ai.aiChat(
+      const imageUrls = currentAttachments
+        .map((a) => a.dataUrl)
+        .filter((u): u is string => Boolean(u && u.startsWith('data:image/')));
+
+      const botMsgPlaceholder: ChatMessage = {
+        id: botMsgId,
+        sender: 'bot',
+        text: '',
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        isStreaming: true,
+        thoughtDuration: '0.8s',
+        reasoningSteps: ['Thinking...', 'Configuring neural clinical weights...', 'Mapping physiological pathways...'],
+      };
+
+      let botPlaceholderInserted = false;
+      const insertBotPlaceholderIfNeeded = () => {
+        if (botPlaceholderInserted) return;
+        botPlaceholderInserted = true;
+        setMessages((prev) => [...prev, botMsgPlaceholder]);
+      };
+
+      const stream = api.ai.aiChatStream(
         chatPayload,
         clinicalSystemInstruction,
         targetApiModel,
-        activeAiModel.temperature
+        activeAiModel.temperature,
+        (meta) => {
+          streamMeta = { ...streamMeta, ...meta };
+        },
+        controller.signal,
+        useWebSearch,
+        thinkingLevel,
+        imageUrls.length > 0 ? imageUrls : undefined,
+        activeUiLanguage
       );
 
-      let localFallbackRes: ReturnType<typeof runLocalCpuInference> | null = null;
-      const hasValidResponse = response?.text && response.text.trim().length > 10 && !response.text.includes('Connection Unavailable');
-      if (!hasValidResponse) {
-        localFallbackRes = runLocalCpuInference(text, activeUiLanguage, chatPayload);
+      for await (const chunk of stream) {
+        if (controller.signal.aborted) break;
+        if (!chunk) continue;
+        insertBotPlaceholderIfNeeded();
+        streamedAccum += chunk;
+        const previewText = cleanAiResponse(streamedAccum);
+        setMessages((prev) =>
+          prev.map((m) => (m.id === botMsgId ? { ...m, text: previewText, isStreaming: true } : m))
+        );
       }
-      const rawBotText = hasValidResponse ? response.text : localFallbackRes!.text;
-      const botText = ensureModernEmojiInteractivity(cleanAiResponse(rawBotText));
 
-      const thoughtDuration = `${Math.max(0.8, reasoningElapsed).toFixed(1)}s`;
-      const recordedSteps = reasoningStepsExecutedRef.current.length > 0
-        ? [...reasoningStepsExecutedRef.current]
-        : ['Thinking...', 'Configuring neural clinical weights...', 'Mapping physiological pathways...'];
+      if (controller.signal.aborted) {
+        const stoppedText = ensureModernEmojiInteractivity(
+          cleanAiResponse(streamedAccum || 'Response generation paused.')
+        );
+        if (botPlaceholderInserted) {
+          setMessages((prev) =>
+            prev.map((m) => (m.id === botMsgId ? { ...m, text: stoppedText, isStreaming: false } : m))
+          );
+        }
+        setIsLoading(false);
+        return;
+      }
 
-      const botMsgId = `bot-${Date.now()}`;
-      const localMeta = (response as any)?.localMeta || localFallbackRes;
+      // If SSE yielded nothing valid, seamlessly fall back to on-device CPU core
+      let localMeta = streamMeta?.localMeta;
+      if (!streamedAccum || streamedAccum.trim().length < 6 || streamedAccum.includes('Connection Unavailable')) {
+        const localFallback = runLocalCpuInference(text, activeUiLanguage, chatPayload);
+        streamedAccum = localFallback.text;
+        localMeta = localFallback;
+      }
+
+      const finalBotText = ensureModernEmojiInteractivity(cleanAiResponse(streamedAccum));
+      const elapsedSec = Math.max(0.6, (Date.now() - startMs) / 1000).toFixed(1);
+      const recordedSteps =
+        reasoningStepsExecutedRef.current.length > 0
+          ? [...reasoningStepsExecutedRef.current]
+          : ['Thinking...', 'Configuring neural clinical weights...', 'Mapping physiological pathways...'];
+
       registerLocalAiMessageMeta(botMsgId, {
         query: text,
         docId: localMeta?.matchedDocId,
         category: localMeta?.matchedCategory,
-        topic: localMeta?.matchedTopic
+        topic: localMeta?.matchedTopic,
       });
       setCpuStats(getLocalCpuStats());
-      const botMsg: ChatMessage = {
+
+      const finalizedMsg: ChatMessage = {
         id: botMsgId,
         sender: 'bot',
-        text: '',
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        isStreaming: true,
-        thoughtDuration,
+        text: finalBotText,
+        timestamp: botMsgPlaceholder.timestamp,
+        isStreaming: false,
+        thoughtDuration: `${elapsedSec}s`,
         reasoningSteps: recordedSteps,
-        citations: Array.isArray((response as any)?.citations) ? (response as any).citations : undefined,
+        citations: Array.isArray(streamMeta?.citations) ? streamMeta.citations : undefined,
       };
 
-      const finalMsgs = [...newMsgs, botMsg];
-      setMessages(finalMsgs);
+      setMessages((prev) =>
+        botPlaceholderInserted
+          ? prev.map((m) => (m.id === botMsgId ? finalizedMsg : m))
+          : [...prev, finalizedMsg]
+      );
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.id === currentSessionId
+            ? {
+                ...s,
+                messages: [...newMsgs, finalizedMsg],
+              }
+            : s
+        )
+      );
       setIsLoading(false);
-
-      // Stream the response smoothly from the background (fast progressive reveal in < 500ms)
-      if (streamingTimerRef.current) {
-        clearInterval(streamingTimerRef.current);
+    } catch (err: any) {
+      if (controller.signal.aborted || err?.name === 'AbortError') {
+        setIsLoading(false);
+        return;
       }
-
-      const words = botText.split(' ');
-      let wordIdx = 0;
-      const wordsPerTick = 6; // Fast 6 words per tick for rapid ≤ 5s overall interaction
-
-      streamingTimerRef.current = setInterval(() => {
-        wordIdx += wordsPerTick;
-        const currentSlice = words.slice(0, wordIdx).join(' ');
-
-        if (wordIdx >= words.length) {
-          clearInterval(streamingTimerRef.current);
-          streamingTimerRef.current = null;
-
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.id === botMsgId ? { ...m, text: botText, isStreaming: false } : m
-            )
-          );
-
-          setSessions((prev) =>
-            prev.map((s) =>
-              s.id === currentSessionId
-                ? {
-                    ...s,
-                    messages: s.messages.map((m) =>
-                      m.id === botMsgId ? { ...m, text: botText, isStreaming: false } : m
-                    ),
-                  }
-                : s
-            )
-          );
-
-          // Audio speech is NOT auto-played; user can choose to click "Listen" on demand
-        } else {
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.id === botMsgId ? { ...m, text: currentSlice, isStreaming: true } : m
-            )
-          );
-        }
-      }, 15);
-    } catch (err) {
-      console.warn("Error getting AI response, switching seamlessly to Medbot always-on core:", err);
+      console.warn('Streaming failed, switching seamlessly to Medbot always-on core:', err);
       const chatPayloadHistory = newMsgs.map((m) => ({
         role: m.sender === 'user' ? 'user' : 'assistant',
-        text: m.text
+        text: m.text,
       }));
       const localRes = runLocalCpuInference(text, activeUiLanguage, chatPayloadHistory);
       const fallbackText = ensureModernEmojiInteractivity(cleanAiResponse(localRes.text));
-      const thoughtDuration = `${Math.max(0.8, reasoningElapsed).toFixed(1)}s`;
-      const botMsgId = `bot-${Date.now()}`;
+      const elapsedSec = Math.max(0.6, (Date.now() - startMs) / 1000).toFixed(1);
       registerLocalAiMessageMeta(botMsgId, {
         query: text,
         docId: localRes.matchedDocId,
         category: localRes.matchedCategory,
-        topic: localRes.matchedTopic
+        topic: localRes.matchedTopic,
       });
       setCpuStats(getLocalCpuStats());
-      const botMsg: ChatMessage = {
+
+      const fallbackMsg: ChatMessage = {
         id: botMsgId,
         sender: 'bot',
-        text: '',
+        text: fallbackText,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        isStreaming: true,
-        thoughtDuration,
+        isStreaming: false,
+        thoughtDuration: `${elapsedSec}s`,
         reasoningSteps: ['Thinking...', 'Configuring neural clinical weights...', 'Synthesizing safe clinical protocol'],
       };
 
-      const finalMsgs = [...newMsgs, botMsg];
-      setMessages(finalMsgs);
+      setMessages((prev) => [...prev.filter((m) => m.id !== botMsgId), fallbackMsg]);
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.id === currentSessionId
+            ? { ...s, messages: [...newMsgs, fallbackMsg] }
+            : s
+        )
+      );
       setIsLoading(false);
-
-      if (streamingTimerRef.current) {
-        clearInterval(streamingTimerRef.current);
+    } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
       }
-
-      const fbWords = fallbackText.split(' ');
-      let fbIdx = 0;
-      streamingTimerRef.current = setInterval(() => {
-        fbIdx += 6;
-        const currentSlice = fbWords.slice(0, fbIdx).join(' ');
-        if (fbIdx >= fbWords.length) {
-          clearInterval(streamingTimerRef.current);
-          streamingTimerRef.current = null;
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.id === botMsgId ? { ...m, text: fallbackText, isStreaming: false } : m
-            )
-          );
-          setSessions((prev) =>
-            prev.map((s) =>
-              s.id === currentSessionId
-                ? {
-                    ...s,
-                    messages: s.messages.map((m) =>
-                      m.id === botMsgId ? { ...m, text: fallbackText, isStreaming: false } : m
-                    ),
-                  }
-                : s
-            )
-          );
-          // Audio speech is NOT auto-played
-        } else {
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.id === botMsgId ? { ...m, text: currentSlice, isStreaming: true } : m
-            )
-          );
-        }
-      }, 15);
     }
   };
 
@@ -1576,7 +1620,7 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
   const deleteSession = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
     if (sessions.length <= 1) {
-      alert("Cannot delete the only session.");
+      showTemporaryNotice('At least one consultation session must remain.');
       return;
     }
     const filtered = sessions.filter((s) => s.id !== id);
@@ -1587,14 +1631,30 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
     }
   };
 
-  const renameSession = (id: string, currentTitle: string, e: React.MouseEvent) => {
+  const startRenameSession = (id: string, currentTitle: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    const newTitle = prompt("Enter new session title:", currentTitle);
-    if (newTitle && newTitle.trim()) {
-      setSessions((prev) =>
-        prev.map((s) => (s.id === id ? { ...s, title: newTitle.trim() } : s))
-      );
+    setRenamingSessionId(id);
+    setRenameSessionValue(currentTitle);
+  };
+
+  const commitRenameSession = (id: string) => {
+    const trimmed = renameSessionValue.trim();
+    if (trimmed) {
+      setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, title: trimmed } : s)));
     }
+    setRenamingSessionId(null);
+    setRenameSessionValue('');
+  };
+
+  const handleSaveAndResendEdit = (msgId: string) => {
+    const edited = editingMsgText.trim();
+    if (!edited || isLoading) return;
+    const idx = messages.findIndex((m) => m.id === msgId);
+    if (idx === -1) return;
+    const truncatedHistory = messages.slice(0, idx);
+    setEditingMsgId(null);
+    setEditingMsgText('');
+    void handleSendMessage(edited, truncatedHistory);
   };
 
   // Filter messages by search term
@@ -1603,7 +1663,7 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
     : messages;
 
   return (
-    <div className={`flex flex-col flex-1 min-h-0 h-full w-full max-w-full ${effectiveDarkMode ? 'bg-[#050b1a] text-slate-100' : 'bg-slate-50 text-slate-900'} overflow-hidden select-none font-sans relative`}>
+    <div className={`flex flex-col flex-1 min-h-0 h-full w-full max-w-full ${effectiveDarkMode ? 'bg-transparent text-slate-100' : 'bg-transparent text-slate-900'} overflow-hidden select-none font-sans relative`}>
       {/* Top Ambient Synapse Line */}
       <div className="h-[2.5px] w-full bg-gradient-to-r from-blue-600 via-cyan-400 to-indigo-500 opacity-90 shrink-0 z-30" />
 
@@ -1611,20 +1671,26 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
       {/* 1. OPEN WEBUI-STYLE CHATBOT UPPER BAR (All Devices)         */}
       {/* ─────────────────────────────────────────────────────────── */}
       <header
-        className={`px-2.5 sm:px-4 py-2 border-b ${
+        className={`relative px-2.5 sm:px-4 py-2 border-b ${
           effectiveDarkMode
-            ? 'border-slate-800/80 bg-[#060d1f]/95 text-slate-100'
-            : 'border-slate-200 bg-white/95 text-slate-900'
-        } backdrop-blur-xl flex items-center justify-between gap-2 shrink-0 z-30 pt-[env(safe-area-inset-top,0px)]`}
+            ? 'border-cyan-400/25 bg-gradient-to-r from-[#0a152e]/95 via-[#0f2042]/95 to-[#0a152e]/95 text-slate-100'
+            : 'border-slate-200/90 bg-white/95 text-slate-900'
+        } backdrop-blur-2xl flex items-center justify-between gap-2 shrink-0 z-30 pt-[env(safe-area-inset-top,0px)]`}
       >
-        {/* Left Zone: Back + Sessions Sidebar Toggle + Open WebUI Model Selector Dropdown */}
+        {/* Bottom Laser Rim Highlight */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-[1px] bg-gradient-to-r from-transparent via-cyan-400/60 to-transparent"
+        />
+
+        {/* Left Zone: Back + Sessions Sidebar Toggle + Gemini/ChatGPT Model Selector Dropdown */}
         <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 flex-1">
           <button
             type="button"
             onClick={() => (onNavigate ? onNavigate('home') : window.history.back())}
             className={`w-9 h-9 rounded-xl flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
               effectiveDarkMode
-                ? 'text-slate-300 hover:text-white hover:bg-slate-800/80'
+                ? 'text-slate-300 hover:text-white hover:bg-white/10'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
             }`}
             title="Back to Dashboard"
@@ -1638,7 +1704,7 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
             onClick={() => setIsSidebarOpen(true)}
             className={`w-9 h-9 rounded-xl flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
               effectiveDarkMode
-                ? 'text-slate-300 hover:text-white hover:bg-slate-800/80'
+                ? 'text-slate-300 hover:text-white hover:bg-white/10'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
             }`}
             title="Chat History"
@@ -1647,29 +1713,33 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
             <PanelLeft size={17} />
           </button>
 
-          {/* Open WebUI-Style AI Model Dropdown Selector */}
+          {/* ChatGPT / Gemini Model Pill Dropdown Selector */}
           <div className="relative min-w-0">
             <button
               type="button"
               onClick={() => setShowModelDropdown(!showModelDropdown)}
-              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl transition-colors cursor-pointer min-w-0 max-w-full ${
+              className={`flex items-center gap-2 px-2.5 py-1.5 rounded-xl transition-all cursor-pointer min-w-0 max-w-full ${
                 showModelDropdown
                   ? effectiveDarkMode
                     ? 'bg-slate-800 text-white'
                     : 'bg-slate-100 text-slate-900'
                   : effectiveDarkMode
-                  ? 'hover:bg-slate-800/80 text-white'
+                  ? 'hover:bg-white/10 text-white'
                   : 'hover:bg-slate-100 text-slate-900'
               }`}
               title="Select AI Model"
               aria-haspopup="listbox"
               aria-expanded={showModelDropdown}
             >
-              <span className="text-sm sm:text-[15px] font-semibold tracking-tight truncate">
+              <div className="w-5.5 h-5.5 rounded-lg bg-gradient-to-tr from-cyan-500 to-blue-600 flex items-center justify-center text-white shadow-xs shrink-0">
+                <Sparkles size={12} className="animate-pulse" />
+              </div>
+              <span className="text-sm sm:text-[15px] font-bold tracking-tight truncate">
                 {activeAiModel.name}
               </span>
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.8)] shrink-0 hidden sm:inline-block" />
               <ChevronDown
-                size={15}
+                size={14}
                 className={`shrink-0 transition-transform duration-150 ${
                   showModelDropdown ? 'rotate-180 text-blue-500 dark:text-cyan-400' : 'text-slate-400'
                 }`}
@@ -1898,6 +1968,69 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
             </AnimatePresence>
           </div>
 
+          {/* Inline Language Selector */}
+          <div className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowLanguageDropdown(!showLanguageDropdown)}
+              className={`w-9 h-9 sm:w-auto sm:px-2.5 rounded-xl flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                effectiveDarkMode
+                  ? 'text-slate-200 hover:text-white hover:bg-slate-800/80'
+                  : 'text-slate-700 hover:text-slate-900 hover:bg-slate-100'
+              }`}
+              title={`Chat Language (${activeUiLanguage})`}
+            >
+              <Globe size={15} className="text-cyan-500 shrink-0" />
+              <span className="hidden md:inline max-w-[84px] truncate">{activeUiLanguage.split(' ')[0]}</span>
+            </button>
+
+            {showLanguageDropdown && (
+              <div className="fixed inset-0 z-40" onClick={() => setShowLanguageDropdown(false)} />
+            )}
+
+            <AnimatePresence>
+              {showLanguageDropdown && (
+                <motion.div
+                  initial={{ opacity: 0, y: 8, scale: 0.96 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: 8, scale: 0.96 }}
+                  className={`absolute right-0 mt-2 w-56 max-h-72 overflow-y-auto rounded-2xl border shadow-2xl z-50 p-1.5 space-y-0.5 ${
+                    effectiveDarkMode ? 'bg-[#0a1532] border-slate-700/80 text-white' : 'bg-white border-slate-200 text-slate-900'
+                  }`}
+                >
+                  <div className={`px-2.5 py-1.5 text-[10px] font-bold uppercase tracking-wider ${effectiveDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
+                    Consultation Language
+                  </div>
+                  {SUPPORTED_LANGUAGES.map((lang) => {
+                    const active = activeUiLanguage === lang.code;
+                    return (
+                      <button
+                        key={lang.code}
+                        type="button"
+                        onClick={() => {
+                          setAppLang(lang.code);
+                          onChangeLanguage?.(lang.code);
+                          setShowLanguageDropdown(false);
+                          showTemporaryNotice(`Consultation language set to ${lang.nativeLabel}`);
+                        }}
+                        className={`w-full text-left px-2.5 py-1.5 rounded-xl text-xs font-medium flex items-center justify-between gap-2 cursor-pointer ${
+                          active
+                            ? 'bg-blue-600 text-white'
+                            : effectiveDarkMode
+                            ? 'hover:bg-slate-800 text-slate-200'
+                            : 'hover:bg-slate-100 text-slate-800'
+                        }`}
+                      >
+                        <span className="truncate">{lang.nativeLabel}</span>
+                        {active && <Check size={13} className="shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+
           {/* Direct Voice Call Button */}
           <button
             type="button"
@@ -2065,16 +2198,7 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
                     type="button"
                     onClick={() => {
                       setShowMoreMenu(false);
-                      if (confirm("Are you sure you want to clear this consultation?")) {
-                        setMessages([
-                          {
-                            id: `bot-${Date.now()}`,
-                            sender: 'bot',
-                            text: "Conversation cleared. How can I help you today?",
-                            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-                          },
-                        ]);
-                      }
+                      setConfirmClearChat(true);
                     }}
                     className={`w-full text-left px-2.5 py-2 ${effectiveDarkMode ? 'hover:bg-rose-950/40 text-rose-300' : 'hover:bg-rose-50 text-rose-700'} rounded-xl transition-all flex items-center gap-2.5 text-xs font-semibold cursor-pointer`}
                   >
@@ -2245,10 +2369,61 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
         )}
       </AnimatePresence>
 
+      {/* Non-Blocking Inline Clear Consultation Confirmation */}
+      <AnimatePresence>
+        {confirmClearChat && (
+          <motion.div
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: 'auto', opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            className={`px-4 py-2.5 border-b flex items-center justify-between gap-3 shrink-0 z-20 ${
+              effectiveDarkMode ? 'bg-rose-950/40 border-rose-500/30 text-rose-200' : 'bg-rose-50 border-rose-200 text-rose-900'
+            }`}
+          >
+            <span className="text-xs font-semibold">
+              Clear all messages in this consultation?
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setMessages([]);
+                  setSessions((prev) =>
+                    prev.map((s) => (s.id === currentSessionId ? { ...s, messages: [] } : s))
+                  );
+                  setConfirmClearChat(false);
+                  showTemporaryNotice('Consultation cleared.');
+                }}
+                className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer"
+              >
+                Clear
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmClearChat(false)}
+                className={`px-3 py-1 rounded-lg text-xs font-medium cursor-pointer ${
+                  effectiveDarkMode ? 'bg-slate-800 text-slate-200 hover:bg-slate-700' : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                Cancel
+              </button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* ─────────────────────────────────────────────────────────── */}
       {/* 2. OPEN-CANVAS CHAT STREAM                                  */}
       {/* ─────────────────────────────────────────────────────────── */}
-      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3 sm:px-6 py-4 sm:py-6 custom-scrollbar flex flex-col">
+      <div
+        ref={chatStreamRef}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+          setShowScrollToBottom(distFromBottom > 240);
+        }}
+        className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3 sm:px-6 py-4 sm:py-6 custom-scrollbar flex flex-col relative"
+      >
         {filteredMessages.length === 0 ? (
           <DoctorianWelcomeCanvas
             onSelectPrompt={(p) => handleSendMessage(p)}
@@ -2265,17 +2440,83 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
               className={`w-full min-w-0 flex ${msg.sender === 'user' ? 'justify-end' : 'justify-start'}`}
             >
               {msg.sender === 'user' ? (
-                /* User Message */
-                <div className="flex items-start gap-2.5 max-w-[90%] sm:max-w-lg min-w-0">
-                  <div className="bg-blue-600 text-white px-3.5 py-2.5 sm:px-4 sm:py-3 rounded-2xl rounded-tr-xs shadow-sm min-w-0 overflow-hidden">
-                    <p className="text-xs sm:text-sm font-medium leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
-                      {msg.text}
-                    </p>
-                    <div className="flex items-center justify-end gap-1 mt-1 text-[10px] text-blue-100/80 font-mono">
-                      <span>{msg.timestamp}</span>
-                      <CheckCheck size={12} className="text-cyan-200 stroke-[2.2]" />
+                /* User Message with Attachments & Inline Edit/Resend */
+                <div className="flex items-start gap-2.5 max-w-[90%] sm:max-w-lg min-w-0 group">
+                  {editingMsgId === msg.id ? (
+                    <div className={`w-full min-w-[260px] p-3 rounded-2xl border space-y-2 ${
+                      effectiveDarkMode ? 'bg-slate-900 border-cyan-500/40 text-white' : 'bg-white border-blue-400 text-slate-900 shadow-md'
+                    }`}>
+                      <textarea
+                        value={editingMsgText}
+                        onChange={(e) => setEditingMsgText(e.target.value)}
+                        rows={3}
+                        className="w-full bg-transparent text-xs sm:text-sm focus:outline-none resize-y"
+                      />
+                      <div className="flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingMsgId(null);
+                            setEditingMsgText('');
+                          }}
+                          className="px-2.5 py-1 rounded-lg text-xs font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSaveAndResendEdit(msg.id)}
+                          className="px-3 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer"
+                        >
+                          Save &amp; Resend
+                        </button>
+                      </div>
                     </div>
-                  </div>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingMsgId(msg.id);
+                          setEditingMsgText(msg.text);
+                        }}
+                        className="opacity-0 group-hover:opacity-100 focus:opacity-100 mt-2 p-1.5 rounded-lg text-slate-400 hover:text-blue-600 dark:hover:text-cyan-400 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 transition-all cursor-pointer shrink-0"
+                        title="Edit and resend"
+                      >
+                        <Edit2 size={13} />
+                      </button>
+                      <div className="bg-blue-600 text-white px-3.5 py-2.5 sm:px-4 sm:py-3 rounded-2xl rounded-tr-xs shadow-sm min-w-0 overflow-hidden space-y-2">
+                        {msg.attachments && msg.attachments.length > 0 && (
+                          <div className="flex flex-wrap gap-2">
+                            {msg.attachments.map((att, idx) =>
+                              att.dataUrl ? (
+                                <img
+                                  key={idx}
+                                  src={att.dataUrl}
+                                  alt={att.name}
+                                  className="max-h-36 rounded-xl border border-white/20 object-cover"
+                                />
+                              ) : (
+                                <span
+                                  key={idx}
+                                  className="px-2 py-1 rounded-lg bg-blue-700/80 text-[11px] font-medium flex items-center gap-1"
+                                >
+                                  <FileText size={12} /> {att.name}
+                                </span>
+                              )
+                            )}
+                          </div>
+                        )}
+                        <p className="text-xs sm:text-sm font-medium leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+                          {msg.text}
+                        </p>
+                        <div className="flex items-center justify-end gap-1 mt-1 text-[10px] text-blue-100/80 font-mono">
+                          <span>{msg.timestamp}</span>
+                          <CheckCheck size={12} className="text-cyan-200 stroke-[2.2]" />
+                        </div>
+                      </div>
+                    </>
+                  )}
                   <div className="hidden xs:flex w-7 h-7 rounded-full border border-slate-300 dark:border-slate-700 overflow-hidden bg-slate-800 items-center justify-center mt-0.5 shrink-0">
                     <img
                       src={user?.avatarUrl || user?.photoURL || '/portraits/akora_joseph.jpg'}
@@ -2310,7 +2551,7 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
             <div className="flex-1 min-w-0 space-y-1 pt-0.5">
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-xs font-semibold text-blue-600 dark:text-cyan-400">
-                  Thinking
+                  {thinkingLevel === 'HIGH' ? 'Deep Clinical Reasoning' : 'Fast Thinking'}
                 </span>
                 <span className="text-slate-400 dark:text-slate-500 font-mono text-[11px] tabular-nums">
                   ({reasoningElapsed.toFixed(1)}s)
@@ -2346,6 +2587,23 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
         )}
 
         <div ref={messagesEndRef} />
+
+        {/* Scroll-to-Latest Button */}
+        <AnimatePresence>
+          {showScrollToBottom && (
+            <motion.button
+              type="button"
+              initial={{ opacity: 0, scale: 0.9, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.9, y: 8 }}
+              onClick={scrollToBottom}
+              aria-label="Scroll to latest message"
+              className="sticky bottom-3 self-center ml-auto mr-2 w-9 h-9 rounded-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 shadow-lg flex items-center justify-center text-slate-700 dark:text-cyan-300 hover:scale-105 transition-transform cursor-pointer z-20"
+            >
+              <ArrowDown size={16} />
+            </motion.button>
+          )}
+        </AnimatePresence>
       </div>
 
       {/* ─────────────────────────────────────────────────────────── */}
@@ -2375,7 +2633,7 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
             )}
           </AnimatePresence>
 
-          {/* Slim On-Demand Quick Action Strip */}
+          {/* Slim On-Demand Quick Action & AI Mode Strip */}
           <div className="w-full flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
             <div className="flex items-center gap-1.5">
               <button
@@ -2401,6 +2659,38 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
 
               <button
                 type="button"
+                onClick={() => setThinkingLevel((prev) => (prev === 'HIGH' ? 'LOW' : 'HIGH'))}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap ${
+                  thinkingLevel === 'HIGH'
+                    ? 'bg-indigo-600 text-white border-indigo-400'
+                    : effectiveDarkMode
+                    ? 'bg-slate-900/70 border-slate-800 text-slate-300 hover:text-white'
+                    : 'bg-slate-100 border-slate-200 text-slate-700 hover:border-blue-400'
+                }`}
+                title="Toggle deep clinical reasoning"
+              >
+                <Brain size={12} />
+                <span>{thinkingLevel === 'HIGH' ? 'Deep Think' : 'Fast Think'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setUseWebSearch((prev) => !prev)}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap ${
+                  useWebSearch
+                    ? 'bg-cyan-600 text-white border-cyan-400'
+                    : effectiveDarkMode
+                    ? 'bg-slate-900/70 border-slate-800 text-slate-300 hover:text-white'
+                    : 'bg-slate-100 border-slate-200 text-slate-700 hover:border-blue-400'
+                }`}
+                title="Ground answers with live medical web search"
+              >
+                <Globe size={12} />
+                <span>Web Grounding</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setShowQuickClinicalTools(!showQuickClinicalTools)}
                 className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap ${
                   showQuickClinicalTools
@@ -2418,7 +2708,9 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
             <button
               type="button"
               onClick={() => {
-                setInputVal(`Current vitals: HR=${liveVitals.heartRate} bpm, SpO2=${liveVitals.spO2}%, Temp=${liveVitals.temperature}°C, BP=${liveVitals.systolicBP}/${liveVitals.diastolicBP} mmHg.`);
+                setInputVal((prev) =>
+                  `${prev ? `${prev} ` : ''}Current vitals: HR=${liveVitals.heartRate} bpm, SpO2=${liveVitals.spO2}%, Temp=${liveVitals.temperature}°C, BP=${liveVitals.systolicBP}/${liveVitals.diastolicBP} mmHg.`
+                );
                 showTemporaryNotice("Vitals added to message.");
               }}
               className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
@@ -2650,51 +2942,98 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
             <input
               type="file"
               ref={fileInputRef}
-              accept="image/*,.pdf"
+              accept="image/*,.pdf,.txt,.csv"
               className="hidden"
               onChange={(e) => {
                 const file = e.target.files?.[0];
-                if (file) {
-                  handleSendMessage(`[Attached clinical document: ${file.name}] - Please review and interpret.`);
+                if (!file) return;
+                if (file.type.startsWith('image/')) {
+                  const reader = new FileReader();
+                  reader.onload = () => {
+                    const dataUrl = typeof reader.result === 'string' ? reader.result : undefined;
+                    setAttachedFiles((prev) => [...prev.slice(-3), { name: file.name, type: file.type, dataUrl }]);
+                  };
+                  reader.readAsDataURL(file);
+                } else {
+                  setAttachedFiles((prev) => [...prev.slice(-3), { name: file.name, type: file.type }]);
                 }
+                e.target.value = '';
               }}
             />
 
-            {/* Standard Modern Thick Capsule Input Form */}
+            {/* Attached Image / File Previews */}
+            {attachedFiles.length > 0 && (
+              <div className="flex items-center gap-2 flex-wrap mb-2">
+                {attachedFiles.map((att, idx) => (
+                  <div
+                    key={`${att.name}-${idx}`}
+                    className={`flex items-center gap-2 p-1.5 pr-2 rounded-xl border text-xs ${
+                      effectiveDarkMode ? 'bg-slate-900 border-slate-700 text-slate-200' : 'bg-slate-50 border-slate-200 text-slate-800'
+                    }`}
+                  >
+                    {att.dataUrl ? (
+                      <img src={att.dataUrl} alt={att.name} className="w-9 h-9 rounded-lg object-cover shrink-0" />
+                    ) : (
+                      <div className="w-9 h-9 rounded-lg bg-blue-500/15 text-blue-500 flex items-center justify-center shrink-0">
+                        <FileText size={16} />
+                      </div>
+                    )}
+                    <span className="max-w-[140px] truncate font-medium">{att.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => setAttachedFiles((prev) => prev.filter((_, i) => i !== idx))}
+                      className="p-0.5 rounded-full hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-400 hover:text-rose-500 cursor-pointer"
+                      aria-label={`Remove ${att.name}`}
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* ChatGPT & Gemini Style Modern Floating Capsule Input Form */}
             <form
               onSubmit={(e) => {
                 e.preventDefault();
                 handleSendMessage();
               }}
-              className={`flex items-center gap-1.5 rounded-full border-2 border-b-[4px] transition-all p-1 sm:p-1.5 ${
+              className={`flex items-end gap-2 rounded-2xl sm:rounded-3xl border transition-all p-1.5 sm:p-2 ${
                 effectiveDarkMode
-                  ? 'bg-[#071535]/98 border-cyan-500/55 border-b-[#020817] focus-within:border-cyan-300 focus-within:ring-2 focus-within:ring-cyan-400/30 shadow-[0_10px_24px_rgba(2,8,23,0.85),0_0_18px_rgba(0,210,255,0.18)]'
-                  : 'bg-white border-blue-300 border-b-blue-400 focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-500/15 shadow-md shadow-slate-300/60'
-              }`}
+                  ? 'bg-gradient-to-b from-[#132344]/95 to-[#0b162c]/98 border-cyan-400/35 focus-within:border-cyan-400 focus-within:ring-2 focus-within:ring-cyan-400/25 shadow-[0_16px_40px_rgba(0,0,0,0.65),0_0_24px_-4px_rgba(6,182,212,0.22)]'
+                  : 'bg-white/95 border-slate-200/90 focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-500/15 shadow-[0_12px_32px_rgba(15,23,42,0.1)]'
+              } backdrop-blur-2xl`}
             >
               {/* Plus Attachment Button */}
               <button
                 type="button"
                 onClick={() => setShowPlusMenu(!showPlusMenu)}
-                className={`w-8.5 h-8.5 rounded-full flex items-center justify-center shrink-0 transition-all cursor-pointer border-2 ${
+                className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-all cursor-pointer ${
                   showPlusMenu
-                    ? 'bg-blue-600 text-white border-blue-400'
+                    ? 'bg-blue-600 text-white'
                     : effectiveDarkMode
-                    ? 'bg-slate-800/90 border-cyan-500/30 text-slate-200 hover:text-white hover:bg-slate-700'
-                    : 'bg-slate-100 border-slate-300 text-slate-600 hover:bg-slate-200'
+                    ? 'bg-slate-800/80 text-cyan-300 hover:text-white hover:bg-slate-700/80 border border-cyan-400/25'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200 border border-slate-200'
                 }`}
                 title="Attach document, photo, or clinical telemetry"
               >
                 <Plus size={16} className={`transition-transform duration-200 ${showPlusMenu ? 'rotate-45' : ''}`} />
               </button>
 
-              {/* Text Input */}
-              <input
-                type="text"
+              {/* Auto-Expanding Multi-line Textarea */}
+              <textarea
+                ref={composerTextareaRef}
+                rows={1}
                 value={inputVal}
                 onChange={(e) => setInputVal(e.target.value)}
-                placeholder={t('Ask Doctorian AI about symptoms, labs, or prescriptions...')}
-                className={`flex-1 min-w-0 w-full bg-transparent text-sm font-medium px-2.5 py-1.5 focus:outline-hidden ${
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    handleSendMessage();
+                  }
+                }}
+                placeholder={t('Message MedBot clinical AI... (Shift+Enter for new line)')}
+                className={`flex-1 min-w-0 w-full bg-transparent text-sm sm:text-[15px] font-medium px-2 py-1.5 focus:outline-hidden resize-none max-h-[140px] leading-snug ${
                   effectiveDarkMode ? 'text-white placeholder-slate-400' : 'text-slate-900 placeholder-slate-400'
                 }`}
               />
@@ -2703,33 +3042,50 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
               <button
                 type="button"
                 onClick={toggleSpeechRecognition}
-                className={`w-8.5 h-8.5 rounded-full flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
                   isRecording
                     ? 'text-rose-500 bg-rose-500/20 animate-pulse'
                     : effectiveDarkMode
-                    ? 'text-cyan-300 hover:text-white hover:bg-white/10'
-                    : 'text-slate-600 hover:text-blue-600 hover:bg-slate-100'
+                    ? 'text-slate-300 hover:text-white hover:bg-white/10'
+                    : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100'
                 }`}
                 title={isRecording ? 'Listening... click to stop' : 'Click for speech dictation'}
               >
                 {isRecording ? <MicOff size={16} /> : <Mic size={16} />}
               </button>
 
-              {/* Thick Glowing Send CTA Button */}
-              <button
-                type="submit"
-                disabled={!inputVal.trim() || isLoading}
-                className="doctorian-cta-btn w-9 h-8.5 sm:w-9.5 sm:h-9 rounded-full disabled:opacity-35 disabled:cursor-not-allowed text-white flex items-center justify-center shrink-0 cursor-pointer"
-                title="Send Message"
-              >
-                <Send size={15} className="translate-x-0.5" />
-              </button>
+              {/* Stop or Modern Send Button */}
+              {isLoading ? (
+                <button
+                  type="button"
+                  onClick={handleStopGeneration}
+                  className="w-9 h-9 rounded-full flex items-center justify-center shrink-0 bg-rose-600 hover:bg-rose-500 text-white shadow-md shadow-rose-500/30 transition-all cursor-pointer"
+                  title="Stop generation"
+                >
+                  <Square size={13} className="fill-current" />
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={!inputVal.trim() && attachedFiles.length === 0}
+                  className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-all cursor-pointer ${
+                    inputVal.trim() || attachedFiles.length > 0
+                      ? 'bg-gradient-to-r from-blue-600 to-cyan-500 hover:brightness-110 text-white shadow-md shadow-cyan-500/30'
+                      : effectiveDarkMode
+                      ? 'bg-slate-800/80 text-slate-500 cursor-not-allowed'
+                      : 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                  }`}
+                  title="Send Message"
+                >
+                  <Send size={15} className="translate-x-0.5" />
+                </button>
+              )}
             </form>
           </div>
 
-          {/* Clean Medical Disclaimer (hidden on compact phones to keep bar sleek) */}
-          <p className={`hidden sm:block text-[10px] text-center ${effectiveDarkMode ? 'text-slate-500' : 'text-slate-400'} font-medium`}>
-            Doctorian AI clinical decision support · For medical emergencies call your nearest hospital.
+          {/* Clean Medical Disclaimer */}
+          <p className={`text-[10px] sm:text-[11px] text-center ${effectiveDarkMode ? 'text-slate-500' : 'text-slate-400'} font-medium`}>
+            Doctorian MedBot clinical assistant · Verify essential medical decisions with a physician.
           </p>
         </div>
       </div>
@@ -2772,75 +3128,145 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
                 </button>
               </div>
 
-              {/* Action: + New Session */}
-              <div className={`p-3 border-b ${effectiveDarkMode ? 'border-slate-800/80' : 'border-slate-200'}`}>
+              {/* Action: + New Session & Search Sessions */}
+              <div className={`p-3 border-b space-y-2 ${effectiveDarkMode ? 'border-slate-800/80' : 'border-slate-200'}`}>
                 <button
                   type="button"
                   onClick={() => createNewSession('New Consultation', 'General Clinical')}
-                  className="w-full py-2 px-3 bg-blue-600 hover:bg-blue-500 rounded-xl text-xs font-bold text-white flex items-center justify-center gap-2 shadow-md transition-colors"
+                  className="w-full py-2 px-3 bg-blue-600 hover:bg-blue-500 rounded-xl text-xs font-bold text-white flex items-center justify-center gap-2 shadow-md transition-colors cursor-pointer"
                 >
                   <Plus size={16} />
                   <span>Start New Session</span>
                 </button>
+                <div className="relative flex items-center">
+                  <Search size={13} className="absolute left-2.5 text-slate-400" />
+                  <input
+                    type="text"
+                    value={sessionSearchTerm}
+                    onChange={(e) => setSessionSearchTerm(e.target.value)}
+                    placeholder="Filter sessions..."
+                    className={`w-full pl-8 pr-7 py-1.5 rounded-xl border text-xs focus:outline-none ${
+                      effectiveDarkMode
+                        ? 'bg-slate-900 border-slate-700 text-white placeholder-slate-400'
+                        : 'bg-slate-50 border-slate-200 text-slate-900 placeholder-slate-400'
+                    }`}
+                  />
+                  {sessionSearchTerm && (
+                    <button
+                      type="button"
+                      onClick={() => setSessionSearchTerm('')}
+                      className="absolute right-2 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+                    >
+                      <X size={12} />
+                    </button>
+                  )}
+                </div>
               </div>
 
               {/* Sessions List */}
               <div className="flex-1 overflow-y-auto p-3 space-y-2 custom-scrollbar">
-                {sessions.map((sess) => {
-                  const isActive = currentSessionId === sess.id;
-                  return (
-                    <div
-                      key={sess.id}
-                      onClick={() => {
-                        setCurrentSessionId(sess.id);
-                        setMessages(sess.messages);
-                        setIsSidebarOpen(false);
-                      }}
-                      className={`p-3 rounded-xl border transition-all cursor-pointer group ${
-                        isActive
-                          ? 'bg-blue-600/20 border-blue-500 text-blue-600 dark:text-white'
-                          : (effectiveDarkMode ? 'bg-slate-900/60 border-slate-800/80 text-slate-300 hover:border-slate-700' : 'bg-slate-50 border-slate-200 text-slate-800 hover:border-slate-300')
-                      }`}
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0 flex-1">
-                          <p className={`text-xs font-bold truncate ${effectiveDarkMode ? 'text-white' : 'text-slate-900'}`}>{sess.title}</p>
-                          <div className={`flex items-center gap-2 mt-1.5 text-[9px] ${effectiveDarkMode ? 'text-slate-400' : 'text-slate-500'} font-mono`}>
-                            <span>{new Date(sess.createdAt).toLocaleDateString()}</span>
-                            <span className={`px-1.5 py-0.5 rounded-md ${effectiveDarkMode ? 'bg-slate-800 text-slate-300' : 'bg-slate-200 text-slate-700'}`}>
-                              {sess.persona}
-                            </span>
-                          </div>
-                        </div>
+                {sessions
+                  .filter((sess) =>
+                    !sessionSearchTerm.trim() ||
+                    sess.title.toLowerCase().includes(sessionSearchTerm.toLowerCase()) ||
+                    sess.persona.toLowerCase().includes(sessionSearchTerm.toLowerCase())
+                  )
+                  .map((sess) => {
+                    const isActive = currentSessionId === sess.id;
+                    const isRenaming = renamingSessionId === sess.id;
+                    return (
+                      <div
+                        key={sess.id}
+                        onClick={() => {
+                          if (isRenaming) return;
+                          setCurrentSessionId(sess.id);
+                          setMessages(sess.messages);
+                          setIsSidebarOpen(false);
+                        }}
+                        className={`p-3 rounded-xl border transition-all cursor-pointer group ${
+                          isActive
+                            ? 'bg-blue-600/20 border-blue-500 text-blue-600 dark:text-white'
+                            : effectiveDarkMode
+                            ? 'bg-slate-900/60 border-slate-800/80 text-slate-300 hover:border-slate-700'
+                            : 'bg-slate-50 border-slate-200 text-slate-800 hover:border-slate-300'
+                        }`}
+                      >
+                        {isRenaming ? (
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              commitRenameSession(sess.id);
+                            }}
+                            onClick={(e) => e.stopPropagation()}
+                            className="flex items-center gap-1.5"
+                          >
+                            <input
+                              type="text"
+                              value={renameSessionValue}
+                              onChange={(e) => setRenameSessionValue(e.target.value)}
+                              autoFocus
+                              className={`flex-1 min-w-0 px-2 py-1 rounded-lg border text-xs focus:outline-none ${
+                                effectiveDarkMode ? 'bg-slate-950 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'
+                              }`}
+                            />
+                            <button
+                              type="submit"
+                              className="p-1.5 rounded-lg bg-blue-600 text-white cursor-pointer"
+                              title="Save"
+                            >
+                              <Check size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setRenamingSessionId(null)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+                            >
+                              <X size={12} />
+                            </button>
+                          </form>
+                        ) : (
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0 flex-1">
+                              <p className={`text-xs font-bold truncate ${effectiveDarkMode ? 'text-white' : 'text-slate-900'}`}>
+                                {sess.title}
+                              </p>
+                              <div className={`flex items-center gap-2 mt-1.5 text-[9px] ${effectiveDarkMode ? 'text-slate-400' : 'text-slate-500'} font-mono`}>
+                                <span>{new Date(sess.createdAt).toLocaleDateString()}</span>
+                                <span className={`px-1.5 py-0.5 rounded-md ${effectiveDarkMode ? 'bg-slate-800 text-slate-300' : 'bg-slate-200 text-slate-700'}`}>
+                                  {sess.persona}
+                                </span>
+                              </div>
+                            </div>
 
-                        <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                          <button
-                            type="button"
-                            onClick={(e) => renameSession(sess.id, sess.title, e)}
-                            className="p-1 rounded text-slate-400 hover:text-white"
-                            title="Rename"
-                          >
-                            <Edit2 size={12} />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => deleteSession(sess.id, e)}
-                            className="p-1 rounded text-slate-400 hover:text-rose-400"
-                            title="Delete"
-                          >
-                            <Trash2 size={12} />
-                          </button>
-                        </div>
+                            <div className="flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
+                              <button
+                                type="button"
+                                onClick={(e) => startRenameSession(sess.id, sess.title, e)}
+                                className="p-1 rounded text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                                title="Rename"
+                              >
+                                <Edit2 size={12} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => deleteSession(sess.id, e)}
+                                className="p-1 rounded text-slate-400 hover:text-rose-500 cursor-pointer"
+                                title="Delete"
+                              >
+                                <Trash2 size={12} />
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
-                    </div>
-                  );
-                })}
+                    );
+                  })}
               </div>
 
               {/* Drawer Footer */}
-              <div className="p-3 border-t border-slate-800 text-[10px] text-slate-400 flex items-center justify-between">
+              <div className={`p-3 border-t text-[10px] text-slate-400 flex items-center justify-between ${effectiveDarkMode ? 'border-slate-800' : 'border-slate-200'}`}>
                 <span>{sessions.length} sessions stored</span>
-                <span className="text-cyan-400 font-bold">Secure Local Vault</span>
+                <span className="text-cyan-500 dark:text-cyan-400 font-bold">Secure Local Vault</span>
               </div>
             </motion.div>
         )}

@@ -19,7 +19,8 @@ import {
   Bluetooth,
   Radio,
   MessageSquare,
-  Sparkles,
+  Settings,
+  Activity,
   Waves
 } from 'lucide-react';
 import type { NextGenTechTab } from './NextGenTechSuiteModal';
@@ -77,7 +78,8 @@ const VIEW_TITLES: Record<string, string> = {
   admin: 'Hospital Admin',
   smart_watch: 'Smart Watch',
   billing: 'Plans & Billing',
-  dev_portal: 'App Installers'
+  dev_portal: 'App Installers',
+  training: 'African Languages AI'
 };
 
 function buildDeterministicQrMatrix(payload: string): boolean[][] {
@@ -427,7 +429,7 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = ({
           aria-hidden={isBarOffscreen}
           className={`${
             isBarOffscreen ? 'pointer-events-none' : 'pointer-events-auto'
-          } relative w-full h-[54px] sm:h-[60px] px-2.5 sm:px-4 rounded-none sm:rounded-2xl bg-white/88 dark:bg-[#060d1b]/90 backdrop-blur-2xl border-b border-slate-200/80 dark:border-white/[0.08] sm:border sm:border-slate-200/90 sm:dark:border-white/[0.11] shadow-[0_2px_16px_rgba(2,12,35,0.06)] dark:shadow-[0_6px_28px_rgba(0,0,0,0.48)] flex items-center justify-between gap-1.5 sm:gap-3 will-change-[transform,opacity]`}
+          } relative w-full h-[54px] sm:h-[60px] px-2.5 sm:px-4 rounded-none sm:rounded-2xl bg-white/90 dark:bg-[#162238]/92 backdrop-blur-2xl border-b border-slate-200/80 dark:border-slate-700/60 sm:border sm:border-slate-200/90 sm:dark:border-slate-700/70 shadow-[0_2px_16px_rgba(2,12,35,0.06)] dark:shadow-[0_6px_28px_rgba(8,15,30,0.38)] flex items-center justify-between gap-1.5 sm:gap-3 will-change-[transform,opacity]`}
         >
           {/* ZONE 1: Brand Emblem + Clean View Context */}
           <div className="flex items-center gap-2 min-w-0 shrink-0">
@@ -499,8 +501,8 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = ({
                   : 'text-slate-500 dark:text-slate-400'
               }`}
             >
-              <Sparkles size={12} strokeWidth={1.75} />
-              <span>{cloudAiStatus.connected && !isOffline ? 'Cloud AI' : 'Local AI'}</span>
+              <Activity size={12} strokeWidth={1.75} />
+              <span>{cloudAiStatus.connected && !isOffline ? 'Sync Active' : 'Edge Mode'}</span>
             </span>
           </button>
 
@@ -536,17 +538,17 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = ({
               type="button"
               onClick={() => {
                 setOpenPopover(null);
-                onNavigate('ai_nexus');
+                onNavigate('settings');
               }}
-              aria-label="Open Doctorian AI Assistant"
-              title={cloudAiStatus.connected && !isOffline ? 'Doctorian Cloud AI (Online)' : 'Doctorian AI Assistant'}
+              aria-label="App Settings"
+              title="System & Clinical Settings"
               className={`relative h-8 w-8 sm:h-9 sm:w-9 rounded-xl flex items-center justify-center transition-all duration-150 cursor-pointer shrink-0 ${
-                cloudAiStatus.connected && !isOffline
-                  ? 'text-blue-600 dark:text-cyan-300 hover:bg-white dark:hover:bg-white/[0.12] hover:shadow-xs'
-                  : 'text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-white/[0.12] hover:shadow-xs'
+                currentView === 'settings'
+                  ? 'bg-blue-600 text-white shadow-xs'
+                  : 'text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-white/[0.12] hover:text-blue-600 dark:hover:text-cyan-300 hover:shadow-xs'
               }`}
             >
-              <Sparkles size={16} strokeWidth={1.75} />
+              <Settings size={16} strokeWidth={1.75} />
             </button>
 
             <button
@@ -565,7 +567,7 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = ({
             >
               <MessageSquare size={16} strokeWidth={1.75} />
               {(queuedGroupCount > 0 || unreadGroupCount > 0) && (
-                <span className="absolute -top-0.5 -right-0.5 min-w-[15px] h-[15px] px-1 rounded-full bg-emerald-500 text-white font-mono tabular-nums text-[9px] font-bold flex items-center justify-center ring-2 ring-white dark:ring-[#060d1b]">
+                <span className="absolute -top-0.5 -right-0.5 min-w-[15px] h-[15px] px-1 rounded-full bg-emerald-500 text-white font-mono tabular-nums text-[9px] font-bold flex items-center justify-center ring-2 ring-white dark:ring-[#162238]">
                   {unreadGroupCount > 0 ? unreadGroupCount : queuedGroupCount}
                 </span>
               )}
@@ -953,18 +955,18 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = ({
                   </p>
                   <div className="pt-1 flex items-center justify-between text-[11px]">
                     <span className="flex items-center gap-1.5 text-slate-700 dark:text-slate-300 font-semibold">
-                      <Sparkles size={13} className={cloudAiStatus.connected && !isOffline ? 'text-blue-500 dark:text-cyan-400' : 'text-slate-400'} />
-                      <span>{cloudAiStatus.connected && !isOffline ? 'Online Gemini AI Ready' : 'Local AI Engine Active'}</span>
+                      <Activity size={13} className={cloudAiStatus.connected && !isOffline ? 'text-blue-500 dark:text-cyan-400' : 'text-slate-400'} />
+                      <span>{cloudAiStatus.connected && !isOffline ? 'Online Intelligence Linked' : 'Edge Clinical Engine Active'}</span>
                     </span>
                     <button
                       type="button"
                       onClick={() => {
                         setOpenPopover(null);
-                        onNavigate('ai_nexus');
+                        onNavigate('settings');
                       }}
                       className="text-blue-600 dark:text-cyan-400 font-semibold hover:underline cursor-pointer"
                     >
-                      Open AI
+                      Settings
                     </button>
                   </div>
                 </div>

@@ -4882,19 +4882,43 @@ export const api = {
         };
       };
     },
-    async transcribeAudio(audioBase64: string, mimeType = "audio/webm", language?: string) {
+    async transcribeAudio(
+      audioBase64: string,
+      mimeType = "audio/webm",
+      sourceLanguage?: string,
+      targetLanguage?: string
+    ): Promise<{
+      transcript: string;
+      translatedText: string;
+      detectedLanguage: string;
+      model: string;
+      provider: string;
+    }> {
       if (isOffline()) {
         throw new Error("Offline mode: audio transcription requires connection or browser Speech Recognition.");
       }
       const res = await fetch(`${API_BASE}/ai/transcribe`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ audioBase64, mimeType, language }),
+        body: JSON.stringify({
+          audioBase64,
+          mimeType,
+          language: sourceLanguage,
+          sourceLanguage,
+          targetLanguage,
+          preferSunbird: Boolean(targetLanguage)
+        }),
         credentials: "include",
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Audio transcription failed");
-      return data as { transcript: string; provider: string };
+      return {
+        transcript: String(data.transcript || '').trim(),
+        translatedText: String(data.translatedText || data.transcript || '').trim(),
+        detectedLanguage: String(data.detectedLanguage || sourceLanguage || 'English'),
+        model: String(data.model || 'sunbird-whisper-ug'),
+        provider: String(data.provider || data.model || 'Sunbird AI')
+      };
     },
     async getMapsFacilities(options: {
       query?: string;
@@ -5139,7 +5163,7 @@ export const api = {
         return { success: true };
       }
     },
-    async translate(text: string, targetLang: string) {
+    async translate(text: string, targetLang: string, sourceLang: string = 'English') {
       if (isOffline()) {
         return `[Offline Translation - ${targetLang}]: ${text}`;
       }
@@ -5147,14 +5171,104 @@ export const api = {
         const res = await fetch(`${API_BASE}/ai/translate`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text, targetLang }),
+          body: JSON.stringify({ text, targetLang, sourceLang }),
           credentials: "include",
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || "Translation failed");
-        return data.text as string;
-      } catch (err) {
+        return String(data.text || data.translatedText || text);
+      } catch {
         return `[Offline Sync Translation]: ${text}`;
+      }
+    },
+    async translateRich(text: string, targetLang: string, sourceLang: string = 'English'): Promise<{ text: string; provider: string }> {
+      if (isOffline()) {
+        return { text: `[Offline - ${targetLang}]: ${text}`, provider: 'Offline Clinical Lexicon' };
+      }
+      const res = await fetch(`${API_BASE}/ai/translate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text, targetLang, sourceLang }),
+        credentials: "include",
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Translation failed");
+      return {
+        text: String(data.text || data.translatedText || text),
+        provider: String(data.provider || 'Sunbird AI')
+      };
+    },
+    async translateBatch(
+      texts: string[],
+      targetLang: string,
+      sourceLang: string = 'English',
+      signal?: AbortSignal
+    ): Promise<{ translations: Record<string, string>; provider: string }> {
+      if (isOffline()) {
+        return { translations: {}, provider: 'Offline Clinical Lexicon' };
+      }
+      const res = await fetch(`${API_BASE}/ai/translate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ texts, targetLang, sourceLang }),
+        credentials: "include",
+        signal,
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Batch translation failed");
+      return {
+        translations: (data.translations || {}) as Record<string, string>,
+        provider: String(data.provider || 'Sunbird AI API v2')
+      };
+    },
+    async translateAssist(
+      text: string,
+      targetLang: string,
+      sourceLang: string = 'English',
+      mode: 'clinical_breakdown' | 'patient_handout' | 'cultural_adapt' | 'back_check' = 'clinical_breakdown',
+      signal?: AbortSignal
+    ): Promise<{
+      translatedText: string;
+      backTranslation: string;
+      plainLanguageExplanation: string;
+      patientActionSteps: string[];
+      clinicalSafetyAlerts: Array<{ level: string; message: string }>;
+      culturalNote: string;
+      preservedTokens: string[];
+      provider: string;
+    }> {
+      const res = await fetch(`${API_BASE}/ai/translate-assist`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text, targetLang, sourceLang, mode }),
+        credentials: "include",
+        signal,
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Translation assist failed");
+      return {
+        translatedText: String(data.translatedText || text),
+        backTranslation: String(data.backTranslation || ''),
+        plainLanguageExplanation: String(data.plainLanguageExplanation || ''),
+        patientActionSteps: Array.isArray(data.patientActionSteps) ? data.patientActionSteps : [],
+        clinicalSafetyAlerts: Array.isArray(data.clinicalSafetyAlerts) ? data.clinicalSafetyAlerts : [],
+        culturalNote: String(data.culturalNote || ''),
+        preservedTokens: Array.isArray(data.preservedTokens) ? data.preservedTokens : [],
+        provider: String(data.provider || 'Sunbird AI + Gemini Assist')
+      };
+    },
+    async generateSpeech(text: string, language: string = 'Luganda'): Promise<{ success: boolean; audioBase64?: string; audioUrl?: string; mimeType?: string; provider?: string; fallbackToBrowserSpeech?: boolean }> {
+      if (isOffline()) return { success: false, fallbackToBrowserSpeech: true };
+      try {
+        const res = await fetch(`${API_BASE}/ai/tts`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text, language }),
+          credentials: "include",
+        });
+        return await res.json();
+      } catch {
+        return { success: false, fallbackToBrowserSpeech: true };
       }
     },
     async speechToText(audio: string, mimeType: string, targetLang: string = 'English') {

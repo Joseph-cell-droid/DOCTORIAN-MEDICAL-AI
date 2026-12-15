@@ -3754,9 +3754,69 @@ function interpretVoiceCommandOffline(
   };
 }
 
+function resolveSunbirdLangCode(lang?: string): string {
+  const raw = String(lang || '').trim().toLowerCase();
+  if (!raw || raw.startsWith('english') || raw === 'en' || raw === 'eng') return 'eng';
+  if (raw.includes('luganda') || raw === 'lug' || raw === 'lg') return 'lug';
+  if (raw.includes('runyankole') || raw.includes('rukiga') || raw === 'nyn') return 'nyn';
+  if (raw.includes('acholi') || raw.includes('lango') || raw.includes('langi') || raw.includes('luo') || raw === 'ach') return 'ach';
+  if (raw.includes('teso') || raw.includes('ateso') || raw.includes('iteso') || raw === 'teo') return 'teo';
+  if (raw.includes('lugbara') || raw === 'lgg') return 'lgg';
+  if (raw.includes('lusoga') || raw === 'xog') return 'lug';
+  if (raw.includes('runyoro') || raw.includes('rutooro') || raw === 'ttj') return 'nyn';
+  if (raw.includes('swahili') || raw.includes('kiswahili') || raw === 'swa' || raw === 'sw') return 'swa';
+  return 'eng';
+}
+
+const SUNBIRD_SUPPORTED_CODES = new Set(['eng', 'lug', 'nyn', 'ach', 'teo', 'lgg']);
+
+async function callSunbirdTranslate(text: string, sourceLang: string, targetLang: string): Promise<{ translatedText: string; provider: string } | null> {
+  const token = (process.env.SUNBIRD_API_TOKEN || '').trim();
+  if (!token) return null;
+
+  const srcCode = resolveSunbirdLangCode(sourceLang);
+  const tgtCode = resolveSunbirdLangCode(targetLang);
+  if (!SUNBIRD_SUPPORTED_CODES.has(tgtCode) && !SUNBIRD_SUPPORTED_CODES.has(srcCode)) {
+    return null;
+  }
+
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 14000);
+    const resp = await fetch('https://api.sunbird.ai/tasks/translate', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        source_language: srcCode,
+        target_language: tgtCode,
+        text
+      }),
+      signal: controller.signal
+    });
+    clearTimeout(timeoutId);
+
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as any;
+    const candidate =
+      data?.output?.translated_text ||
+      data?.translated_text ||
+      data?.output?.text ||
+      data?.text ||
+      (typeof data?.output === 'string' ? data.output : '');
+    const cleaned = String(candidate || '').trim();
+    if (!cleaned) return null;
+    return { translatedText: cleaned, provider: 'Sunbird AI API v2' };
+  } catch {
+    return null;
+  }
+}
+
 app.post('/api/ai/transcribe', async (req: AuthedRequest, res) => {
   try {
-    const { audioBase64, mimeType = 'audio/webm', sourceLanguage = 'auto', targetLanguage } = req.body || {};
+    const { audioBase64, mimeType = 'audio/webm', sourceLanguage = 'auto', targetLanguage, preferSunbird = false } = req.body || {};
     const cleanAudio =
       typeof audioBase64 === 'string' && audioBase64.includes(',')
         ? audioBase64.split(',')[1]
@@ -3766,6 +3826,50 @@ app.post('/api/ai/transcribe', async (req: AuthedRequest, res) => {
 
     if (!cleanAudio || cleanAudio.length < 16) {
       return res.status(400).json({ error: 'Valid audio recording payload is required.' });
+    }
+
+    const sunbirdToken = (process.env.SUNBIRD_API_TOKEN || '').trim();
+    const sunbirdCode = resolveSunbirdLangCode(sourceLanguage);
+    if (sunbirdToken && (preferSunbird || sunbirdCode !== 'eng')) {
+      try {
+        const buffer = Buffer.from(cleanAudio, 'base64');
+        const ext = String(mimeType).includes('wav') ? 'wav' : String(mimeType).includes('mp3') || String(mimeType).includes('mpeg') ? 'mp3' : 'webm';
+        const form = new FormData();
+        form.append('audio', new Blob([buffer], { type: String(mimeType || 'audio/webm').split(';')[0] }), `recording.${ext}`);
+        form.append('language', sunbirdCode);
+        form.append('timestamps', 'false');
+
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 16000);
+        const sbRes = await fetch('https://api.sunbird.ai/tasks/audio/transcriptions', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${sunbirdToken}` },
+          body: form,
+          signal: controller.signal
+        });
+        clearTimeout(timeoutId);
+
+        if (sbRes.ok) {
+          const sbData = (await sbRes.json()) as any;
+          const transcript = String(sbData?.audio_transcription || sbData?.text || sbData?.output?.text || sbData?.transcript || '').trim();
+          if (transcript) {
+            let translatedText = transcript;
+            if (targetLanguage && targetLanguage !== sourceLanguage) {
+              const translated = await callSunbirdTranslate(transcript, sourceLanguage === 'auto' ? 'Luganda' : sourceLanguage, targetLanguage);
+              if (translated?.translatedText) translatedText = translated.translatedText;
+            }
+            return res.json({
+              success: true,
+              transcript,
+              translatedText,
+              detectedLanguage: String(sbData?.language || sourceLanguage),
+              model: 'sunbird-whisper-ug'
+            });
+          }
+        }
+      } catch {
+        // Fall through cleanly to Gemini transcription
+      }
     }
 
     const client = getGeminiClient();
@@ -3832,7 +3936,7 @@ app.post('/api/ai/transcribe', async (req: AuthedRequest, res) => {
     return res.status(503).json({
       error: 'Live audio transcription service unavailable offline — browser dictation or manual text remain active.'
     });
-  } catch (err) {
+  } catch {
     return res.status(500).json({ error: 'Audio transcription failed.' });
   }
 });
@@ -5394,6 +5498,381 @@ app.post('/api/public/translate', async (req, res) => {
     });
   } catch {
     return res.json({ text: String(req.body?.text || ''), translations: {}, error: 'translation_fallback' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// SUNBIRD AI & MULTILINGUAL AFRICAN LANGUAGES STUDIO ENDPOINTS
+// ---------------------------------------------------------------------------
+app.post('/api/ai/translate', async (req: AuthedRequest, res) => {
+  try {
+    const body = req.body || {};
+    const sourceLang = String(body.sourceLang || body.sourceLanguage || 'English').trim();
+    const targetLang = String(body.targetLang || body.targetLanguage || 'Luganda').trim();
+
+    // Marathon Batch Chunk Mode (`texts: string[]`)
+    if (Array.isArray(body.texts) && body.texts.length > 0) {
+      const uniqueChunks: string[] = Array.from(
+        new Set<string>(
+          body.texts
+            .map((v: any) => String(v || '').trim())
+            .filter((v: string) => v.length > 0 && v.length <= 2400)
+        )
+      ).slice(0, 24);
+
+      if (uniqueChunks.length === 0) {
+        return res.status(400).json({ error: 'Valid text chunks are required.' });
+      }
+
+      const translations: Record<string, string> = {};
+      const missing: string[] = [];
+      let providerUsed = 'Sunbird AI Cache';
+
+      for (const chunk of uniqueChunks) {
+        const cacheKey = `${sourceLang}->${targetLang}:::${chunk}`;
+        const hit = serverTranslationCache.get(cacheKey);
+        if (hit) {
+          translations[chunk] = hit;
+        } else {
+          missing.push(chunk);
+        }
+      }
+
+      if (missing.length > 0) {
+        // Run Sunbird AI in bounded parallel worker batches (concurrency = 4)
+        const concurrency = 4;
+        const stillMissing: string[] = [];
+
+        for (let i = 0; i < missing.length; i += concurrency) {
+          const slice = missing.slice(i, i + concurrency);
+          const outcomes = await Promise.all(
+            slice.map(async (chunk) => {
+              const sb = await callSunbirdTranslate(chunk, sourceLang, targetLang);
+              return { chunk, sb };
+            })
+          );
+          for (const { chunk, sb } of outcomes) {
+            if (sb?.translatedText) {
+              translations[chunk] = sb.translatedText;
+              cacheServerTranslation(`${sourceLang}->${targetLang}`, chunk, sb.translatedText);
+              providerUsed = sb.provider;
+            } else {
+              stillMissing.push(chunk);
+            }
+          }
+        }
+
+        // Batched Gemini neural fallback for any chunks not covered by Sunbird
+        if (stillMissing.length > 0) {
+          const gemBatch = await generateWithGeminiFallback({
+            contents: [
+              {
+                text: `Translate each JSON string item from ${sourceLang} into accurate, natural ${targetLang}. Preserve all medication names, numeric dosages, units (mg, mL, tablets, °C, mmHg, %), and placeholders exactly.\n\nJSON Array:\n${JSON.stringify(stillMissing)}`
+              }
+            ],
+            systemInstruction: `You are an expert Ugandan & East African medical/community translator. Return ONLY a strict JSON object mapping each exact input string key to its translated string.`,
+            responseMimeType: 'application/json',
+            routeLabel: '/api/ai/translate#marathon'
+          });
+          if (gemBatch?.text) {
+            try {
+              const cleanJson = gemBatch.text.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '').trim();
+              const parsed = JSON.parse(cleanJson) as Record<string, string>;
+              for (const chunk of stillMissing) {
+                const candidate = parsed && typeof parsed[chunk] === 'string' ? parsed[chunk].trim() : '';
+                if (candidate) {
+                  translations[chunk] = candidate;
+                  cacheServerTranslation(`${sourceLang}->${targetLang}`, chunk, candidate);
+                  providerUsed = `Hybrid Sunbird + ${gemBatch.model}`;
+                }
+              }
+            } catch {
+              // ignore malformed JSON batch and leave missing for per-chunk fallback
+            }
+          }
+        }
+      }
+
+      return res.json({
+        success: true,
+        translations,
+        sourceLanguage: sourceLang,
+        targetLanguage: targetLang,
+        provider: providerUsed
+      });
+    }
+
+    const text = String(body.text || '').trim();
+    if (!text) {
+      return res.status(400).json({ error: 'Text to translate is required.' });
+    }
+    if (text.length > 8000) {
+      return res.status(400).json({ error: 'Text exceeds maximum 8,000 characters for single call; use marathon batching.' });
+    }
+
+    const cacheKey = `${sourceLang}->${targetLang}:::${text}`;
+    const cached = serverTranslationCache.get(cacheKey);
+    if (cached) {
+      return res.json({
+        success: true,
+        text: cached,
+        translatedText: cached,
+        translated: cached,
+        sourceLanguage: sourceLang,
+        targetLanguage: targetLang,
+        provider: 'Sunbird AI Cache'
+      });
+    }
+
+    // 1. Primary: Official Sunbird AI API v2
+    const sunbirdResult = await callSunbirdTranslate(text, sourceLang, targetLang);
+    if (sunbirdResult?.translatedText) {
+      cacheServerTranslation(`${sourceLang}->${targetLang}`, text, sunbirdResult.translatedText);
+      return res.json({
+        success: true,
+        text: sunbirdResult.translatedText,
+        translatedText: sunbirdResult.translatedText,
+        translated: sunbirdResult.translatedText,
+        sourceLanguage: sourceLang,
+        targetLanguage: targetLang,
+        provider: sunbirdResult.provider
+      });
+    }
+
+    // 2. Fallback: Gemini Translation Model preserving clinical dosages & Ugandan context
+    const gemRes = await generateWithGeminiFallback({
+      contents: [
+        {
+          text: `Translate the following ${sourceLang} text into natural, accurate ${targetLang}. Preserve medication dosages, units, and clinical numbers verbatim.\n\n${text}`
+        }
+      ],
+      systemInstruction: `You are an expert Ugandan & East African translator fluent in Luganda, Runyankole-Rukiga, Acholi-Luo, Ateso/Teso, Lugbara, Lango, Lusoga, Swahili, and English. Output ONLY the translated text without quotes or commentary.`,
+      routeLabel: '/api/ai/translate'
+    });
+    const gemText = gemRes?.text?.trim();
+    if (gemText) {
+      cacheServerTranslation(`${sourceLang}->${targetLang}`, text, gemText);
+      return res.json({
+        success: true,
+        text: gemText,
+        translatedText: gemText,
+        translated: gemText,
+        sourceLanguage: sourceLang,
+        targetLanguage: targetLang,
+        provider: `Doctorian Neural Translator (${gemRes.model})`
+      });
+    }
+
+    return res.status(503).json({
+      error: 'Cloud translation unavailable right now; switch to offline pack.',
+      text
+    });
+  } catch {
+    return res.status(500).json({ error: 'Translation request failed.' });
+  }
+});
+
+app.post('/api/ai/translate-assist', async (req: AuthedRequest, res) => {
+  try {
+    const body = req.body || {};
+    const text = String(body.text || '').trim();
+    const sourceLang = String(body.sourceLang || body.sourceLanguage || 'English').trim();
+    const targetLang = String(body.targetLang || body.targetLanguage || 'Luganda').trim();
+    const mode = String(body.mode || 'clinical_breakdown').trim();
+
+    if (!text) {
+      return res.status(400).json({ error: 'Text to analyze and translate is required.' });
+    }
+
+    // Step 1: Primary literal/accurate translation via Sunbird AI API v2
+    const sbPrimary = await callSunbirdTranslate(text.slice(0, 2200), sourceLang, targetLang);
+    let primaryTranslated = sbPrimary?.translatedText || '';
+    let providerLabel = sbPrimary?.provider || 'Doctorian Multilingual Assistant';
+
+    // Step 2: Optional Sunbird back-translation for clinical confidence check
+    let backTranslated = '';
+    if (primaryTranslated) {
+      const sbBack = await callSunbirdTranslate(primaryTranslated.slice(0, 2200), targetLang, sourceLang);
+      if (sbBack?.translatedText) {
+        backTranslated = sbBack.translatedText;
+      }
+    }
+
+    // Step 3: Deep multi-utility enrichment (plain-language meaning, safety flags, action checklist, cultural note)
+    const prompt = [
+      `Analyze and enrich this translation task for Uganda / East African clinical & everyday clarity.`,
+      `Mode: ${mode}`,
+      `Source Language: ${sourceLang}`,
+      `Target Language: ${targetLang}`,
+      `Source Text:\n${text.slice(0, 3500)}`,
+      primaryTranslated ? `Primary Translation Already Computed:\n${primaryTranslated}` : '',
+      `Return STRICT JSON ONLY with keys:`,
+      `{`,
+      `  "translatedText": "accurate full translation in ${targetLang} preserving all dosages/units",`,
+      `  "backTranslation": "back-translation into ${sourceLang} verifying exact meaning",`,
+      `  "plainLanguageExplanation": "warm, easy-to-understand everyday explanation written in ${targetLang} with brief ${sourceLang} clarity in parentheses",`,
+      `  "patientActionSteps": ["short actionable step 1 in ${targetLang}", "step 2", "step 3"],`,
+      `  "clinicalSafetyAlerts": [{"level": "urgent|warning|info", "message": "important dosage or red-flag safety reminder in ${sourceLang} & ${targetLang}"}],`,
+      `  "culturalNote": "brief helpful Ugandan / East African phrasing etiquette or regional dialect tip in ${sourceLang}",`,
+      `  "preservedTokens": ["list of exact numbers, dosages, or clinical terms preserved"]`,
+      `}`
+    ].filter(Boolean).join('\n\n');
+
+    const gemAssist = await generateWithGeminiFallback({
+      contents: [{ text: prompt }],
+      systemInstruction: `You are a bilingual Ugandan medical communication specialist fluent in Luganda, Runyankole-Rukiga, Acholi-Luo, Ateso/Teso, Lugbara, Lango, Lusoga, Swahili, and English. Output ONLY valid JSON matching the schema.`,
+      responseMimeType: 'application/json',
+      routeLabel: '/api/ai/translate-assist'
+    });
+
+    if (gemAssist?.text) {
+      try {
+        const cleaned = gemAssist.text.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '').trim();
+        const start = cleaned.indexOf('{');
+        const end = cleaned.lastIndexOf('}');
+        const parsed = start !== -1 && end > start ? JSON.parse(cleaned.slice(start, end + 1)) : {};
+
+        const finalTranslated = primaryTranslated || String(parsed.translatedText || text).trim();
+        const finalBack = backTranslated || String(parsed.backTranslation || '').trim();
+        if (finalTranslated) {
+          cacheServerTranslation(`${sourceLang}->${targetLang}`, text.slice(0, 2200), finalTranslated);
+        }
+        return res.json({
+          success: true,
+          translatedText: finalTranslated,
+          backTranslation: finalBack,
+          plainLanguageExplanation: String(parsed.plainLanguageExplanation || '').trim(),
+          patientActionSteps: Array.isArray(parsed.patientActionSteps) ? parsed.patientActionSteps.slice(0, 6).map(String) : [],
+          clinicalSafetyAlerts: Array.isArray(parsed.clinicalSafetyAlerts) ? parsed.clinicalSafetyAlerts.slice(0, 5) : [],
+          culturalNote: String(parsed.culturalNote || '').trim(),
+          preservedTokens: Array.isArray(parsed.preservedTokens) ? parsed.preservedTokens.map(String) : [],
+          provider: sbPrimary ? `${sbPrimary.provider} + ${gemAssist.model}` : gemAssist.model
+        });
+      } catch {
+        // Fall through to structured Sunbird-only response below
+      }
+    }
+
+    if (!primaryTranslated) {
+      const gemOnly = await generateWithGeminiFallback({
+        contents: [{ text: `Translate from ${sourceLang} to ${targetLang}:\n\n${text}` }],
+        systemInstruction: `Output only the natural translation in ${targetLang}.`,
+        routeLabel: '/api/ai/translate-assist#fallback'
+      });
+      primaryTranslated = gemOnly?.text?.trim() || text;
+      providerLabel = gemOnly?.model || providerLabel;
+    }
+
+    return res.json({
+      success: true,
+      translatedText: primaryTranslated,
+      backTranslation: backTranslated,
+      plainLanguageExplanation: '',
+      patientActionSteps: [],
+      clinicalSafetyAlerts: [],
+      culturalNote: '',
+      preservedTokens: [],
+      provider: providerLabel
+    });
+  } catch {
+    return res.status(500).json({ error: 'Translation assist request failed.' });
+  }
+});
+
+let cachedSunbirdSpeakers: Array<{ id?: number; speaker_id?: number; name?: string; language?: string }> | null = null;
+
+app.post('/api/ai/tts', async (req: AuthedRequest, res) => {
+  try {
+    const { text, language = 'Luganda', speakerId, temperature = 0.7 } = req.body || {};
+    const cleanText = String(text || '').trim().slice(0, 1200);
+    if (!cleanText) {
+      return res.status(400).json({ error: 'Text is required for speech synthesis.' });
+    }
+
+    const token = (process.env.SUNBIRD_API_TOKEN || '').trim();
+    if (!token) {
+      return res.json({ success: false, fallbackToBrowserSpeech: true, reason: 'no_sunbird_token' });
+    }
+
+    let resolvedSpeakerId = Number(speakerId);
+    if (!Number.isFinite(resolvedSpeakerId) || resolvedSpeakerId <= 0) {
+      const langCode = resolveSunbirdLangCode(language);
+      if (!cachedSunbirdSpeakers) {
+        try {
+          const spResp = await fetch('https://api.sunbird.ai/tasks/voice/speakers', {
+            headers: { Authorization: `Bearer ${token}` }
+          });
+          if (spResp.ok) {
+            const spData = (await spResp.json()) as any;
+            const list = Array.isArray(spData) ? spData : Array.isArray(spData?.speakers) ? spData.speakers : [];
+            cachedSunbirdSpeakers = list;
+          }
+        } catch {
+          cachedSunbirdSpeakers = [];
+        }
+      }
+      const match = (cachedSunbirdSpeakers || []).find((s) =>
+        String(s.language || s.name || '').toLowerCase().includes(langCode)
+      );
+      resolvedSpeakerId = Number(match?.speaker_id || match?.id || 248);
+    }
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 16000);
+    const ttsRes = await fetch('https://api.sunbird.ai/tasks/tts', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        text: cleanText,
+        speaker_id: resolvedSpeakerId,
+        temperature: Number(temperature) || 0.7
+      }),
+      signal: controller.signal
+    });
+    clearTimeout(timeoutId);
+
+    if (!ttsRes.ok) {
+      return res.json({ success: false, fallbackToBrowserSpeech: true, status: ttsRes.status });
+    }
+
+    const contentType = String(ttsRes.headers.get('content-type') || '');
+    if (contentType.includes('application/json')) {
+      const json = (await ttsRes.json()) as any;
+      const b64 = json?.audio_base64 || json?.audio || json?.output?.audio;
+      const audioUrl = json?.audio_url || json?.url || json?.output?.url;
+      if (b64) {
+        return res.json({
+          success: true,
+          audioBase64: String(b64),
+          mimeType: 'audio/wav',
+          provider: 'Sunbird AI Voice TTS'
+        });
+      }
+      if (audioUrl) {
+        return res.json({
+          success: true,
+          audioUrl: String(audioUrl),
+          provider: 'Sunbird AI Voice TTS'
+        });
+      }
+      return res.json({ success: false, fallbackToBrowserSpeech: true });
+    }
+
+    const arrayBuf = await ttsRes.arrayBuffer();
+    if (!arrayBuf || arrayBuf.byteLength < 64) {
+      return res.json({ success: false, fallbackToBrowserSpeech: true });
+    }
+    return res.json({
+      success: true,
+      audioBase64: Buffer.from(arrayBuf).toString('base64'),
+      mimeType: contentType.startsWith('audio/') ? contentType.split(';')[0] : 'audio/wav',
+      provider: 'Sunbird AI Voice TTS'
+    });
+  } catch {
+    return res.json({ success: false, fallbackToBrowserSpeech: true });
   }
 });
 
@@ -8520,6 +8999,14 @@ app.get('/api/offline-assets', (_req, res) => {
       for (const file of fs.readdirSync(portraitsDir)) {
         if (/\.(png|jpe?g|webp|svg)$/i.test(file)) {
           media.push(`/portraits/${file}`);
+        }
+      }
+    }
+    const hospitalsDir = path.resolve(publicDir, 'hospitals');
+    if (fs.existsSync(hospitalsDir)) {
+      for (const file of fs.readdirSync(hospitalsDir)) {
+        if (/\.(png|jpe?g|webp|svg)$/i.test(file)) {
+          media.push(`/hospitals/${file}`);
         }
       }
     }

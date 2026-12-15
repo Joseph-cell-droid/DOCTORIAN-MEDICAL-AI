@@ -66,7 +66,8 @@ import {
   Dumbbell,
   CreditCard,
   ShieldCheck as AdminShield,
-  Smartphone
+  Smartphone,
+  Play
 } from 'lucide-react';
 import { Vitals, HealthStatus } from '../hooks/useArduino';
 import { HospitalLocationGuideModal } from './HospitalLocationGuideModal';
@@ -143,13 +144,29 @@ export const Dashboard: React.FC<DashboardProps> = ({
     'Maintaining electrolyte equilibrium (sodium, potassium, calcium) ensures optimal neuromuscular electrical impulse conduction.'
   ];
   const [activeAdvisoryIndex, setActiveAdvisoryIndex] = useState(0);
+  const [isAdvisoryPaused, setIsAdvisoryPaused] = useState(false);
+  const [clinicianStatus, setClinicianStatus] = useState<'on_duty' | 'consult' | 'rounds'>(() => {
+    try {
+      const saved = localStorage.getItem('doctorian_clinician_status');
+      if (saved === 'consult' || saved === 'rounds') return saved;
+    } catch {}
+    return 'on_duty';
+  });
+
+  const handleCycleStatus = (nextStatus: 'on_duty' | 'consult' | 'rounds') => {
+    setClinicianStatus(nextStatus);
+    try {
+      localStorage.setItem('doctorian_clinician_status', nextStatus);
+    } catch {}
+  };
 
   useEffect(() => {
+    if (isAdvisoryPaused) return;
     const timer = setInterval(() => {
       setActiveAdvisoryIndex((prev) => (prev + 1) % HEALTH_ADVISORIES.length);
-    }, 60000); // changes every 1 minute
+    }, 20000);
     return () => clearInterval(timer);
-  }, []);
+  }, [isAdvisoryPaused]);
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
   const [isVideoModalOpen, setIsVideoModalOpen] = useState(false);
   const [isVoiceModalOpen, setIsVoiceModalOpen] = useState(false);
@@ -488,14 +505,41 @@ export const Dashboard: React.FC<DashboardProps> = ({
     }
   }, [chatMessages, isAiTyping]);
 
+  const emergencyIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (emergencyIntervalRef.current) {
+        clearInterval(emergencyIntervalRef.current);
+        emergencyIntervalRef.current = null;
+      }
+    };
+  }, []);
+
+  const cancelEmergencyCall = () => {
+    if (emergencyIntervalRef.current) {
+      clearInterval(emergencyIntervalRef.current);
+      emergencyIntervalRef.current = null;
+    }
+    setIsEmergencyCalling(false);
+    setEmergencyCountdown(null);
+  };
+
   // Emergency Call Handler
   const handleEmergencyCall = () => {
+    if (emergencyIntervalRef.current) {
+      clearInterval(emergencyIntervalRef.current);
+      emergencyIntervalRef.current = null;
+    }
     setIsEmergencyCalling(true);
     setEmergencyCountdown(5);
-    const interval = setInterval(() => {
+    emergencyIntervalRef.current = setInterval(() => {
       setEmergencyCountdown(prev => {
         if (prev === null || prev <= 1) {
-          clearInterval(interval);
+          if (emergencyIntervalRef.current) {
+            clearInterval(emergencyIntervalRef.current);
+            emergencyIntervalRef.current = null;
+          }
           setIsEmergencyCalling(false);
           // Trigger voice call or open emergency dialer
           setIsVoiceModalOpen(true);
@@ -510,6 +554,38 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const liveBP = vitals ? `${vitals.systolicBP}/${vitals.diastolicBP}` : '118/76';
   const liveSpo2 = vitals?.spo2 ?? 98;
   const liveTemp = vitals ? vitals.temperature.toFixed(1) : '36.8';
+
+  const news2Score = React.useMemo(() => {
+    let score = 0;
+    const hr = liveHeartRate;
+    if (hr <= 40 || hr >= 131) score += 3;
+    else if (hr >= 111) score += 2;
+    else if ((hr >= 41 && hr <= 50) || (hr >= 91 && hr <= 110)) score += 1;
+
+    const sys = parseInt(String(liveBP).split('/')[0] || '118', 10) || 118;
+    if (sys <= 90 || sys >= 220) score += 3;
+    else if (sys <= 100) score += 2;
+    else if (sys <= 110) score += 1;
+
+    const o2 = liveSpo2;
+    if (o2 <= 91) score += 3;
+    else if (o2 <= 93) score += 2;
+    else if (o2 <= 95) score += 1;
+
+    const tVal = parseFloat(String(liveTemp)) || 36.8;
+    if (tVal <= 35.0) score += 3;
+    else if (tVal >= 39.1) score += 2;
+    else if (tVal <= 36.0 || tVal >= 38.1) score += 1;
+
+    return score;
+  }, [liveHeartRate, liveBP, liveSpo2, liveTemp]);
+
+  const [triageProtocolFeedback, setTriageProtocolFeedback] = useState<string | null>(null);
+
+  const handleTriggerEmergencyBundle = (bundleName: string, protocolText: string) => {
+    setTriageProtocolFeedback(`${bundleName}: ${protocolText}`);
+    setTimeout(() => setTriageProtocolFeedback(null), 5000);
+  };
 
   const liveCounts = liveSummary?.counts;
   const liveBeds = liveSummary?.beds;
@@ -545,171 +621,283 @@ export const Dashboard: React.FC<DashboardProps> = ({
         {/* SCREEN 3: CENTERED LIVE EAST AFRICAN TIME GREETING & HEALTH OVERVIEW   */}
         {/* ===================================================================== */}
         <section className="space-y-4">
-          {/* Modernized Crystalline Greeting Banner with Moving Bubbles, Waving Hand & Spectrum Text */}
-          <div
-            className={`relative overflow-hidden rounded-3xl border border-cyan-200/75 dark:border-cyan-400/20 bg-white/75 dark:bg-[#081533]/80 backdrop-blur-xl shadow-[0_14px_38px_-12px_rgba(14,165,233,0.18)] dark:shadow-[0_18px_48px_-12px_rgba(0,210,255,0.2)] transition-all ${
-              isWindowsLook
-                ? 'px-8 py-8 sm:px-12 sm:py-10 md:px-14 md:py-12 min-h-[240px]'
-                : 'px-5 py-5 sm:px-8 sm:py-6'
-            }`}
-          >
-            {/* Ambient Soft Prism Aura */}
+          {/* Cyber-Light Elevated Clinical Workstation Greeting Banner */}
+          <div className="relative overflow-hidden rounded-3xl border-2 border-cyan-400/80 dark:border-cyan-400/90 bg-gradient-to-br from-white/98 via-sky-50/90 to-slate-50/95 dark:from-[#081224]/98 dark:via-[#0c1c38]/98 dark:to-[#050d1a]/99 backdrop-blur-2xl shadow-[0_0_36px_-6px_rgba(6,182,212,0.45),0_18px_45px_-12px_rgba(14,45,98,0.3)] p-4 sm:p-6 space-y-4 transition-all group">
+            {/* Cyberpunk Optical Scanning Beam */}
             <div
               aria-hidden="true"
-              className={`pointer-events-none absolute inset-0 ${
-                isWindowsLook
-                  ? 'bg-[radial-gradient(ellipse_90%_80%_at_50%_0%,rgba(56,189,248,0.22),transparent_70%)] dark:bg-[radial-gradient(ellipse_90%_80%_at_50%_0%,rgba(34,211,238,0.22),transparent_70%)]'
-                  : 'bg-[radial-gradient(ellipse_80%_70%_at_50%_0%,rgba(56,189,248,0.14),transparent_70%)] dark:bg-[radial-gradient(ellipse_80%_70%_at_50%_0%,rgba(34,211,238,0.16),transparent_70%)]'
-              }`}
+              className="pointer-events-none absolute top-0 left-0 right-0 h-[2.5px] bg-gradient-to-r from-transparent via-cyan-400 via-sky-300 to-transparent animate-pulse shadow-[0_0_12px_rgba(6,182,212,1)]"
+            />
+            {/* Cyber High-Tech Corner Brackets [ + ] */}
+            <div aria-hidden="true" className="pointer-events-none absolute top-2.5 left-2.5 w-4 h-4 border-t-2 border-l-2 border-cyan-400/90 shadow-[0_0_8px_rgba(6,182,212,0.8)]" />
+            <div aria-hidden="true" className="pointer-events-none absolute top-2.5 right-2.5 w-4 h-4 border-t-2 border-r-2 border-cyan-400/90 shadow-[0_0_8px_rgba(6,182,212,0.8)]" />
+            <div aria-hidden="true" className="pointer-events-none absolute bottom-2.5 left-2.5 w-4 h-4 border-b-2 border-l-2 border-cyan-400/90 shadow-[0_0_8px_rgba(6,182,212,0.8)]" />
+            <div aria-hidden="true" className="pointer-events-none absolute bottom-2.5 right-2.5 w-4 h-4 border-b-2 border-r-2 border-cyan-400/90 shadow-[0_0_8px_rgba(6,182,212,0.8)]" />
+
+            {/* Cyber Grid Texture Overlay */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 opacity-[0.06] dark:opacity-[0.14] [background-image:radial-gradient(#06b6d4_1.5px,transparent_1.5px)] [background-size:24px_24px]"
+            />
+            {/* Soft Ambient Corner Cyber Glows */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute -top-20 -right-20 w-80 h-80 rounded-full bg-gradient-to-bl from-cyan-400/25 via-blue-500/15 to-transparent blur-3xl animate-pulse"
+            />
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute -bottom-20 -left-20 w-72 h-72 rounded-full bg-gradient-to-tr from-indigo-500/20 via-cyan-400/15 to-transparent blur-3xl"
             />
 
-            {/* Moving Interactive Multi-Hue Prismatic Crystal Layer */}
-            <div aria-hidden="true" className="pointer-events-auto absolute inset-0 overflow-hidden z-[1]">
-              {[
-                { left: '5%', bottom: '-4px', size: 14, duration: '6.8s', delay: '0s', drift: '14px', label: 'Vital Oxygen Crystal · 99% SpO2', bg: 'linear-gradient(135deg, #fff 0%, #38bdf8 40%, #0284c7 100%)', glow: 'rgba(56, 189, 248, 0.7)' },
-                { left: '12%', bottom: '10px', size: 9, duration: '5.4s', delay: '1.2s', drift: '-10px', label: 'Neural Synapse Crystal · Active Flow', bg: 'linear-gradient(135deg, #fff 0%, #c084fc 40%, #7e22ce 100%)', glow: 'rgba(192, 132, 252, 0.7)' },
-                { left: '19%', bottom: '-2px', size: 17, duration: '8.2s', delay: '0.6s', drift: '16px', label: 'Cellular ATP Ruby · Optimal', bg: 'linear-gradient(135deg, #fff 0%, #fb7185 40%, #e11d48 100%)', glow: 'rgba(244, 63, 94, 0.7)' },
-                { left: '26%', bottom: '6px', size: 11, duration: '6.1s', delay: '2.1s', drift: '-14px', label: 'Cardiac Rhythm Emerald · 72 BPM Sinus', bg: 'linear-gradient(135deg, #fff 0%, #34d399 40%, #059669 100%)', glow: 'rgba(16, 185, 129, 0.7)' },
-                { left: '34%', bottom: '-6px', size: 15, duration: '7.5s', delay: '0.9s', drift: '12px', label: 'Hydration Topaz · Bio-Saline', bg: 'linear-gradient(135deg, #fff 0%, #facc15 40%, #d97706 100%)', glow: 'rgba(250, 204, 21, 0.7)' },
-                { left: '42%', bottom: '8px', size: 8, duration: '5.2s', delay: '2.8s', drift: '-8px', label: 'Immune Defense Sapphire · Guard', bg: 'linear-gradient(135deg, #fff 0%, #60a5fa 40%, #2563eb 100%)', glow: 'rgba(96, 165, 250, 0.7)' },
-                { left: '50%', bottom: '-3px', size: 19, duration: '8.6s', delay: '1.7s', drift: '15px', label: 'Core Guardian Diamond · Protected', bg: 'linear-gradient(135deg, #fff 0%, #22d3ee 40%, #6366f1 100%)', glow: 'rgba(34, 211, 238, 0.75)' },
-                { left: '58%', bottom: '4px', size: 10, duration: '5.9s', delay: '0.4s', drift: '-12px', label: 'Metabolic Coral · Regulated', bg: 'linear-gradient(135deg, #fff 0%, #fb923c 40%, #ea580c 100%)', glow: 'rgba(251, 146, 60, 0.7)' },
-                { left: '66%', bottom: '-4px', size: 16, duration: '7.8s', delay: '2.4s', drift: '11px', label: 'Genomic Amethyst · Telomere Stable', bg: 'linear-gradient(135deg, #fff 0%, #e879f9 40%, #a21caf 100%)', glow: 'rgba(232, 121, 249, 0.7)' },
-                { left: '74%', bottom: '12px', size: 9, duration: '5.6s', delay: '1.1s', drift: '-13px', label: 'Electrolyte Jade · Balanced', bg: 'linear-gradient(135deg, #fff 0%, #4ade80 40%, #16a34a 100%)', glow: 'rgba(74, 222, 128, 0.7)' },
-                { left: '82%', bottom: '-2px', size: 14, duration: '6.9s', delay: '3.1s', drift: '14px', label: 'Pulmonary Aquamarine · Clear Flow', bg: 'linear-gradient(135deg, #fff 0%, #2dd4bf 40%, #0d9488 100%)', glow: 'rgba(45, 212, 191, 0.7)' },
-                { left: '90%', bottom: '6px', size: 11, duration: '6.4s', delay: '0.7s', drift: '-11px', label: 'Neuro Rose Quartz · Serene', bg: 'linear-gradient(135deg, #fff 0%, #f472b6 40%, #db2777 100%)', glow: 'rgba(244, 114, 182, 0.7)' },
-                { left: '15%', bottom: '26%', size: 10, duration: '7.2s', delay: '3.5s', drift: '10px', label: 'Micro-Nutrient Amber · Absorbed', bg: 'linear-gradient(135deg, #fff 0%, #fbbf24 40%, #b45309 100%)', glow: 'rgba(251, 191, 36, 0.7)' },
-                { left: '47%', bottom: '24%', size: 13, duration: '6.7s', delay: '2.6s', drift: '-12px', label: 'Bio-Resonance Cobalt · Coherent', bg: 'linear-gradient(135deg, #fff 0%, #818cf8 40%, #4338ca 100%)', glow: 'rgba(129, 140, 248, 0.7)' },
-                { left: '78%', bottom: '28%', size: 10, duration: '7.4s', delay: '1.9s', drift: '9px', label: 'Physiological Mint · Synced', bg: 'linear-gradient(135deg, #fff 0%, #a3e635 40%, #4d7c0f 100%)', glow: 'rgba(163, 230, 53, 0.7)' },
-                { left: '94%', bottom: '20%', size: 8, duration: '5.5s', delay: '2.9s', drift: '-9px', label: 'Cellular Renewal Opal · Active', bg: 'linear-gradient(135deg, #fff 0%, #38bdf8 35%, #f43f5e 75%, #a855f7 100%)', glow: 'rgba(168, 85, 247, 0.7)' }
-              ].map((b, idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  onClick={() => {
-                    setBubbleFeedback(t(b.label));
-                    window.setTimeout(() => setBubbleFeedback(null), 1900);
-                  }}
-                  className="doctorian-crystal-bubble transition-transform active:scale-90"
-                  title={t(b.label)}
-                  style={
-                    {
-                      left: b.left,
-                      bottom: b.bottom,
-                      width: `${b.size}px`,
-                      height: `${b.size}px`,
-                      '--bubble-duration': b.duration,
-                      '--bubble-delay': b.delay,
-                      '--drift-x': b.drift,
-                      '--crystal-bg': b.bg,
-                      '--crystal-glow': b.glow
-                    } as React.CSSProperties
-                  }
-                />
-              ))}
-            </div>
-
-            {/* Smart Health Design Badge (Replaces Morphing/Duo with Live Bio-Resonance Frequency Grid) */}
-            <div className="relative sm:absolute sm:top-2.5 sm:right-3 z-20 flex items-center gap-1.5 px-3 py-1 rounded-xl bg-slate-900/80 dark:bg-slate-950/90 border border-cyan-500/40 backdrop-blur-md shadow-md mx-auto sm:mx-0 mb-3 sm:mb-0 w-fit text-cyan-200 text-[10px] font-black uppercase tracking-wider">
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-              <span>
-                {isWindowsLook
-                  ? t('Windows Workstation · Bio-Resonance Active')
-                  : t('Bio-Resonance Active')}
-              </span>
-            </div>
-
-            {/* Micro Floating Bubble Interaction Feedback */}
-            <AnimatePresence>
-              {bubbleFeedback && (
-                <motion.div
-                  initial={{ opacity: 0, y: -8, scale: 0.95 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, y: -8, scale: 0.95 }}
-                  className="absolute top-12 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-xl bg-slate-950/90 border border-cyan-400 text-cyan-200 text-xs font-bold shadow-xl backdrop-blur-md flex items-center gap-1.5"
-                >
-                  <Sparkles size={13} className="text-cyan-400 animate-spin" />
-                  <span>{bubbleFeedback}</span>
-                </motion.div>
-              )}
-            </AnimatePresence>
-
-            {/* Foreground Greeting Content */}
-            <div
-              className={`relative z-10 flex flex-col items-center justify-center text-center mx-auto space-y-2 ${
-                isWindowsLook ? 'max-w-3xl space-y-3' : 'max-w-2xl'
-              }`}
-            >
-              <h1
-                className={`${
-                  isWindowsLook
-                    ? 'text-2xl sm:text-4xl md:text-[2.65rem] lg:text-[3.15rem] font-black tracking-tight leading-[1.12]'
-                    : 'text-xl sm:text-3xl md:text-[2.1rem] font-extrabold tracking-[-0.025em] leading-[1.15]'
-                } flex items-center justify-center gap-2 flex-wrap [text-wrap:balance]`}
-              >
-                <span className="doctorian-greeting-prism">
-                  {t(greetingData.prefix)}
-                </span>
-                <span className="doctorian-greeting-prism">
-                  {user?.displayName || 'Akora Joseph'}
-                </span>
-                <span
-                  className={`doctorian-greeting-wave select-none drop-shadow-[0_2px_8px_rgba(251,191,36,0.35)] ${
-                    isWindowsLook ? 'text-2xl sm:text-4xl md:text-5xl ml-1' : ''
-                  }`}
-                  role="img"
-                  aria-label="Waving hand"
-                >
-                  👋
-                </span>
-              </h1>
-
-              <div
-                className={`flex items-center justify-center gap-2 flex-wrap ${
-                  isWindowsLook
-                    ? 'text-sm sm:text-base md:text-[1.05rem] font-bold gap-3 sm:gap-4 text-slate-700 dark:text-slate-200 my-1'
-                    : 'text-xs sm:text-[13px] font-semibold text-slate-600 dark:text-slate-300'
-                }`}
-              >
-                <span className="inline-flex items-center gap-1.5 font-mono font-bold tabular-nums">
-                  <greetingData.icon
-                    size={isWindowsLook ? 17 : 14}
-                    className="text-amber-500 dark:text-cyan-300 shrink-0"
-                  />
-                  <span className="doctorian-greeting-prism-sub">{liveTimeString} EAT</span>
-                </span>
-                <span className="text-slate-400" aria-hidden="true">·</span>
-                <span className="doctorian-greeting-prism-sub font-semibold">{todayFormatted}</span>
-                <span className="text-slate-400" aria-hidden="true">·</span>
-                <span className="doctorian-greeting-prism-sub font-semibold">{t(greetingData.shift)}</span>
+            {/* Cyber Metadata Header Strip */}
+            <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-cyan-400/20 dark:border-cyan-400/25 text-[10.5px] font-mono font-bold tracking-wider uppercase">
+              <div className="flex items-center gap-2 text-cyan-600 dark:text-cyan-300">
+                <span className="w-2 h-2 rounded-full bg-cyan-400 animate-ping" />
+                <span>EBRO NEURAL MESH v4.2 · CLINICAL ACTIVE</span>
+                <span className="text-slate-300 dark:text-slate-700 hidden sm:inline">|</span>
+                <span className="text-slate-500 dark:text-slate-400 hidden sm:inline">LEAD ARCHITECT: AKORA JOSEPH (EBRO CO. LTD)</span>
               </div>
+              <div className="flex items-center gap-2 text-slate-500 dark:text-slate-300">
+                <span className="px-2 py-0.5 rounded-md bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border border-cyan-400/30">
+                  MULAGO SPECIALIZED / EAT NODE
+                </span>
+                <span className="text-emerald-600 dark:text-emerald-400 font-bold">99.8% TELEMETRY SYNC</span>
+              </div>
+            </div>
 
-              <div
-                className={`doctorian-marquee-viewport mx-auto ${
-                  isWindowsLook ? 'max-w-2xl py-1 mt-1' : 'max-w-xl py-0.5'
-                }`}
-              >
+            {/* Header Row: Greeting Typography + Live EAT Clock + Play Guide + Duty Status */}
+            <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-3.5">
+              <div className="flex items-center gap-3.5 min-w-0">
                 <div
-                  className={`doctorian-marquee-track ${
-                    isWindowsLook ? 'text-sm sm:text-[15px] font-bold' : 'text-xs sm:text-sm font-bold'
-                  } tracking-tight text-slate-700 dark:text-cyan-100`}
+                  className={`w-12 h-12 rounded-2xl border flex items-center justify-center shrink-0 shadow-sm ${
+                    eatHour >= 5 && eatHour < 17
+                      ? 'bg-gradient-to-br from-amber-400/20 to-orange-500/15 border-amber-400/50 text-amber-600 dark:text-amber-300'
+                      : 'bg-gradient-to-br from-cyan-400/20 to-blue-600/20 border-cyan-400/50 text-blue-600 dark:text-cyan-300'
+                  }`}
                 >
-                  <span className="inline-flex items-center gap-3 pr-10">
-                    <span className="text-cyan-600 dark:text-cyan-300 font-extrabold">{t('Stay healthy, stay strong!')}</span>
-                    <span aria-hidden="true" className="text-slate-400">·</span>
-                    <span>{t(HEALTH_ADVISORIES[activeAdvisoryIndex])}</span>
-                    <span aria-hidden="true" className="text-slate-400">·</span>
-                    <span>{t(HEALTH_ADVISORIES[(activeAdvisoryIndex + 1) % HEALTH_ADVISORIES.length])}</span>
-                  </span>
-                  <span aria-hidden="true" className="inline-flex items-center gap-3 pr-10">
-                    <span className="text-cyan-600 dark:text-cyan-300 font-extrabold">{t('Stay healthy, stay strong!')}</span>
-                    <span className="text-slate-400">·</span>
-                    <span>{t(HEALTH_ADVISORIES[activeAdvisoryIndex])}</span>
-                    <span className="text-slate-400">·</span>
-                    <span>{t(HEALTH_ADVISORIES[(activeAdvisoryIndex + 1) % HEALTH_ADVISORIES.length])}</span>
-                  </span>
+                  <greetingData.icon size={22} strokeWidth={2.2} />
+                </div>
+
+                <div className="min-w-0 space-y-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white leading-tight truncate">
+                      {t(greetingData.prefix)} {user?.displayName || 'Akora Joseph'}
+                    </h1>
+                    <span className="doctorian-greeting-wave text-lg select-none" role="img" aria-label="Greeting wave">
+                      👋
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs font-medium text-slate-600 dark:text-slate-300">
+                    <span className="font-mono tabular-nums font-bold text-blue-700 dark:text-cyan-300">
+                      {liveTimeString} EAT
+                    </span>
+                    <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">·</span>
+                    <span>{todayFormatted}</span>
+                    <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">·</span>
+                    <span className="font-semibold text-slate-800 dark:text-slate-100">{t(greetingData.shift)}</span>
+                  </div>
                 </div>
               </div>
+
+              {/* Action Controls: Play Guide + Semantic Duty Status Selector */}
+              <div className="flex flex-wrap items-center gap-2.5 self-start lg:self-center shrink-0">
+                <button
+                  type="button"
+                  onClick={() => window.dispatchEvent(new CustomEvent('doctorian_open_page_tutorial'))}
+                  className="px-4 py-2 rounded-xl bg-gradient-to-r from-sky-500 via-blue-600 to-indigo-600 hover:brightness-110 active:scale-[0.98] text-white text-xs font-bold flex items-center gap-1.5 shadow-md shadow-blue-600/25 transition-all cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Play size={13} className="fill-current" />
+                  <span>{t('Play Guide')}</span>
+                </button>
+
+                <div
+                  role="group"
+                  aria-label="Clinical Duty Status"
+                  className="inline-flex items-center p-1 rounded-xl bg-slate-100/95 dark:bg-[#0b1832]/95 border border-slate-200 dark:border-slate-700/80 shadow-xs"
+                >
+                  {(
+                    [
+                      {
+                        id: 'on_duty',
+                        label: 'On Duty',
+                        activeClass: 'bg-emerald-600 text-white shadow-sm shadow-emerald-600/25'
+                      },
+                      {
+                        id: 'consult',
+                        label: 'Consults',
+                        activeClass: 'bg-blue-600 text-white shadow-sm shadow-blue-600/25'
+                      },
+                      {
+                        id: 'rounds',
+                        label: 'Ward Rounds',
+                        activeClass: 'bg-indigo-600 text-white shadow-sm shadow-indigo-600/25'
+                      }
+                    ] as const
+                  ).map((mode) => {
+                    const active = clinicianStatus === mode.id;
+                    return (
+                      <button
+                        key={mode.id}
+                        type="button"
+                        onClick={() => handleCycleStatus(mode.id)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                          active
+                            ? mode.activeClass
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        {t(mode.label)}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {/* Clinical Readiness Strip */}
+            <div className="relative z-10 grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 text-center">
+              <div className="p-2 rounded-xl bg-white/60 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-800">
+                <div className="text-[10px] uppercase font-mono text-slate-500 dark:text-slate-400">Ward Beds Monitored</div>
+                <div className="text-sm font-black text-slate-900 dark:text-white font-mono">18 Inpatients</div>
+              </div>
+              <div className="p-2 rounded-xl bg-white/60 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-800">
+                <div className="text-[10px] uppercase font-mono text-slate-500 dark:text-slate-400">NEWS2 Acuity State</div>
+                <div className="text-sm font-black text-emerald-600 dark:text-emerald-400 font-mono">Score 1 · Stable</div>
+              </div>
+              <div className="p-2 rounded-xl bg-white/60 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-800">
+                <div className="text-[10px] uppercase font-mono text-slate-500 dark:text-slate-400">SpO2 Hypoxia Risk</div>
+                <div className="text-sm font-black text-cyan-600 dark:text-cyan-300 font-mono">0 Critical Drops</div>
+              </div>
+              <div className="p-2 rounded-xl bg-white/60 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-800">
+                <div className="text-[10px] uppercase font-mono text-slate-500 dark:text-slate-400">Uganda MoH Protocols</div>
+                <div className="text-sm font-black text-blue-600 dark:text-blue-400 font-mono">Synced &amp; Active</div>
+              </div>
+            </div>
+
+            {/* Clean Hairline-Separated Preventive Advisory Strip */}
+            <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-3 py-3 border-y border-slate-200/80 dark:border-cyan-400/20">
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <div className="flex items-center gap-2 text-xs font-semibold text-blue-700 dark:text-cyan-300">
+                  <span className="px-1.5 py-0.5 rounded-md bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 font-mono text-[10px]">
+                    CLINICAL ADVISORY
+                  </span>
+                  <span>{t(greetingData.subtext)}</span>
+                  <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">·</span>
+                  <span className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
+                    {activeAdvisoryIndex + 1}/{HEALTH_ADVISORIES.length}
+                  </span>
+                </div>
+                <p className="text-[13px] sm:text-sm font-normal text-slate-700 dark:text-slate-200 leading-relaxed">
+                  {t(HEALTH_ADVISORIES[activeAdvisoryIndex])}
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setActiveAdvisoryIndex((prev) => (prev - 1 + HEALTH_ADVISORIES.length) % HEALTH_ADVISORIES.length)
+                  }
+                  aria-label="Previous health advisory"
+                  className="min-h-[34px] px-3 py-1 rounded-lg bg-slate-100 hover:bg-slate-200/80 dark:bg-slate-800/80 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  Prev
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsAdvisoryPaused((p) => !p)}
+                  aria-label={isAdvisoryPaused ? 'Resume advisory rotation' : 'Pause advisory rotation'}
+                  className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                    isAdvisoryPaused
+                      ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 hover:bg-amber-500/25'
+                      : 'bg-sky-500/15 text-blue-700 dark:text-cyan-300 hover:bg-sky-500/25'
+                  }`}
+                >
+                  {isAdvisoryPaused ? 'Resume' : 'Pause'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveAdvisoryIndex((prev) => (prev + 1) % HEALTH_ADVISORIES.length)}
+                  aria-label="Next health advisory"
+                  className="min-h-[34px] px-3 py-1 rounded-lg bg-slate-100 hover:bg-slate-200/80 dark:bg-slate-800/80 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+
+            {/* Domain Color-Coded Primary Workflow Shortcuts */}
+            <div className="relative z-10 grid grid-cols-1 xs:grid-cols-2 lg:grid-cols-4 gap-2.5">
+              {[
+                {
+                  id: 'biomatic',
+                  label: 'Search Hub',
+                  subtitle: 'Medical & web index',
+                  icon: Compass,
+                  iconGrad: 'from-sky-500 to-blue-600',
+                  borderHover: 'hover:border-sky-400 dark:hover:border-sky-400/70',
+                  titleHover: 'group-hover:text-sky-700 dark:group-hover:text-sky-300'
+                },
+                {
+                  id: 'symptoms',
+                  label: 'Symptom Triage',
+                  subtitle: 'NEWS2 & intake queue',
+                  icon: Stethoscope,
+                  iconGrad: 'from-emerald-500 to-teal-600',
+                  borderHover: 'hover:border-emerald-400 dark:hover:border-emerald-400/70',
+                  titleHover: 'group-hover:text-emerald-700 dark:group-hover:text-emerald-300'
+                },
+                {
+                  id: 'ai_nexus',
+                  label: 'Medbot AI',
+                  subtitle: 'Clinical reasoning',
+                  icon: Bot,
+                  iconGrad: 'from-indigo-500 to-cyan-500',
+                  borderHover: 'hover:border-indigo-400 dark:hover:border-cyan-400/70',
+                  titleHover: 'group-hover:text-indigo-700 dark:group-hover:text-cyan-300'
+                },
+                {
+                  id: 'training',
+                  label: 'Languages AI',
+                  subtitle: '5+ Uganda dialects',
+                  icon: Globe,
+                  iconGrad: 'from-amber-500 to-orange-600',
+                  borderHover: 'hover:border-amber-400 dark:hover:border-amber-400/70',
+                  titleHover: 'group-hover:text-amber-700 dark:group-hover:text-amber-300'
+                }
+              ].map((shortcut) => {
+                const SIcon = shortcut.icon;
+                return (
+                  <button
+                    key={shortcut.id}
+                    type="button"
+                    onClick={() => onNavigate(shortcut.id)}
+                    className={`min-h-[52px] px-3 py-2 rounded-2xl bg-white/90 dark:bg-[#152546]/90 hover:bg-white dark:hover:bg-[#1a2f58] border border-slate-200/90 dark:border-slate-700/80 ${shortcut.borderHover} flex items-center justify-between gap-2.5 text-left transition-all hover:-translate-y-0.5 cursor-pointer group shadow-xs`}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className={`w-8 h-8 rounded-xl bg-gradient-to-br ${shortcut.iconGrad} text-white flex items-center justify-center shrink-0 shadow-xs`}
+                      >
+                        <SIcon size={15} />
+                      </span>
+                      <span className="min-w-0">
+                        <span
+                          className={`block font-display text-xs sm:text-[13px] font-bold text-slate-900 dark:text-white ${shortcut.titleHover} whitespace-nowrap truncate transition-colors`}
+                        >
+                          {t(shortcut.label)}
+                        </span>
+                        <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap truncate">
+                          {t(shortcut.subtitle)}
+                        </span>
+                      </span>
+                    </span>
+                    <ArrowUpRight
+                      size={14}
+                      className="text-slate-400 group-hover:text-slate-700 dark:group-hover:text-white shrink-0 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
+                    />
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -1012,7 +1200,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               </div>
 
               {/* Right Active Hospital Photo & Distance / Bearing Guide Card */}
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 bg-[#051128]/90 backdrop-blur-md border-2 border-cyan-400/45 rounded-2xl p-3 shadow-2xl shrink-0 max-w-md w-full lg:w-auto">
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 bg-[#182c52]/88 backdrop-blur-md border-2 border-cyan-400/45 rounded-2xl p-3 shadow-2xl shrink-0 max-w-md w-full lg:w-auto">
                 <div className="relative shrink-0 w-full sm:w-32 h-26 rounded-xl overflow-hidden border border-cyan-400/50 group/hosp cursor-pointer">
                   <img
                     src={hospital.photoUrl}
@@ -1258,7 +1446,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   <select
                     value={selectedPatientId}
                     onChange={(e) => setSelectedPatientId(e.target.value as any)}
-                    className="text-xs font-bold bg-slate-100 dark:bg-[#0e1d3e] border border-slate-200 dark:border-blue-800 text-slate-700 dark:text-slate-200 rounded-xl px-2.5 py-1 focus:outline-none cursor-pointer"
+                    className="text-xs font-bold bg-slate-100 dark:bg-[#22365d] border border-slate-200 dark:border-blue-700/60 text-slate-700 dark:text-slate-100 rounded-xl px-2.5 py-1 focus:outline-none cursor-pointer"
                   >
                     <option value="sarah">Patient: Sarah Nakato</option>
                     <option value="john">Patient: John Doe</option>
@@ -1312,7 +1500,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     type="button"
                     whileTap={{ scale: 0.96 }}
                     onClick={() => triggerFeatureFeedback('Heart Rate Telemetry Opened', 'monitor')}
-                    className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#0c1b3a] hover:bg-blue-50 dark:hover:bg-blue-900/40 border border-slate-200/80 dark:border-blue-900/40 hover:border-rose-400/60 text-left transition-all cursor-pointer"
+                    className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#22365d] hover:bg-blue-50 dark:hover:bg-[#2a4270] border border-slate-200/80 dark:border-blue-700/45 hover:border-rose-400/60 text-left transition-all cursor-pointer"
                   >
                     <div className="flex items-center gap-1.5 text-rose-500">
                       <Heart size={14} className="animate-pulse" />
@@ -1330,7 +1518,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     type="button"
                     whileTap={{ scale: 0.96 }}
                     onClick={() => triggerFeatureFeedback('Blood Pressure Monitor Opened', 'monitor')}
-                    className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#0c1b3a] hover:bg-blue-50 dark:hover:bg-blue-900/40 border border-slate-200/80 dark:border-blue-900/40 hover:border-cyan-400/60 text-left transition-all cursor-pointer"
+                    className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#22365d] hover:bg-blue-50 dark:hover:bg-[#2a4270] border border-slate-200/80 dark:border-blue-700/45 hover:border-cyan-400/60 text-left transition-all cursor-pointer"
                   >
                     <div className="flex items-center gap-1.5 text-blue-500">
                       <Activity size={14} />
@@ -1348,7 +1536,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     type="button"
                     whileTap={{ scale: 0.96 }}
                     onClick={() => triggerFeatureFeedback('Thermal Telemetry Opened', 'monitor')}
-                    className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#0c1b3a] hover:bg-blue-50 dark:hover:bg-blue-900/40 border border-slate-200/80 dark:border-blue-900/40 hover:border-amber-400/60 text-left transition-all cursor-pointer"
+                    className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#22365d] hover:bg-blue-50 dark:hover:bg-[#2a4270] border border-slate-200/80 dark:border-blue-700/45 hover:border-amber-400/60 text-left transition-all cursor-pointer"
                   >
                     <div className="flex items-center gap-1.5 text-amber-500">
                       <Thermometer size={14} />
@@ -1366,7 +1554,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     type="button"
                     whileTap={{ scale: 0.96 }}
                     onClick={() => triggerFeatureFeedback('Oxygen Saturation Opened', 'monitor')}
-                    className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#0c1b3a] hover:bg-blue-50 dark:hover:bg-blue-900/40 border border-slate-200/80 dark:border-blue-900/40 hover:border-cyan-400/60 text-left transition-all cursor-pointer"
+                    className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#22365d] hover:bg-blue-50 dark:hover:bg-[#2a4270] border border-slate-200/80 dark:border-blue-700/45 hover:border-cyan-400/60 text-left transition-all cursor-pointer"
                   >
                     <div className="flex items-center gap-1.5 text-cyan-500">
                       <Wind size={14} />
@@ -1434,115 +1622,230 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
             </div>
 
-            {/* 3B. Compact AI Assistant Interactive Card (4 Cols) */}
-            <div className="lg:col-span-4 p-4 doctorian-thick-card flex flex-col justify-between space-y-2.5">
-              
-              {/* Header */}
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <div className="w-7.5 h-7.5 rounded-xl bg-gradient-to-tr from-blue-600 to-cyan-500 text-white flex items-center justify-center shadow-md">
-                    <Bot size={16} />
+            {/* 3B. Autonomous Clinical Telemetry & Triage Matrix (NEWS2) (4 Cols) */}
+            <div className="lg:col-span-4 p-4.5 doctorian-thick-card flex flex-col justify-between space-y-3 relative overflow-hidden border-2 border-cyan-400/40 dark:border-cyan-400/50">
+              {/* Subtle top scan beam */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute top-0 left-0 right-0 h-[2px] bg-gradient-to-r from-transparent via-cyan-400 to-transparent"
+              />
+
+              {/* Card Header */}
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-cyan-600 to-blue-600 text-white flex items-center justify-center shadow-md shadow-cyan-500/20 shrink-0">
+                    <Activity size={17} />
                   </div>
-                  <div>
-                    <h3 className="text-xs sm:text-sm font-black text-slate-900 dark:text-white">{t('AI Assistant')}</h3>
-                    <p className="text-[9.5px] text-slate-400">Doctorian Medical Neural Node</p>
+                  <div className="min-w-0">
+                    <h3 className="text-xs sm:text-sm font-black text-slate-900 dark:text-white truncate">
+                      {t('Clinical Telemetry & Triage Matrix')}
+                    </h3>
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate font-mono">
+                      Autonomous NEWS2 &amp; Rapid Ward Triage
+                    </p>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => triggerFeatureFeedback('Opening Full AI Assistant', 'ai_nexus')}
-                  className="px-2 py-0.5 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-600 dark:text-emerald-400 text-[9.5px] font-black uppercase flex items-center gap-1 cursor-pointer transition-colors"
+
+                <div
+                  className={`px-2.5 py-1 rounded-lg text-[10px] font-mono font-bold flex items-center gap-1 shrink-0 ${
+                    news2Score >= 5
+                      ? 'bg-rose-500 text-white animate-pulse shadow-sm shadow-rose-500/40'
+                      : news2Score >= 3
+                      ? 'bg-amber-500 text-white shadow-sm shadow-amber-500/30'
+                      : 'bg-emerald-500/15 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
+                  }`}
                 >
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" /> {t('Online')} ↗
-                </button>
+                  <span className="w-1.5 h-1.5 rounded-full bg-current" />
+                  <span>
+                    NEWS2: {news2Score} · {news2Score >= 5 ? 'High Acuity' : news2Score >= 3 ? 'Medium Alert' : 'Stable'}
+                  </span>
+                </div>
               </div>
 
-              {/* Chat Messages Log */}
-              <div 
-                ref={chatScrollRef}
-                className="flex-1 min-h-[125px] max-h-[155px] overflow-y-auto space-y-1.5 pr-1 text-[11px]"
-              >
-                {chatMessages.map((msg, i) => (
-                  <div
-                    key={i}
-                    className={`flex ${msg.sender === 'user' ? 'justify-end' : 'justify-start'}`}
+              {/* Protocol Trigger Notification Banner */}
+              <AnimatePresence>
+                {triageProtocolFeedback && (
+                  <motion.div
+                    initial={{ opacity: 0, height: 0 }}
+                    animate={{ opacity: 1, height: 'auto' }}
+                    exit={{ opacity: 0, height: 0 }}
+                    className="p-2.5 rounded-xl bg-cyan-500/15 border border-cyan-400/40 text-[11px] text-cyan-800 dark:text-cyan-200 font-semibold flex items-center gap-2 overflow-hidden shadow-xs"
                   >
-                    <div
-                      className={`max-w-[85%] rounded-2xl px-3 py-1.5 leading-snug ${
-                        msg.sender === 'user'
-                          ? 'bg-blue-600 text-white font-medium rounded-tr-none'
-                          : 'bg-slate-100 dark:bg-[#0e1d3e] text-slate-800 dark:text-slate-200 border border-slate-200/60 dark:border-blue-800/60 rounded-tl-none'
-                      }`}
-                    >
-                      {msg.text}
-                    </div>
-                  </div>
-                ))}
-                {isAiTyping && (
-                  <div className="flex items-center gap-2 py-1 px-1 text-slate-500 dark:text-slate-400 text-xs animate-in fade-in duration-200">
-                    <div className="relative w-4 h-4 flex items-center justify-center shrink-0">
-                      <motion.div
-                        animate={{ rotate: 360 }}
-                        transition={{ duration: 3, repeat: Infinity, ease: 'linear' }}
-                        className="absolute inset-0 rounded-full border border-dashed border-cyan-400/60"
-                      />
-                      <div className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse shadow-[0_0_6px_rgba(6,182,212,0.8)]" />
-                    </div>
-                    <span className="font-semibold bg-gradient-to-r from-cyan-500 to-blue-500 dark:from-cyan-300 dark:to-blue-300 bg-clip-text text-transparent">
-                      {t('Thinking...')}
-                    </span>
-                  </div>
+                    <CheckCircle2 size={15} className="text-cyan-500 shrink-0" />
+                    <span className="truncate leading-tight">{triageProtocolFeedback}</span>
+                  </motion.div>
                 )}
+              </AnimatePresence>
+
+              {/* Physiological Telemetry Micro-Matrix (4 Live Sensor Cells) */}
+              <div className="grid grid-cols-4 gap-1.5">
+                <div className="p-2 rounded-xl bg-slate-50 dark:bg-[#132240] border border-slate-200/80 dark:border-slate-800 text-center">
+                  <div className="text-[9px] uppercase font-mono text-slate-400">Heart Rate</div>
+                  <div className="text-xs font-black text-rose-500 font-mono mt-0.5 flex items-center justify-center gap-0.5">
+                    <Heart size={10} className="fill-rose-500 animate-pulse" />
+                    <span>{liveHeartRate}</span>
+                  </div>
+                  <div className="text-[8.5px] text-slate-400">bpm</div>
+                </div>
+
+                <div className="p-2 rounded-xl bg-slate-50 dark:bg-[#132240] border border-slate-200/80 dark:border-slate-800 text-center">
+                  <div className="text-[9px] uppercase font-mono text-slate-400">Blood Press</div>
+                  <div className="text-xs font-black text-cyan-600 dark:text-cyan-300 font-mono mt-0.5 truncate">
+                    {liveBP}
+                  </div>
+                  <div className="text-[8.5px] text-slate-400">mmHg</div>
+                </div>
+
+                <div className="p-2 rounded-xl bg-slate-50 dark:bg-[#132240] border border-slate-200/80 dark:border-slate-800 text-center">
+                  <div className="text-[9px] uppercase font-mono text-slate-400">SpO2 Sat</div>
+                  <div className="text-xs font-black text-emerald-500 font-mono mt-0.5">
+                    {liveSpo2}%
+                  </div>
+                  <div className="text-[8.5px] text-slate-400">Arterial</div>
+                </div>
+
+                <div className="p-2 rounded-xl bg-slate-50 dark:bg-[#132240] border border-slate-200/80 dark:border-slate-800 text-center">
+                  <div className="text-[9px] uppercase font-mono text-slate-400">Core Temp</div>
+                  <div className="text-xs font-black text-amber-500 font-mono mt-0.5">
+                    {liveTemp}°
+                  </div>
+                  <div className="text-[8.5px] text-slate-400">Celsius</div>
+                </div>
               </div>
 
-              {/* Quick Prompt Suggestion Chips */}
-              <div className="grid grid-cols-2 gap-1.5">
-                {[
-                  "Check a patient's health",
-                  "Analyze test results",
-                  "Create a prescription",
-                  "General medical advice"
-                ].map((chip, idx) => (
+              {/* Instant 1-Click Clinical Action Bundles */}
+              <div className="space-y-1.5">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center justify-between">
+                  <span>1-Touch Emergency Protocols</span>
+                  <span className="text-cyan-500 font-mono text-[9.5px]">Uganda MoH Verified</span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
                   <button
-                    key={idx}
                     type="button"
-                    onClick={() => handleSendMessage(chip)}
-                    className="px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-[#0c1a36] hover:bg-blue-50 dark:hover:bg-blue-900/40 border border-slate-200 dark:border-blue-900/50 text-[10px] font-semibold text-slate-700 dark:text-slate-300 text-left truncate transition-colors cursor-pointer"
+                    onClick={() =>
+                      handleTriggerEmergencyBundle(
+                        'Sepsis Six Bundle',
+                        'High-flow O2 target ≥94%, Blood cultures taken, IV broad-spectrum antibiotics, IV fluid bolus 30ml/kg, Lactate check, Urine catheter.'
+                      )
+                    }
+                    className="p-2 rounded-xl bg-slate-50 dark:bg-[#1a2d52] hover:bg-cyan-50 dark:hover:bg-[#213968] border border-slate-200 dark:border-slate-700/80 text-left cursor-pointer transition-colors"
                   >
-                    {t(chip)}
+                    <div className="text-[11px] font-bold text-slate-900 dark:text-white flex items-center gap-1">
+                      <ShieldCheck size={12} className="text-emerald-500 shrink-0" />
+                      <span className="truncate">Sepsis Six Bundle</span>
+                    </div>
+                    <div className="text-[9px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                      IV Abx · Fluids · Cultures
+                    </div>
                   </button>
-                ))}
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleTriggerEmergencyBundle(
+                        'Stroke & STEMI FAST',
+                        'Aspirin 300mg oral, 12-lead ECG review, Oxygen titrated, Blood sugar screen, Immediate CT Neuro referral.'
+                      )
+                    }
+                    className="p-2 rounded-xl bg-slate-50 dark:bg-[#1a2d52] hover:bg-cyan-50 dark:hover:bg-[#213968] border border-slate-200 dark:border-slate-700/80 text-left cursor-pointer transition-colors"
+                  >
+                    <div className="text-[11px] font-bold text-slate-900 dark:text-white flex items-center gap-1">
+                      <Heart size={12} className="text-rose-500 shrink-0" />
+                      <span className="truncate">Stroke / STEMI FAST</span>
+                    </div>
+                    <div className="text-[9px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                      ECG 12-lead · Aspirin 300mg
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleTriggerEmergencyBundle(
+                        'Asthma / Hypoxia Rescue',
+                        'High-flow O2 via non-rebreather, Salbutamol 5mg + Ipratropium 0.5mg nebulization, IV Hydrocortisone 100mg.'
+                      )
+                    }
+                    className="p-2 rounded-xl bg-slate-50 dark:bg-[#1a2d52] hover:bg-cyan-50 dark:hover:bg-[#213968] border border-slate-200 dark:border-slate-700/80 text-left cursor-pointer transition-colors"
+                  >
+                    <div className="text-[11px] font-bold text-slate-900 dark:text-white flex items-center gap-1">
+                      <Wind size={12} className="text-sky-500 shrink-0" />
+                      <span className="truncate">Asthma / Hypoxia</span>
+                    </div>
+                    <div className="text-[9px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                      Nebulizer · Corticosteroids
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleTriggerEmergencyBundle(
+                        'Pediatric Malaria Protocol',
+                        'IV/IM Artesunate 2.4 mg/kg at 0, 12, 24h, Blood smear / mRDT confirmed, 10% Dextrose for hypoglycemia.'
+                      )
+                    }
+                    className="p-2 rounded-xl bg-slate-50 dark:bg-[#1a2d52] hover:bg-cyan-50 dark:hover:bg-[#213968] border border-slate-200 dark:border-slate-700/80 text-left cursor-pointer transition-colors"
+                  >
+                    <div className="text-[11px] font-bold text-slate-900 dark:text-white flex items-center gap-1">
+                      <Stethoscope size={12} className="text-amber-500 shrink-0" />
+                      <span className="truncate">Malaria Artesunate</span>
+                    </div>
+                    <div className="text-[9px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                      Artesunate 2.4mg/kg · Glucose
+                    </div>
+                  </button>
+                </div>
               </div>
 
-              {/* Chat Input Bar */}
-              <form 
-                onSubmit={(e) => { e.preventDefault(); handleSendMessage(); }}
-                className="flex items-center gap-2 pt-1"
-              >
+              {/* Active Inpatient Ward Acuity Ticker */}
+              <div className="space-y-1 pt-1 border-t border-slate-100 dark:border-slate-800">
+                <div className="text-[9.5px] font-mono text-slate-400 flex items-center justify-between">
+                  <span>Inpatient Ward Acuity Status:</span>
+                  <span className="text-emerald-500 font-bold">18 Beds Active</span>
+                </div>
+                <div className="space-y-1">
+                  {[
+                    { bed: 'Bed 04', patient: 'Dennis O.', news: 1, note: 'Post-op Laparotomy · Day 2' },
+                    { bed: 'Bed 07', patient: 'Grace N.', news: 2, note: 'Lobar Pneumonia · IV Ceftriaxone' },
+                    { bed: 'Bed 11', patient: 'Beatrice A.', news: 0, note: 'Vital stability · Discharge ready' }
+                  ].map((row) => (
+                    <div
+                      key={row.bed}
+                      className="px-2 py-1 rounded-lg bg-slate-50/80 dark:bg-slate-900/60 flex items-center justify-between text-[10px]"
+                    >
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="font-mono font-bold text-cyan-600 dark:text-cyan-400 shrink-0">{row.bed}</span>
+                        <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">{row.patient}</span>
+                        <span className="text-slate-400 truncate hidden xs:inline">{row.note}</span>
+                      </div>
+                      <span className="px-1.5 py-0.2 rounded font-mono font-bold text-[9px] bg-slate-200 dark:bg-slate-800 shrink-0">
+                        NEWS {row.news}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Workspace Navigation Links */}
+              <div className="flex items-center gap-2 pt-1">
                 <button
                   type="button"
-                  onClick={() => setIsVoiceModalOpen(true)}
-                  className="p-2 rounded-xl bg-slate-100 dark:bg-[#0c1a36] text-blue-500 hover:bg-blue-50 dark:hover:bg-blue-900/50 transition-colors"
-                  title="Speak to Doctorian AI"
+                  onClick={() => onNavigate('symptoms')}
+                  className="flex-1 py-1.5 px-3 rounded-xl bg-gradient-to-r from-blue-600 to-cyan-600 hover:brightness-110 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer shadow-md shadow-blue-600/20"
                 >
-                  <Mic size={15} />
+                  <Stethoscope size={13} />
+                  <span>Launch Symptom Triage</span>
                 </button>
-                <input
-                  type="text"
-                  value={inputMessage}
-                  onChange={(e) => setInputMessage(e.target.value)}
-                  placeholder={t('Type your message...')}
-                  className="flex-1 px-3 py-2 bg-slate-100 dark:bg-[#0c1a36] border border-slate-200 dark:border-blue-900/50 rounded-xl text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                />
                 <button
-                  type="submit"
-                  disabled={!inputMessage.trim()}
-                  className="p-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white transition-colors cursor-pointer"
+                  type="button"
+                  onClick={() => onNavigate('records')}
+                  className="py-1.5 px-3 rounded-xl border border-slate-300 dark:border-slate-700 hover:border-cyan-400 text-slate-700 dark:text-slate-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
                 >
-                  <Send size={15} />
+                  <FileText size={13} />
+                  <span>Patient Records</span>
                 </button>
-              </form>
-
+              </div>
             </div>
 
             {/* 3C. Quick Actions (3 Cols) */}
@@ -1568,7 +1871,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 <button
                   type="button"
                   onClick={() => onNavigate('records')}
-                  className="p-3 rounded-2xl bg-blue-50/70 dark:bg-[#0c1b3a] hover:bg-blue-100/80 dark:hover:bg-blue-900/50 border border-blue-200/60 dark:border-blue-800/40 text-center flex flex-col items-center justify-center gap-1 transition-all group cursor-pointer"
+                  className="p-3 rounded-2xl bg-blue-50/70 dark:bg-[#1e2f4d] hover:bg-blue-100/80 dark:hover:bg-blue-900/50 border border-blue-200/60 dark:border-blue-800/40 text-center flex flex-col items-center justify-center gap-1 transition-all group cursor-pointer"
                 >
                   <div className="p-2 rounded-xl bg-blue-600 text-white group-hover:scale-110 transition-transform">
                     <Plus size={16} />
@@ -1579,7 +1882,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 <button
                   type="button"
                   onClick={() => onNavigate('meds')}
-                  className="p-3 rounded-2xl bg-emerald-50/70 dark:bg-[#0c1b3a] hover:bg-emerald-100/80 dark:hover:bg-blue-900/50 border border-emerald-200/60 dark:border-blue-800/40 text-center flex flex-col items-center justify-center gap-1 transition-all group cursor-pointer"
+                  className="p-3 rounded-2xl bg-emerald-50/70 dark:bg-[#1e2f4d] hover:bg-emerald-100/80 dark:hover:bg-blue-900/50 border border-emerald-200/60 dark:border-blue-800/40 text-center flex flex-col items-center justify-center gap-1 transition-all group cursor-pointer"
                 >
                   <div className="p-2 rounded-xl bg-emerald-600 text-white group-hover:scale-110 transition-transform">
                     <Pill size={16} />
@@ -1590,7 +1893,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 <button
                   type="button"
                   onClick={() => onNavigate('clinical_roadmap')}
-                  className="p-3 rounded-2xl bg-purple-50/70 dark:bg-[#0c1b3a] hover:bg-purple-100/80 dark:hover:bg-blue-900/50 border border-purple-200/60 dark:border-blue-800/40 text-center flex flex-col items-center justify-center gap-1 transition-all group cursor-pointer"
+                  className="p-3 rounded-2xl bg-purple-50/70 dark:bg-[#1e2f4d] hover:bg-purple-100/80 dark:hover:bg-blue-900/50 border border-purple-200/60 dark:border-blue-800/40 text-center flex flex-col items-center justify-center gap-1 transition-all group cursor-pointer"
                 >
                   <div className="p-2 rounded-xl bg-purple-600 text-white group-hover:scale-110 transition-transform">
                     <Calendar size={16} />
@@ -1601,7 +1904,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 <button
                   type="button"
                   onClick={() => onNavigate('diagnostic_lab')}
-                  className="p-3 rounded-2xl bg-cyan-50/70 dark:bg-[#0c1b3a] hover:bg-cyan-100/80 dark:hover:bg-blue-900/50 border border-cyan-200/60 dark:border-blue-800/40 text-center flex flex-col items-center justify-center gap-1 transition-all group cursor-pointer"
+                  className="p-3 rounded-2xl bg-cyan-50/70 dark:bg-[#1e2f4d] hover:bg-cyan-100/80 dark:hover:bg-blue-900/50 border border-cyan-200/60 dark:border-blue-800/40 text-center flex flex-col items-center justify-center gap-1 transition-all group cursor-pointer"
                 >
                   <div className="p-2 rounded-xl bg-cyan-600 text-white group-hover:scale-110 transition-transform">
                     <FlaskConical size={16} />
@@ -1612,7 +1915,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 <button
                   type="button"
                   onClick={() => setIsVideoModalOpen(true)}
-                  className="p-3 rounded-2xl bg-rose-50/70 dark:bg-[#0c1b3a] hover:bg-rose-100/80 dark:hover:bg-blue-900/50 border border-rose-200/60 dark:border-blue-800/40 text-center flex flex-col items-center justify-center gap-1 transition-all group cursor-pointer"
+                  className="p-3 rounded-2xl bg-rose-50/70 dark:bg-[#1e2f4d] hover:bg-rose-100/80 dark:hover:bg-blue-900/50 border border-rose-200/60 dark:border-blue-800/40 text-center flex flex-col items-center justify-center gap-1 transition-all group cursor-pointer"
                 >
                   <div className="p-2 rounded-xl bg-rose-600 text-white group-hover:scale-110 transition-transform">
                     <Video size={16} />
@@ -1623,7 +1926,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 <button
                   type="button"
                   onClick={() => onNavigate('diagnostic_lab')}
-                  className="p-3 rounded-2xl bg-indigo-50/70 dark:bg-[#0c1b3a] hover:bg-indigo-100/80 dark:hover:bg-blue-900/50 border border-indigo-200/60 dark:border-blue-800/40 text-center flex flex-col items-center justify-center gap-1 transition-all group cursor-pointer"
+                  className="p-3 rounded-2xl bg-indigo-50/70 dark:bg-[#1e2f4d] hover:bg-indigo-100/80 dark:hover:bg-blue-900/50 border border-indigo-200/60 dark:border-blue-800/40 text-center flex flex-col items-center justify-center gap-1 transition-all group cursor-pointer"
                 >
                   <div className="p-2 rounded-xl bg-indigo-600 text-white group-hover:scale-110 transition-transform">
                     <FileText size={16} />
@@ -1798,7 +2101,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                       key={item.id}
                       onClick={() => toggleAppointmentStatus(item.id)}
                       title="Click to toggle Done / Pending"
-                      className="p-2.5 rounded-2xl bg-slate-50 dark:bg-[#0c1a36] hover:bg-blue-50 dark:hover:bg-blue-900/40 border border-slate-200/60 dark:border-blue-900/40 flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                      className="p-2.5 rounded-2xl bg-slate-50 dark:bg-[#1e2f4d] hover:bg-blue-50 dark:hover:bg-blue-900/40 border border-slate-200/60 dark:border-blue-900/40 flex items-center justify-between gap-2 cursor-pointer transition-colors"
                     >
                       <div className="min-w-0">
                         <span className="text-[10px] font-mono font-bold text-blue-600 dark:text-cyan-400">{item.scheduled_for}</span>
@@ -2439,7 +2742,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                       const target = task.key.includes('step') ? 'vitality' : task.key.includes('rx') ? 'meds' : 'clinical_roadmap';
                       triggerFeatureFeedback(`${task.label}: ${task.statusText}`, target);
                     }}
-                    className="w-full flex items-center justify-between p-1.5 rounded-xl bg-slate-50 dark:bg-[#0c1a36] hover:bg-blue-500/10 border border-cyan-500/15 cursor-pointer text-left transition-colors"
+                    className="w-full flex items-center justify-between p-1.5 rounded-xl bg-slate-50 dark:bg-[#1e2f4d] hover:bg-blue-500/10 border border-cyan-500/15 cursor-pointer text-left transition-colors"
                   >
                     <div className="min-w-0 pr-2">
                       <p className="font-bold text-slate-800 dark:text-white truncate text-[10.5px]">{task.label}</p>
@@ -2471,7 +2774,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   type="button"
                   whileTap={{ scale: 0.96 }}
                   onClick={() => triggerFeatureFeedback('Opening Symptom Checker', 'symptoms')}
-                  className="w-full p-2 rounded-xl bg-blue-50/80 dark:bg-[#0c1a36] hover:bg-blue-100 dark:hover:bg-blue-900/40 text-blue-700 dark:text-cyan-300 text-[11px] font-bold flex items-center justify-between transition-all cursor-pointer group"
+                  className="w-full p-2 rounded-xl bg-blue-50/80 dark:bg-[#1e2f4d] hover:bg-blue-100 dark:hover:bg-blue-900/40 text-blue-700 dark:text-cyan-300 text-[11px] font-bold flex items-center justify-between transition-all cursor-pointer group"
                 >
                   <span className="flex items-center gap-2">
                     <span className="w-5.5 h-5.5 rounded-lg bg-blue-600 text-white flex items-center justify-center text-[11px] group-hover:scale-110 transition-transform">🩺</span>
@@ -2484,7 +2787,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   type="button"
                   whileTap={{ scale: 0.96 }}
                   onClick={() => triggerFeatureFeedback('Opening Health Data Analytics', 'vitality')}
-                  className="w-full p-2 rounded-xl bg-emerald-50/80 dark:bg-[#0c1a36] hover:bg-emerald-100 dark:hover:bg-blue-900/40 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold flex items-center justify-between transition-all cursor-pointer group"
+                  className="w-full p-2 rounded-xl bg-emerald-50/80 dark:bg-[#1e2f4d] hover:bg-emerald-100 dark:hover:bg-blue-900/40 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold flex items-center justify-between transition-all cursor-pointer group"
                 >
                   <span className="flex items-center gap-2">
                     <span className="w-5.5 h-5.5 rounded-lg bg-emerald-600 text-white flex items-center justify-center text-[11px] group-hover:scale-110 transition-transform">📊</span>
@@ -2497,7 +2800,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   type="button"
                   whileTap={{ scale: 0.96 }}
                   onClick={() => triggerFeatureFeedback('Opening Patient Records', 'records')}
-                  className="w-full p-2 rounded-xl bg-purple-50/80 dark:bg-[#0c1a36] hover:bg-purple-100 dark:hover:bg-blue-900/40 text-purple-700 dark:text-purple-300 text-[11px] font-bold flex items-center justify-between transition-all cursor-pointer group"
+                  className="w-full p-2 rounded-xl bg-purple-50/80 dark:bg-[#1e2f4d] hover:bg-purple-100 dark:hover:bg-blue-900/40 text-purple-700 dark:text-purple-300 text-[11px] font-bold flex items-center justify-between transition-all cursor-pointer group"
                 >
                   <span className="flex items-center gap-2">
                     <span className="w-5.5 h-5.5 rounded-lg bg-purple-600 text-white flex items-center justify-center text-[11px] group-hover:scale-110 transition-transform">📁</span>
@@ -2509,7 +2812,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </div>
 
             {/* 4. Compact "Your Data is Safe" Card */}
-            <div className="p-3.5 rounded-2xl bg-gradient-to-br from-[#0c2340] via-[#091b33] to-[#040e1e] text-white shadow-md flex flex-col justify-between space-y-2 relative overflow-hidden border border-cyan-500/30">
+            <div className="p-3.5 rounded-2xl bg-gradient-to-br from-[#1b355c] via-[#172c4d] to-[#12223d] text-white shadow-md flex flex-col justify-between space-y-2 relative overflow-hidden border border-cyan-400/25">
               <div className="flex items-center gap-2 relative z-10">
                 <div className="w-6.5 h-6.5 rounded-lg bg-emerald-500/20 text-emerald-400 flex items-center justify-center">
                   <ShieldCheck size={14} />
@@ -2585,7 +2888,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </div>
             <button
               type="button"
-              onClick={() => { setIsEmergencyCalling(false); setEmergencyCountdown(null); }}
+              onClick={cancelEmergencyCall}
               className="px-6 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold cursor-pointer"
             >
               Cancel Call
@@ -2598,18 +2901,18 @@ export const Dashboard: React.FC<DashboardProps> = ({
       {/* ========================================================================= */}
       {isSensorModalOpen && (
         <div className="fixed inset-0 z-[250] bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="bg-[#071329] border border-blue-500/40 rounded-3xl max-w-2xl w-full p-6 text-white space-y-5 shadow-2xl overflow-hidden relative">
+          <div className="bg-[#182642] border border-blue-400/30 rounded-3xl max-w-2xl w-full p-6 text-white space-y-5 shadow-2xl overflow-hidden relative">
             {/* Modal Header */}
-            <div className="flex items-center justify-between border-b border-blue-900/50 pb-4">
+            <div className="flex items-center justify-between border-b border-slate-700/60 pb-4">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-2xl bg-cyan-500/20 text-cyan-300 border border-cyan-400/40 flex items-center justify-center shadow-lg">
-                  <Radio size={22} className="animate-pulse" />
+                  <Radio size={22} />
                 </div>
                 <div>
                   <h3 className="text-base font-black tracking-tight text-white">
                     Medical Sensors & Machine Nexus
                   </h3>
-                  <p className="text-[11px] text-slate-400">
+                  <p className="text-[11px] text-slate-300">
                     Real-time hardware bridge for Arduino, ESP32, BLE & Hospital Bio-Telemetry
                   </p>
                 </div>
@@ -2617,14 +2920,14 @@ export const Dashboard: React.FC<DashboardProps> = ({
               <button
                 type="button"
                 onClick={() => setIsSensorModalOpen(false)}
-                className="p-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white transition-colors cursor-pointer"
+                className="p-1.5 rounded-xl bg-slate-700/60 hover:bg-slate-600/70 text-slate-300 hover:text-white transition-colors cursor-pointer"
               >
                 <X size={18} />
               </button>
             </div>
 
             {/* Current Hardware Link Status */}
-            <div className="p-4 rounded-2xl bg-[#0c1f44] border border-blue-800/60 flex items-center justify-between">
+            <div className="p-4 rounded-2xl bg-[#1f3154] border border-slate-600/50 flex items-center justify-between">
               <div className="space-y-1">
                 <div className="flex items-center gap-2">
                   <span className={`w-2.5 h-2.5 rounded-full ${arduino?.connection?.connected ? 'bg-emerald-400 animate-ping' : 'bg-slate-500'}`} />

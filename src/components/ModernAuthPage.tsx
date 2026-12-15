@@ -872,21 +872,21 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
   };
 
   return (
-    <div className="h-[100dvh] w-full relative overflow-y-auto overflow-x-hidden overscroll-y-contain scroll-smooth bg-[#020817] text-white">
-      {/* Fixed Backdrop & High-tech Cybernetic Overlays */}
+    <div className="h-[100dvh] w-full relative overflow-y-auto overflow-x-hidden overscroll-y-contain scroll-smooth bg-[#16294b] text-white">
+      {/* Fixed Backdrop & Soft Twilight Sapphire Overlays */}
       <div
         aria-hidden="true"
         className="fixed inset-0 pointer-events-none z-0"
         style={{
-          backgroundImage: `radial-gradient(ellipse at 50% 20%, rgba(3, 105, 161, 0.28) 0%, rgba(2, 6, 23, 0.88) 75%), url('/doctorian_auth_bg.jpg')`,
+          backgroundImage: `radial-gradient(ellipse at 50% 20%, rgba(14, 165, 233, 0.26) 0%, rgba(22, 41, 75, 0.78) 78%), url('/doctorian_auth_bg.jpg')`,
           backgroundSize: 'cover',
           backgroundPosition: 'center',
           backgroundRepeat: 'no-repeat'
         }}
       >
-        <div className="absolute inset-0 bg-gradient-to-b from-[#020817]/70 via-[#020b22]/75 to-[#020817]/95" />
-        <div className="absolute inset-0 bg-[radial-gradient(circle_at_20%_40%,rgba(6,182,212,0.14),transparent_45%)]" />
-        <div className="absolute inset-0 bg-[radial-gradient(circle_at_80%_40%,rgba(59,130,246,0.14),transparent_45%)]" />
+        <div className="absolute inset-0 bg-gradient-to-b from-[#132546]/55 via-[#182e57]/52 to-[#122240]/75" />
+        <div className="absolute inset-0 bg-[radial-gradient(circle_at_20%_40%,rgba(56,189,248,0.18),transparent_48%)]" />
+        <div className="absolute inset-0 bg-[radial-gradient(circle_at_80%_40%,rgba(59,130,246,0.18),transparent_48%)]" />
       </div>
 
       <div className="min-h-full w-full relative z-10 flex flex-col justify-between">

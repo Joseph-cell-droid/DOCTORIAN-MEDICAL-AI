@@ -3,97 +3,165 @@ import React from 'react';
 interface ScenicBackdropProps {
   isDarkMode: boolean;
   bgImageUrl?: string;
+  theme?: string;
+  compact?: boolean;
 }
 
-export const ScenicSunriseHorizon: React.FC<ScenicBackdropProps> = ({ isDarkMode, bgImageUrl }) => {
+export const ScenicSunriseHorizon: React.FC<ScenicBackdropProps> = ({
+  isDarkMode,
+  bgImageUrl,
+  theme = 'daylight',
+  compact = false
+}) => {
+  const [imgFailed, setImgFailed] = React.useState(false);
+
+  React.useEffect(() => {
+    setImgFailed(false);
+  }, [bgImageUrl]);
+
+  const hasBg = Boolean(bgImageUrl && bgImageUrl.trim().length > 0 && !imgFailed);
+
+  const pageCanvasHex = React.useMemo(() => {
+    if (theme === 'night') return '#0c1a36';
+    if (isDarkMode) return '#111e38';
+    if (theme === 'emerald') return '#f0fdf4';
+    if (theme === 'cyber') return '#f5f3ff';
+    if (theme === 'indigo') return '#eef2ff';
+    return '#f4f8ff';
+  }, [theme, isDarkMode]);
+
+  const themeGradientClass = (() => {
+    switch (theme) {
+      case 'night':
+        return 'bg-gradient-to-b from-[#071226] via-[#10264c] to-[#0c1a36]';
+      case 'cyber':
+        return isDarkMode
+          ? 'bg-gradient-to-b from-[#2a1252] via-[#4c1d95] to-[#111e38]'
+          : 'bg-gradient-to-b from-[#6d28d9] via-[#a78bfa] to-[#f5f3ff]';
+      case 'emerald':
+        return isDarkMode
+          ? 'bg-gradient-to-b from-[#052e24] via-[#065f46] to-[#111e38]'
+          : 'bg-gradient-to-b from-[#059669] via-[#6ee7b7] to-[#f0fdf4]';
+      case 'indigo':
+        return isDarkMode
+          ? 'bg-gradient-to-b from-[#1e1b4b] via-[#3730a3] to-[#111e38]'
+          : 'bg-gradient-to-b from-[#4338ca] via-[#818cf8] to-[#eef2ff]';
+      case 'daylight':
+      default:
+        return isDarkMode
+          ? 'bg-gradient-to-b from-[#142544] via-[#1c345e] to-[#111e38]'
+          : 'bg-gradient-to-b from-[#1a7bf8] via-[#6cb7ff] to-[#f4f8ff]';
+    }
+  })();
+
+  const accentGlow = (() => {
+    if (theme === 'cyber') return 'radial-gradient(circle, rgba(217,70,239,0.45) 0%, rgba(139,92,246,0.18) 50%, transparent 76%)';
+    if (theme === 'emerald') return 'radial-gradient(circle, rgba(52,211,153,0.45) 0%, rgba(16,185,129,0.18) 50%, transparent 76%)';
+    if (theme === 'indigo') return 'radial-gradient(circle, rgba(129,140,248,0.45) 0%, rgba(79,70,229,0.18) 50%, transparent 76%)';
+    if (theme === 'night' || isDarkMode) return 'radial-gradient(circle, rgba(56,189,248,0.34) 0%, rgba(37,99,235,0.12) 55%, transparent 75%)';
+    return 'radial-gradient(circle, rgba(255,248,204,0.88) 0%, rgba(255,212,110,0.5) 35%, rgba(255,180,85,0.15) 60%, transparent 78%)';
+  })();
+
   return (
     <div
       aria-hidden="true"
-      className="pointer-events-none absolute inset-x-0 top-0 h-[310px] sm:h-[360px] overflow-hidden select-none"
+      className={`pointer-events-none absolute inset-x-0 top-0 overflow-hidden select-none transition-all duration-500 ${
+        compact ? 'h-[230px] sm:h-[260px]' : 'h-[400px] sm:h-[470px] lg:h-[520px]'
+      }`}
+      style={{
+        maskImage: 'linear-gradient(to bottom, #000 0%, #000 62%, transparent 100%)',
+        WebkitMaskImage: 'linear-gradient(to bottom, #000 0%, #000 62%, transparent 100%)'
+      }}
     >
-      {/* 4K Aesthetic/Natural Background Image if Selected */}
-      {bgImageUrl && (
+      {/* 4K Aesthetic/Natural Background Image fitted smoothly across viewport */}
+      {hasBg && (
         <div className="absolute inset-0 z-0">
           <img
             src={bgImageUrl}
-            alt="4K Background"
+            alt="Search workspace scenic backdrop"
             referrerPolicy="no-referrer"
-            className="w-full h-full object-cover opacity-38 filter brightness-95 contrast-105"
+            onError={() => setImgFailed(true)}
+            className={`w-full h-full object-cover object-center transition-all duration-500 ${
+              isDarkMode ? 'opacity-72 brightness-75 saturate-110' : 'opacity-90 brightness-100 saturate-105'
+            }`}
           />
         </div>
       )}
 
-      {/* Sky Atmospheric Gradient */}
+      {/* Atmospheric Theme Scrim for Crisp Headline & Bar Legibility */}
       <div
-        className={`absolute inset-0 transition-colors duration-300 ${
-          isDarkMode
-            ? 'bg-gradient-to-b from-[#07152e] via-[#0d2754] to-[#0a1628]'
-            : 'bg-gradient-to-b from-[#1a7bf8] via-[#6cb7ff] to-[#d9ecff]'
+        className={`absolute inset-0 transition-all duration-300 ${themeGradientClass} ${
+          hasBg ? (isDarkMode ? 'opacity-45' : 'opacity-30') : 'opacity-100'
         }`}
       />
 
-      {/* Sunrise Golden Sunburst Glow (Right Horizon) */}
+      {/* Top Scrim for Top Control Bar Contrast */}
       <div
-        className="absolute right-[4%] sm:right-[10%] top-[125px] sm:top-[135px] w-72 h-72 rounded-full blur-2xl opacity-90"
+        className="absolute inset-x-0 top-0 h-24"
         style={{
           background: isDarkMode
-            ? 'radial-gradient(circle, rgba(56,189,248,0.38) 0%, rgba(37,99,235,0.12) 55%, transparent 75%)'
-            : 'radial-gradient(circle, rgba(255,248,204,0.95) 0%, rgba(255,212,110,0.65) 35%, rgba(255,180,85,0.2) 60%, transparent 78%)'
+            ? 'linear-gradient(to bottom, rgba(10, 22, 46, 0.52), transparent)'
+            : 'linear-gradient(to bottom, rgba(15, 52, 118, 0.22), transparent)'
         }}
       />
 
-      {/* Panorama Vector Scene: Clouds, Distant Peaks, Forested Shores, Sunlit Lake */}
+      {/* Horizon Atmospheric Glow */}
+      <div
+        className="absolute right-[4%] sm:right-[10%] top-[105px] sm:top-[125px] w-72 h-72 rounded-full blur-2xl opacity-75"
+        style={{ background: accentGlow }}
+      />
+
+      {/* Panorama Vector Scene: Fallback or subtle atmospheric layer */}
       <svg
         viewBox="0 0 1440 420"
         preserveAspectRatio="xMidYMid slice"
-        className="absolute inset-0 w-full h-full"
+        className={`absolute inset-0 w-full h-full transition-opacity duration-300 ${hasBg ? 'opacity-0' : 'opacity-100'}`}
       >
         <defs>
           <linearGradient id="hubSkyOverlay" x1="0" y1="0" x2="0.8" y2="1">
-            <stop offset="0%" stopColor={isDarkMode ? '#091a38' : '#1b7df8'} stopOpacity="0.95" />
-            <stop offset="52%" stopColor={isDarkMode ? '#113063' : '#73bcff'} stopOpacity="0.55" />
-            <stop offset="100%" stopColor={isDarkMode ? '#0a192f' : '#fef2d0'} stopOpacity="0.72" />
+            <stop offset="0%" stopColor={theme === 'cyber' ? '#3b0764' : theme === 'emerald' ? '#064e3b' : theme === 'indigo' ? '#1e1b4b' : isDarkMode || theme === 'night' ? '#091a38' : '#1b7df8'} stopOpacity="0.95" />
+            <stop offset="52%" stopColor={theme === 'cyber' ? '#6d28d9' : theme === 'emerald' ? '#10b981' : theme === 'indigo' ? '#4f46e5' : isDarkMode || theme === 'night' ? '#113063' : '#73bcff'} stopOpacity="0.55" />
+            <stop offset="100%" stopColor={isDarkMode || theme === 'night' ? '#0a192f' : '#fef2d0'} stopOpacity="0.72" />
           </linearGradient>
 
           <linearGradient id="hubMountainFar" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor={isDarkMode ? '#1e3a6d' : '#6fa8e8'} />
-            <stop offset="100%" stopColor={isDarkMode ? '#10254a' : '#4a85d0'} />
+            <stop offset="0%" stopColor={isDarkMode || theme === 'night' ? '#1e3a6d' : '#6fa8e8'} />
+            <stop offset="100%" stopColor={isDarkMode || theme === 'night' ? '#10254a' : '#4a85d0'} />
           </linearGradient>
 
           <linearGradient id="hubMountainMid" x1="0" y1="0" x2="1" y2="0.6">
-            <stop offset="0%" stopColor={isDarkMode ? '#142f5c' : '#2f6ec4'} />
-            <stop offset="60%" stopColor={isDarkMode ? '#193b70' : '#4482d2'} />
-            <stop offset="100%" stopColor={isDarkMode ? '#1f4478' : '#75a5de'} />
+            <stop offset="0%" stopColor={isDarkMode || theme === 'night' ? '#142f5c' : '#2f6ec4'} />
+            <stop offset="60%" stopColor={isDarkMode || theme === 'night' ? '#193b70' : '#4482d2'} />
+            <stop offset="100%" stopColor={isDarkMode || theme === 'night' ? '#1f4478' : '#75a5de'} />
           </linearGradient>
 
           <linearGradient id="hubForestLeft" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor={isDarkMode ? '#0d333c' : '#256b45'} />
-            <stop offset="100%" stopColor={isDarkMode ? '#072027' : '#13472c'} />
+            <stop offset="0%" stopColor={isDarkMode || theme === 'night' ? '#0d333c' : '#256b45'} />
+            <stop offset="100%" stopColor={isDarkMode || theme === 'night' ? '#072027' : '#13472c'} />
           </linearGradient>
 
           <linearGradient id="hubLakeWater" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor={isDarkMode ? '#0b254d' : '#2d7be0'} />
-            <stop offset="45%" stopColor={isDarkMode ? '#091b38' : '#7eb6f2'} />
-            <stop offset="100%" stopColor={isDarkMode ? '#060d1c' : '#f4f8ff'} />
+            <stop offset="0%" stopColor={isDarkMode || theme === 'night' ? '#142d56' : '#2d7be0'} />
+            <stop offset="45%" stopColor={isDarkMode || theme === 'night' ? '#122544' : '#7eb6f2'} />
+            <stop offset="100%" stopColor={pageCanvasHex} />
           </linearGradient>
 
           <radialGradient id="hubSunDisc" cx="50%" cy="50%" r="50%">
             <stop offset="0%" stopColor="#ffffff" />
-            <stop offset="40%" stopColor={isDarkMode ? '#bae6fd' : '#fff3b0'} />
-            <stop offset="100%" stopColor={isDarkMode ? '#38bdf8' : '#fbbf24'} stopOpacity="0" />
+            <stop offset="40%" stopColor={isDarkMode || theme === 'night' ? '#bae6fd' : '#fff3b0'} />
+            <stop offset="100%" stopColor={isDarkMode || theme === 'night' ? '#38bdf8' : '#fbbf24'} stopOpacity="0" />
           </radialGradient>
 
           <linearGradient id="hubLakeSunReflect" x1="0.5" y1="0" x2="0.5" y2="1">
-            <stop offset="0%" stopColor={isDarkMode ? '#38bdf8' : '#fde68a'} stopOpacity="0.72" />
-            <stop offset="65%" stopColor={isDarkMode ? '#1d4ed8' : '#fed7aa'} stopOpacity="0.28" />
-            <stop offset="100%" stopColor={isDarkMode ? '#060d1c' : '#f4f8ff'} stopOpacity="0" />
+            <stop offset="0%" stopColor={isDarkMode || theme === 'night' ? '#38bdf8' : '#fde68a'} stopOpacity="0.72" />
+            <stop offset="65%" stopColor={isDarkMode || theme === 'night' ? '#1d4ed8' : '#fed7aa'} stopOpacity="0.28" />
+            <stop offset="100%" stopColor={pageCanvasHex} stopOpacity="0" />
           </linearGradient>
         </defs>
 
         <rect width="1440" height="420" fill="url(#hubSkyOverlay)" />
 
-        {/* Soft Fluffy Clouds */}
-        <g opacity={isDarkMode ? 0.16 : 0.88} fill="#ffffff">
+        <g opacity={isDarkMode || theme === 'night' ? 0.16 : 0.88} fill="#ffffff">
           <ellipse cx="140" cy="145" rx="135" ry="40" />
           <ellipse cx="220" cy="128" rx="95" ry="44" />
           <ellipse cx="85" cy="162" rx="100" ry="30" />
@@ -103,7 +171,6 @@ export const ScenicSunriseHorizon: React.FC<ScenicBackdropProps> = ({ isDarkMode
           <ellipse cx="980" cy="150" rx="90" ry="22" opacity="0.65" />
         </g>
 
-        {/* Stars (visible only in dark mode) */}
         {isDarkMode && (
           <g fill="#e0f2fe" opacity="0.65">
             <circle cx="190" cy="48" r="1.5" />
@@ -115,35 +182,19 @@ export const ScenicSunriseHorizon: React.FC<ScenicBackdropProps> = ({ isDarkMode
           </g>
         )}
 
-        {/* Distant Blue Mountain Range */}
         <path
           d="M0 245 L110 210 L215 186 L340 218 L475 204 L615 224 L760 214 L915 226 L1080 218 L1245 202 L1365 215 L1440 205 L1440 268 L0 268 Z"
           fill="url(#hubMountainFar)"
           opacity="0.92"
         />
 
-        {/* Sunrise Disc on Right Horizon Saddle */}
         <circle cx="1240" cy="222" r="64" fill="url(#hubSunDisc)" />
 
-        {/* Midground Ridge Silhouettes */}
         <path
           d="M0 258 L80 222 L175 196 L285 228 L420 215 L540 238 L710 232 L855 246 L1015 236 L1160 242 L1335 224 L1440 234 L1440 270 L0 270 Z"
           fill="url(#hubMountainMid)"
         />
 
-        {/* Sunlit Snow / Ridge Highlights */}
-        <path
-          d="M175 196 L210 220 L158 228 L135 214 Z"
-          fill="#ffffff"
-          opacity={isDarkMode ? 0.14 : 0.34}
-        />
-        <path
-          d="M1335 224 L1372 240 L1305 245 Z"
-          fill={isDarkMode ? '#38bdf8' : '#fef08a'}
-          opacity="0.35"
-        />
-
-        {/* Left & Right Forested Hills Meeting the Lake */}
         <path
           d="M0 236 Q95 234 185 248 Q265 258 340 268 L0 268 Z"
           fill="url(#hubForestLeft)"
@@ -153,29 +204,16 @@ export const ScenicSunriseHorizon: React.FC<ScenicBackdropProps> = ({ isDarkMode
           fill="url(#hubForestLeft)"
         />
 
-        {/* Calm Glassy Lake Surface Transitioning Into Bright Canvas */}
         <rect x="0" y="266" width="1440" height="154" fill="url(#hubLakeWater)" />
-
-        {/* Sunrise Reflection Path on Lake */}
         <polygon points="1165,266 1315,266 1390,415 1030,415" fill="url(#hubLakeSunReflect)" />
-
-        {/* Subtle Horizontal Water Shimmer Lines */}
-        <g stroke="#ffffff" strokeLinecap="round" opacity={isDarkMode ? 0.14 : 0.42}>
-          <line x1="1185" y1="278" x2="1285" y2="278" strokeWidth="2.5" />
-          <line x1="1145" y1="290" x2="1305" y2="290" strokeWidth="2" />
-          <line x1="1115" y1="304" x2="1310" y2="304" strokeWidth="1.6" />
-          <line x1="160" y1="286" x2="310" y2="286" strokeWidth="1.5" opacity="0.35" />
-          <line x1="420" y1="296" x2="640" y2="296" strokeWidth="1.5" opacity="0.25" />
-        </g>
       </svg>
 
-      {/* Smooth Lower Horizon Blend into Page Background */}
+      {/* Seamless Theme-Matched Bottom Blend */}
       <div
-        className={`absolute inset-x-0 bottom-0 h-28 ${
-          isDarkMode
-            ? 'bg-gradient-to-t from-[#060d1c] via-[#060d1c]/70 to-transparent'
-            : 'bg-gradient-to-t from-[#f4f8ff] via-[#f4f8ff]/75 to-transparent'
-        }`}
+        className="absolute inset-x-0 bottom-0 h-36"
+        style={{
+          background: `linear-gradient(to top, ${pageCanvasHex} 0%, rgba(255,255,255,0) 100%)`
+        }}
       />
     </div>
   );

@@ -39,6 +39,7 @@ import {
   Download,
   Sliders,
   Dumbbell,
+  Languages,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { BioTelemetryRangeTooltip } from './BioTelemetryRangeTooltip';
@@ -947,6 +948,34 @@ export const CLINICAL_MODULES_REGISTRY: IntelligentAppButtonItem[] = [
       activeBg: 'bg-cyan-600/[0.12] dark:bg-cyan-500/[0.18]',
       activeBorder: 'border-cyan-500 dark:border-cyan-400',
       activeRing: 'ring-1 ring-cyan-500/30',
+    },
+  },
+
+  // 30. African Languages AI & Translator (Sunbird AI) - Orange / Amber
+  {
+    id: 'training',
+    label: 'African Languages AI',
+    subtitle: 'Sunbird AI translator, STT & TTS',
+    category: 'diagnostics',
+    categoryLabel: 'Translator',
+    icon: Languages,
+    badge: 'SUNBIRD AI',
+    intelligenceTag: 'Sunbird AI · 5+ Ugandan Languages',
+    guidelineCompliance: 'Clinical Dosage Preservation Standard',
+    clinicalCapabilities: ['Translate Content', 'Transcribe Audio', 'Generate Speech', 'Conversational AI'],
+    priorityLevel: 'high',
+    theme: {
+      borderColor: 'border-orange-200/80',
+      darkBorderColor: 'dark:border-orange-900/50',
+      hoverBorderColor: 'hover:border-orange-500 dark:hover:border-orange-400',
+      hoverBg: 'hover:bg-orange-500/[0.06] dark:hover:bg-orange-400/[0.08]',
+      iconGradient: 'from-orange-500 to-amber-600',
+      iconShadow: 'shadow-orange-500/25',
+      accentColor: 'orange',
+      badgeColor: 'bg-orange-500/10 text-orange-700 dark:text-orange-300 border-orange-300/80 dark:border-orange-800/60',
+      activeBg: 'bg-orange-500/[0.12] dark:bg-orange-500/[0.18]',
+      activeBorder: 'border-orange-500 dark:border-orange-400',
+      activeRing: 'ring-1 ring-orange-500/30',
     },
   },
 ];

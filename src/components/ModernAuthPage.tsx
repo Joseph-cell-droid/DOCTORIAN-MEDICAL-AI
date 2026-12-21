@@ -119,6 +119,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
     role: string;
     displayName?: string;
     previewCode?: string;
+    previewVerifyLink?: string;
     activeTrustedDevicesCount?: number;
     message?: string;
     flow: 'login' | 'signup';
@@ -200,13 +201,15 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
   const [forgotEmail, setForgotEmail] = useState('');
   const [forgotStep, setForgotStep] = useState<'request' | 'verify' | 'reset'>('request');
   const [resetCode, setResetCode] = useState('');
-  const [recoveryChannel, setRecoveryChannel] = useState<'sms' | 'email'>('sms');
+  const [recoveryChannel, setRecoveryChannel] = useState<'sms' | 'email'>('email');
   const [recoveryVerifyMode, setRecoveryVerifyMode] = useState<'otp' | 'backup_code'>('otp');
   const [backupKeyInput, setBackupKeyInput] = useState('');
   const [maskedPhoneNotice, setMaskedPhoneNotice] = useState<string | null>(null);
   const [recoveryModalError, setRecoveryModalError] = useState<string | null>(null);
   const [recoveryModalSuccess, setRecoveryModalSuccess] = useState<string | null>(null);
   const [forgotPreviewCode, setForgotPreviewCode] = useState<string | null>(null);
+  const [forgotPreviewVerifyLink, setForgotPreviewVerifyLink] = useState<string | null>(null);
+  const [isSendingMagicLink, setIsSendingMagicLink] = useState(false);
   const [recoveryLockedOut, setRecoveryLockedOut] = useState(false);
   const [newPassword, setNewPassword] = useState('');
   const [newPasswordConfirm, setNewPasswordConfirm] = useState('');
@@ -469,6 +472,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
           role: result.role,
           displayName: result.displayName,
           previewCode: result.previewCode,
+          previewVerifyLink: result.previewVerifyLink,
           activeTrustedDevicesCount: result.activeTrustedDevicesCount,
           message: result.message,
           flow: 'login'
@@ -628,6 +632,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
           role: result.role,
           displayName: result.displayName,
           previewCode: result.previewCode,
+          previewVerifyLink: result.previewVerifyLink,
           activeTrustedDevicesCount: result.activeTrustedDevicesCount,
           message: result.message,
           flow: 'signup'
@@ -733,12 +738,17 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
       if (twoWayChallenge.flow === 'login') {
         const result: any = await api.auth.login(loginIdentifier.trim(), loginPassword);
         if (result?.challengeId) {
-          setTwoWayChallenge((prev) => prev ? { ...prev, challengeId: result.challengeId, previewCode: result.previewCode } : null);
+          setTwoWayChallenge((prev) => prev ? {
+            ...prev,
+            challengeId: result.challengeId,
+            previewCode: result.previewCode,
+            previewVerifyLink: result.previewVerifyLink
+          } : null);
           setResendCooldown(60);
-          setSuccessMessage(`Fresh Two-Way Verification Code dispatched to ${twoWayChallenge.email}.`);
+          setSuccessMessage(`Fresh Gmail verification link & code dispatched to ${twoWayChallenge.email}.`);
         }
       } else {
-        setSuccessMessage(`Please resubmit registration to obtain a fresh verification code.`);
+        setSuccessMessage(`Please resubmit registration to obtain a fresh verification link.`);
         setActiveCard('signup');
       }
     } catch (err: any) {
@@ -748,13 +758,44 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
     }
   };
 
-  // Multi-factor Account Recovery flow (SMS OTP / Security Challenge / Emergency Backup Key / Admin Escalation)
+  const handleSendMagicLink = async (identifier: string, purpose: 'login' | 'recovery' = 'login') => {
+    const clean = identifier.trim();
+    if (!clean) {
+      if (purpose === 'recovery') setRecoveryModalError('Please enter your registered Gmail, email, or phone first.');
+      else setError('Please enter your registered Gmail or email address first.');
+      return;
+    }
+    setIsSendingMagicLink(true);
+    setRecoveryModalError(null);
+    setError(null);
+    try {
+      const res = await api.auth.sendMagicLink(clean, purpose);
+      if (purpose === 'recovery') {
+        setForgotPreviewVerifyLink(res.previewVerifyLink || null);
+        setRecoveryModalSuccess(res.message || 'One-click Gmail verification link sent.');
+      } else {
+        if (res.previewVerifyLink) {
+          setTwoWayChallenge((prev) => prev ? { ...prev, previewVerifyLink: res.previewVerifyLink } : null);
+        }
+        setSuccessMessage(res.message || 'One-click Gmail verification link sent. Tap it to sign in automatically.');
+      }
+    } catch (err: any) {
+      const msg = err?.message || 'Could not send Gmail verification link.';
+      if (purpose === 'recovery') setRecoveryModalError(msg);
+      else setError(msg);
+    } finally {
+      setIsSendingMagicLink(false);
+    }
+  };
+
+  // Multi-factor Account Recovery flow (Gmail Link / Email / SMS OTP / Emergency Backup Key / Admin Escalation)
   const handleForgotSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setRecoveryModalError(null);
     setRecoveryModalSuccess(null);
     setForgotPreviewCode(null);
+    setForgotPreviewVerifyLink(null);
     setSuccessMessage(null);
     setRecoveryLockedOut(false);
     if (!forgotEmail.trim()) {
@@ -766,9 +807,10 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
       const res = await api.auth.forgotPassword(forgotEmail.trim(), recoveryChannel);
       setMaskedPhoneNotice(res.maskedPhone || null);
       setForgotPreviewCode(res.previewCode || null);
+      setForgotPreviewVerifyLink(res.previewVerifyLink || null);
       setResetCode('');
       setBackupKeyInput('');
-      setRecoveryModalSuccess(res.message || "Recovery challenge issued.");
+      setRecoveryModalSuccess(res.message || "Recovery link & challenge issued.");
       setForgotStep('verify');
     } catch (err: any) {
       setRecoveryModalError(err.message || "Failed to dispatch recovery challenge.");
@@ -2240,6 +2282,28 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                       </>
                     )}
                   </button>
+
+                  {twoWayChallenge?.email && (
+                    <button
+                      type="button"
+                      disabled={isSendingMagicLink}
+                      onClick={() => handleSendMagicLink(twoWayChallenge.email, 'login')}
+                      className="w-full py-2.5 px-4 rounded-xl bg-emerald-500/15 border border-emerald-400/35 hover:bg-emerald-500/25 text-emerald-200 font-semibold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      <Mail size={14} />
+                      <span>{isSendingMagicLink ? 'Sending Gmail link...' : 'Send One-Click Gmail Sign-In Link'}</span>
+                    </button>
+                  )}
+
+                  {twoWayChallenge?.previewVerifyLink && (
+                    <a
+                      href={twoWayChallenge.previewVerifyLink}
+                      className="w-full py-2 px-3 rounded-xl bg-cyan-500/10 border border-cyan-400/30 hover:bg-cyan-500/20 text-cyan-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                    >
+                      <CheckCircle2 size={13} />
+                      <span>Open Preview Verification Link (Auto-Login)</span>
+                    </a>
+                  )}
                 </form>
 
                 {/* Resend & Back Actions */}
@@ -2527,8 +2591,26 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                     disabled={isLoading}
                     className="w-full py-3 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 font-bold text-sm text-white hover:from-cyan-400 hover:to-blue-500 transition-all flex items-center justify-center gap-2 cursor-pointer"
                   >
-                    {isLoading ? <DoctorianLoader size={16} className="text-white" /> : 'Issue Recovery Challenge'}
+                    {isLoading ? <DoctorianLoader size={16} className="text-white" /> : 'Send Gmail Verification Link & Code'}
                   </button>
+                  <button
+                    type="button"
+                    disabled={isSendingMagicLink || !forgotEmail.trim()}
+                    onClick={() => handleSendMagicLink(forgotEmail, 'recovery')}
+                    className="w-full py-2.5 rounded-xl bg-emerald-500/15 border border-emerald-400/35 hover:bg-emerald-500/25 text-emerald-200 font-semibold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    <Mail size={14} />
+                    <span>{isSendingMagicLink ? 'Sending link...' : 'Email One-Click Sign-In Link Only'}</span>
+                  </button>
+                  {forgotPreviewVerifyLink && (
+                    <a
+                      href={forgotPreviewVerifyLink}
+                      className="w-full py-2 px-3 rounded-xl bg-cyan-500/10 border border-cyan-400/30 hover:bg-cyan-500/20 text-cyan-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                    >
+                      <CheckCircle2 size={13} />
+                      <span>Open Preview Recovery Link (Auto-Login)</span>
+                    </a>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -2595,6 +2677,16 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                       <span>Development OTP Preview:</span>
                       <span className="font-mono font-bold tracking-widest text-white">{forgotPreviewCode}</span>
                     </div>
+                  )}
+
+                  {forgotPreviewVerifyLink && (
+                    <a
+                      href={forgotPreviewVerifyLink}
+                      className="w-full py-2 px-3 rounded-xl bg-emerald-500/15 border border-emerald-400/35 hover:bg-emerald-500/25 text-emerald-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                    >
+                      <CheckCircle2 size={13} />
+                      <span>Tap Preview Gmail Link to Sign In Automatically</span>
+                    </a>
                   )}
 
                   {recoveryVerifyMode === 'otp' ? (

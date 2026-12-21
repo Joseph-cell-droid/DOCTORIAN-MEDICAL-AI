@@ -1854,7 +1854,7 @@ export const api = {
       const data = await res.json();
       return data as { verified: boolean; expired?: boolean; error?: string };
     },
-    async forgotPassword(identifier: string, channel: 'sms' | 'email' = 'sms') {
+    async forgotPassword(identifier: string, channel: 'sms' | 'email' = 'email') {
       const res = await fetch(`${API_BASE}/auth/forgot-password`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1868,9 +1868,74 @@ export const api = {
         maskedPhone?: string | null;
         maskedEmail?: string | null;
         previewCode?: string;
+        previewVerifyLink?: string;
+        smtpConfigured?: boolean;
+        verifyLinkSent?: boolean;
         backupCodesConfigured?: boolean;
+        recoveryOptions?: {
+          email?: boolean;
+          sms?: boolean;
+          backupKey?: boolean;
+          magicLink?: boolean;
+        };
         message: string;
       };
+    },
+    async sendMagicLink(identifier: string, purpose: 'login' | 'recovery' = 'login') {
+      const res = await fetch(`${API_BASE}/auth/send-magic-link`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: identifier, identifier, purpose }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to send Gmail verification link");
+      return data as {
+        ok: boolean;
+        maskedEmail?: string | null;
+        smtpConfigured?: boolean;
+        verifyLinkSent?: boolean;
+        previewVerifyLink?: string;
+        message: string;
+      };
+    },
+    async verifyEmailLink(token: string): Promise<{
+      ok: boolean;
+      autoLoggedIn: boolean;
+      pendingVerification?: boolean;
+      registered?: boolean;
+      email?: string;
+      flow?: 'login' | 'signup' | 'recovery';
+      user?: User;
+      token?: string;
+      resetToken?: string;
+      recoveryCodes?: string[];
+      message?: string;
+      error?: string;
+    }> {
+      const res = await fetch(`${API_BASE}/auth/verify-link`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token }),
+        credentials: "include",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return {
+          ok: false,
+          autoLoggedIn: false,
+          registered: data?.registered,
+          email: data?.email,
+          error: data?.error || "Verification link is invalid or expired.",
+        };
+      }
+      if (data?.token) {
+        inMemoryAuthToken = String(data.token);
+      }
+      if (data?.autoLoggedIn && data?.user) {
+        setStorageItem("medical_user", data.user);
+        saveRememberedAccount(data.user);
+      }
+      return data;
     },
     async verifyResetCode(identifier: string, codeOrBackup: string, mode: 'otp' | 'backup_code' = 'otp') {
       const payload =

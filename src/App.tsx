@@ -2328,6 +2328,44 @@ export default function App() {
     const scanUserId = params.get('scanUserId');
     const scanUserData = params.get('scanUserData');
     const installParam = params.get('install');
+    const verifyTokenParam = params.get('verifyToken');
+
+    if (verifyTokenParam) {
+      // Remove single-use token from URL bar immediately before making network request
+      const cleanUrl = window.location.pathname + window.location.hash;
+      window.history.replaceState({}, document.title, cleanUrl);
+      api.auth.verifyEmailLink(verifyTokenParam)
+        .then((res) => {
+          if (res?.autoLoggedIn && res.user) {
+            setUser(res.user);
+            setIsAuthModalOpen(false);
+            setCurrentView('home');
+            addToast(
+              res.message || `Gmail verified! Welcome back, ${res.user.displayName}.`,
+              'success'
+            );
+          } else if (res?.pendingVerification) {
+            addToast(
+              res.message || 'Your Gmail is verified. Clinician account awaiting admin license approval.',
+              'info'
+            );
+          } else if (res?.registered === false) {
+            setIsAuthModalOpen(true);
+            addToast(
+              res.error || 'Gmail verified, but no registered account was found. Sign up to continue.',
+              'info'
+            );
+          } else {
+            addToast(
+              res?.error || 'This verification link is invalid or expired. Please request a new one.',
+              'error'
+            );
+          }
+        })
+        .catch(() => {
+          addToast('Could not verify your Gmail link right now. Please request a new link.', 'error');
+        });
+    }
 
     if (installParam === 'true') {
       setIsDownloadAppOpen(true);

@@ -76,7 +76,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [biometricSuccess, setBiometricSuccess] = useState(false);
   const [resetToken, setResetToken] = useState<string | null>(null);
   const [resetCode, setResetCode] = useState('');
-  const [recoveryChannel, setRecoveryChannel] = useState<'sms' | 'email'>('sms');
+  const [recoveryChannel, setRecoveryChannel] = useState<'sms' | 'email'>('email');
+  const [forgotPreviewVerifyLink, setForgotPreviewVerifyLink] = useState<string | null>(null);
+  const [isSendingMagicLink, setIsSendingMagicLink] = useState(false);
   const [recoveryVerifyMode, setRecoveryVerifyMode] = useState<'otp' | 'backup_code'>('otp');
   const [backupKeyInput, setBackupKeyInput] = useState('');
   const [maskedPhoneNotice, setMaskedPhoneNotice] = useState<string | null>(null);
@@ -468,8 +470,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         const res = await api.auth.forgotPassword(email.trim(), recoveryChannel);
         setMaskedPhoneNotice(res.maskedPhone || null);
         setForgotPreviewCode(res.previewCode || null);
+        setForgotPreviewVerifyLink(res.previewVerifyLink || null);
         setBackupKeysAvailable(Boolean(res.backupCodesConfigured ?? true));
-        setSuccessMessage(res.message || `2-Factor recovery challenge issued for ${email}`);
+        setSuccessMessage(res.message || `Gmail recovery link & code issued for ${email}`);
         setTimeout(() => setView('verify-code'), 500);
       } else if (view === 'verify-code') {
         if (isResetLockedOut && recoveryVerifyMode === 'otp') {
@@ -1130,6 +1133,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       <div className="grid grid-cols-2 gap-2">
                         <button
                           type="button"
+                          onClick={() => setRecoveryChannel('email')}
+                          className={`p-2.5 rounded-xl border text-left text-xs font-semibold flex items-center gap-2 transition-all cursor-pointer ${
+                            recoveryChannel === 'email'
+                              ? 'bg-blue-50 dark:bg-blue-950/50 border-blue-500 text-blue-700 dark:text-cyan-300'
+                              : 'bg-slate-50 dark:bg-slate-850 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
+                          }`}
+                        >
+                          <Mail size={14} />
+                          <span>Gmail Link &amp; Code</span>
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => setRecoveryChannel('sms')}
                           className={`p-2.5 rounded-xl border text-left text-xs font-semibold flex items-center gap-2 transition-all cursor-pointer ${
                             recoveryChannel === 'sms'
@@ -1140,19 +1155,37 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                           <MessageSquare size={14} />
                           <span>Registered SMS</span>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => setRecoveryChannel('email')}
-                          className={`p-2.5 rounded-xl border text-left text-xs font-semibold flex items-center gap-2 transition-all cursor-pointer ${
-                            recoveryChannel === 'email'
-                              ? 'bg-blue-50 dark:bg-blue-950/50 border-blue-500 text-blue-700 dark:text-cyan-300'
-                              : 'bg-slate-50 dark:bg-slate-850 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
-                          }`}
-                        >
-                          <ShieldCheck size={14} />
-                          <span>Security Challenge</span>
-                        </button>
                       </div>
+                      <button
+                        type="button"
+                        disabled={isSendingMagicLink || !email.trim()}
+                        onClick={async () => {
+                          setIsSendingMagicLink(true);
+                          setError(null);
+                          try {
+                            const res = await api.auth.sendMagicLink(email.trim(), 'recovery');
+                            setForgotPreviewVerifyLink(res.previewVerifyLink || null);
+                            setSuccessMessage(res.message || 'One-click Gmail sign-in link sent.');
+                          } catch (err: any) {
+                            setError(err?.message || 'Failed to send Gmail sign-in link.');
+                          } finally {
+                            setIsSendingMagicLink(false);
+                          }
+                        }}
+                        className="w-full py-2 px-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-700/60 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center justify-center gap-2 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <Mail size={13} />
+                        <span>{isSendingMagicLink ? 'Sending Gmail link...' : 'Send One-Click Gmail Sign-In Link'}</span>
+                      </button>
+                      {forgotPreviewVerifyLink && (
+                        <a
+                          href={forgotPreviewVerifyLink}
+                          className="w-full py-2 px-3 rounded-xl bg-blue-50 dark:bg-cyan-950/40 border border-blue-300 dark:border-cyan-700/50 text-blue-700 dark:text-cyan-300 text-[11px] font-semibold flex items-center justify-center gap-1.5"
+                        >
+                          <CheckCircle2 size={13} />
+                          <span>Open Preview Gmail Link (Auto-Login)</span>
+                        </a>
+                      )}
                       <button
                         type="button"
                         onClick={() => {

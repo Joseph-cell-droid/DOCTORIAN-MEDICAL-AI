@@ -129,8 +129,23 @@ export async function sendEmail(options: SendEmailOptions): Promise<{ success: b
   return { success: true, messageId: `msg-${Date.now()}` };
 }
 
+function escapeHtml(raw: string | undefined | null): string {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function sanitizeHref(raw: string | undefined | null): string {
+  const trimmed = String(raw ?? '').trim();
+  if (/^https?:\/\//i.test(trimmed)) return escapeHtml(trimmed);
+  return '#';
+}
+
 /**
- * Sends 2-Way Verification Code to user's email
+ * Sends 2-Way Verification Code (and optional one-click Gmail auto-login link) to user's email
  */
 export async function sendTwoWayVerificationCode(params: {
   email: string;
@@ -138,9 +153,16 @@ export async function sendTwoWayVerificationCode(params: {
   code: string;
   purpose: 'registration' | 'login';
   role?: string;
+  verifyUrl?: string;
 }): Promise<{ success: boolean }> {
-  const { email, displayName, code, purpose, role = 'user' } = params;
-  const subject = `🔐 Your Doctorian 2-Way Verification Code: ${code}`;
+  const { email, displayName, code, purpose, role = 'user', verifyUrl } = params;
+  const safeName = escapeHtml(displayName || 'Doctorian User');
+  const safeEmail = escapeHtml(email);
+  const safeRole = escapeHtml(role.toUpperCase());
+  const safeCode = escapeHtml(code);
+  const safeVerifyUrl = verifyUrl ? sanitizeHref(verifyUrl) : '';
+  const actionLabel = purpose === 'registration' ? 'Verify Email & Activate Account' : 'Verify & Sign In Instantly';
+  const subject = `🔐 Verify Your Doctorian Account (${code})`;
   const html = `<!DOCTYPE html>
 <html>
 <head>
@@ -150,7 +172,10 @@ export async function sendTwoWayVerificationCode(params: {
     .card { background: #071328; border: 1px solid #00d2ff; border-radius: 18px; max-width: 540px; margin: 0 auto; padding: 32px; box-shadow: 0 20px 40px rgba(0,0,0,0.7); }
     .header { border-bottom: 1px solid #133256; padding-bottom: 16px; margin-bottom: 24px; display: flex; justify-content: space-between; align-items: center; }
     .badge { background: linear-gradient(135deg, #00d2ff, #0066ff); color: #020617; font-weight: 900; font-size: 11px; padding: 4px 10px; border-radius: 6px; letter-spacing: 1px; }
-    .code-box { background: #020611; border: 2px dashed #00d2ff; border-radius: 14px; text-align: center; padding: 20px; margin: 24px 0; font-family: monospace; font-size: 36px; font-weight: 900; letter-spacing: 12px; color: #38bdf8; }
+    .code-box { background: #020611; border: 2px dashed #00d2ff; border-radius: 14px; text-align: center; padding: 20px; margin: 20px 0; font-family: monospace; font-size: 36px; font-weight: 900; letter-spacing: 12px; color: #38bdf8; }
+    .cta-wrap { text-align: center; margin: 24px 0; }
+    .cta-btn { display: inline-block; background: linear-gradient(135deg, #06b6d4, #2563eb); color: #ffffff !important; text-decoration: none; font-weight: 800; font-size: 14px; padding: 14px 28px; border-radius: 12px; letter-spacing: 0.3px; }
+    .link-fallback { word-break: break-all; font-size: 11px; color: #38bdf8; }
     .role-tag { display: inline-block; background: #00d2ff20; color: #00d2ff; padding: 3px 10px; border-radius: 9999px; font-size: 11px; font-weight: 800; border: 1px solid #00d2ff50; text-transform: uppercase; }
     .footer { font-size: 11px; color: #64748b; margin-top: 24px; text-align: center; border-top: 1px solid #133256; padding-top: 14px; }
   </style>
@@ -159,25 +184,116 @@ export async function sendTwoWayVerificationCode(params: {
   <div class="card">
     <div class="header">
       <span class="badge">DOCTORIAN HEALTHCARE AI</span>
-      <span class="role-tag">${role.toUpperCase()} 2-WAY VERIFICATION</span>
+      <span class="role-tag">${safeRole} VERIFICATION</span>
     </div>
-    <h2 style="color: #ffffff; margin-top: 0;">Two-Way Security Verification</h2>
+    <h2 style="color: #ffffff; margin-top: 0;">Verify Your Doctorian Account</h2>
     <p style="color: #cbd5e1; font-size: 14px; line-height: 1.6;">
-      Hello <strong>${displayName}</strong>,<br>
-      A 2-way verification request was initiated for your Doctorian Healthcare workstation account (${email}) during <strong>${purpose === 'registration' ? 'Account Registration' : 'Secure Login'}</strong>.
+      Hello <strong>${safeName}</strong>,<br>
+      A verification request was initiated for your Doctorian account (<strong>${safeEmail}</strong>) during <strong>${purpose === 'registration' ? 'Account Registration' : 'Secure Login'}</strong>.
     </p>
-    <div class="code-box">${code}</div>
+    ${safeVerifyUrl ? `
+    <div class="cta-wrap">
+      <a href="${safeVerifyUrl}" class="cta-btn">${actionLabel}</a>
+      <p style="color: #94a3b8; font-size: 11px; margin-top: 10px;">Tap or click this link to verify your Gmail address and sign in automatically if your account is already registered.</p>
+    </div>` : ''}
+    <p style="color: #94a3b8; font-size: 12px; text-align: center; margin-bottom: 6px;">Or enter this 6-digit verification code:</p>
+    <div class="code-box">${safeCode}</div>
+    ${safeVerifyUrl ? `<p class="link-fallback">Direct link: <a href="${safeVerifyUrl}" style="color:#38bdf8;">${safeVerifyUrl}</a></p>` : ''}
     <p style="color: #94a3b8; font-size: 12px; line-height: 1.5;">
-      This confirmation code will expire in 10 minutes. If you did not initiate this request, please contact Doctorian Security immediately.
+      This verification link and code are single-use and expire in 15 minutes. If you did not request this, you can safely ignore this email.
     </p>
     <div class="footer">
-      Doctorian Medical Enclave • Real-Time Health & Hospital GPS Network
+      Doctorian Medical Enclave • Real-Time Health &amp; Hospital GPS Network
     </div>
   </div>
 </body>
 </html>`;
 
-  return sendEmail({ to: email, subject, html });
+  const text = `Hello ${displayName || 'Doctorian User'},\n\nVerify your Doctorian account (${email}).${verifyUrl ? `\n\nOne-click Verify & Sign In (single-use, expires in 15 min):\n${verifyUrl}\n` : ''}\n6-digit verification code: ${code}\n\nIf you did not request this, ignore this email.`;
+  return sendEmail({ to: email, subject, html, text });
+}
+
+/**
+ * Sends a dedicated one-click Gmail verification / smart recovery sign-in link
+ */
+export async function sendVerificationLinkEmail(params: {
+  email: string;
+  displayName: string;
+  verifyUrl: string;
+  purpose: 'login' | 'signup' | 'recovery';
+  code?: string;
+  role?: string;
+}): Promise<{ success: boolean }> {
+  const { email, displayName, verifyUrl, purpose, code, role = 'user' } = params;
+  const safeName = escapeHtml(displayName || 'Doctorian User');
+  const safeEmail = escapeHtml(email);
+  const safeRole = escapeHtml(role.toUpperCase());
+  const safeVerifyUrl = sanitizeHref(verifyUrl);
+  const safeCode = code ? escapeHtml(code) : '';
+
+  const headlineMap = {
+    login: 'One-Click Gmail Sign-In Link',
+    signup: 'Verify Your Gmail to Activate Account',
+    recovery: 'Smart Account Recovery & Sign-In Link',
+  };
+  const buttonMap = {
+    login: 'Verify & Log In Automatically',
+    signup: 'Verify Gmail & Open App',
+    recovery: 'Recover Account & Sign In',
+  };
+  const subjectMap = {
+    login: '🔐 Your Doctorian One-Click Sign-In Link',
+    signup: '✅ Verify Your Doctorian Account',
+    recovery: '🔄 Recover Your Doctorian Account — One-Click Link',
+  };
+
+  const html = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #040914; color: #f8fafc; margin: 0; padding: 24px; }
+    .card { background: #071328; border: 1px solid #00d2ff; border-radius: 18px; max-width: 540px; margin: 0 auto; padding: 32px; box-shadow: 0 20px 40px rgba(0,0,0,0.7); }
+    .header { border-bottom: 1px solid #133256; padding-bottom: 16px; margin-bottom: 24px; display: flex; justify-content: space-between; align-items: center; }
+    .badge { background: linear-gradient(135deg, #00d2ff, #0066ff); color: #020617; font-weight: 900; font-size: 11px; padding: 4px 10px; border-radius: 6px; letter-spacing: 1px; }
+    .cta-wrap { text-align: center; margin: 26px 0; }
+    .cta-btn { display: inline-block; background: linear-gradient(135deg, #10b981, #0284c7); color: #ffffff !important; text-decoration: none; font-weight: 800; font-size: 15px; padding: 15px 30px; border-radius: 12px; letter-spacing: 0.2px; }
+    .code-box { background: #020611; border: 1.5px dashed #38bdf8; border-radius: 12px; text-align: center; padding: 14px; margin: 18px 0; font-family: monospace; font-size: 28px; font-weight: 900; letter-spacing: 8px; color: #38bdf8; }
+    .role-tag { display: inline-block; background: #10b98120; color: #34d399; padding: 3px 10px; border-radius: 9999px; font-size: 11px; font-weight: 800; border: 1px solid #10b98150; text-transform: uppercase; }
+    .footer { font-size: 11px; color: #64748b; margin-top: 24px; text-align: center; border-top: 1px solid #133256; padding-top: 14px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="header">
+      <span class="badge">DOCTORIAN HEALTHCARE AI</span>
+      <span class="role-tag">${safeRole} • ${escapeHtml(purpose.toUpperCase())}</span>
+    </div>
+    <h2 style="color: #ffffff; margin-top: 0;">${headlineMap[purpose]}</h2>
+    <p style="color: #cbd5e1; font-size: 14px; line-height: 1.6;">
+      Hello <strong>${safeName}</strong>,<br>
+      Click or tap the button below to verify your Gmail address (<strong>${safeEmail}</strong>). If your account is already registered, you will be signed in automatically.
+    </p>
+    <div class="cta-wrap">
+      <a href="${safeVerifyUrl}" class="cta-btn">${buttonMap[purpose]}</a>
+    </div>
+    ${safeCode ? `<p style="color: #94a3b8; font-size: 12px; text-align: center; margin-bottom: 6px;">Or use this backup 6-digit code:</p><div class="code-box">${safeCode}</div>` : ''}
+    <p style="word-break: break-all; font-size: 11px; color: #64748b;">
+      If the button doesn't open automatically, copy and paste this link:<br>
+      <a href="${safeVerifyUrl}" style="color: #38bdf8;">${safeVerifyUrl}</a>
+    </p>
+    <p style="color: #94a3b8; font-size: 12px; line-height: 1.5;">
+      For your security, this single-use link expires in 15 minutes and can only sign in once. If you didn't request this, ignore this email.
+    </p>
+    <div class="footer">
+      Doctorian Medical Enclave • Protected Account Recovery
+    </div>
+  </div>
+</body>
+</html>`;
+
+  const text = `Hello ${displayName || 'Doctorian User'},\n\n${headlineMap[purpose]} for ${email}.\n\nOpen this single-use link (expires in 15 minutes) to verify and sign in automatically:\n${verifyUrl}${code ? `\n\nBackup 6-digit code: ${code}` : ''}\n\nIf you did not request this, ignore this email.`;
+  return sendEmail({ to: email, subject: subjectMap[purpose], html, text });
 }
 
 /**

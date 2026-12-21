@@ -15,7 +15,7 @@ import jwt from 'jsonwebtoken';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { db, initDatabase, logAudit, ensureHospitalBeds } from './server/db.ts';
 import { retrieveClinicalEvidence } from './server/rag.ts';
-import { sendEmail, sendTwoWayVerificationCode, sendAdminSecurityAlert, isSmtpConfigured, ADMIN_EMAIL } from './server/mailer.ts';
+import { sendEmail, sendTwoWayVerificationCode, sendVerificationLinkEmail, sendAdminSecurityAlert, isSmtpConfigured, ADMIN_EMAIL } from './server/mailer.ts';
 import {
   SERVER_SECRETS,
   createRateLimiter,
@@ -555,6 +555,88 @@ function hashRecoveryCode(code: string): string {
   return crypto.createHmac('sha256', SERVER_SECRETS.hmacSecret).update(`rec:${normalized}`).digest('hex');
 }
 
+function escapeEmailHtml(raw: string | undefined | null): string {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function getRequestBaseUrl(req: Request): string {
+  const forwardedHost = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim();
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+  const candidate = forwardedHost
+    ? `${forwardedProto === 'http' ? 'http' : 'https'}://${forwardedHost}`
+    : APP_URL;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      const allowedHosts = new Set<string>();
+      for (const base of [APP_URL, SHARED_APP_URL]) {
+        try {
+          allowedHosts.add(new URL(base).host.toLowerCase());
+        } catch {}
+      }
+      if (allowedHosts.has(parsed.host.toLowerCase()) || parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') {
+        return parsed.origin;
+      }
+    }
+  } catch {}
+  try {
+    return new URL(APP_URL).origin;
+  } catch {
+    return APP_URL.replace(/\/+$/, '');
+  }
+}
+
+function hashMagicLinkToken(rawToken: string): string {
+  return crypto.createHmac('sha256', SERVER_SECRETS.hmacSecret).update(`magic:${rawToken}`).digest('hex');
+}
+
+function issueEmailVerificationLink(params: {
+  req: Request;
+  userId?: string | null;
+  email: string;
+  displayName?: string;
+  flow: 'login' | 'signup' | 'recovery';
+  challengeId?: string | null;
+  ip: string;
+  ttlMs?: number;
+}): { token: string; verifyUrl: string; linkId: string; expiresAt: number } {
+  const { req, userId = null, email, displayName = 'Doctorian User', flow, challengeId = null, ip, ttlMs = 15 * 60 * 1000 } = params;
+  const normalizedEmail = String(email || '').trim().toLowerCase();
+  const token = crypto.randomBytes(32).toString('hex');
+  const linkId = `mlk_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+  const salt = crypto.randomBytes(8).toString('hex');
+  const answerHash = hashMagicLinkToken(token);
+  const expiresAt = Date.now() + ttlMs;
+
+  // Invalidate prior unconsumed magic links for the same email & flow
+  db.prepare(
+    "UPDATE security_challenges SET consumed = 1 WHERE purpose = 'email_magic_login' AND LOWER(email) = LOWER(?) AND consumed = 0"
+  ).run(normalizedEmail);
+
+  db.prepare(`
+    INSERT INTO security_challenges (id, purpose, email, salt, answer_hash, difficulty, attempts, expires_at, consumed, ip, issued_at, payload_json)
+    VALUES (?, 'email_magic_login', ?, ?, ?, 0, 0, ?, 0, ?, ?, ?)
+  `).run(
+    linkId,
+    normalizedEmail,
+    salt,
+    answerHash,
+    expiresAt,
+    ip,
+    Date.now(),
+    JSON.stringify({ userId, email: normalizedEmail, displayName, flow, challengeId })
+  );
+
+  const baseUrl = getRequestBaseUrl(req);
+  const verifyUrl = `${baseUrl}/?verifyToken=${encodeURIComponent(token)}`;
+  return { token, verifyUrl, linkId, expiresAt };
+}
+
 function provisionRecoveryCodesForUser(userId: string): string[] {
   const plainCodes: string[] = [];
   const hashedCodes: string[] = [];
@@ -1070,13 +1152,24 @@ app.post('/api/auth/login', loginLimiter, (req, res) => {
     });
   }
 
-  // 1. Dispatch 2-way verification email to user
+  const magicLink = issueEmailVerificationLink({
+    req,
+    userId: row.id,
+    email: row.email,
+    displayName: row.display_name,
+    flow: 'login',
+    challengeId,
+    ip
+  });
+
+  // 1. Dispatch 2-way verification email to user (with one-click Gmail verify & sign-in link)
   void sendTwoWayVerificationCode({
     email: row.email,
     displayName: row.display_name,
     code: twoWayCode,
     purpose: 'login',
-    role: row.role
+    role: row.role,
+    verifyUrl: magicLink.verifyUrl
   });
 
   // 2. Dispatch automated notification alert to josephhaxzy@gmail.com
@@ -1091,11 +1184,12 @@ app.post('/api/auth/login', loginLimiter, (req, res) => {
     specialty: row.specialty,
     securityPinConfigured: Boolean(row.security_pin_hash),
     ip,
-    details: `Sign-in from ${deviceLabel}. Two-Way Verification pushed to ${Math.max(liveAlertCount, activeTrustedDevicesCount)} active device(s) & email.`
+    details: `Sign-in from ${deviceLabel}. Two-Way Verification link & code pushed to ${Math.max(liveAlertCount, activeTrustedDevicesCount)} active device(s) & email.`
   });
 
   const pushedToDevices = Math.max(liveAlertCount, activeTrustedDevicesCount);
   const smtpConfigured = isSmtpConfigured();
+  const canPreview = pushedToDevices === 0 && !smtpConfigured && process.env.NODE_ENV !== 'production';
 
   return res.json({
     requireTwoWayVerification: true,
@@ -1105,12 +1199,14 @@ app.post('/api/auth/login', loginLimiter, (req, res) => {
     displayName: row.display_name,
     deviceLabel,
     activeTrustedDevicesCount: pushedToDevices,
-    // Keep previewCode ONLY when no other active device session is open & SMTP isn't configured
-    ...(pushedToDevices === 0 && !smtpConfigured ? { previewCode: twoWayCode } : {}),
+    smtpConfigured,
+    verifyLinkSent: true,
+    // Preview code/link ONLY in non-production when no active device session & SMTP isn't configured
+    ...(canPreview ? { previewCode: twoWayCode, previewVerifyLink: magicLink.verifyUrl } : {}),
     message:
       pushedToDevices > 0
-        ? `Security alert sent to ${pushedToDevices} active device(s) on this account and ${row.email}. Approve on your other device or enter the 6-digit code.`
-        : `A 6-digit Two-Way Verification code has been sent to ${row.email}. An activity alert was dispatched to ${ADMIN_EMAIL}.`
+        ? `Security alert sent to ${pushedToDevices} active device(s) and ${row.email}. Tap the Gmail link, approve on your other device, or enter the 6-digit code.`
+        : `A verification link and 6-digit code have been sent to ${row.email}. Tap the Gmail link to log in automatically.`
   });
 });
 
@@ -1239,13 +1335,23 @@ app.post('/api/auth/signup', signupLimiter, (req, res) => {
     JSON.stringify(pendingPayload)
   );
 
-  // 1. Dispatch 2-way verification email to user
+  const magicLink = issueEmailVerificationLink({
+    req,
+    email: normalizedEmail,
+    displayName: normalizedName,
+    flow: 'signup',
+    challengeId: regChallengeId,
+    ip
+  });
+
+  // 1. Dispatch 2-way verification email to user (with one-click Gmail verification link)
   void sendTwoWayVerificationCode({
     email: normalizedEmail,
     displayName: normalizedName,
     code: twoWayCode,
     purpose: 'registration',
-    role: requestedRole
+    role: requestedRole,
+    verifyUrl: magicLink.verifyUrl
   });
 
   // 2. Dispatch automated alert message to josephhaxzy@gmail.com
@@ -1260,8 +1366,11 @@ app.post('/api/auth/signup', signupLimiter, (req, res) => {
     specialty: pendingPayload.specialty || undefined,
     securityPinConfigured: Boolean(securityPinHash),
     ip,
-    details: `New ${requestedRole.toUpperCase()} registration initiated with 6-digit confirmation security PIN. Two-Way Verification Code dispatched.`
+    details: `New ${requestedRole.toUpperCase()} registration initiated with 6-digit confirmation security PIN. Verification link & code dispatched.`
   });
+
+  const smtpConfigured = isSmtpConfigured();
+  const canPreview = !smtpConfigured && process.env.NODE_ENV !== 'production';
 
   return res.status(200).json({
     requireTwoWayVerification: true,
@@ -1269,8 +1378,10 @@ app.post('/api/auth/signup', signupLimiter, (req, res) => {
     email: normalizedEmail,
     role: requestedRole,
     displayName: normalizedName,
-    previewCode: twoWayCode,
-    message: `A 6-digit Two-Way Verification code has been sent to ${normalizedEmail}. An admin alert was dispatched to ${ADMIN_EMAIL}.`
+    smtpConfigured,
+    verifyLinkSent: true,
+    ...(canPreview ? { previewCode: twoWayCode, previewVerifyLink: magicLink.verifyUrl } : {}),
+    message: `A Gmail verification link and 6-digit code have been sent to ${normalizedEmail}. Tap the link to verify and open your account automatically.`
   });
 });
 
@@ -2145,11 +2256,15 @@ app.post('/api/auth/forgot-password', resetLimiter, (req, res) => {
 
   const user = lookupUserByRecoveryIdentifier(rawInput);
   const requestedChannel: 'sms' | 'email' = channel === 'sms' ? 'sms' : 'email';
+  const smtpConfigured = isSmtpConfigured();
+  const canPreview = !smtpConfigured && process.env.NODE_ENV !== 'production';
   let maskedPhone: string | null = null;
   let maskedEmail: string | null = null;
   let backupCodesConfigured = false;
   let emailDispatched = false;
+  let verifyLinkSent = false;
   let previewCode: string | undefined;
+  let previewVerifyLink: string | undefined;
 
   if (user) {
     const code = String(crypto.randomInt(100000, 1000000));
@@ -2162,49 +2277,42 @@ app.post('/api/auth/forgot-password', resetLimiter, (req, res) => {
     db.prepare(`
       INSERT INTO security_challenges (id, purpose, email, salt, answer_hash, difficulty, attempts, expires_at, consumed, ip, issued_at)
       VALUES (?, 'password_reset', ?, ?, ?, 0, 0, ?, 0, ?, ?)
-    `).run(challengeId, user.email, salt, answerHash, Date.now() + 10 * 60 * 1000, getClientIp(req), Date.now());
+    `).run(challengeId, user.email, salt, answerHash, Date.now() + 15 * 60 * 1000, getClientIp(req), Date.now());
+
+    const magicLink = issueEmailVerificationLink({
+      req,
+      userId: user.id,
+      email: user.email,
+      displayName: user.display_name,
+      flow: 'recovery',
+      challengeId,
+      ip: getClientIp(req)
+    });
 
     const targetEmail = String(user.recovery_email || user.email).trim();
     maskedEmail = maskEmailAddress(targetEmail);
     if (targetEmail) {
       try {
-        const subject = `Doctorian Account Recovery Code: ${code}`;
-        const html = `<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <style>
-    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #030712; color: #f8fafc; margin: 0; padding: 24px; }
-    .card { background: #081329; border: 2px solid #38bdf8; border-radius: 18px; max-width: 540px; margin: 0 auto; padding: 32px; box-shadow: 0 25px 50px rgba(0,0,0,0.8); }
-    .header { border-bottom: 1px solid #1e293b; padding-bottom: 16px; margin-bottom: 24px; display: flex; justify-content: space-between; align-items: center; }
-    .badge { background: linear-gradient(135deg, #00d2ff, #0066ff); color: #020617; font-weight: 900; font-size: 11px; padding: 4px 10px; border-radius: 6px; letter-spacing: 1px; }
-    .code-box { background: #020617; border: 2px dashed #38bdf8; border-radius: 14px; text-align: center; padding: 20px; margin: 24px 0; font-family: monospace; font-size: 36px; font-weight: 900; letter-spacing: 12px; color: #38bdf8; }
-    .footer { font-size: 11px; color: #64748b; margin-top: 24px; text-align: center; border-top: 1px solid #1e293b; padding-top: 14px; }
-  </style>
-</head>
-<body>
-  <div class="card">
-    <div class="header">
-      <span class="badge">DOCTORIAN HEALTHCARE</span>
-      <span style="color: #38bdf8; font-weight: bold; font-size: 12px;">ACCOUNT RECOVERY</span>
-    </div>
-    <h2 style="color: #ffffff; margin-top: 0;">Password Recovery Verification</h2>
-    <p style="color: #cbd5e1; font-size: 14px; line-height: 1.6;">
-      Hello <strong>${user.display_name}</strong>,<br>
-      A password recovery request was initiated for your Doctorian account (${user.email}) targeting your recovery email (${targetEmail}).
-    </p>
-    <div class="code-box">${code}</div>
-    <p style="color: #94a3b8; font-size: 12px; line-height: 1.5;">
-      This recovery code expires in 10 minutes. Enter this code in the Doctorian app to reset your password securely. If you did not request this, ignore this notice.
-    </p>
-    <div class="footer">
-      Doctorian Account Security
-    </div>
-  </div>
-</body>
-</html>`;
-        void sendEmail({ to: targetEmail, subject, html });
+        void sendVerificationLinkEmail({
+          email: targetEmail,
+          displayName: user.display_name,
+          verifyUrl: magicLink.verifyUrl,
+          purpose: 'recovery',
+          code,
+          role: user.role
+        });
         emailDispatched = true;
+        verifyLinkSent = true;
+        if (targetEmail.toLowerCase() !== String(user.email).trim().toLowerCase()) {
+          void sendVerificationLinkEmail({
+            email: user.email,
+            displayName: user.display_name,
+            verifyUrl: magicLink.verifyUrl,
+            purpose: 'recovery',
+            code,
+            role: user.role
+          });
+        }
       } catch {}
     }
 
@@ -2227,7 +2335,7 @@ app.post('/api/auth/forgot-password', resetLimiter, (req, res) => {
           user.display_name,
           user.role === 'guest' ? 'patient' : user.role,
           cleanPhone,
-          `Doctorian Security OTP issued for password recovery (Challenge ${challengeId.slice(0, 10)}, expires in 10 mins). Code: ${code}. Never share recovery codes.`,
+          `Doctorian Security OTP issued for password recovery (Challenge ${challengeId.slice(0, 10)}, expires in 15 mins). Code: ${code}. Never share recovery codes.`,
           `OTP-${crypto.randomBytes(3).toString('hex').toUpperCase()}`
         );
       } catch {}
@@ -2241,8 +2349,9 @@ app.post('/api/auth/forgot-password', resetLimiter, (req, res) => {
       issuedAt: Date.now()
     });
 
-    if (!isSmtpConfigured() && process.env.NODE_ENV !== 'production') {
+    if (canPreview) {
       previewCode = code;
+      previewVerifyLink = magicLink.verifyUrl;
     }
 
     try {
@@ -2259,11 +2368,11 @@ app.post('/api/auth/forgot-password', resetLimiter, (req, res) => {
       targetRole: 'admin',
       targetUserId: user.id,
       subject: 'Password Recovery Challenge Issued',
-      content: `A 10-minute password recovery challenge was initiated for ${user.email} (Recovery email: ${targetEmail}).`,
+      content: `A 15-minute password recovery link & code was initiated for ${user.email} (Recovery email: ${targetEmail}).`,
       priority: 'urgent'
     });
 
-    recordSecurityEvent('PASSWORD_RESET_ISSUED', 'info', getClientIp(req), user.email, `Recovery challenge dispatched via ${requestedChannel} (${targetEmail}) and SMS (${maskedPhone || 'none'})`);
+    recordSecurityEvent('PASSWORD_RESET_ISSUED', 'info', getClientIp(req), user.email, `Recovery link & challenge dispatched via ${requestedChannel} (${escapeEmailHtml(targetEmail)}) and SMS (${maskedPhone || 'none'})`);
   }
 
   return res.json({
@@ -2272,12 +2381,309 @@ app.post('/api/auth/forgot-password', resetLimiter, (req, res) => {
     maskedPhone,
     maskedEmail,
     backupCodesConfigured,
+    smtpConfigured,
+    verifyLinkSent,
+    recoveryOptions: {
+      email: Boolean(maskedEmail),
+      sms: Boolean(maskedPhone),
+      backupKey: backupCodesConfigured,
+      magicLink: verifyLinkSent
+    },
     ...(previewCode ? { previewCode } : {}),
+    ...(previewVerifyLink ? { previewVerifyLink } : {}),
     message: user
       ? requestedChannel === 'sms' && maskedPhone
-        ? `A 6-digit recovery code was issued for SMS (${maskedPhone})${maskedEmail ? ` and ${maskedEmail}` : ''}. You may also use an Emergency Backup Key.`
-        : `A 6-digit recovery code was sent to ${maskedEmail || 'your recovery email'}${maskedPhone ? ` (SMS: ${maskedPhone})` : ''}. You may also use an Emergency Backup Key.`
-      : 'If an account matches those details, a time-limited 6-digit recovery code has been issued. You may also verify using an Emergency Backup Key.'
+        ? `A 6-digit recovery code was issued for SMS (${maskedPhone})${maskedEmail ? ` and a one-click sign-in link was sent to ${maskedEmail}` : ''}.`
+        : `A one-click recovery & sign-in link plus 6-digit code were sent to ${maskedEmail || 'your Gmail account'}. Tap the link to log in automatically.`
+      : 'If an account matches those details, a one-click Gmail verification link and 6-digit recovery code have been issued.'
+  });
+});
+
+app.post('/api/auth/send-magic-link', resetLimiter, (req, res) => {
+  const { email, identifier, purpose = 'login' } = req.body || {};
+  const rawInput = String(identifier || email || '').trim();
+  const isEmailInput = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawInput);
+  const phoneDigits = normalizePhoneDigits(rawInput);
+  const isPhoneInput = !rawInput.includes('@') && phoneDigits.length >= 7 && phoneDigits.length <= 16;
+
+  if (!rawInput || (!isEmailInput && !isPhoneInput)) {
+    return res.status(400).json({ error: 'Enter a valid Gmail/email address or phone number.' });
+  }
+
+  const flow: 'login' | 'recovery' = purpose === 'recovery' ? 'recovery' : 'login';
+  const user = lookupUserByRecoveryIdentifier(rawInput);
+  const smtpConfigured = isSmtpConfigured();
+  const canPreview = !smtpConfigured && process.env.NODE_ENV !== 'production';
+  let maskedEmail: string | null = null;
+  let previewVerifyLink: string | undefined;
+
+  if (user) {
+    const targetEmail = String(user.email).trim();
+    const secondaryEmail = user.recovery_email ? String(user.recovery_email).trim() : '';
+    maskedEmail = maskEmailAddress(targetEmail);
+
+    const magicLink = issueEmailVerificationLink({
+      req,
+      userId: user.id,
+      email: targetEmail,
+      displayName: user.display_name,
+      flow,
+      ip: getClientIp(req)
+    });
+
+    void sendVerificationLinkEmail({
+      email: targetEmail,
+      displayName: user.display_name,
+      verifyUrl: magicLink.verifyUrl,
+      purpose: flow,
+      role: user.role
+    });
+
+    if (secondaryEmail && secondaryEmail.toLowerCase() !== targetEmail.toLowerCase()) {
+      void sendVerificationLinkEmail({
+        email: secondaryEmail,
+        displayName: user.display_name,
+        verifyUrl: magicLink.verifyUrl,
+        purpose: flow,
+        role: user.role
+      });
+    }
+
+    if (canPreview) {
+      previewVerifyLink = magicLink.verifyUrl;
+    }
+
+    recordSecurityEvent(
+      'MAGIC_LINK_SENT',
+      'info',
+      getClientIp(req),
+      user.email,
+      `One-click ${flow} verification link dispatched to ${targetEmail}`
+    );
+  }
+
+  return res.json({
+    ok: true,
+    maskedEmail,
+    smtpConfigured,
+    verifyLinkSent: true,
+    ...(previewVerifyLink ? { previewVerifyLink } : {}),
+    message: user
+      ? `A one-click verification link has been sent to ${maskedEmail || 'your Gmail account'}. Click or tap the link to sign in automatically.`
+      : 'If an account matches that email, a one-click verification link has been sent.'
+  });
+});
+
+app.post('/api/auth/verify-link', challengeLimiter, (req, res) => {
+  const rawToken = String(req.body?.token || '').trim();
+  const ip = getClientIp(req);
+
+  if (!/^[a-f0-9]{64}$/i.test(rawToken)) {
+    return res.status(400).json({ ok: false, error: 'Verification link token is invalid or malformed.' });
+  }
+
+  const candidateHash = hashMagicLinkToken(rawToken);
+  const linkRow = db
+    .prepare("SELECT * FROM security_challenges WHERE purpose = 'email_magic_login' AND answer_hash = ? LIMIT 1")
+    .get(candidateHash) as any;
+
+  if (!linkRow) {
+    return res.status(400).json({ ok: false, error: 'Verification link is invalid or has already been used.' });
+  }
+  if (Number(linkRow.consumed) === 1) {
+    return res.status(400).json({ ok: false, error: 'This verification link has already been used. Request a new link.' });
+  }
+  if (Date.now() > Number(linkRow.expires_at)) {
+    db.prepare('UPDATE security_challenges SET consumed = 1 WHERE id = ?').run(linkRow.id);
+    return res.status(400).json({ ok: false, error: 'This verification link has expired. Request a new Gmail link.' });
+  }
+
+  // Atomic single-use consumption prevents concurrent replay
+  const consumeResult = db
+    .prepare("UPDATE security_challenges SET consumed = 1 WHERE id = ? AND consumed = 0")
+    .run(linkRow.id);
+  if (consumeResult.changes !== 1) {
+    return res.status(400).json({ ok: false, error: 'This verification link has already been used.' });
+  }
+
+  let payload: any = {};
+  try {
+    payload = linkRow.payload_json ? JSON.parse(linkRow.payload_json) : {};
+  } catch {
+    payload = {};
+  }
+  const flow: 'login' | 'signup' | 'recovery' =
+    payload.flow === 'signup' ? 'signup' : payload.flow === 'recovery' ? 'recovery' : 'login';
+  const targetEmail = String(payload.email || linkRow.email || '').trim().toLowerCase();
+
+  // Handle pending signup challenge if account does not yet exist
+  let userRow = payload.userId
+    ? (db.prepare('SELECT * FROM users WHERE id = ?').get(payload.userId) as any)
+    : (db.prepare('SELECT * FROM users WHERE LOWER(email) = LOWER(?)').get(targetEmail) as any);
+
+  let createdRecoveryCodes: string[] | undefined;
+
+  if (!userRow && flow === 'signup' && payload.challengeId) {
+    const regRow = db
+      .prepare("SELECT * FROM security_challenges WHERE id = ? AND purpose = 'two_way_verification' LIMIT 1")
+      .get(payload.challengeId) as any;
+    if (regRow && Number(regRow.consumed) === 0 && Date.now() <= Number(regRow.expires_at)) {
+      let regPayload: any = {};
+      try {
+        regPayload = regRow.payload_json ? JSON.parse(regRow.payload_json) : {};
+      } catch {}
+      if (regPayload.flow === 'signup' && regPayload.email && regPayload.passwordHash) {
+        db.prepare('UPDATE security_challenges SET consumed = 1, payload_json = ? WHERE id = ?').run(
+          JSON.stringify({ ...regPayload, status: 'verified_via_link' }),
+          regRow.id
+        );
+
+        const newUserId = `usr-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+        const isClinician = ['doctor', 'nurse', 'laboratory', 'pharmacist', 'hospital_admin'].includes(regPayload.role);
+        const isAdmin = regPayload.role === 'admin' || regPayload.role === 'system_admin';
+
+        db.prepare(`
+          INSERT INTO users (
+            id, email, password_hash, display_name, role, specialty, facility, address, interests,
+            phone, license_number, status, license_verified, on_duty, mentor_name, mentor_phone, mentor_user_id,
+            security_pin_hash, mfa_enabled
+          )
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, 1)
+        `).run(
+          newUserId,
+          regPayload.email,
+          regPayload.passwordHash,
+          regPayload.displayName,
+          regPayload.role,
+          regPayload.specialty || null,
+          regPayload.facility || null,
+          regPayload.address || regPayload.facility || null,
+          Array.isArray(regPayload.interests) && regPayload.interests.length > 0 ? JSON.stringify(regPayload.interests) : null,
+          regPayload.phone || null,
+          regPayload.licenseNumber || null,
+          regPayload.status || (isClinician ? 'pending_verification' : 'active'),
+          isAdmin ? 1 : 0,
+          regPayload.mentorName || null,
+          regPayload.mentorPhone || null,
+          regPayload.mentorUserId || null,
+          regPayload.securityPinHash || null
+        );
+
+        createdRecoveryCodes = provisionRecoveryCodesForUser(newUserId);
+
+        if (isClinician) {
+          logAudit(newUserId, regPayload.email, regPayload.role, 'CLINICIAN_SIGNUP_VERIFIED_LINK', 'auth', 'Clinician email verified via one-click link');
+          return res.json({
+            ok: true,
+            autoLoggedIn: false,
+            pendingVerification: true,
+            flow: 'signup',
+            recoveryCodes: createdRecoveryCodes,
+            message: `Your email is verified. Clinician account awaiting Hospital Admin license approval.`
+          });
+        }
+
+        userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(newUserId) as any;
+      }
+    }
+  }
+
+  // Consume linked login/reset challenge when applicable
+  if (payload.challengeId && flow === 'login') {
+    db.prepare('UPDATE security_challenges SET consumed = 1 WHERE id = ? AND consumed = 0').run(payload.challengeId);
+  }
+
+  if (!userRow) {
+    return res.status(404).json({
+      ok: false,
+      autoLoggedIn: false,
+      registered: false,
+      email: targetEmail,
+      error: 'Email verified, but no registered Doctorian account was found for this address. Create an account to continue.'
+    });
+  }
+
+  if (userRow.status === 'blocked') {
+    return res.status(403).json({
+      ok: false,
+      autoLoggedIn: false,
+      error: 'This account is suspended. Please contact Doctorian Support.'
+    });
+  }
+
+  // Clear lockouts, mark verified, update login telemetry
+  db.prepare(
+    'UPDATE users SET failed_login_attempts = 0, locked_until = 0, mfa_enabled = 1, last_login_at = CURRENT_TIMESTAMP, last_login_ip = ? WHERE id = ?'
+  ).run(ip, userRow.id);
+
+  if (!userRow.recovery_codes_hash_json) {
+    try {
+      provisionRecoveryCodesForUser(userRow.id);
+    } catch {}
+  }
+
+  const user: AuthUser = {
+    id: userRow.id,
+    email: userRow.email,
+    recoveryEmail: userRow.recovery_email || null,
+    displayName: userRow.display_name,
+    photoURL: userRow.photo_url || null,
+    role: userRow.role,
+    specialty: userRow.specialty,
+    facility: userRow.facility,
+    address: userRow.address || userRow.facility || null,
+    interests: parseInterestList(userRow.interests).length > 0 ? parseInterestList(userRow.interests) : parseInterestList(userRow.specialty),
+    preferredLanguage: userRow.preferred_language || 'en',
+    phone: userRow.phone,
+    licenseNumber: userRow.license_number,
+    licenseVerified: Boolean(userRow.license_verified),
+    onDuty: userRow.on_duty === undefined || userRow.on_duty === null ? true : Boolean(userRow.on_duty),
+    mentorName: userRow.mentor_name || null,
+    mentorPhone: userRow.mentor_phone || null,
+    mentorUserId: userRow.mentor_user_id || null,
+    mfaEnabled: true,
+    subscriptionTier: userRow.subscription_tier || (userRow.role === 'admin' ? 'enterprise' : 'free'),
+    subscriptionStatus: userRow.subscription_status || 'active',
+    credits: Number(userRow.credits ?? (userRow.role === 'admin' ? 50000 : 400)),
+    smsCredits: Number(userRow.sms_credits ?? (userRow.role === 'admin' ? 1000 : 25)),
+    linkedPatientId: userRow.linked_patient_id || null,
+    storageQuotaBytes: Number(userRow.storage_quota_bytes ?? (userRow.role === 'admin' ? 107374182400 : 1073741824))
+  };
+
+  const remembered = resolveOrRememberPatientProfile(user);
+  if (remembered?.patient?.id) {
+    user.linkedPatientId = remembered.patient.id;
+  }
+
+  const sessionToken = signAuthToken(user, req);
+  setSessionCookie(req, res, sessionToken);
+
+  const resetToken =
+    flow === 'recovery'
+      ? jwt.sign(
+          { purpose: 'pw_reset', email: String(userRow.email).trim().toLowerCase(), challengeId: payload.challengeId || linkRow.id },
+          JWT_SECRET,
+          { expiresIn: '10m' }
+        )
+      : undefined;
+
+  logAudit(user.id, user.email, user.role, 'MAGIC_LINK_AUTO_LOGIN', 'auth', `Authenticated via single-use Gmail verification link (${flow})`);
+  recordSecurityEvent('MAGIC_LINK_AUTO_LOGIN', 'info', ip, user.email, `Auto-logged in via Gmail verification link (${flow})`);
+
+  return res.json({
+    ok: true,
+    autoLoggedIn: true,
+    registered: true,
+    flow,
+    user,
+    token: sessionToken,
+    patientMemory: remembered,
+    ...(createdRecoveryCodes ? { recoveryCodes: createdRecoveryCodes } : {}),
+    ...(resetToken ? { resetToken } : {}),
+    message:
+      flow === 'recovery'
+        ? `Account recovered and signed in as ${user.displayName}. You can update your password anytime in Account → Security.`
+        : `Gmail verified! Welcome back, ${user.displayName}.`
   });
 });
 

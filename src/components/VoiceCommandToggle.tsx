@@ -621,20 +621,20 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
   const cleanGoogleQuery = useMemo(() => extractGoogleSearchQuery(activeText), [activeText]);
 
   return (
-    <div ref={containerRef} className="relative flex items-center gap-0.5 sm:gap-1">
+    <div ref={containerRef} className="relative flex items-center gap-0.5">
       {/* Compact Always-On Ambient Voice Intelligence Toggle Icon */}
       <button
         type="button"
         onClick={() => setIsAlwaysOnActive(prev => !prev)}
         aria-label={isAlwaysOnActive ? 'Pause always-on ambient voice' : 'Enable always-on ambient voice'}
-        className={`relative h-8 w-8 sm:h-9 sm:w-9 rounded-xl flex items-center justify-center transition-all duration-150 cursor-pointer shrink-0 ${
+        className={`relative h-8 w-8 sm:h-9 sm:w-9 rounded-xl flex items-center justify-center transition-all duration-150 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 dark:focus-visible:ring-cyan-400/40 ${
           isAlwaysOnActive
-            ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-300 ring-1 ring-emerald-300/80 dark:ring-emerald-700/70'
-            : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-white/[0.12] hover:text-slate-950 dark:hover:text-white hover:shadow-xs'
+            ? 'bg-emerald-500/12 dark:bg-emerald-400/15 text-emerald-700 dark:text-emerald-300 ring-1 ring-emerald-500/25 dark:ring-emerald-400/30'
+            : 'text-slate-600 dark:text-slate-300 hover:bg-slate-900/[0.06] dark:hover:bg-white/[0.09] hover:text-slate-950 dark:hover:text-white'
         }`}
         title={isAlwaysOnActive ? 'Always-On Ambient Voice AI: Active (Click to pause)' : 'Always-On Ambient Voice AI: Off (Click to enable)'}
       >
-        <Radio size={15} strokeWidth={1.85} />
+        <Radio size={15} strokeWidth={1.7} />
       </button>
 
       {/* Upper-Bar Command & Search Trigger */}
@@ -644,15 +644,15 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
         id="voice-command-header-toggle"
         aria-label={isOpen ? 'Close voice & text command' : 'Open voice & text command search'}
         title={isOpen ? 'Close command palette' : 'Voice & Text Command Search (Ctrl+J)'}
-        className={`relative h-8 w-8 sm:h-9 sm:w-9 rounded-xl flex items-center justify-center transition-all duration-150 cursor-pointer shrink-0 ${
+        className={`relative h-8 w-8 sm:h-9 sm:w-9 rounded-xl flex items-center justify-center transition-all duration-150 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 dark:focus-visible:ring-cyan-400/40 ${
           isListening
-            ? 'bg-emerald-600 text-white shadow-sm ring-1 ring-emerald-400/50'
+            ? 'bg-emerald-600 text-white shadow-sm'
             : isOpen
-            ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-950 shadow-xs'
-            : 'text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-white/[0.12] hover:text-slate-950 dark:hover:text-white hover:shadow-xs'
+            ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-950 shadow-sm'
+            : 'text-slate-600 dark:text-slate-300 hover:bg-slate-900/[0.06] dark:hover:bg-white/[0.09] hover:text-slate-950 dark:hover:text-white'
         }`}
       >
-        {speechAvailable ? <Mic size={16} strokeWidth={1.75} /> : <Search size={16} strokeWidth={1.75} />}
+        {speechAvailable ? <Mic size={16} strokeWidth={1.7} /> : <Search size={16} strokeWidth={1.7} />}
       </button>
 
       {/* SLEEK UNCLUTTERED FLOATING VOICE + TEXT COMMAND SPOTLIGHT */}
@@ -662,8 +662,8 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
             initial={{ opacity: 0, y: -8, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -8, scale: 0.96 }}
-            transition={{ duration: 0.16 }}
-            className="fixed top-14 sm:top-16 left-3 right-3 sm:left-auto sm:right-6 sm:w-[440px] z-[180] bg-white/95 dark:bg-slate-900/95 backdrop-blur-2xl border border-slate-200/90 dark:border-slate-700/80 rounded-2xl shadow-2xl overflow-hidden"
+            transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+            className="fixed top-14 sm:top-[68px] left-3 right-3 sm:left-auto sm:right-6 sm:w-[440px] z-[180] bg-white/95 dark:bg-[#0b1528]/96 backdrop-blur-2xl border border-slate-200/85 dark:border-white/[0.1] rounded-2xl shadow-[0_20px_50px_-12px_rgba(15,23,42,0.22)] dark:shadow-[0_24px_60px_-12px_rgba(0,0,0,0.65)] overflow-hidden"
             role="dialog"
             aria-label="Smart Voice & Text Command"
           >

@@ -9,6 +9,7 @@ import { executeHybridWebSearch } from '../utils/offlineWebSearchEngine';
 import { speechEngine } from '../utils/speechEngine';
 import { getAppLanguage, getLanguageFontProfile } from '../utils/translations';
 import { cleanAiResponse } from '../utils/cleanAiResponse';
+import { AiModelIcon, getModelForAiTask } from './AiModelIcon';
 import type { UnifiedMedicalItem } from './ResearchEngine';
 
 interface AiChatMessage {
@@ -210,13 +211,14 @@ export const SearchHubAiAssistant: React.FC<SearchHubAiAssistantProps> = ({
         snippet: r.snippet
       }));
 
+      const searchModel = getModelForAiTask('search_analyst');
       if (isOnline) {
         try {
           const chatRes = await api.ai.aiChat(
             [...messages.slice(-4).map((m) => ({ role: m.role, text: m.text })), { role: 'user', text: query }],
             contextualSystemInstruction,
-            'gemini-4-hydrogen',
-            0.35,
+            searchModel.targetApiModel,
+            0.3,
             true
           );
           if (chatRes?.text?.trim()) {
@@ -371,14 +373,10 @@ export const SearchHubAiAssistant: React.FC<SearchHubAiAssistantProps> = ({
             {/* Header */}
             <div className="px-4 py-3 border-b border-slate-200/80 dark:border-[#3c4043] bg-gradient-to-r from-[#f4f8ff] via-white to-[#f2fbf6] dark:from-[#202124] dark:via-[#292a2d] dark:to-[#232b27] flex items-center justify-between gap-2 shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-[#4285F4] via-[#34A853] to-[#FBBC05] p-[1.5px] shrink-0">
-                  <div className="w-full h-full rounded-[10.5px] bg-white dark:bg-[#202124] flex items-center justify-center">
-                    <Sparkles size={15} className="text-[#4285F4]" />
-                  </div>
-                </div>
+                <AiModelIcon modelId={isOnline ? 'nitragon' : 'local-cpu'} size="md" connected />
                 <div className="min-w-0">
                   <h3 className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-white truncate">
-                    Search Engine AI · Deep Analyst
+                    Search AI · {isOnline ? 'Nitragon' : 'Electron'} Analyst
                   </h3>
                   <p className="text-[11px] text-slate-500 dark:text-[#9aa0a6] flex items-center gap-1 truncate">
                     {isOnline ? <Wifi size={11} className="text-emerald-500 shrink-0" /> : <Database size={11} className="text-purple-500 shrink-0" />}

@@ -1,148 +1,309 @@
 rules_version = '2';
 
-// ===============================================================
-// Assumed Data Model
-// ===============================================================
-//
-// Collection: users
-// Document ID: {userId}
-// Fields:
-//   - uid: string (required, immutable) - The unique ID of the user.
-//   - displayName: string (optional) - The user's display name.
-//   - email: string (required, immutable) - The user's email address.
-//   - photoURL: string (optional) - The user's profile photo URL.
-//   - role: string (required) - The user's role (user/admin).
-//   - createdAt: string (required, immutable) - The timestamp when the profile was created.
-//
-// Collection: users/{userId}/records
-// Document ID: {recordId}
-// Fields:
-//   - id: string (required, immutable) - The unique ID of the record.
-//   - uid: string (required, immutable) - The ID of the user who owns this record.
-//   - type: string (required) - The type of health record.
-//   - value: string (required) - The value of the measurement.
-//   - unit: string (optional) - The unit of measurement.
-//   - date: string (required) - The timestamp of the measurement.
-//   - notes: string (optional) - Optional notes for the record.
-//
-// ===============================================================
-
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
     // ===============================================================
-    // Helper Functions
+    // Core Identity & Validation Primitives
     // ===============================================================
-    
-    function isAuthenticated() {
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
       return request.auth != null;
     }
 
-    function isOwner(userId) {
-      return isAuthenticated() && request.auth.uid == userId;
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
-    function isAdmin() {
-      return isAuthenticated() &&
-        (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' ||
-          (request.auth.token.email == "gloriajayakullo@gmail.com" && request.auth.token.email_verified == true));
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isOwner(userId) && request.auth.token.email_verified == true;
     }
 
     function isValidEmail(email) {
       return email is string &&
-        email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+        email.size() >= 3 &&
+        email.size() <= 254 &&
+        email.matches('^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$');
     }
 
-    function hasOnlyAllowedFields(fields) {
-      return request.resource.data.keys().hasOnly(fields);
+    function isValidTimestampOrIso(ts) {
+      return (ts is timestamp) || (ts is string && ts.size() >= 8 && ts.size() <= 64);
     }
 
-    function hasRequiredFields(fields) {
-      return request.resource.data.keys().hasAll(fields);
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
     }
 
-    // ===============================================================
-    // Domain Validators
-    // ===============================================================
-
-    function isValidUser(data) {
-      return hasRequiredFields(['uid', 'email', 'role', 'createdAt']) &&
-             hasOnlyAllowedFields(['uid', 'displayName', 'email', 'photoURL', 'role', 'createdAt']) &&
-             data.uid is string && data.uid.size() > 0 && data.uid.size() < 128 &&
-             data.email is string && isValidEmail(data.email) &&
-             data.role in ['user', 'admin'] &&
-             data.createdAt is string;
+    function isOptionalTimestampOrIso(data, key) {
+      return !(key in data) || isValidTimestampOrIso(data[key]);
     }
 
-    function isValidRecord(data) {
-      return hasRequiredFields(['id', 'uid', 'type', 'value', 'date']) &&
-             hasOnlyAllowedFields(['id', 'uid', 'type', 'value', 'unit', 'date', 'notes']) &&
-             data.id is string && data.id.size() > 0 && data.id.size() < 128 &&
-             data.uid is string && data.uid.size() > 0 && data.uid.size() < 128 &&
-             data.type is string && data.type.size() > 0 && data.type.size() < 100 &&
-             data.value is string && data.value.size() > 0 && data.value.size() < 100 &&
-             data.date is string;
-    }
-
-    function isValidDoctor(data) {
-      return hasRequiredFields(['id', 'name', 'whatsappNumber', 'specialization', 'location', 'active', 'createdAt']) &&
-             hasOnlyAllowedFields(['id', 'name', 'whatsappNumber', 'specialization', 'location', 'imageUrl', 'active', 'createdAt']) &&
-             data.id is string && data.id.size() > 0 && data.id.size() < 128 &&
-             data.name is string && data.name.size() > 0 && data.name.size() < 256 &&
-             data.whatsappNumber is string && data.whatsappNumber.size() > 0 && data.whatsappNumber.size() < 32 &&
-             data.specialization is string && data.specialization.size() > 0 && data.specialization.size() < 256 &&
-             data.location is string && data.location.size() > 0 && data.location.size() < 512 &&
-             data.active is bool &&
-             data.createdAt is string;
+    function userExists(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
     }
 
     // ===============================================================
-    // Rules
+    // Domain Validators (Blueprint Synchronized)
+    // ===============================================================
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'subscriptionTier', 'createdAt']) &&
+        data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'email',
+          'photoURL',
+          'role',
+          'subscriptionTier',
+          'subscriptionStatus',
+          'lastPaymentDate',
+          'allergies',
+          'conditions',
+          'bloodGroup',
+          'hospitalPreference',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        isValidEmail(data.email) &&
+        data.role in ['user', 'doctor', 'nurse', 'laboratory', 'pharmacist'] &&
+        data.subscriptionTier in ['free', 'silver', 'gold', 'pro', 'business', 'enterprise'] &&
+        isValidTimestampOrIso(data.createdAt) &&
+        (!('subscriptionStatus' in data) || data.subscriptionStatus in ['active', 'expired', 'none', 'pending']) &&
+        isOptionalString(data, 'displayName', 120) &&
+        isOptionalString(data, 'photoURL', 1024) &&
+        isOptionalTimestampOrIso(data, 'lastPaymentDate') &&
+        isOptionalString(data, 'allergies', 500) &&
+        isOptionalString(data, 'conditions', 500) &&
+        isOptionalString(data, 'bloodGroup', 16) &&
+        isOptionalString(data, 'hospitalPreference', 160) &&
+        isOptionalTimestampOrIso(data, 'updatedAt');
+    }
+
+    function isValidHealthRecord(data) {
+      return data.keys().hasAll(['id', 'uid', 'type', 'value', 'date']) &&
+        data.keys().hasOnly(['id', 'uid', 'type', 'value', 'unit', 'date', 'notes', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.uid) &&
+        data.type is string && data.type.size() >= 1 && data.type.size() <= 100 &&
+        data.value is string && data.value.size() >= 1 && data.value.size() <= 120 &&
+        isValidTimestampOrIso(data.date) &&
+        isOptionalString(data, 'unit', 32) &&
+        isOptionalString(data, 'notes', 1000) &&
+        isOptionalTimestampOrIso(data, 'updatedAt');
+    }
+
+    function isValidWorkout(data) {
+      return data.keys().hasAll(['id', 'userId', 'type', 'duration', 'date']) &&
+        data.keys().hasOnly(['id', 'userId', 'type', 'duration', 'calories', 'intensity', 'date', 'notes', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.userId) &&
+        data.type is string && data.type.size() >= 1 && data.type.size() <= 100 &&
+        data.duration is number && data.duration > 0 && data.duration <= 1440 &&
+        (!('calories' in data) || (data.calories is number && data.calories >= 0 && data.calories <= 10000)) &&
+        (!('intensity' in data) || data.intensity in ['Low', 'Moderate', 'High']) &&
+        isValidTimestampOrIso(data.date) &&
+        isOptionalString(data, 'notes', 1000) &&
+        isOptionalTimestampOrIso(data, 'updatedAt');
+    }
+
+    function isValidMedication(data) {
+      return data.keys().hasAll(['id', 'userId', 'name', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'userId', 'name', 'dosage', 'frequency', 'time', 'category', 'remindersEnabled', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.userId) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
+        isOptionalString(data, 'dosage', 100) &&
+        isOptionalString(data, 'frequency', 100) &&
+        isOptionalString(data, 'time', 64) &&
+        isOptionalString(data, 'category', 64) &&
+        (!('remindersEnabled' in data) || data.remindersEnabled is bool) &&
+        isValidTimestampOrIso(data.createdAt) &&
+        isOptionalTimestampOrIso(data, 'updatedAt');
+    }
+
+    function isValidTask(data) {
+      return data.keys().hasAll(['id', 'userId', 'title', 'deadline', 'completed', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'userId', 'title', 'description', 'deadline', 'priority', 'completed', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.userId) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        isOptionalString(data, 'description', 1000) &&
+        isValidTimestampOrIso(data.deadline) &&
+        (!('priority' in data) || data.priority in ['low', 'medium', 'high']) &&
+        data.completed is bool &&
+        isValidTimestampOrIso(data.createdAt) &&
+        isOptionalTimestampOrIso(data, 'updatedAt');
+    }
+
+    // ===============================================================
+    // Collection Rules (Strict Owner-Only Isolation)
     // ===============================================================
 
     match /doctors/{doctorId} {
-      allow read: if isAuthenticated();
-      allow create, update: if isAdmin() && isValidDoctor(request.resource.data);
-      allow delete: if isAdmin();
+      allow get: if isSignedIn() && isValidId(doctorId) && existing().active == true;
+      allow list: if isSignedIn() && existing().active == true;
+      allow create, update, delete: if false;
     }
 
     match /users/{userId} {
-      allow read: if isOwner(userId) || isAdmin();
-      
-      allow create: if isAuthenticated() && 
-                      isValidUser(request.resource.data) && 
-                      isOwner(userId) && 
-                      request.resource.data.role == 'user';
-      
-      allow update: if isAuthenticated() && 
-                      isValidUser(request.resource.data) && 
-                      (isOwner(userId) || isAdmin()) &&
-                      request.resource.data.uid == resource.data.uid &&
-                      request.resource.data.email == resource.data.email &&
-                      request.resource.data.createdAt == resource.data.createdAt &&
-                      (isOwner(userId) ? request.resource.data.role == resource.data.role : true);
-      
-      allow delete: if isAdmin();
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if isSignedIn() && existing().uid == request.auth.uid;
+
+      allow create: if isVerifiedOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == userId &&
+        incoming().role == 'user' &&
+        incoming().subscriptionTier == 'free' &&
+        (!('subscriptionStatus' in incoming()) || incoming().subscriptionStatus == 'none') &&
+        incoming().createdAt == request.time;
+
+      allow update: if isVerifiedOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().role == existing().role &&
+        incoming().subscriptionTier == existing().subscriptionTier &&
+        (!('subscriptionStatus' in existing()) ? !('subscriptionStatus' in incoming()) : incoming().subscriptionStatus == existing().subscriptionStatus) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName',
+          'photoURL',
+          'allergies',
+          'conditions',
+          'bloodGroup',
+          'hospitalPreference',
+          'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId);
 
       match /records/{recordId} {
-        allow read: if isOwner(userId) || isAdmin();
-        
-        allow create: if isOwner(userId) && 
-                        isValidRecord(request.resource.data) && 
-                        request.resource.data.uid == userId;
-        
-        allow update: if isOwner(userId) && 
-                        isValidRecord(request.resource.data) && 
-                        request.resource.data.uid == resource.data.uid &&
-                        request.resource.data.id == resource.data.id;
-        
-        allow delete: if isOwner(userId) || isAdmin();
-      }
-    }
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(recordId);
+        allow list: if isOwner(userId) && existing().uid == request.auth.uid;
 
-    // Default deny
-    match /{document=**} {
-      allow read, write: if false;
+        allow create: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(recordId) &&
+          isValidHealthRecord(incoming()) &&
+          incoming().uid == userId &&
+          incoming().id == recordId &&
+          userExists(userId);
+
+        allow update: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(recordId) &&
+          isValidHealthRecord(incoming()) &&
+          incoming().uid == existing().uid &&
+          incoming().id == existing().id &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['type', 'value', 'unit', 'date', 'notes', 'updatedAt']) &&
+          userExists(userId);
+
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(recordId);
+      }
+
+      match /workouts/{workoutId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(workoutId);
+        allow list: if isOwner(userId) && existing().userId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(workoutId) &&
+          isValidWorkout(incoming()) &&
+          incoming().userId == userId &&
+          incoming().id == workoutId &&
+          userExists(userId);
+
+        allow update: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(workoutId) &&
+          isValidWorkout(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().id == existing().id &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['type', 'duration', 'calories', 'intensity', 'date', 'notes', 'updatedAt']) &&
+          userExists(userId);
+
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(workoutId);
+      }
+
+      match /medications/{medicationId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(medicationId);
+        allow list: if isOwner(userId) && existing().userId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(medicationId) &&
+          isValidMedication(incoming()) &&
+          incoming().userId == userId &&
+          incoming().id == medicationId &&
+          incoming().createdAt == request.time &&
+          userExists(userId);
+
+        allow update: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(medicationId) &&
+          isValidMedication(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().id == existing().id &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'dosage', 'frequency', 'time', 'category', 'remindersEnabled', 'updatedAt']) &&
+          userExists(userId);
+
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(medicationId);
+      }
+
+      match /tasks/{taskId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(taskId);
+        allow list: if isOwner(userId) && existing().userId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(taskId) &&
+          isValidTask(incoming()) &&
+          incoming().userId == userId &&
+          incoming().id == taskId &&
+          incoming().createdAt == request.time &&
+          userExists(userId);
+
+        allow update: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(taskId) &&
+          isValidTask(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().id == existing().id &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['completed', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'deadline', 'priority', 'completed', 'updatedAt'])
+          ) &&
+          userExists(userId);
+
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(taskId);
+      }
     }
   }
 }

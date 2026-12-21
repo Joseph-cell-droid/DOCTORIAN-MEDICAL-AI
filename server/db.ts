@@ -11,6 +11,11 @@ if (!fs.existsSync(dataDir)) {
 const dbPath = path.join(dataDir, 'doctorian.db');
 export const db = new Database(dbPath);
 db.pragma('journal_mode = WAL');
+db.pragma('synchronous = NORMAL');
+db.pragma('temp_store = MEMORY');
+db.pragma('cache_size = -16000');
+db.pragma('mmap_size = 134217728');
+db.pragma('busy_timeout = 5000');
 db.pragma('foreign_keys = ON');
 
 export function initDatabase() {
@@ -398,6 +403,7 @@ export function initDatabase() {
       mentor_name TEXT,
       mentor_phone TEXT,
       mentor_user_id TEXT,
+      direct_phone TEXT,
       priority TEXT NOT NULL CHECK (priority IN ('high', 'stat_emergency')) DEFAULT 'stat_emergency',
       reason TEXT NOT NULL,
       vitals_json TEXT,
@@ -553,6 +559,8 @@ export function initDatabase() {
     "ALTER TABLE users ADD COLUMN interests TEXT",
     "ALTER TABLE users ADD COLUMN photo_url TEXT",
     "ALTER TABLE users ADD COLUMN preferred_language TEXT NOT NULL DEFAULT 'en'",
+    "ALTER TABLE users ADD COLUMN direct_alarm_phone TEXT",
+    "ALTER TABLE clinical_call_alarms ADD COLUMN direct_phone TEXT",
     "ALTER TABLE security_challenges ADD COLUMN payload_json TEXT"
   ];
   for (const sql of migrations) {
@@ -679,6 +687,18 @@ export function initDatabase() {
   ensureHospitalBeds('lira-regional');
   ensureHospitalBeds('gulu-regional');
   ensureHospitalBeds('mbarara-regional');
+
+  // Create hot-path SQLite indexes idempotently for instant reads
+  try {
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_users_role_status ON users(role, status);
+      CREATE INDEX IF NOT EXISTS idx_patients_user_id ON patients(user_id);
+      CREATE INDEX IF NOT EXISTS idx_patients_updated ON patients(updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_encounters_patient ON clinical_encounters(patient_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_prescriptions_patient ON prescriptions(patient_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_vital_signs_patient ON vital_signs(patient_id, recorded_at DESC);
+    `);
+  } catch {}
 }
 
 function seedHospitalAiModelManagerDefaults() {

@@ -267,7 +267,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   const isHomeActive = currentView === 'home';
   const isAiActive = currentView === 'ai_nexus' || currentView === 'symptoms';
   const isSmsActive = currentView === 'server_network' || currentView === 'gsm_sms_gateway';
-  const isAccountActive = currentView === 'profile' || currentView === 'settings' || currentView === 'billing' || currentView === 'admin';
+  const isAccountActive = currentView === 'profile' || currentView === 'billing' || currentView === 'admin';
 
   const closeSheetAndRun = (fn?: () => void) => {
     setIsSwitcherOpen(false);
@@ -794,7 +794,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
             type="button"
             onClick={() => {
               setIsSwitcherOpen(false);
-              onNavigate('settings');
+              onNavigate('profile');
             }}
             aria-label={t('Account')}
             className="relative min-h-[48px] flex flex-col items-center justify-center gap-1 rounded-xl transition-colors cursor-pointer active:scale-95"

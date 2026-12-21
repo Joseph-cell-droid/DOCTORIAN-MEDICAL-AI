@@ -5,6 +5,7 @@ import {
   ArrowUpRight, Heart, Thermometer, BookOpen, Sparkles
 } from 'lucide-react';
 import { useAppLanguage } from '../utils/translations';
+import { AiModelIcon, getAiModelIdentity } from './AiModelIcon';
 
 export interface DoctorianWelcomeCanvasProps {
   onSelectPrompt: (prompt: string) => void;
@@ -12,6 +13,7 @@ export interface DoctorianWelcomeCanvasProps {
   isUgandaMOHActive?: boolean;
   userName?: string;
   activeModelName?: string;
+  activeModelId?: string;
 }
 
 export const DoctorianWelcomeCanvas: React.FC<DoctorianWelcomeCanvasProps> = ({
@@ -20,8 +22,10 @@ export const DoctorianWelcomeCanvas: React.FC<DoctorianWelcomeCanvasProps> = ({
   isUgandaMOHActive = true,
   userName = 'Akora Joseph',
   activeModelName = 'Doctorian Haxzyon',
+  activeModelId = 'haxzyon',
 }) => {
   const [, , t] = useAppLanguage();
+  const activeModel = getAiModelIdentity(activeModelId || activeModelName);
 
   const quickConsultations = [
     {
@@ -76,9 +80,10 @@ export const DoctorianWelcomeCanvas: React.FC<DoctorianWelcomeCanvasProps> = ({
         transition={{ duration: 0.3 }}
         className="w-full min-w-0 space-y-3 text-left sm:text-center"
       >
-        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-500/10 dark:bg-cyan-500/15 border border-blue-500/20 dark:border-cyan-400/30 text-xs font-semibold text-blue-600 dark:text-cyan-300">
-          <Sparkles size={13} className="text-blue-500 dark:text-cyan-400 animate-pulse" />
-          <span>{activeModelName} · Clinical Reasoning Core</span>
+        <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-blue-500/10 dark:bg-cyan-500/15 border border-blue-500/20 dark:border-cyan-400/30 text-xs font-semibold text-blue-700 dark:text-cyan-200">
+          <AiModelIcon modelId={activeModel.id} size="xs" connected />
+          <span>{activeModelName}</span>
+          <span className="opacity-70 font-medium">· {activeModel.modelType}</span>
         </div>
 
         <h2 className="text-2xl sm:text-4xl font-extrabold tracking-tight break-words bg-gradient-to-r from-slate-900 via-blue-900 to-slate-800 dark:from-white dark:via-cyan-100 dark:to-sky-300 bg-clip-text text-transparent">

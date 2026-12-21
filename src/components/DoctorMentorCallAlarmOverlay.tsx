@@ -25,6 +25,7 @@ import {
   launchNativeSms,
   type ActiveCallAlarmState
 } from '../utils/doctorMentorAlarmEngine';
+import { speechEngine } from '../utils/speechEngine';
 
 interface DoctorMentorCallAlarmOverlayProps {
   onOpenVoiceCall: () => void;
@@ -87,9 +88,10 @@ export const DoctorMentorCallAlarmOverlay: React.FC<DoctorMentorCallAlarmOverlay
   };
 
   const targetPhone =
-    alarm?.targetRole === 'patient_mentor'
+    alarm?.directPhone ||
+    (alarm?.targetRole === 'patient_mentor'
       ? alarm.mentorPhone || alarm.doctorPhone
-      : alarm?.doctorPhone || alarm?.mentorPhone;
+      : alarm?.doctorPhone || alarm?.mentorPhone);
 
   const isSnoozed = alarm?.status === 'snoozed';
 
@@ -170,7 +172,26 @@ export const DoctorMentorCallAlarmOverlay: React.FC<DoctorMentorCallAlarmOverlay
                 {alarm.reason}
               </p>
 
-              {/* Doctor & Mentor Contact Strip */}
+              {/* Direct Telephone + Doctor & Mentor Contact Strip */}
+              {alarm.directPhone && (
+                <div className="px-3 py-2 rounded-xl bg-emerald-500/15 border border-emerald-400/35 flex items-center justify-between gap-2 text-[11px]">
+                  <div className="min-w-0">
+                    <span className="text-[10px] font-black uppercase tracking-wider text-emerald-300 block">
+                      Direct App Telephone Target
+                    </span>
+                    <span className="font-mono font-bold text-white truncate block">{alarm.directPhone}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => launchNativePhoneDial(alarm.directPhone)}
+                    className="px-2.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-black flex items-center gap-1 shrink-0 cursor-pointer"
+                  >
+                    <PhoneCall className="w-3 h-3" />
+                    <span>Dial Now</span>
+                  </button>
+                </div>
+              )}
+
               <div className="grid grid-cols-2 gap-2 text-[11px]">
                 <div className="p-2 rounded-xl bg-white/5 border border-white/10 min-w-0">
                   <span className="flex items-center gap-1 text-[10px] font-bold uppercase text-cyan-300">
@@ -302,6 +323,23 @@ export const DoctorMentorCallAlarmOverlay: React.FC<DoctorMentorCallAlarmOverlay
                   </>
                 )}
 
+                <button
+                  type="button"
+                  onClick={() => {
+                    const vSummary = alarm.vitals
+                      ? ` Heart rate ${Math.round(Number(alarm.vitals.heartRate || 0))}, oxygen ${Math.round(Number(alarm.vitals.spo2 || 0))} percent.`
+                      : '';
+                    speechEngine.speak(`Doctorian Clinical Alert. ${alarm.reason}.${vSummary}`, {
+                      style: 'Urgent clear medical assistant'
+                    });
+                  }}
+                  className="min-h-[34px] px-2.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/35 text-cyan-200 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                  title="Have AI speak this alarm over the network"
+                >
+                  <Volume2 className="w-3 h-3" />
+                  <span>AI Talk</span>
+                </button>
+
                 {!isSnoozed && (
                   <button
                     type="button"
@@ -314,7 +352,10 @@ export const DoctorMentorCallAlarmOverlay: React.FC<DoctorMentorCallAlarmOverlay
 
                 <button
                   type="button"
-                  onClick={() => void updateActiveCallAlarmStatus('dismissed')}
+                  onClick={() => {
+                    speechEngine.stopSpeaking();
+                    void updateActiveCallAlarmStatus('dismissed');
+                  }}
                   className="min-h-[34px] px-2.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
                   aria-label="Dismiss call alarm"
                 >

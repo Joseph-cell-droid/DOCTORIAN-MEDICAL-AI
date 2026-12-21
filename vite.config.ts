@@ -1,7 +1,6 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
-import { VitePWA } from 'vite-plugin-pwa';
 import path from 'path';
 
 // https://vite.dev/config/
@@ -11,54 +10,6 @@ export default defineConfig({
       fastRefresh: false // Prevent preamble timing conflicts in proxied iframe environments
     }),
     tailwindcss(),
-    VitePWA({
-      registerType: 'autoUpdate',
-      injectRegister: false,
-      manifest: false,
-      workbox: {
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,json}'],
-        maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
-        cleanupOutdatedCaches: true,
-        clientsClaim: true,
-        skipWaiting: true,
-        navigateFallback: '/index.html',
-        navigateFallbackDenylist: [/^\/api\//, /^\/downloads\//],
-        ignoreURLParametersMatching: [/^source$/, /^shortcut$/, /^v$/],
-        runtimeCaching: [
-          {
-            urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
-            handler: 'CacheFirst',
-            options: {
-              cacheName: 'google-fonts-cache',
-              expiration: { maxEntries: 12, maxAgeSeconds: 60 * 60 * 24 * 365 },
-              cacheableResponse: { statuses: [0, 200] }
-            }
-          },
-          {
-            urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
-            handler: 'CacheFirst',
-            options: {
-              cacheName: 'gstatic-fonts-cache',
-              expiration: { maxEntries: 20, maxAgeSeconds: 60 * 60 * 24 * 365 },
-              cacheableResponse: { statuses: [0, 200] }
-            }
-          },
-          {
-            urlPattern: /^\/api\/(guidelines|dashboard\/live-summary|network\/users|network\/messages|network\/stats|comm\/|connections\/|alerts\/doctor-mentor-alarms|emergency\/logs|patient-memory\/|sms\/analytics|telephony\/directory|billing\/plans|neural\/events|pharmacy\/|offline-assets|ai\/status|hospitals|records|workouts|medications|tasks)/i,
-            handler: 'NetworkFirst',
-            options: {
-              cacheName: 'doctorian-api-v10',
-              networkTimeoutSeconds: 4,
-              expiration: { maxEntries: 80, maxAgeSeconds: 60 * 60 * 24 * 7 },
-              cacheableResponse: { statuses: [0, 200] }
-            }
-          }
-        ]
-      },
-      devOptions: {
-        enabled: false
-      }
-    })
   ],
   resolve: {
     alias: {
@@ -97,6 +48,7 @@ export default defineConfig({
     ]
   },
   build: {
+    target: 'es2022',
     sourcemap: false,
     minify: 'esbuild',
     cssMinify: 'esbuild',
@@ -108,6 +60,7 @@ export default defineConfig({
         manualChunks(id) {
           if (id.includes('node_modules')) {
             if (id.includes('react-dom') || id.includes('/react/') || id.includes('scheduler')) return 'vendor-react';
+            if (id.includes('@google/genai') || id.includes('@google/generative-ai')) return 'vendor-genai';
             if (id.includes('@tensorflow')) return 'vendor-tfjs';
             if (id.includes('/three/')) return 'vendor-three';
             if (id.includes('firebase')) return 'vendor-firebase';

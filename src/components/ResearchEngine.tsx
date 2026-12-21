@@ -7,7 +7,8 @@ import {
   Moon, Sun, Menu, ExternalLink, Printer, Upload,
   Trash2, History, Layers, Home, Play, Pause, CloudSun,
   Clock, Pill, FlaskConical, CornerDownLeft, ChevronDown, ChevronUp,
-  Share2, ShieldCheck, Microscope, HeartPulse, ChevronRight
+  Share2, ShieldCheck, Microscope, HeartPulse, ChevronRight,
+  SlidersHorizontal, RotateCcw
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { DoctorianLoader } from './DoctorianLoader';
@@ -49,9 +50,14 @@ import { getAppLanguage, getLanguageFontProfile } from '../utils/translations';
 import {
   executeHybridWebSearch,
   getInstantSearchSuggestions,
+  extractSearchFacets,
+  filterAndSortSearchItems,
+  extractResultDomain,
+  getDomainAuthorityScore,
   HybridSearchResult,
   type SearchEvidenceScope,
-  type SearchAutocompleteSuggestion
+  type SearchAutocompleteSuggestion,
+  type SearchSortMode
 } from '../utils/offlineWebSearchEngine';
 import { resolvePersistedSearchBg } from '../utils/searchThemePresets';
 import { cleanAiResponse } from '../utils/cleanAiResponse';
@@ -441,6 +447,14 @@ export const ResearchEngine: React.FC = () => {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const searchBarContainerRef = useRef<HTMLDivElement | null>(null);
   const voiceRecognitionRef = useRef<any>(null);
+  const searchRequestSeqRef = useRef<number>(0);
+
+  // Smart Data Sorter & Automatic Facet Filtering State
+  const [resultSortMode, setResultSortMode] = useState<SearchSortMode>('relevance');
+  const [filterResultType, setFilterResultType] = useState<string>('all');
+  const [filterSourceDomain, setFilterSourceDomain] = useState<string>('all');
+  const [filterYear, setFilterYear] = useState<string>('all');
+  const [refineInResultsQuery, setRefineInResultsQuery] = useState<string>('');
 
   const instantSuggestions = useMemo<SearchAutocompleteSuggestion[]>(
     () => getInstantSearchSuggestions(searchQuery, recentSearches, 6),
@@ -618,12 +632,21 @@ export const ResearchEngine: React.FC = () => {
       setSearchQuery(queryToRun);
     }
 
+    const requestId = ++searchRequestSeqRef.current;
+
     const effectiveCategory = categoryToRun || activeCategory || 'all';
     setActiveHubSection(resolvedSection);
     setActiveSearchTopic(effectiveQ);
     setActiveCategory(effectiveCategory);
     setActiveViewTab(preferredTab || 'ai_answer');
     setIsSearchLoading(true);
+
+    // Reset in-results filters & sorter for each new search query
+    setResultSortMode('relevance');
+    setFilterResultType('all');
+    setFilterSourceDomain('all');
+    setFilterYear('all');
+    setRefineInResultsQuery('');
 
     if (explicitQ) {
       setRecentSearches((prev) => [explicitQ, ...prev.filter((item) => item.toLowerCase() !== explicitQ.toLowerCase())].slice(0, 12));
@@ -636,6 +659,7 @@ export const ResearchEngine: React.FC = () => {
         effectiveCategory,
         !networkOnline,
         (initialLocal) => {
+          if (searchRequestSeqRef.current !== requestId) return;
           setCurrentHybridResult(initialLocal);
           setSearchStatsTime(initialLocal.searchTimeSeconds);
           setAllDisplayedItems(initialLocal.results);
@@ -643,6 +667,8 @@ export const ResearchEngine: React.FC = () => {
         activeScopeToUse,
         intelligenceSystem
       );
+
+      if (searchRequestSeqRef.current !== requestId) return;
 
       setCurrentHybridResult(hybrid);
       setSearchStatsTime(hybrid.searchTimeSeconds);
@@ -679,9 +705,13 @@ export const ResearchEngine: React.FC = () => {
         ].slice(0, 15));
       }
     } catch (err) {
-      console.warn('[Doctorian Search Error]', err);
+      if (searchRequestSeqRef.current === requestId) {
+        console.warn('[Doctorian Search Error]', err);
+      }
     } finally {
-      setIsSearchLoading(false);
+      if (searchRequestSeqRef.current === requestId) {
+        setIsSearchLoading(false);
+      }
     }
   }, [searchQuery, activeCategory, activeHubSection, networkOnline, showNotice, evidenceScope, intelligenceSystem, silentMonitorEnabled]);
 
@@ -940,6 +970,188 @@ export const ResearchEngine: React.FC = () => {
       }));
     return [...allDisplayedItems, ...extraWebItems];
   }, [currentHybridResult, allDisplayedItems]);
+
+  const searchFacets = useMemo(
+    () => extractSearchFacets(combinedSourcesList),
+    [combinedSourcesList]
+  );
+
+  const processedSourcesList = useMemo(
+    () =>
+      filterAndSortSearchItems(combinedSourcesList, {
+        sortBy: resultSortMode,
+        resultType: filterResultType,
+        sourceDomain: filterSourceDomain,
+        year: filterYear,
+        refineQuery: refineInResultsQuery
+      }),
+    [combinedSourcesList, resultSortMode, filterResultType, filterSourceDomain, filterYear, refineInResultsQuery]
+  );
+
+  const hasActiveResultFilters =
+    resultSortMode !== 'relevance' ||
+    filterResultType !== 'all' ||
+    filterSourceDomain !== 'all' ||
+    filterYear !== 'all' ||
+    refineInResultsQuery.trim().length > 0;
+
+  const resetResultFilters = useCallback(() => {
+    setResultSortMode('relevance');
+    setFilterResultType('all');
+    setFilterSourceDomain('all');
+    setFilterYear('all');
+    setRefineInResultsQuery('');
+  }, []);
+
+  const renderSmartFilterBar = () => {
+    if (combinedSourcesList.length === 0) return null;
+    const pipelineMeta = currentHybridResult?.pipelineMeta;
+    return (
+      <div className={`p-3 rounded-2xl border space-y-2.5 ${
+        isDarkMode ? 'bg-slate-950/75 border-slate-800' : 'bg-slate-50/90 border-slate-200/80'
+      }`}>
+        <div className="flex flex-wrap items-center gap-2">
+          {/* In-results instant keyword filter */}
+          <div className="relative flex-1 min-w-[160px]">
+            <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+            <input
+              type="text"
+              value={refineInResultsQuery}
+              onChange={(e) => setRefineInResultsQuery(e.target.value)}
+              placeholder="Filter within results…"
+              aria-label="Filter within search results"
+              className={`w-full pl-8 pr-7 py-1.5 text-xs rounded-lg border focus:outline-none focus:ring-2 focus:ring-blue-500/40 ${
+                isDarkMode
+                  ? 'bg-slate-900 border-slate-700 text-white placeholder-slate-400'
+                  : 'bg-white border-slate-200 text-slate-900 placeholder-slate-400'
+              }`}
+            />
+            {refineInResultsQuery && (
+              <button
+                type="button"
+                onClick={() => setRefineInResultsQuery('')}
+                aria-label="Clear filter text"
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-white cursor-pointer"
+              >
+                <X size={12} />
+              </button>
+            )}
+          </div>
+
+          {/* Sort Mode Selector */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <SlidersHorizontal size={13} className="text-slate-400 shrink-0" />
+            <select
+              value={resultSortMode}
+              onChange={(e) => setResultSortMode(e.target.value as SearchSortMode)}
+              aria-label="Sort search results"
+              className={`py-1.5 px-2 text-xs font-semibold rounded-lg border focus:outline-none focus:ring-2 focus:ring-blue-500/40 cursor-pointer ${
+                isDarkMode ? 'bg-slate-900 border-slate-700 text-slate-100' : 'bg-white border-slate-200 text-slate-800'
+              }`}
+            >
+              <option value="relevance">Sort: Relevance</option>
+              <option value="authority">Sort: Highest Authority</option>
+              <option value="clinical_grade">Sort: Evidence Grade</option>
+              <option value="newest">Sort: Newest First</option>
+              <option value="title_asc">Sort: Title A–Z</option>
+            </select>
+          </div>
+
+          {/* Auto-extracted Source Domain Filter */}
+          {searchFacets.domains.length > 1 && (
+            <select
+              value={filterSourceDomain}
+              onChange={(e) => setFilterSourceDomain(e.target.value)}
+              aria-label="Filter by source domain"
+              className={`py-1.5 px-2 text-xs font-semibold rounded-lg border max-w-[180px] focus:outline-none focus:ring-2 focus:ring-blue-500/40 cursor-pointer ${
+                isDarkMode ? 'bg-slate-900 border-slate-700 text-slate-100' : 'bg-white border-slate-200 text-slate-800'
+              }`}
+            >
+              <option value="all">All Domains ({searchFacets.domains.length})</option>
+              {searchFacets.domains.map((dom) => (
+                <option key={dom.value} value={dom.value}>
+                  {dom.value} ({dom.count})
+                </option>
+              ))}
+            </select>
+          )}
+
+          {/* Auto-extracted Publication Year Filter */}
+          {searchFacets.years.length > 1 && (
+            <select
+              value={filterYear}
+              onChange={(e) => setFilterYear(e.target.value)}
+              aria-label="Filter by year"
+              className={`py-1.5 px-2 text-xs font-semibold rounded-lg border focus:outline-none focus:ring-2 focus:ring-blue-500/40 cursor-pointer ${
+                isDarkMode ? 'bg-slate-900 border-slate-700 text-slate-100' : 'bg-white border-slate-200 text-slate-800'
+              }`}
+            >
+              <option value="all">Any Year</option>
+              {searchFacets.years.map((yr) => (
+                <option key={yr.value} value={yr.value}>
+                  {yr.value} ({yr.count})
+                </option>
+              ))}
+            </select>
+          )}
+
+          {hasActiveResultFilters && (
+            <button
+              type="button"
+              onClick={resetResultFilters}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold text-rose-600 dark:text-rose-400 bg-rose-500/10 hover:bg-rose-500/20 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <RotateCcw size={12} />
+              <span>Reset</span>
+            </button>
+          )}
+        </div>
+
+        {/* Auto-Extracted Type Facet Buttons + Real Index Status */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setFilterResultType('all')}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                filterResultType === 'all'
+                  ? 'bg-blue-600 text-white shadow-xs'
+                  : isDarkMode
+                  ? 'bg-slate-900 text-slate-300 border border-slate-700 hover:bg-slate-800'
+                  : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
+              }`}
+            >
+              All ({combinedSourcesList.length})
+            </button>
+            {searchFacets.types.map((facet) => (
+              <button
+                key={facet.value}
+                type="button"
+                onClick={() => setFilterResultType(filterResultType === facet.value ? 'all' : facet.value)}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  filterResultType === facet.value
+                    ? 'bg-blue-600 text-white shadow-xs'
+                    : isDarkMode
+                    ? 'bg-slate-900 text-slate-300 border border-slate-700 hover:bg-slate-800'
+                    : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                {facet.label} ({facet.count})
+              </button>
+            ))}
+          </div>
+
+          {pipelineMeta && (
+            <span className="text-[10.5px] font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
+              {pipelineMeta.cacheHit
+                ? `Instant cache · ${pipelineMeta.indexDocCount} indexed`
+                : `${pipelineMeta.indexDocCount} docs indexed · ${pipelineMeta.localLookupMs}ms`}
+            </span>
+          )}
+        </div>
+      </div>
+    );
+  };
 
   const exportResearchPackMd = useCallback(() => {
     const lines = [
@@ -2502,40 +2714,64 @@ export const ResearchEngine: React.FC = () => {
                     <div className={`p-5 sm:p-6 rounded-3xl border shadow-sm space-y-5 min-w-0 max-w-full overflow-hidden ${
                       isDarkMode ? 'bg-slate-900/95 border-slate-800' : 'bg-white border-slate-200/80'
                     }`}>
-                      <div className="flex items-center justify-between gap-2 min-w-0 pb-3 border-b border-slate-100 dark:border-slate-800">
-                        <div className="flex items-center gap-2">
-                          <Globe size={18} className="text-blue-600 dark:text-sky-400" />
-                          <h3 className="text-base sm:text-lg font-bold truncate">Google-Structured Web &amp; Medical Results</h3>
+                      <div className="flex flex-wrap items-center justify-between gap-2 min-w-0 pb-3 border-b border-slate-100 dark:border-slate-800">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Globe size={18} className="text-blue-600 dark:text-sky-400 shrink-0" />
+                          <h3 className="text-base sm:text-lg font-bold truncate">Indexed Web &amp; Medical Results</h3>
                         </div>
                         <span className="text-xs text-slate-500 font-mono tabular-nums shrink-0">
-                          About {combinedSourcesList.length * 1420} results ({searchStatsTime}s)
+                          Showing {processedSourcesList.length} of {combinedSourcesList.length} results ({searchStatsTime}s)
                         </span>
                       </div>
 
-                      {/* List of Organic Google Results */}
+                      {renderSmartFilterBar()}
+
+                      {/* List of Organic Results */}
                       <div className="space-y-6 divide-y divide-slate-100 dark:divide-slate-800 min-w-0">
-                        {combinedSourcesList.map((item, idx) => {
-                          let cleanHost = 'reference.org';
-                          try {
-                            cleanHost = new URL(item.url).hostname;
-                          } catch {}
+                        {processedSourcesList.length === 0 ? (
+                          <div className="py-8 text-center space-y-2.5">
+                            <p className="text-sm font-semibold text-slate-600 dark:text-slate-300">
+                              No results match your current filter settings.
+                            </p>
+                            {hasActiveResultFilters && (
+                              <button
+                                type="button"
+                                onClick={resetResultFilters}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold cursor-pointer"
+                              >
+                                <RotateCcw size={13} />
+                                <span>Reset Filters</span>
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                        processedSourcesList.map((item, idx) => {
+                          const cleanHost = extractResultDomain(item);
+                          const authScore = getDomainAuthorityScore(item);
 
                           return (
                             <div key={item.id} className={`${idx > 0 ? 'pt-6' : ''} space-y-2 min-w-0`}>
-                              {/* Google Breadcrumb Line */}
-                              <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400 min-w-0">
-                                <div className="w-5 h-5 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0 border border-slate-200 dark:border-slate-700">
-                                  <Globe size={11} className="text-blue-500" />
+                              {/* Breadcrumb Line */}
+                              <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400 min-w-0">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <div className="w-5 h-5 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0 border border-slate-200 dark:border-slate-700">
+                                    <Globe size={11} className="text-blue-500" />
+                                  </div>
+                                  <div className="min-w-0 flex items-center gap-1 truncate text-[11.5px]">
+                                    <span className="font-semibold text-slate-900 dark:text-white truncate">
+                                      {item.journalOrSource}
+                                    </span>
+                                    <span className="text-slate-400">›</span>
+                                    <span className="font-mono text-slate-500 dark:text-slate-400 truncate">
+                                      {cleanHost}
+                                    </span>
+                                  </div>
                                 </div>
-                                <div className="min-w-0 flex items-center gap-1 truncate text-[11.5px]">
-                                  <span className="font-semibold text-slate-900 dark:text-white truncate">
-                                    {item.journalOrSource}
-                                  </span>
-                                  <span className="text-slate-400">›</span>
-                                  <span className="font-mono text-slate-500 dark:text-slate-400 truncate break-all">
-                                    https://{cleanHost} › topic › {encodeURIComponent(item.title.slice(0, 24))}
-                                  </span>
-                                </div>
+                                <span className={`font-mono tabular-nums text-[10.5px] font-bold shrink-0 ${
+                                  authScore >= 90 ? 'text-emerald-600 dark:text-emerald-400' : authScore >= 72 ? 'text-blue-600 dark:text-sky-400' : 'text-slate-500 dark:text-slate-400'
+                                }`}>
+                                  Trust {authScore}
+                                </span>
                               </div>
 
                               {/* Google Clickable Title Link */}
@@ -2605,7 +2841,8 @@ export const ResearchEngine: React.FC = () => {
                               </div>
                             </div>
                           );
-                        })}
+                        })
+                        )}
                       </div>
                     </div>
                   </div>
@@ -2824,15 +3061,42 @@ export const ResearchEngine: React.FC = () => {
               <div className={`p-4 sm:p-6 rounded-3xl border shadow-sm space-y-4 min-w-0 max-w-full ${
                 isDarkMode ? 'bg-slate-900/95 border-slate-800' : 'bg-white border-slate-200/80'
               }`}>
-                <h2 className="text-base sm:text-lg font-bold">All Verified Sources ({combinedSourcesList.length})</h2>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-base sm:text-lg font-bold">
+                    All Verified Sources ({processedSourcesList.length} of {combinedSourcesList.length})
+                  </h2>
+                </div>
+                {renderSmartFilterBar()}
                 <div className="space-y-3 min-w-0">
-                  {combinedSourcesList.map((item) => (
+                  {processedSourcesList.length === 0 ? (
+                    <div className="py-8 text-center space-y-2.5">
+                      <p className="text-sm font-semibold text-slate-600 dark:text-slate-300">
+                        No verified sources match your active filters.
+                      </p>
+                      {hasActiveResultFilters && (
+                        <button
+                          type="button"
+                          onClick={resetResultFilters}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold cursor-pointer"
+                        >
+                          <RotateCcw size={13} />
+                          <span>Reset Filters</span>
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                  processedSourcesList.map((item) => (
                     <div key={item.id} className={`p-4 rounded-2xl border space-y-1.5 min-w-0 ${
                       isDarkMode ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-200'
                     }`}>
                       <div className="flex items-center justify-between gap-2 text-xs text-slate-500 min-w-0">
                         <span className="font-bold text-slate-800 dark:text-slate-200 truncate">{item.journalOrSource}</span>
-                        <span className="shrink-0">{item.publicationDate}</span>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="font-mono tabular-nums text-[10.5px] font-bold text-emerald-600 dark:text-emerald-400">
+                            Trust {getDomainAuthorityScore(item)}
+                          </span>
+                          <span>{item.publicationDate}</span>
+                        </div>
                       </div>
                       <div className="flex items-start justify-between gap-2 min-w-0">
                         <button
@@ -2863,7 +3127,8 @@ export const ResearchEngine: React.FC = () => {
                       </div>
                       <p className="text-xs text-slate-600 dark:text-slate-300 break-words [overflow-wrap:anywhere]">{item.snippet}</p>
                     </div>
-                  ))}
+                  ))
+                  )}
                 </div>
               </div>
             )}

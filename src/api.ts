@@ -3191,20 +3191,22 @@ export const api = {
         return queueLocal();
       }
     },
-    async makeCall(message: string, toDoctor?: string, toMentor?: string, toPatient?: string, patientContext?: any, network?: string) {
+    async makeCall(message: string, toDoctor?: string, toMentor?: string, toPatient?: string, patientContext?: any, network?: string, directPhone?: string) {
       const localCall = () => {
         enqueueOutboxItem({
           kind: 'emergency_call',
           endpoint: `${API_BASE}/alerts/make-call`,
           method: 'POST',
-          payload: { message, toDoctor, toMentor, toPatient, patientContext, network }
+          payload: { message, toDoctor, toMentor, toPatient, directPhone, patientContext, network }
         });
         return {
           success: true,
           simulated: true,
           message: "Offline Emergency Voice Relay queued. Use native tel: dialer or local alarm.",
           aiText: message,
-          audioBase64: null,
+          audioBase64: null as string | null,
+          audioMimeType: undefined as string | undefined,
+          ttsProvider: undefined as string | undefined,
           isAIBrainGenerated: false
         };
       };
@@ -3213,7 +3215,7 @@ export const api = {
         const res = await fetchWithRetry(`${API_BASE}/alerts/make-call`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ message, toDoctor, toMentor, toPatient, patientContext, network }),
+          body: JSON.stringify({ message, toDoctor, toMentor, toPatient, directPhone, patientContext, network }),
           credentials: "include",
         });
         const data = await res.json();
@@ -3224,6 +3226,8 @@ export const api = {
           message: string;
           aiText?: string;
           audioBase64?: string | null;
+          audioMimeType?: string;
+          ttsProvider?: string;
           isAIBrainGenerated?: boolean;
         };
       } catch {
@@ -3397,6 +3401,46 @@ export const api = {
         return { success: true, message: "Offline SOS alert locked locally and queued for sync." };
       }
     },
+    async getDirectPhoneConfig(): Promise<{ success: boolean; directAlarmPhone: string; accountPhone?: string }> {
+      const localPhone = typeof localStorage !== 'undefined' ? (localStorage.getItem('doctorian_direct_alarm_phone_v1') || '') : '';
+      if (isOffline()) return { success: true, directAlarmPhone: localPhone };
+      try {
+        const res = await fetchWithRetry(`${API_BASE}/alerts/direct-phone-config`, {
+          method: "GET",
+          credentials: "include"
+        });
+        if (!res.ok) return { success: true, directAlarmPhone: localPhone };
+        const data = await res.json();
+        return {
+          success: true,
+          directAlarmPhone: String(data?.directAlarmPhone || localPhone || ''),
+          accountPhone: String(data?.accountPhone || '')
+        };
+      } catch {
+        return { success: true, directAlarmPhone: localPhone };
+      }
+    },
+    async saveDirectPhoneConfig(directAlarmPhone: string): Promise<{ success: boolean; directAlarmPhone: string }> {
+      if (typeof localStorage !== 'undefined') {
+        try {
+          localStorage.setItem('doctorian_direct_alarm_phone_v1', String(directAlarmPhone || '').trim());
+        } catch {}
+      }
+      if (isOffline()) return { success: true, directAlarmPhone: String(directAlarmPhone || '').trim() };
+      try {
+        const res = await fetchWithRetry(`${API_BASE}/alerts/direct-phone-config`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ directAlarmPhone }),
+          credentials: "include"
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Failed to save direct alarm telephone number");
+        return { success: true, directAlarmPhone: String(data.directAlarmPhone || '') };
+      } catch {
+        return { success: true, directAlarmPhone: String(directAlarmPhone || '').trim() };
+      }
+    },
     async triggerDoctorMentorAlarm(payload: {
       targetRole: 'doctor' | 'patient_mentor' | 'both';
       doctorName?: string;
@@ -3405,6 +3449,8 @@ export const api = {
       mentorName?: string;
       mentorPhone?: string;
       mentorUserId?: string | null;
+      directPhone?: string;
+      directOnly?: boolean;
       priority?: 'high' | 'stat_emergency';
       reason: string;
       vitals?: any;
@@ -3421,11 +3467,14 @@ export const api = {
         doctorPhone: payload.doctorPhone || null,
         mentorName: payload.mentorName || 'Patient Mentor',
         mentorPhone: payload.mentorPhone || null,
+        directPhone: payload.directPhone || null,
         priority: payload.priority || 'stat_emergency',
         reason: payload.reason,
         vitals: payload.vitals || null,
         status: 'ringing',
-        voiceCallProvider: 'Offline Local Ring + Native Phone/SMS',
+        voiceCallProvider: payload.directPhone
+          ? `Direct Telephone Alarm (${payload.directPhone})`
+          : 'Offline Local Ring + Native Phone/SMS',
         createdAt: new Date().toISOString()
       };
 
@@ -3459,6 +3508,9 @@ export const api = {
           alarm: any;
           smsDispatches: any[];
           voiceProvider?: string;
+          audioBase64?: string;
+          audioMimeType?: string;
+          ttsProvider?: string;
         };
       } catch {
         queueSyncAction({ type: 'create', endpoint: 'alerts/doctor-mentor-alarm', payload });
@@ -5257,13 +5309,13 @@ export const api = {
         provider: String(data.provider || 'Sunbird AI + Gemini Assist')
       };
     },
-    async generateSpeech(text: string, language: string = 'Luganda'): Promise<{ success: boolean; audioBase64?: string; audioUrl?: string; mimeType?: string; provider?: string; fallbackToBrowserSpeech?: boolean }> {
+    async generateSpeech(text: string, language: string = 'English (US)', opts?: { voice?: string; style?: string }): Promise<{ success: boolean; audioBase64?: string; audioUrl?: string; mimeType?: string; provider?: string; fallbackToBrowserSpeech?: boolean }> {
       if (isOffline()) return { success: false, fallbackToBrowserSpeech: true };
       try {
         const res = await fetch(`${API_BASE}/ai/tts`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text, language }),
+          body: JSON.stringify({ text, language, voice: opts?.voice, style: opts?.style }),
           credentials: "include",
         });
         return await res.json();

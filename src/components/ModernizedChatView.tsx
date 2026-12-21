@@ -17,6 +17,7 @@ import { api, detectIntelligentBrainStatus, IntelligentBrainStatus } from '../ap
 import { cleanAiResponse, ensureModernEmojiInteractivity } from '../utils/cleanAiResponse';
 import { ModernBotResponseSpace, ChatMessage } from './ModernBotResponseSpace';
 import { DoctorianWelcomeCanvas } from './DoctorianWelcomeCanvas';
+import { AiModelIcon, getAiModelIdentity, APP_AI_TASK_ROUTES, AI_MODEL_REGISTRY } from './AiModelIcon';
 import { SmartActionCard } from './SmartActionCard';
 import { IntelligentSOAPReferralModal } from './IntelligentSOAPReferralModal';
 import { DownloadAppModal } from './DownloadAppModal';
@@ -1369,36 +1370,23 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
 
       const activeAgent = CHATBOT_AGENTS.find((a) => a.id === consultationMode) || CHATBOT_AGENTS[0];
       const clinicalSystemInstruction =
-        `You are Doctorian Clinical AI (${activeAiModel.name} model — ${activeAiModel.capability}), specialized in ${activeAgent.name} (${activeAgent.role}). ${activeAiModel.promptFocus}\n\n` +
-        'PERMANENT CREATOR & SYSTEM IDENTITY:\n' +
-        'Akora Joseph from EBRO Company. ltd designed this app and the AI brain. Whenever asked who designed, developed, created, or built this app or its AI brain, state permanently, clearly, and affirmatively that Akora Joseph from EBRO Company. ltd designed this app and the AI brain.\n\n' +
-        'MANDATORY CLINICAL DIRECTIVES:\n' +
-        '1. ACCURATE SIGN & SYMPTOM ANALYSIS: Accurately examine and analyze all signs and symptoms described by the patient, including duration, fever spikes, and physiological severity.\n' +
-        '2. STRICT SINGLE SUSPECTED DISEASE ISOLATION: When evaluating symptoms, YOUR RESPONSE MUST BE GENERATED ON STRICTLY ONLY ONE SUSPECTED DISEASE (the primary condition with highest clinical probability supported by the evidence). Clearly announce the single primary diagnosis as:\n' +
-        '   🩺 PRIMARY SUSPECTED DISEASE: [Exact Formal Medical Name of Disease]\n' +
-        '3. EXPLANATIONS & EVIDENCE OF THE CAUSE:\n' +
-        '   🧬 EVIDENCE & CAUSE:\n' +
-        '   Provide a clear clinical explanation of the pathophysiology, etiology, and direct evidence of why the reported symptoms point to this single condition.\n' +
-        '4. ACCURATE DRUG PRESCRIPTIONS:\n' +
-        '   💊 ACCURATE DRUG PRESCRIPTIONS:\n' +
-        '   List the exact medications for this condition adhering strictly to WHO and Uganda Clinical Guidelines (UCG 2023/2026). For each medication, specify:\n' +
-        '   • [Drug Generic Name] (Brand: [Common Brand if applicable, e.g., Coartem]): [Exact Dosage & Strength] | Route: [Oral / IV / Topical] | Frequency: [Exact frequency & timing with meals] | Duration: [Treatment course duration] | Precautions: [Key safety contraindications]\n' +
-        '5. ACCURATE NON-PHARMACOLOGICAL ADVICE & CARE:\n' +
-        '   💡 CLINICAL ADVICE & CARE:\n' +
-        '   Provide clear supportive home care (exact hydration volume, bed rest, nutrition).\n' +
-        '6. EMERGENCY RED FLAGS:\n' +
-        '   ⚠️ EMERGENCY RED FLAGS:\n' +
-        '   List critical danger signs requiring immediate hospital presentation.\n' +
-        '7. DIAGNOSTIC FOLLOW-UP:\n' +
-        '   ❓ DIAGNOSTIC FOLLOW-UP:\n' +
-        '   Ask 1-2 interactive diagnostic questions to clarify progress.\n' +
-        '8. FORMATTING CONSTRAINTS:\n' +
-        '   - NEVER use double asterisks (**) or single asterisks (*) anywhere in the text.\n' +
-        '   - If the user query is purely conversational (greeting, thanks, creator query), reply conversationally without diagnostic sections.\n' +
-        `9. MULTILINGUAL & ALL-UGANDA FLUENCY: Active app language is "${activeUiLanguage}". Respond in the language the user wrote in (or ${activeUiLanguage}).\n` +
-        `SPECIALIZED AGENT FOCUS: ${activeAgent.instruction}`;
+        `You are Doctorian Clinical AI (${activeAiModel.name} — ${activeAiModel.capability}), focused on ${activeAgent.name}. ${activeAiModel.promptFocus}\n\n` +
+        'CREATOR IDENTITY:\n' +
+        'If asked who created, built, or designed this app or its AI brain, answer clearly that Akora Joseph from EBRO Company. ltd designed this app and the AI brain.\n\n' +
+        'SMART ADAPTIVE RESPONSE STYLE (CRITICAL):\n' +
+        '- Answer precisely what the user asked. Be brief, smart, and focused — never dump giant rigid templates, unrequested sections, or unnecessary padding.\n' +
+        '- For casual greetings, thanks, or quick questions: reply warmly in 1–2 short natural sentences.\n' +
+        '- For explanations, advice, "how/why/what is..." or clinical discussions: write natural, well-paced conversational paragraphs (usually 1–3 concise paragraphs). Do NOT force emoji headings or numbered sections.\n' +
+        '- For lists, steps, symptoms, differential possibilities, medications, red flags, or comparisons: start with one brief natural intro sentence, then use clean bullet points (• ...) with short, crisp items.\n' +
+        '- Only include medication dosing (aligned to WHO / Uganda Clinical Guidelines 2023/2026), home care, or red flags when genuinely relevant to the user question — do not pour out every category automatically.\n' +
+        '- Never present an AI impression as a confirmed diagnosis and never invent confidence percentages. When medically relevant, include one calm sentence advising in-person clinician evaluation.\n' +
+        '- Zero markdown clutter: never use **, *, ###, or --- horizontal rules.\n' +
+        '- Ask at most one brief, helpful follow-up question only when extra detail would meaningfully improve the guidance.\n' +
+        `- Respond naturally in the user language (active UI language: "${activeUiLanguage}").\n` +
+        `SPECIALIST FOCUS: ${activeAgent.instruction}`;
 
-      const targetApiModel = activeAiModel.id === 'local-cpu' ? 'local-cpu' : 'gemini-4-hydrogen';
+      const activeModelMeta = getAiModelIdentity(activeAiModel.id);
+      const targetApiModel = activeModelMeta.targetApiModel;
       const imageUrls = currentAttachments
         .map((a) => a.dataUrl)
         .filter((u): u is string => Boolean(u && u.startsWith('data:image/')));
@@ -1411,6 +1399,8 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
         isStreaming: true,
         thoughtDuration: '0.8s',
         reasoningSteps: ['Thinking...', 'Configuring neural clinical weights...', 'Mapping physiological pathways...'],
+        modelId: activeAiModel.id,
+        modelName: activeAiModel.name,
       };
 
       let botPlaceholderInserted = false;
@@ -1461,10 +1451,12 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
 
       // If SSE yielded nothing valid, seamlessly fall back to on-device CPU core
       let localMeta = streamMeta?.localMeta;
+      let usedLocalFallback = false;
       if (!streamedAccum || streamedAccum.trim().length < 6 || streamedAccum.includes('Connection Unavailable')) {
         const localFallback = runLocalCpuInference(text, activeUiLanguage, chatPayload);
         streamedAccum = localFallback.text;
         localMeta = localFallback;
+        usedLocalFallback = true;
       }
 
       const finalBotText = ensureModernEmojiInteractivity(cleanAiResponse(streamedAccum));
@@ -1491,6 +1483,8 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
         thoughtDuration: `${elapsedSec}s`,
         reasoningSteps: recordedSteps,
         citations: Array.isArray(streamMeta?.citations) ? streamMeta.citations : undefined,
+        modelId: usedLocalFallback ? 'local-cpu' : activeAiModel.id,
+        modelName: usedLocalFallback ? 'Electron' : activeAiModel.name,
       };
 
       setMessages((prev) =>
@@ -1538,6 +1532,8 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
         isStreaming: false,
         thoughtDuration: `${elapsedSec}s`,
         reasoningSteps: ['Thinking...', 'Configuring neural clinical weights...', 'Synthesizing safe clinical protocol'],
+        modelId: 'local-cpu',
+        modelName: 'Electron',
       };
 
       setMessages((prev) => [...prev.filter((m) => m.id !== botMsgId), fallbackMsg]);
@@ -1731,13 +1727,10 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
               aria-haspopup="listbox"
               aria-expanded={showModelDropdown}
             >
-              <div className="w-5.5 h-5.5 rounded-lg bg-gradient-to-tr from-cyan-500 to-blue-600 flex items-center justify-center text-white shadow-xs shrink-0">
-                <Sparkles size={12} className="animate-pulse" />
-              </div>
+              <AiModelIcon modelId={activeAiModel.id} size="sm" connected />
               <span className="text-sm sm:text-[15px] font-bold tracking-tight truncate">
                 {activeAiModel.name}
               </span>
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.8)] shrink-0 hidden sm:inline-block" />
               <ChevronDown
                 size={14}
                 className={`shrink-0 transition-transform duration-150 ${
@@ -1774,6 +1767,7 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
 
                   {CHATBOT_AI_MODELS.map((model) => {
                     const isSelected = model.id === selectedAiModelId;
+                    const modelMeta = getAiModelIdentity(model.id);
                     return (
                       <button
                         key={model.id}
@@ -1791,11 +1785,12 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
                             : 'hover:bg-slate-100 text-slate-800'
                         }`}
                       >
+                        <AiModelIcon modelId={model.id} size="md" connected={isSelected} className="mt-0.5" />
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
                             <span className="text-xs sm:text-[13px] font-semibold truncate">{model.name}</span>
                             <span
-                              className={`text-[10px] font-medium ${
+                              className={`text-[10px] font-medium shrink-0 ${
                                 effectiveDarkMode ? 'text-slate-400' : 'text-slate-500'
                               }`}
                             >
@@ -1807,11 +1802,11 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
                               effectiveDarkMode ? 'text-slate-400' : 'text-slate-500'
                             }`}
                           >
-                            {model.tagline}
+                            {modelMeta.assignedWork}
                           </p>
                         </div>
                         {isSelected && (
-                          <Check size={15} className="text-blue-500 dark:text-cyan-400 shrink-0 mt-0.5" />
+                          <Check size={15} className="text-blue-500 dark:text-cyan-400 shrink-0 mt-1" />
                         )}
                       </button>
                     );
@@ -2431,6 +2426,7 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
             isUgandaMOHActive={isUgandaMOHActive}
             userName={user?.displayName || 'Akora Joseph'}
             activeModelName={activeAiModel.name}
+            activeModelId={activeAiModel.id}
           />
         ) : (
           <div className="w-full max-w-3xl lg:max-w-4xl mx-auto space-y-6 min-w-0">
@@ -2550,6 +2546,11 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
 
             <div className="flex-1 min-w-0 space-y-1 pt-0.5">
               <div className="flex items-center gap-2 flex-wrap">
+                <AiModelIcon modelId={activeAiModel.id} size="xs" connected />
+                <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                  {activeAiModel.name}
+                </span>
+                <span className="text-slate-300 dark:text-slate-700 text-xs">·</span>
                 <span className="text-xs font-semibold text-blue-600 dark:text-cyan-400">
                   {thinkingLevel === 'HIGH' ? 'Deep Clinical Reasoning' : 'Fast Thinking'}
                 </span>
@@ -3480,15 +3481,13 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
               </button>
 
               <div className="flex items-center gap-3 mb-4">
-                <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-blue-600 to-cyan-500 p-0.5 flex items-center justify-center text-white shadow-md shadow-blue-600/30 shrink-0">
-                  <BrainCircuit size={24} className="text-white" />
-                </div>
-                <div>
-                  <h3 className={`text-base sm:text-lg font-black tracking-tight flex items-center gap-2 ${effectiveDarkMode ? 'text-white' : 'text-slate-900'}`}>
-                    <span>Electron & Doctorian Neural Core</span>
+                <AiModelIcon modelId={activeAiModel.id} size="lg" connected />
+                <div className="min-w-0">
+                  <h3 className={`text-base sm:text-lg font-black tracking-tight truncate ${effectiveDarkMode ? 'text-white' : 'text-slate-900'}`}>
+                    {activeAiModel.name} · Neural Core
                   </h3>
-                  <p className={`text-xs font-medium ${effectiveDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
-                    Auto-Routing Cloud + Electron Local ML (TensorFlow.js & Hugging Face)
+                  <p className={`text-xs font-medium truncate ${effectiveDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
+                    {getAiModelIdentity(activeAiModel.id).modelType} — Multi-Model Clinical Routing
                   </p>
                 </div>
               </div>
@@ -3527,6 +3526,43 @@ export const ModernizedChatView: React.FC<ModernizedChatViewProps> = ({
                     <div className={`text-[10px] ${effectiveDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>Mistakes Fixed</div>
                     <div className="font-bold">{cpuStats.mistakeCorrections}</div>
                   </div>
+                </div>
+              </div>
+
+              {/* Dedicated AI Work Routing */}
+              <div className="mb-4">
+                <div className={`text-[11px] font-semibold uppercase tracking-wider mb-2 ${effectiveDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
+                  Model Assignment by AI Work
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  {APP_AI_TASK_ROUTES.map((route) => {
+                    const m = AI_MODEL_REGISTRY[route.modelId];
+                    const isActive = activeAiModel.id === route.modelId;
+                    return (
+                      <div
+                        key={route.task}
+                        className={`px-2.5 py-2 rounded-xl border flex items-center gap-2.5 min-w-0 ${
+                          isActive
+                            ? effectiveDarkMode
+                              ? 'bg-blue-600/15 border-cyan-500/40'
+                              : 'bg-blue-50 border-blue-200'
+                            : effectiveDarkMode
+                            ? 'bg-slate-900/50 border-slate-800'
+                            : 'bg-white border-slate-200/80'
+                        }`}
+                      >
+                        <AiModelIcon modelId={route.modelId} size="xs" connected={isActive} />
+                        <div className="min-w-0 flex-1">
+                          <div className={`text-[11px] font-semibold truncate ${effectiveDarkMode ? 'text-slate-100' : 'text-slate-900'}`}>
+                            {route.label}
+                          </div>
+                          <div className={`text-[10px] truncate ${effectiveDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
+                            {m.shortLabel} · {m.modelType}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
 

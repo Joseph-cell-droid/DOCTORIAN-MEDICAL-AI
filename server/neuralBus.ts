@@ -1580,12 +1580,16 @@ export function initNeuralBus(
             'call:ice',
             'call:hangup',
             'call:media_state',
-            'call:frame'
+            'call:frame',
+            'call:audio_chunk'
           ]);
           if (!allowedCallEvents.has(msg.type)) return;
 
-          // Guard frame relay payload size (<= 64KB) to keep WS responsive
+          // Guard frame & audio chunk relay payload size (<= 96KB) to keep WS responsive
           if (msg.type === 'call:frame' && typeof msg.payload?.frame === 'string' && msg.payload.frame.length > 65536) {
+            return;
+          }
+          if (msg.type === 'call:audio_chunk' && typeof msg.payload?.chunk === 'string' && msg.payload.chunk.length > 98304) {
             return;
           }
 
@@ -1606,7 +1610,13 @@ export function initNeuralBus(
             if (client.ws.readyState !== WebSocket.OPEN) continue;
             if (client.userId === meta.userId && client.ws === ws) continue;
             const matchesUser = msg.targetUserId && client.userId === msg.targetUserId;
-            const matchesRole = !msg.targetRole || msg.targetRole === 'all' || client.role === msg.targetRole || client.role === 'admin';
+            const matchesRole =
+              !msg.targetUserId &&
+              (!msg.targetRole ||
+                msg.targetRole === 'all' ||
+                client.role === msg.targetRole ||
+                (msg.targetRole === 'doctor' && client.role === 'nurse') ||
+                client.role === 'admin');
             if (matchesUser || matchesRole) {
               try {
                 client.ws.send(callFrame);

@@ -12,6 +12,7 @@ import { OFFICIAL_CLINICAL_DISCLAIMER } from './common/MedicalDisclaimer';
 import { ClinicalGuidelineEntry } from '../data/ugandaGuidelinesCorpus';
 import { runMarathonTranslation, type MarathonTranslationResult } from '../utils/marathonTranslator';
 import { SUPPORTED_LANGUAGES } from '../utils/translations';
+import { AiModelIcon, getAiModelIdentity } from './AiModelIcon';
 
 export interface StructuredItem {
   icon: 'pill' | 'thermometer' | 'alert' | 'heart';
@@ -37,6 +38,8 @@ export interface ChatMessage {
   citations?: ClinicalGuidelineEntry[];
   outdatedWarnings?: string[];
   attachments?: Array<{ name: string; type: string; dataUrl?: string }>;
+  modelId?: string;
+  modelName?: string;
 }
 
 export interface ParsedPrescriptionItem {
@@ -676,10 +679,19 @@ export const ModernBotResponseSpace: React.FC<ModernBotResponseSpaceProps> = ({
       {/* 1. Open-Canvas Assistant Identity & Subtle Reasoning Toggle */}
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center gap-2.5 flex-wrap">
-          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-white tracking-tight">
-            <Sparkles size={13} className="text-blue-600 dark:text-cyan-400 shrink-0" />
-            <span>Doctorian AI</span>
-          </span>
+          {(() => {
+            const connectedModel = getAiModelIdentity(msg.modelId || msg.modelName);
+            const displayName = msg.modelName || connectedModel.name;
+            return (
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-white tracking-tight">
+                <AiModelIcon modelId={connectedModel.id} size="xs" connected={!msg.isStreaming} />
+                <span>{displayName}</span>
+                <span className={`text-[10.5px] font-medium hidden sm:inline ${connectedModel.accentTextClass}`}>
+                  · {connectedModel.modelType}
+                </span>
+              </span>
+            );
+          })()}
 
           {(msg.thoughtDuration || (msg.reasoningSteps && msg.reasoningSteps.length > 0)) && (
             <>

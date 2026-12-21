@@ -1621,12 +1621,35 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
               initial={{ opacity: 0, y: 14, scale: 0.98 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: -14, scale: 0.98 }}
-              transition={{ duration: 0.2 }}
-              className="max-w-md mx-auto w-full"
+              transition={{ duration: 0.22 }}
+              className="max-w-lg mx-auto w-full flex flex-col items-center justify-center"
             >
-              <div className="doctorian-thick-card p-6 sm:p-8 relative">
+              <div className="w-full rounded-3xl bg-[#071530]/85 backdrop-blur-xl border border-cyan-400/25 shadow-[0_24px_64px_-16px_rgba(2,6,23,0.78),0_0_36px_-10px_rgba(34,211,238,0.2)] p-7 sm:p-9 relative overflow-hidden">
+                {/* Luminous top hairline accent */}
+                <div
+                  aria-hidden="true"
+                  className={`pointer-events-none absolute inset-x-10 top-0 h-px bg-gradient-to-r from-transparent ${
+                    portalRole === 'admin'
+                      ? 'via-purple-400/80'
+                      : portalRole === 'doctor'
+                      ? 'via-emerald-400/80'
+                      : 'via-cyan-400/80'
+                  } to-transparent`}
+                />
+                {/* Soft inner ambient glow */}
+                <div
+                  aria-hidden="true"
+                  className={`pointer-events-none absolute -top-24 left-1/2 -translate-x-1/2 w-72 h-44 rounded-full blur-3xl opacity-25 ${
+                    portalRole === 'admin'
+                      ? 'bg-purple-500'
+                      : portalRole === 'doctor'
+                      ? 'bg-emerald-500'
+                      : 'bg-cyan-400'
+                  }`}
+                />
+
                 {/* Segmented Auth Switcher (Register brought into Login Page) */}
-                <div className="grid grid-cols-2 p-1 mb-5 bg-[#081534]/95 rounded-xl border border-cyan-500/35">
+                <div className="relative max-w-xs mx-auto grid grid-cols-2 p-1 mb-6 bg-[#06122b]/90 rounded-2xl border border-cyan-500/25">
                   <button
                     type="button"
                     onClick={() => {
@@ -1634,9 +1657,9 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                       setSuccessMessage(null);
                       setActiveCard('signin');
                     }}
-                    className="py-2.5 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-2 text-slate-400 hover:text-white"
+                    className="py-2 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-2 text-slate-400 hover:text-white whitespace-nowrap"
                   >
-                    <LogIn size={15} />
+                    <LogIn size={14} />
                     <span>{t('Log In')}</span>
                   </button>
                   <button
@@ -1646,33 +1669,35 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                       setSuccessMessage(null);
                       setActiveCard('signup');
                     }}
-                    className="py-2.5 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-2 bg-gradient-to-r from-blue-600 to-cyan-500 text-white shadow-md"
+                    className="py-2 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-2 bg-gradient-to-r from-blue-600 to-cyan-500 text-white shadow-md whitespace-nowrap"
                   >
-                    <UserPlus size={15} />
+                    <UserPlus size={14} />
                     <span>{t('Register')}</span>
                   </button>
                 </div>
 
-                {/* Card Header: UserPlus Icon + Title */}
-                <div className="flex items-center gap-3.5 mb-2">
-                  <div className={`w-12 h-12 rounded-xl flex items-center justify-center shrink-0 border shadow-md ${
+                {/* Centered Card Header: Icon above Title & Subtitle */}
+                <div className="relative flex flex-col items-center text-center gap-2.5 mb-5">
+                  <div className={`w-14 h-14 rounded-2xl flex items-center justify-center shrink-0 border shadow-lg transition-colors ${
                     portalRole === 'admin'
-                      ? 'bg-purple-950/50 border-purple-400/50 text-purple-400 shadow-[0_0_15px_rgba(168,85,247,0.4)]'
+                      ? 'bg-purple-950/60 border-purple-400/50 text-purple-300 shadow-[0_0_24px_rgba(168,85,247,0.35)]'
                       : portalRole === 'doctor'
-                      ? 'bg-emerald-950/50 border-emerald-400/50 text-emerald-400 shadow-[0_0_15px_rgba(16,185,129,0.4)]'
-                      : 'bg-blue-600/20 border-cyan-400/50 text-cyan-400 shadow-[0_0_15px_rgba(6,182,212,0.4)]'
+                      ? 'bg-emerald-950/60 border-emerald-400/50 text-emerald-300 shadow-[0_0_24px_rgba(16,185,129,0.35)]'
+                      : 'bg-cyan-950/50 border-cyan-400/50 text-cyan-300 shadow-[0_0_24px_rgba(34,211,238,0.35)]'
                   }`}>
                     {portalRole === 'admin' ? (
-                      <ShieldAlert size={22} strokeWidth={2.4} />
+                      <ShieldAlert size={25} strokeWidth={2.2} />
                     ) : portalRole === 'doctor' ? (
-                      <Stethoscope size={22} strokeWidth={2.4} />
+                      <Stethoscope size={25} strokeWidth={2.2} />
                     ) : (
-                      <UserPlus size={22} strokeWidth={2.4} />
+                      <UserPlus size={25} strokeWidth={2.2} />
                     )}
                   </div>
-                  <div>
-                    <h2 className="text-2xl font-bold tracking-tight text-white">{t('Create Account')}</h2>
-                    <p className="text-xs text-slate-300 mt-0.5">
+                  <div className="space-y-1">
+                    <h2 className="font-display text-2xl sm:text-[26px] font-extrabold tracking-tight text-white">
+                      {t('Create Account')}
+                    </h2>
+                    <p className="text-xs sm:text-[13px] text-slate-300/90 max-w-sm mx-auto">
                       {portalRole === 'admin'
                         ? 'Super Administrator Security Format'
                         : portalRole === 'doctor'
@@ -1682,13 +1707,13 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                   </div>
                 </div>
 
-                {/* Role Identity Selector for the 3 Formats */}
-                <div className="flex items-center gap-1 p-1 rounded-xl bg-[#061533] border border-slate-700/60 my-4 text-xs">
+                {/* Centered Role Identity Selector for the 3 Formats */}
+                <div className="relative max-w-sm mx-auto flex items-center gap-1 p-1 rounded-2xl bg-[#051029]/90 border border-slate-700/60 my-4 text-xs">
                   <button
                     type="button"
                     onClick={() => setPortalRole('user')}
-                    className={`flex-1 py-1.5 rounded-lg font-semibold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
-                      portalRole === 'user' ? 'bg-cyan-500 text-slate-950 font-bold shadow-xs' : 'text-slate-400 hover:text-white'
+                    className={`flex-1 py-2 rounded-xl font-semibold transition-all cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap ${
+                      portalRole === 'user' ? 'bg-cyan-400 text-slate-950 font-bold shadow-sm' : 'text-slate-400 hover:text-white'
                     }`}
                   >
                     <User size={13} />
@@ -1697,8 +1722,8 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                   <button
                     type="button"
                     onClick={() => setPortalRole('doctor')}
-                    className={`flex-1 py-1.5 rounded-lg font-semibold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
-                      portalRole === 'doctor' ? 'bg-emerald-500 text-slate-950 font-bold shadow-xs' : 'text-slate-400 hover:text-white'
+                    className={`flex-1 py-2 rounded-xl font-semibold transition-all cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap ${
+                      portalRole === 'doctor' ? 'bg-emerald-400 text-slate-950 font-bold shadow-sm' : 'text-slate-400 hover:text-white'
                     }`}
                   >
                     <Stethoscope size={13} />
@@ -1707,8 +1732,8 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                   <button
                     type="button"
                     onClick={() => setPortalRole('admin')}
-                    className={`flex-1 py-1.5 rounded-lg font-semibold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
-                      portalRole === 'admin' ? 'bg-purple-500 text-slate-950 font-bold shadow-xs' : 'text-slate-400 hover:text-white'
+                    className={`flex-1 py-2 rounded-xl font-semibold transition-all cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap ${
+                      portalRole === 'admin' ? 'bg-purple-400 text-slate-950 font-bold shadow-sm' : 'text-slate-400 hover:text-white'
                     }`}
                   >
                     <ShieldAlert size={13} />
@@ -1716,16 +1741,16 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                   </button>
                 </div>
 
-                {/* Identity Format Informational Badge */}
-                <div className={`p-3 rounded-xl border mb-3.5 text-xs ${
+                {/* Centered Identity Format Informational Badge */}
+                <div className={`relative p-3.5 rounded-2xl border mb-5 text-xs text-center ${
                   portalRole === 'admin'
-                    ? 'bg-purple-950/40 border-purple-500/40 text-purple-200'
+                    ? 'bg-purple-950/35 border-purple-400/35 text-purple-200'
                     : portalRole === 'doctor'
-                    ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-200'
-                    : 'bg-cyan-950/40 border-cyan-500/40 text-cyan-200'
+                    ? 'bg-emerald-950/35 border-emerald-400/35 text-emerald-200'
+                    : 'bg-cyan-950/35 border-cyan-400/35 text-cyan-200'
                 }`}>
-                  <div className="flex items-center gap-2 font-bold mb-1">
-                    <ShieldCheck size={14} />
+                  <div className="flex items-center justify-center gap-2 font-bold mb-1">
+                    <ShieldCheck size={14} className="shrink-0" />
                     <span className="uppercase tracking-wider text-[11px]">
                       {portalRole === 'admin'
                         ? 'Format 3: Super Administrator'
@@ -1734,7 +1759,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                         : 'Format 1: User / Patient'}
                     </span>
                   </div>
-                  <p className="text-[11px] leading-relaxed opacity-90">
+                  <p className="text-[11px] leading-relaxed opacity-90 max-w-md mx-auto">
                     {portalRole === 'admin'
                       ? 'Requires Master Admin Security Authorization Key and a 6-digit confirmation PIN for root access.'
                       : portalRole === 'doctor'
@@ -1744,7 +1769,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                 </div>
 
                 {/* Sign Up Form */}
-                <form onSubmit={handleSignUpSubmit} className="space-y-3.5">
+                <form onSubmit={handleSignUpSubmit} className="relative space-y-3.5 max-w-md mx-auto">
                   {/* Input: Full Name */}
                   <div className="relative">
                     <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
@@ -2091,7 +2116,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                 </form>
 
                 {/* Continue without Account Button in Sign Up */}
-                <div className="pt-3">
+                <div className="relative max-w-md mx-auto pt-3">
                   <button
                     type="button"
                     onClick={handleContinueWithoutAccount}
@@ -2103,7 +2128,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                 </div>
 
                 {/* Card Footer: Switch to Sign In */}
-                <div className="mt-5 pt-3 border-t border-slate-800 text-center text-xs text-slate-400">
+                <div className="relative max-w-md mx-auto mt-5 pt-4 border-t border-cyan-500/15 text-center text-xs text-slate-400">
                   <span>{t('Already have an account?')} </span>
                   <button
                     type="button"

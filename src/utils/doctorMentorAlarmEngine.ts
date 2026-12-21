@@ -1,5 +1,6 @@
 import { api } from '../api';
 import type { NeuralSignalPacket } from './neuralClient';
+import { speechEngine } from './speechEngine';
 
 export type CallAlarmTargetRole = 'doctor' | 'patient_mentor' | 'both';
 export type CallAlarmStatus = 'ringing' | 'answered' | 'snoozed' | 'escalated' | 'dismissed';
@@ -15,6 +16,7 @@ export interface ActiveCallAlarmState {
   mentorName: string;
   mentorPhone?: string | null;
   mentorUserId?: string | null;
+  directPhone?: string | null;
   senderName: string;
   priority: 'high' | 'stat_emergency';
   reason: string;
@@ -27,11 +29,77 @@ export interface ActiveCallAlarmState {
   status: CallAlarmStatus;
   selectionMode?: 'random_on_duty_doctor' | 'assigned_doctor';
   voiceProvider?: string;
+  ttsProvider?: string | null;
   offline?: boolean;
   muted?: boolean;
   autoEscalateSeconds: number;
   startedAtMs: number;
   snoozeUntilMs?: number | null;
+}
+
+export interface AutoGuardianConfig {
+  autoMonitoringEnabled: boolean;
+  autoDirectPhoneAlarm: boolean;
+  autoDialNativePhone: boolean;
+  autoAiVoiceBriefing: boolean;
+  directAlarmPhone: string;
+  cooldownSeconds: number;
+}
+
+const DIRECT_ALARM_PHONE_KEY = 'doctorian_direct_alarm_phone_v1';
+const AUTO_GUARDIAN_CONFIG_KEY = 'doctorian_auto_guardian_config_v1';
+export const AUTO_GUARDIAN_CHANGED_EVENT = 'doctorian-auto-guardian-changed';
+
+const DEFAULT_GUARDIAN_CONFIG: AutoGuardianConfig = {
+  autoMonitoringEnabled: true,
+  autoDirectPhoneAlarm: true,
+  autoDialNativePhone: false,
+  autoAiVoiceBriefing: true,
+  directAlarmPhone: '',
+  cooldownSeconds: 90
+};
+
+export function getAutoGuardianConfig(user?: { phone?: string | null; mentorPhone?: string | null; doctorPhone?: string | null } | null): AutoGuardianConfig {
+  if (typeof window === 'undefined' || typeof localStorage === 'undefined') {
+    return { ...DEFAULT_GUARDIAN_CONFIG };
+  }
+  try {
+    const raw = localStorage.getItem(AUTO_GUARDIAN_CONFIG_KEY);
+    const savedPhone = localStorage.getItem(DIRECT_ALARM_PHONE_KEY) || '';
+    const parsed = raw ? JSON.parse(raw) : {};
+    const fallbackUserPhone = user?.phone || user?.mentorPhone || user?.doctorPhone || '';
+    return {
+      autoMonitoringEnabled: parsed.autoMonitoringEnabled !== undefined ? Boolean(parsed.autoMonitoringEnabled) : true,
+      autoDirectPhoneAlarm: parsed.autoDirectPhoneAlarm !== undefined ? Boolean(parsed.autoDirectPhoneAlarm) : true,
+      autoDialNativePhone: Boolean(parsed.autoDialNativePhone),
+      autoAiVoiceBriefing: parsed.autoAiVoiceBriefing !== undefined ? Boolean(parsed.autoAiVoiceBriefing) : true,
+      directAlarmPhone: String(parsed.directAlarmPhone || savedPhone || fallbackUserPhone || '').trim(),
+      cooldownSeconds: Number(parsed.cooldownSeconds) >= 30 ? Number(parsed.cooldownSeconds) : 90
+    };
+  } catch {
+    return { ...DEFAULT_GUARDIAN_CONFIG };
+  }
+}
+
+export function saveAutoGuardianConfig(partial: Partial<AutoGuardianConfig>): AutoGuardianConfig {
+  const current = getAutoGuardianConfig();
+  const next: AutoGuardianConfig = {
+    ...current,
+    ...partial,
+    directAlarmPhone: partial.directAlarmPhone !== undefined ? String(partial.directAlarmPhone || '').trim() : current.directAlarmPhone
+  };
+  if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(AUTO_GUARDIAN_CONFIG_KEY, JSON.stringify(next));
+      localStorage.setItem(DIRECT_ALARM_PHONE_KEY, next.directAlarmPhone);
+      window.dispatchEvent(new CustomEvent(AUTO_GUARDIAN_CHANGED_EVENT, { detail: next }));
+    } catch {}
+  }
+  return next;
+}
+
+export function getDirectAlarmPhone(user?: { phone?: string | null; mentorPhone?: string | null; doctorPhone?: string | null } | null): string {
+  return getAutoGuardianConfig(user).directAlarmPhone;
 }
 
 const ACTIVE_ALARM_STORAGE_KEY = 'doctorian_active_call_alarm_v1';
@@ -241,27 +309,36 @@ export async function triggerDoctorMentorCallAlarm(params: {
   mentorName?: string;
   mentorPhone?: string | null;
   mentorUserId?: string | null;
+  directPhone?: string | null;
+  directOnly?: boolean;
   senderName?: string;
   priority?: 'high' | 'stat_emergency';
   reason: string;
   vitals?: ActiveCallAlarmState['vitals'];
   autoEscalateSeconds?: number;
+  silentVoice?: boolean;
+  triggerNativeDial?: boolean;
 }): Promise<{ alarm: ActiveCallAlarmState; smsCount: number; offline?: boolean }> {
+  const cfg = getAutoGuardianConfig();
+  const resolvedDirectPhone = String(params.directPhone ?? cfg.directAlarmPhone ?? '').trim() || null;
   const roomId = `ROOM-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
   const optimistic: ActiveCallAlarmState = {
     id: `alm-temp-${Date.now()}`,
     roomId,
     direction: 'outgoing',
     targetRole: params.targetRole,
-    doctorName: params.doctorName || 'Selecting Random On-Duty Doctor...',
-    doctorPhone: params.doctorPhone || null,
+    doctorName: params.directOnly
+      ? (resolvedDirectPhone ? `Direct Telephone (${resolvedDirectPhone})` : 'Direct Telephone Target')
+      : (params.doctorName || 'Selecting Random On-Duty Doctor...'),
+    doctorPhone: params.doctorPhone || resolvedDirectPhone || null,
     doctorUserId: params.doctorUserId || null,
     mentorName: params.mentorName || 'Registered Patient Mentor',
     mentorPhone: params.mentorPhone || null,
     mentorUserId: params.mentorUserId || null,
+    directPhone: resolvedDirectPhone,
     senderName: params.senderName || 'Patient Station',
     priority: params.priority || 'stat_emergency',
-    reason: params.reason.trim() || 'Urgent Random On-Duty Doctor & Patient Mentor Call Alarm',
+    reason: params.reason.trim() || 'Urgent Clinical & Direct Telephone Alarm',
     vitals: params.vitals || null,
     status: 'ringing',
     selectionMode: params.doctorUserId ? 'assigned_doctor' : 'random_on_duty_doctor',
@@ -280,6 +357,8 @@ export async function triggerDoctorMentorCallAlarm(params: {
     mentorName: params.mentorName || undefined,
     mentorPhone: params.mentorPhone || undefined,
     mentorUserId: params.mentorUserId || undefined,
+    directPhone: resolvedDirectPhone || undefined,
+    directOnly: Boolean(params.directOnly),
     priority: optimistic.priority,
     reason: optimistic.reason,
     vitals: optimistic.vitals,
@@ -290,20 +369,50 @@ export async function triggerDoctorMentorCallAlarm(params: {
     ...optimistic,
     id: res.alarm?.id || optimistic.id,
     roomId: res.alarm?.roomId || roomId,
-    doctorName: res.alarm?.doctorName || optimistic.doctorName,
+    doctorName: params.directOnly
+      ? (res.alarm?.directPhone ? `Direct Telephone (${res.alarm.directPhone})` : optimistic.doctorName)
+      : (res.alarm?.doctorName || optimistic.doctorName),
     doctorPhone: res.alarm?.doctorPhone ?? optimistic.doctorPhone,
     doctorUserId: res.alarm?.doctorUserId ?? optimistic.doctorUserId,
     mentorName: res.alarm?.mentorName || optimistic.mentorName,
     mentorPhone: res.alarm?.mentorPhone ?? optimistic.mentorPhone,
     mentorUserId: res.alarm?.mentorUserId ?? optimistic.mentorUserId,
+    directPhone: res.alarm?.directPhone ?? resolvedDirectPhone,
     selectionMode: (res as any).selectionMode || optimistic.selectionMode,
     voiceProvider: res.voiceProvider || res.alarm?.voiceCallProvider || 'Doctorian Targeted Neural Bus',
+    ttsProvider: (res as any).ttsProvider || null,
     offline: Boolean(res.offline)
   };
 
   const current = getActiveCallAlarm();
   if (current && (current.id === optimistic.id || current.roomId === roomId)) {
     notifyStateListeners({ ...persisted, muted: current.muted, status: current.status }, true);
+  }
+
+  // Have Doctorian AI talk automatically via network TTS when voice briefing is active
+  if (!params.silentVoice && cfg.autoAiVoiceBriefing) {
+    try {
+      const serverB64 = (res as any).audioBase64;
+      const serverMime = (res as any).audioMimeType || 'audio/wav';
+      if (serverB64) {
+        void speechEngine.playAudioBase64(String(serverB64), String(serverMime), { volume: 1.0 });
+      } else {
+        const vitalsPart = optimistic.vitals
+          ? ` Heart rate ${Math.round(Number(optimistic.vitals.heartRate || 0))} beats per minute, oxygen ${Math.round(Number(optimistic.vitals.spo2 || 0))} percent.`
+          : '';
+        const targetPart = persisted.directPhone ? ` Alert dispatched directly to telephone ${persisted.directPhone}.` : '';
+        speechEngine.speak(`Doctorian Emergency Alarm. ${optimistic.reason}.${vitalsPart}${targetPart}`, {
+          style: 'Urgent, clear medical emergency dispatcher'
+        });
+      }
+    } catch {}
+  }
+
+  // Optional immediate native carrier dialer launch directly to the configured telephone number
+  if ((params.triggerNativeDial || (cfg.autoDialNativePhone && optimistic.priority === 'stat_emergency')) && persisted.directPhone) {
+    try {
+      launchNativePhoneDial(persisted.directPhone);
+    } catch {}
   }
 
   return {
@@ -436,6 +545,7 @@ export function handleIncomingNeuralCallAlarm(sig: NeuralSignalPacket, currentUs
     mentorName: String(p.mentorName || 'Registered Patient Mentor'),
     mentorPhone: p.mentorPhone || null,
     mentorUserId: p.mentorUserId || null,
+    directPhone: p.directPhone || null,
     senderName: sig.senderName || 'Patient Station',
     priority: sig.priority === 'urgent' ? 'high' : 'stat_emergency',
     reason: sig.content || 'Urgent incoming clinical call alarm',
@@ -587,6 +697,7 @@ export function startAutoBackgroundAlarmEngine(): () => void {
               mentorName: ringing.mentorName || 'Registered Patient Mentor',
               mentorPhone: ringing.mentorPhone || null,
               mentorUserId: ringing.mentorUserId || null,
+              directPhone: ringing.directPhone || null,
               senderName: ringing.senderName || 'Clinical Telemetry Station',
               priority: ringing.priority === 'high' ? 'high' : 'stat_emergency',
               reason: ringing.reason || 'Urgent automatic clinical call alarm',
@@ -623,11 +734,13 @@ export async function evaluateVitalsForAutomaticAlarm(params: {
     spo2?: number;
     temperature?: number;
     systolicBP?: number;
+    respiratoryRate?: number;
   } | null;
   user?: {
     id?: string;
     displayName?: string;
     email?: string;
+    phone?: string | null;
     doctorPhone?: string | null;
     mentorName?: string | null;
     mentorPhone?: string | null;
@@ -635,21 +748,44 @@ export async function evaluateVitalsForAutomaticAlarm(params: {
     conditions?: string | null;
   } | null;
 }): Promise<ActiveCallAlarmState | null> {
+  const cfg = getAutoGuardianConfig(params.user);
+  if (!cfg.autoMonitoringEnabled) return null;
+
   const v = params.vitals;
   if (!v) return null;
   const hr = v.heartRate;
   const spo2 = v.spo2;
   const temp = v.temperature;
   const sbp = v.systolicBP;
+  const rr = v.respiratoryRate;
+
+  // Read custom thresholds if user calibrated them in Alarm Hub
+  let customHrMin = 44;
+  let customHrMax = 135;
+  let customSpo2Min = 90;
+  let customTempMax = 39.0;
+  let customSbpMax = 168;
+  try {
+    const savedRaw = localStorage.getItem('medical_alarm_thresholds');
+    if (savedRaw) {
+      const parsed = JSON.parse(savedRaw);
+      if (parsed?.heartRate?.min) customHrMin = Math.min(Number(parsed.heartRate.min), 50);
+      if (parsed?.heartRate?.max) customHrMax = Math.max(Number(parsed.heartRate.max), 120);
+      if (parsed?.spo2?.min) customSpo2Min = Number(parsed.spo2.min);
+      if (parsed?.temperature?.max) customTempMax = Number(parsed.temperature.max);
+      if (parsed?.systolicBP?.max) customSbpMax = Number(parsed.systolicBP.max);
+    }
+  } catch {}
 
   const condText = String(params.user?.conditions || '').toLowerCase();
   const hasAsthma = /asthma|copd|respiratory/.test(condText);
   const hasHtn = /hypertens|cardiac|heart/.test(condText);
 
-  const hrCritical = typeof hr === 'number' && hr > 0 && (hr < 44 || hr > 135);
-  const spo2Critical = typeof spo2 === 'number' && spo2 > 0 && (spo2 < 90 || (hasAsthma && spo2 <= 92));
-  const tempCritical = typeof temp === 'number' && temp >= 39.0;
-  const bpCritical = typeof sbp === 'number' && (sbp >= 168 || (hasHtn && sbp >= 155));
+  const hrCritical = typeof hr === 'number' && hr > 0 && (hr < customHrMin || hr > customHrMax);
+  const spo2Critical = typeof spo2 === 'number' && spo2 > 0 && (spo2 < customSpo2Min || (hasAsthma && spo2 <= 92));
+  const tempCritical = typeof temp === 'number' && temp >= customTempMax;
+  const bpCritical = typeof sbp === 'number' && (sbp >= customSbpMax || (hasHtn && sbp >= 155));
+  const rrCritical = typeof rr === 'number' && rr > 0 && (rr < 8 || rr > 32);
 
   // Detect abrupt worsening delta compared to previous reading
   let trendReason = '';
@@ -662,12 +798,12 @@ export async function evaluateVitalsForAutomaticAlarm(params: {
   }
   lastAutoBaseline = { heartRate: hr, spo2, temperature: temp, systolicBP: sbp };
 
-  if (!hrCritical && !spo2Critical && !tempCritical && !bpCritical && !trendReason) {
+  if (!hrCritical && !spo2Critical && !tempCritical && !bpCritical && !rrCritical && !trendReason) {
     return null;
   }
 
-  // Safe cooldown (3 minutes between automated calls to avoid repeated alarms during stabilizing)
-  const COOLDOWN_MS = 3 * 60 * 1000;
+  // Configurable cooldown (default 90s)
+  const COOLDOWN_MS = Math.max(30, cfg.cooldownSeconds) * 1000;
   const lastAt = Number(localStorage.getItem('doctorian_last_auto_call_alarm_ms') || '0');
   if (Date.now() - lastAt < COOLDOWN_MS) {
     return null;
@@ -678,22 +814,26 @@ export async function evaluateVitalsForAutomaticAlarm(params: {
   if (spo2Critical && typeof spo2 === 'number') reasons.push(`Hypoxemia threshold breach (SpO2: ${Math.round(spo2)}%)`);
   if (tempCritical && typeof temp === 'number') reasons.push(`High fever threshold breach (Temp: ${temp.toFixed(1)}°C)`);
   if (bpCritical && typeof sbp === 'number') reasons.push(`Severe blood pressure surge (${Math.round(sbp)} mmHg)`);
+  if (rrCritical && typeof rr === 'number') reasons.push(`Respiratory distress (${Math.round(rr)} /min)`);
   if (trendReason) reasons.push(trendReason);
-  const finalReason = `Worsening Sensor Guardian: ${reasons.join(', ')}`;
+  const finalReason = `Automated Guardian: ${reasons.join(', ')}`;
 
   localStorage.setItem('doctorian_last_auto_call_alarm_ms', String(Date.now()));
 
-  // Server selects 1 Random On-Duty Doctor + that Registered Patient's Mentor privately
+  const directPhoneTarget = cfg.autoDirectPhoneAlarm ? cfg.directAlarmPhone : '';
+
   const res = await triggerDoctorMentorCallAlarm({
     targetRole: 'both',
     priority: 'stat_emergency',
     reason: finalReason,
+    directPhone: directPhoneTarget || undefined,
     mentorName: params.user?.mentorName || undefined,
     mentorPhone: params.user?.mentorPhone || undefined,
     mentorUserId: params.user?.mentorUserId || undefined,
     senderName: params.user?.displayName || 'Automated Clinical Sensor Unit',
     vitals: v,
-    autoEscalateSeconds: 0
+    autoEscalateSeconds: 0,
+    triggerNativeDial: cfg.autoDialNativePhone && Boolean(directPhoneTarget)
   });
 
   return res.alarm;

@@ -342,7 +342,7 @@ export function reconnectNeuralMeshClient() {
 }
 
 export function sendCallSignal(frame: {
-  type: 'call:invite' | 'call:ringing' | 'call:accept' | 'call:offer' | 'call:answer' | 'call:ice' | 'call:hangup' | 'call:media_state' | 'call:frame';
+  type: 'call:invite' | 'call:ringing' | 'call:accept' | 'call:offer' | 'call:answer' | 'call:ice' | 'call:hangup' | 'call:media_state' | 'call:frame' | 'call:audio_chunk';
   roomId: string;
   mode?: 'video' | 'voice';
   targetRole?: string;

@@ -26,6 +26,31 @@ import { OFFLINE_CLINICAL_CONDITIONS, OFFLINE_ESSENTIAL_DRUGS } from '../data/of
 import { UGANDA_CLINICAL_GUIDELINES } from '../data/ugandaGuidelinesCorpus';
 
 export type SearchEvidenceScope = 'all' | 'academic' | 'guidelines' | 'encyclopedia' | 'news';
+export type SearchSortMode = 'relevance' | 'newest' | 'authority' | 'clinical_grade' | 'title_asc';
+
+export interface SearchFilterOptions {
+  sortBy?: SearchSortMode;
+  resultType?: string; // 'all' | 'guideline' | 'trial' | 'pharma' | 'web' | 'omics' | 'epidemic'
+  sourceDomain?: string; // 'all' | hostname/source key
+  year?: string; // 'all' | '2026' | ...
+  refineQuery?: string;
+}
+
+export interface SearchFacetCounts {
+  types: Array<{ value: string; label: string; count: number }>;
+  domains: Array<{ value: string; count: number }>;
+  years: Array<{ value: string; count: number }>;
+}
+
+export interface SearchPipelineMeta {
+  indexDocCount: number;
+  indexTokenCount: number;
+  localLookupMs: number;
+  cacheHit: boolean;
+  liveFetchAttempted: boolean;
+  liveFetchSucceeded: boolean;
+  archivedMatchCount: number;
+}
 
 export interface HybridWebResultItem {
   title: string;
@@ -51,6 +76,7 @@ export interface HybridSearchResult {
   };
   sourceBreakdown?: string[];
   cachedFromArchive: boolean;
+  pipelineMeta?: SearchPipelineMeta;
 }
 
 const SEARCH_STOP_WORDS = new Set([
@@ -203,6 +229,189 @@ function getExtendedClinicalDatabase(): UnifiedMedicalItem[] {
 
 let cachedAllOfflineItems: UnifiedMedicalItem[] | null = null;
 
+interface IndexedSearchDoc {
+  idx: number;
+  item: UnifiedMedicalItem;
+  titleLow: string;
+  specialtyLow: string;
+  snippetLow: string;
+  sourceLow: string;
+  authorsLow: string;
+  takeawayLow: string;
+  actionLow: string;
+  domain: string;
+  year: number;
+  authority: number;
+  gradeRank: number;
+  titleDisplay: string;
+}
+
+interface SearchIndexStructure {
+  docs: IndexedSearchDoc[];
+  invertedIndex: Map<string, Set<number>>;
+  sortedTokens: string[];
+}
+
+let cachedSearchIndex: SearchIndexStructure | null = null;
+
+export function extractResultDomain(item: Pick<UnifiedMedicalItem, 'url' | 'displayUrl' | 'journalOrSource'>): string {
+  try {
+    if (item.url && /^https?:\/\//i.test(item.url)) {
+      return new URL(item.url).hostname.replace(/^www\./, '').toLowerCase();
+    }
+  } catch {}
+  const fallback = (item.displayUrl || item.journalOrSource || 'reference.org').split(/[›/\s]/)[0].replace(/^www\./, '').toLowerCase();
+  return fallback || 'reference.org';
+}
+
+export function extractPublicationYear(dateStr?: string): number {
+  if (!dateStr) return 0;
+  const match = String(dateStr).match(/\b(19|20)\d{2}\b/);
+  return match ? parseInt(match[0], 10) : 0;
+}
+
+export function getDomainAuthorityScore(item: UnifiedMedicalItem): number {
+  const domain = extractResultDomain(item);
+  let score = 40;
+  if (
+    domain.includes('who.int') ||
+    domain.includes('health.go.ug') ||
+    domain.includes('cdc.gov') ||
+    domain.includes('nih.gov') ||
+    domain.includes('pubmed') ||
+    domain.includes('nejm.org') ||
+    domain.includes('thelancet.com') ||
+    domain.includes('bmj.com') ||
+    domain.includes('cochranelibrary.com') ||
+    domain.includes('nature.com') ||
+    domain.includes('jamanetwork.com')
+  ) {
+    score = 96;
+  } else if (
+    domain.includes('nice.org.uk') ||
+    domain.includes('ema.europa.eu') ||
+    domain.includes('fda.gov') ||
+    domain.includes('uptodate.com') ||
+    domain.includes('medscape.com') ||
+    domain.includes('openstax.org') ||
+    domain.includes('doi.org')
+  ) {
+    score = 84;
+  } else if (domain.includes('wikipedia.org') || domain.includes('merckmanuals.com') || domain.includes('mayoclinic.org')) {
+    score = 72;
+  } else if (domain.endsWith('.gov') || domain.endsWith('.edu') || domain.endsWith('.org') || domain.endsWith('.int')) {
+    score = 68;
+  }
+  if (item.type === 'guideline' || item.type === 'pharma') score += 4;
+  if (item.doi || item.pmid) score += 3;
+  return Math.min(100, score);
+}
+
+export function getClinicalGradeRank(item: UnifiedMedicalItem): number {
+  const g = (item.evidenceGrade || '').toLowerCase();
+  if (g.includes('grade a') || g.includes('class i') || g.includes('level a') || g.includes('essential medicine')) return 5;
+  if (g.includes('meta-analysis') || g.includes('systematic') || g.includes('randomized') || g.includes('rct')) return 4;
+  if (g.includes('grade b') || g.includes('class ii') || g.includes('level b') || g.includes('cohort')) return 3;
+  if (g.includes('peer') || g.includes('pubmed') || g.includes('guideline') || g.includes('who')) return 2;
+  if (g.includes('web')) return 1;
+  return item.type === 'guideline' || item.type === 'trial' ? 3 : 1;
+}
+
+function tokenizeForIndex(text: string): string[] {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s-]/g, ' ')
+    .split(/[\s-]+/)
+    .filter((t) => t.length >= 2 && !SEARCH_STOP_WORDS.has(t));
+}
+
+function ensureSearchIndex(): SearchIndexStructure {
+  if (cachedSearchIndex) return cachedSearchIndex;
+  const items = getAllUnifiedOfflineItems();
+  const docs: IndexedSearchDoc[] = new Array(items.length);
+  const invertedIndex = new Map<string, Set<number>>();
+
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    const titleLow = item.title.toLowerCase();
+    const specialtyLow = item.specialty.toLowerCase();
+    const snippetLow = item.snippet.toLowerCase();
+    const sourceLow = item.journalOrSource.toLowerCase();
+    const authorsLow = item.authorsOrOrganization.toLowerCase();
+    const takeawayLow = (item.keyTakeaway || '').toLowerCase();
+    const actionLow = (item.doctorActionStep || '').toLowerCase();
+
+    docs[i] = {
+      idx: i,
+      item,
+      titleLow,
+      specialtyLow,
+      snippetLow,
+      sourceLow,
+      authorsLow,
+      takeawayLow,
+      actionLow,
+      domain: extractResultDomain(item),
+      year: extractPublicationYear(item.publicationDate),
+      authority: getDomainAuthorityScore(item),
+      gradeRank: getClinicalGradeRank(item),
+      titleDisplay: item.title.split(' — ')[0].trim()
+    };
+
+    const tokenBag = new Set<string>([
+      ...tokenizeForIndex(titleLow),
+      ...tokenizeForIndex(specialtyLow),
+      ...tokenizeForIndex(sourceLow),
+      ...tokenizeForIndex(snippetLow.slice(0, 600)),
+      ...tokenizeForIndex(takeawayLow.slice(0, 300))
+    ]);
+
+    for (const tok of tokenBag) {
+      let postings = invertedIndex.get(tok);
+      if (!postings) {
+        postings = new Set<number>();
+        invertedIndex.set(tok, postings);
+      }
+      postings.add(i);
+    }
+  }
+
+  const sortedTokens = Array.from(invertedIndex.keys()).sort();
+  cachedSearchIndex = { docs, invertedIndex, sortedTokens };
+  return cachedSearchIndex;
+}
+
+function getCandidateDocIndices(index: SearchIndexStructure, tokens: string[]): Set<number> {
+  const candidates = new Set<number>();
+  for (const tok of tokens) {
+    const exact = index.invertedIndex.get(tok);
+    if (exact) {
+      for (const id of exact) candidates.add(id);
+    }
+    // Fast prefix scan for tokens >= 3 chars (covers partial typing & plurals)
+    if (tok.length >= 3) {
+      let lo = 0;
+      let hi = index.sortedTokens.length - 1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (index.sortedTokens[mid] < tok) lo = mid + 1;
+        else hi = mid - 1;
+      }
+      let checked = 0;
+      for (let k = lo; k < index.sortedTokens.length && checked < 24; k++) {
+        const candidateTok = index.sortedTokens[k];
+        if (!candidateTok.startsWith(tok)) break;
+        const postings = index.invertedIndex.get(candidateTok);
+        if (postings) {
+          for (const id of postings) candidates.add(id);
+        }
+        checked++;
+      }
+    }
+  }
+  return candidates;
+}
+
 export function getAllUnifiedOfflineItems(): UnifiedMedicalItem[] {
   if (cachedAllOfflineItems) return cachedAllOfflineItems;
   const map = new Map<string, UnifiedMedicalItem>();
@@ -213,6 +422,103 @@ export function getAllUnifiedOfflineItems(): UnifiedMedicalItem[] {
 
   cachedAllOfflineItems = Array.from(map.values());
   return cachedAllOfflineItems;
+}
+
+const TYPE_LABELS: Record<string, string> = {
+  guideline: 'Guidelines',
+  trial: 'Trials & Papers',
+  pharma: 'Pharmacology',
+  web: 'Web Sources',
+  omics: 'Genomics',
+  epidemic: 'Surveillance'
+};
+
+export function extractSearchFacets(items: UnifiedMedicalItem[]): SearchFacetCounts {
+  const typeCounts = new Map<string, number>();
+  const domainCounts = new Map<string, number>();
+  const yearCounts = new Map<string, number>();
+
+  for (const item of items) {
+    typeCounts.set(item.type, (typeCounts.get(item.type) || 0) + 1);
+    const dom = extractResultDomain(item);
+    domainCounts.set(dom, (domainCounts.get(dom) || 0) + 1);
+    const yr = extractPublicationYear(item.publicationDate);
+    if (yr >= 2000) {
+      const yrKey = String(yr);
+      yearCounts.set(yrKey, (yearCounts.get(yrKey) || 0) + 1);
+    }
+  }
+
+  return {
+    types: Array.from(typeCounts.entries())
+      .map(([value, count]) => ({ value, label: TYPE_LABELS[value] || value, count }))
+      .sort((a, b) => b.count - a.count),
+    domains: Array.from(domainCounts.entries())
+      .map(([value, count]) => ({ value, count }))
+      .sort((a, b) => b.count - a.count || a.value.localeCompare(b.value))
+      .slice(0, 14),
+    years: Array.from(yearCounts.entries())
+      .map(([value, count]) => ({ value, count }))
+      .sort((a, b) => Number(b.value) - Number(a.value))
+  };
+}
+
+export function filterAndSortSearchItems(
+  items: UnifiedMedicalItem[],
+  options: SearchFilterOptions = {}
+): UnifiedMedicalItem[] {
+  const {
+    sortBy = 'relevance',
+    resultType = 'all',
+    sourceDomain = 'all',
+    year = 'all',
+    refineQuery = ''
+  } = options;
+
+  const refineClean = refineQuery.trim().toLowerCase();
+  const refineTokens = refineClean ? refineClean.split(/\s+/).filter(Boolean) : [];
+
+  const filtered = items.filter((item) => {
+    if (resultType !== 'all' && item.type !== resultType) return false;
+    if (sourceDomain !== 'all' && extractResultDomain(item) !== sourceDomain) return false;
+    if (year !== 'all' && String(extractPublicationYear(item.publicationDate)) !== year) return false;
+    if (refineTokens.length > 0) {
+      const haystack = `${item.title} ${item.snippet} ${item.journalOrSource} ${item.specialty} ${item.keyTakeaway || ''}`.toLowerCase();
+      for (const tok of refineTokens) {
+        if (!haystack.includes(tok)) return false;
+      }
+    }
+    return true;
+  });
+
+  if (sortBy === 'relevance') return filtered;
+
+  return [...filtered].sort((a, b) => {
+    switch (sortBy) {
+      case 'newest': {
+        const ya = extractPublicationYear(a.publicationDate);
+        const yb = extractPublicationYear(b.publicationDate);
+        if (yb !== ya) return yb - ya;
+        return getDomainAuthorityScore(b) - getDomainAuthorityScore(a);
+      }
+      case 'authority': {
+        const aa = getDomainAuthorityScore(a);
+        const ab = getDomainAuthorityScore(b);
+        if (ab !== aa) return ab - aa;
+        return extractPublicationYear(b.publicationDate) - extractPublicationYear(a.publicationDate);
+      }
+      case 'clinical_grade': {
+        const ga = getClinicalGradeRank(a);
+        const gb = getClinicalGradeRank(b);
+        if (gb !== ga) return gb - ga;
+        return getDomainAuthorityScore(b) - getDomainAuthorityScore(a);
+      }
+      case 'title_asc':
+        return a.title.localeCompare(b.title);
+      default:
+        return 0;
+    }
+  });
 }
 
 function matchesHubCategory(item: UnifiedMedicalItem, hubCategory: string): boolean {
@@ -319,31 +625,36 @@ export function getInstantSearchSuggestions(
   }
 
   if (q.length >= 1) {
-    const all = getAllUnifiedOfflineItems();
+    const index = ensureSearchIndex();
     const { coreTokens } = expandSmartSearchTokens(q);
-    const matches: Array<{ item: UnifiedMedicalItem; score: number }> = [];
+    const candidateIds = coreTokens.length > 0 ? getCandidateDocIndices(index, coreTokens) : new Set<number>();
+    const docPool = candidateIds.size > 0 ? Array.from(candidateIds).map((i) => index.docs[i]) : index.docs;
+    const matches: Array<{ doc: IndexedSearchDoc; score: number }> = [];
 
-    for (const item of all) {
-      const titleLow = item.title.toLowerCase();
-      const specLow = item.specialty.toLowerCase();
+    for (const doc of docPool) {
       let score = 0;
-      if (titleLow.startsWith(q)) score += 60;
-      else if (titleLow.includes(q)) score += 35;
-      if (specLow.includes(q)) score += 20;
+      if (doc.titleLow.startsWith(q)) score += 64;
+      else if (doc.titleLow.includes(q)) score += 38;
+      if (doc.specialtyLow.includes(q)) score += 20;
       for (const tok of coreTokens) {
-        if (titleLow.includes(tok)) score += 15;
-        else if (specLow.includes(tok)) score += 8;
+        if (doc.titleLow.includes(tok)) score += 16;
+        else if (doc.specialtyLow.includes(tok)) score += 8;
+        else if (doc.sourceLow.includes(tok)) score += 5;
       }
-      if (score > 0) matches.push({ item, score });
+      if (score > 0) {
+        // Light authority tie-break so WHO/PubMed/UCG float cleanly above generic pages
+        matches.push({ doc, score: score + doc.authority * 0.08 });
+      }
     }
 
     matches.sort((a, b) => b.score - a.score);
 
-    for (const { item } of matches) {
-      const displayTitle = item.title.split(' — ')[0].trim();
+    for (const { doc } of matches) {
+      const displayTitle = doc.titleDisplay;
       const key = displayTitle.toLowerCase();
       if (!seen.has(key)) {
         seen.add(key);
+        const item = doc.item;
         out.push({
           text: displayTitle,
           subtitle: `${item.journalOrSource} · ${item.specialty}`,
@@ -373,8 +684,8 @@ function getIntelligenceSystemBoost(item: UnifiedMedicalItem, intelligenceSystem
 }
 
 /**
- * Searches the unified offline library with synonym expansion, BM25-weighted field scoring,
- * evidence scope filter, and active intelligence system boost
+ * Searches the unified offline library using the precomputed inverted token index,
+ * synonym expansion, BM25-weighted field scoring, authority weighting, and active system boost.
  */
 export function searchOfflineLibrary(
   query: string,
@@ -383,65 +694,67 @@ export function searchOfflineLibrary(
   scope: SearchEvidenceScope = 'all',
   intelligenceSystem: string = 'multi_source'
 ): UnifiedMedicalItem[] {
-  const all = getAllUnifiedOfflineItems();
+  const index = ensureSearchIndex();
   const { coreTokens, synonymTokens, cleanLower } = expandSmartSearchTokens(query);
-  const matchingPool = all.filter((it) => matchesHubCategory(it, category));
+
   if (!cleanLower) {
-    return matchingPool.slice(0, limit);
+    return index.docs
+      .map((d) => d.item)
+      .filter((it) => matchesHubCategory(it, category))
+      .slice(0, limit);
   }
 
-  const scored = matchingPool
-    .map((item) => {
-      const titleLow = item.title.toLowerCase();
-      const snippetLow = item.snippet.toLowerCase();
-      const sourceLow = item.journalOrSource.toLowerCase();
-      const authorsLow = item.authorsOrOrganization.toLowerCase();
-      const specialtyLow = item.specialty.toLowerCase();
-      const takeawayLow = (item.keyTakeaway || '').toLowerCase();
-      const actionLow = (item.doctorActionStep || '').toLowerCase();
+  const candidateIds = getCandidateDocIndices(index, [...coreTokens, ...synonymTokens]);
+  // Fallback to full normalized doc scan only if inverted index yielded zero candidates (e.g., short/code substring)
+  const docPool = candidateIds.size > 0 ? Array.from(candidateIds).map((i) => index.docs[i]) : index.docs;
 
-      let score = 0;
-      let matchedTokenCount = 0;
+  const scored: Array<{ item: UnifiedMedicalItem; score: number }> = [];
 
-      if (titleLow === cleanLower) score += 140;
-      else if (titleLow.includes(cleanLower)) score += 65;
-      if (snippetLow.includes(cleanLower)) score += 35;
-      if (takeawayLow.includes(cleanLower)) score += 30;
-      if (actionLow.includes(cleanLower)) score += 24;
+  for (const doc of docPool) {
+    const item = doc.item;
+    if (!matchesHubCategory(item, category)) continue;
 
-      for (const tok of coreTokens) {
-        let hit = false;
-        if (titleLow.includes(tok)) { score += 22; hit = true; }
-        if (specialtyLow.includes(tok)) { score += 15; hit = true; }
-        if (snippetLow.includes(tok)) { score += 11; hit = true; }
-        if (sourceLow.includes(tok) || authorsLow.includes(tok)) { score += 9; hit = true; }
-        if (takeawayLow.includes(tok) || actionLow.includes(tok)) { score += 8; hit = true; }
-        if (hit) matchedTokenCount++;
-      }
+    let score = 0;
+    let matchedTokenCount = 0;
 
-      // Bonus for covering a high fraction of multi-word queries accurately
-      if (coreTokens.length > 1 && matchedTokenCount === coreTokens.length) {
-        score += 32;
-      }
+    if (doc.titleLow === cleanLower) score += 140;
+    else if (doc.titleLow.includes(cleanLower)) score += 65;
+    if (doc.snippetLow.includes(cleanLower)) score += 35;
+    if (doc.takeawayLow.includes(cleanLower)) score += 30;
+    if (doc.actionLow.includes(cleanLower)) score += 24;
 
-      for (const syn of synonymTokens) {
-        if (titleLow.includes(syn)) score += 10;
-        if (specialtyLow.includes(syn) || snippetLow.includes(syn)) score += 5;
-      }
+    for (const tok of coreTokens) {
+      let hit = false;
+      if (doc.titleLow.includes(tok)) { score += 22; hit = true; }
+      if (doc.specialtyLow.includes(tok)) { score += 15; hit = true; }
+      if (doc.snippetLow.includes(tok)) { score += 11; hit = true; }
+      if (doc.sourceLow.includes(tok) || doc.authorsLow.includes(tok)) { score += 9; hit = true; }
+      if (doc.takeawayLow.includes(tok) || doc.actionLow.includes(tok)) { score += 8; hit = true; }
+      if (hit) matchedTokenCount++;
+    }
 
-      if (score > 0) {
-        score += getScopeScoreBoost(item, scope);
-        score += getIntelligenceSystemBoost(item, intelligenceSystem);
-      }
+    if (coreTokens.length > 1 && matchedTokenCount === coreTokens.length) {
+      score += 32;
+    }
 
-      return { item, score };
-    })
-    .filter((entry) => entry.score > 10)
+    for (const syn of synonymTokens) {
+      if (doc.titleLow.includes(syn)) score += 10;
+      if (doc.specialtyLow.includes(syn) || doc.snippetLow.includes(syn)) score += 5;
+    }
+
+    if (score > 10) {
+      score += getScopeScoreBoost(item, scope);
+      score += getIntelligenceSystemBoost(item, intelligenceSystem);
+      // Gentle tie-break favoring authoritative sources and newer guidelines
+      score += doc.authority * 0.06 + (doc.year >= 2024 ? 2.5 : 0);
+      scored.push({ item, score });
+    }
+  }
+
+  return scored
     .sort((a, b) => b.score - a.score)
-    .map((entry) => entry.item)
-    .slice(0, limit);
-
-  return scored;
+    .slice(0, limit)
+    .map((entry) => entry.item);
 }
 
 function buildCompactDigestSummary(
@@ -493,6 +806,7 @@ export async function executeHybridWebSearch(
   const isBrowserOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
   const shouldTryOnline = isBrowserOnline && !forceOffline;
 
+  const indexStats = ensureSearchIndex();
   const cacheKey = getCacheKey(cleanQ, category, evidenceScope, intelligenceSystem);
   const fastCacheHit = getCachedHybridResult(cacheKey);
   if (fastCacheHit && (!shouldTryOnline || fastCacheHit.isOnline)) {
@@ -500,7 +814,16 @@ export async function executeHybridWebSearch(
     const instantResult: HybridSearchResult = {
       ...fastCacheHit,
       searchTimeSeconds: cacheElapsed,
-      cachedFromArchive: true
+      cachedFromArchive: true,
+      pipelineMeta: {
+        indexDocCount: indexStats.docs.length,
+        indexTokenCount: indexStats.sortedTokens.length,
+        localLookupMs: Math.max(0.1, Math.round((performance.now() - startTime) * 10) / 10),
+        cacheHit: true,
+        liveFetchAttempted: false,
+        liveFetchSucceeded: false,
+        archivedMatchCount: fastCacheHit.pipelineMeta?.archivedMatchCount || 0
+      }
     };
     if (onInitialLocalResults) {
       onInitialLocalResults(instantResult);
@@ -508,8 +831,10 @@ export async function executeHybridWebSearch(
     return instantResult;
   }
 
-  // 1. Search expanded local database
-  const offlineMatches = searchOfflineLibrary(cleanQ, category, 20, evidenceScope, intelligenceSystem);
+  // 1. Search expanded local database via inverted index
+  const localStart = performance.now();
+  const offlineMatches = searchOfflineLibrary(cleanQ, category, 30, evidenceScope, intelligenceSystem);
+  const localLookupMs = Math.max(0.1, Math.round((performance.now() - localStart) * 10) / 10);
 
   // 2. Search persistent IndexedDB archive
   let archivedWebPages: ArchivedWebPage[] = [];
@@ -559,7 +884,16 @@ export async function executeHybridWebSearch(
       groundedQueries: initialLocalSynth?.searchQueries || [cleanQ],
       isOfflineGenerated: !initialLocalSynth
     },
-    cachedFromArchive: Boolean(initialLocalSynth)
+    cachedFromArchive: Boolean(initialLocalSynth),
+    pipelineMeta: {
+      indexDocCount: indexStats.docs.length,
+      indexTokenCount: indexStats.sortedTokens.length,
+      localLookupMs,
+      cacheHit: false,
+      liveFetchAttempted: shouldTryOnline,
+      liveFetchSucceeded: false,
+      archivedMatchCount: archivedItems.length
+    }
   };
 
   if (onInitialLocalResults) {
@@ -576,9 +910,7 @@ export async function executeHybridWebSearch(
         const aiText = res.aiAnalysis || '';
         const searchQueries = res.searchQueries || [cleanQ];
 
-        // Promote first-time live external web results into displayable UnifiedMedicalItems too
-        // so they appear naturally with full actionability when local matches are sparse or alongside local matches
-        const liveAsUnified: UnifiedMedicalItem[] = liveWebResults.slice(0, 10).map((w, idx) => ({
+        const liveAsUnified: UnifiedMedicalItem[] = liveWebResults.slice(0, 12).map((w, idx) => ({
           id: `live-ext-${idx}-${w.domain}`,
           type: w.domain.includes('pubmed') || w.domain.includes('crossref') || w.domain.includes('doi.org') ? 'trial' : w.domain.includes('who.int') ? 'guideline' : 'web',
           category: 'general',
@@ -595,7 +927,6 @@ export async function executeHybridWebSearch(
         }));
 
         const mergedUnifiedMap = new Map<string, UnifiedMedicalItem>();
-        // Prioritize live external multi-source items first on fresh queries, then curated exact matches
         for (const ext of liveAsUnified) mergedUnifiedMap.set(ext.url, ext);
         for (const loc of combinedOfflineList) {
           if (!mergedUnifiedMap.has(loc.url)) mergedUnifiedMap.set(loc.url, loc);
@@ -642,7 +973,16 @@ export async function executeHybridWebSearch(
             isOfflineGenerated: false
           },
           sourceBreakdown: (res as any).sourceBreakdown || ['Live Web', 'Wikipedia', 'PubMed', 'Crossref', 'Indexed Archive'],
-          cachedFromArchive: false
+          cachedFromArchive: false,
+          pipelineMeta: {
+            indexDocCount: indexStats.docs.length,
+            indexTokenCount: indexStats.sortedTokens.length,
+            localLookupMs,
+            cacheHit: false,
+            liveFetchAttempted: true,
+            liveFetchSucceeded: true,
+            archivedMatchCount: archivedItems.length
+          }
         };
         setCachedHybridResult(cacheKey, onlineResult);
         return onlineResult;
@@ -720,7 +1060,16 @@ export async function executeHybridWebSearch(
       isOfflineGenerated: true
     },
     sourceBreakdown: ['Offline Knowledge Vault', 'Indexed Web Archive'],
-    cachedFromArchive: Boolean(cachedSynth)
+    cachedFromArchive: Boolean(cachedSynth),
+    pipelineMeta: {
+      indexDocCount: indexStats.docs.length,
+      indexTokenCount: indexStats.sortedTokens.length,
+      localLookupMs,
+      cacheHit: false,
+      liveFetchAttempted: shouldTryOnline,
+      liveFetchSucceeded: false,
+      archivedMatchCount: archivedItems.length
+    }
   };
   setCachedHybridResult(cacheKey, offlineResult);
   return offlineResult;

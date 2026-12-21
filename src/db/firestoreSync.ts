@@ -1,259 +1,298 @@
-import { initializeApp, getApps, getApp } from "firebase-admin/app";
-import { getFirestore, Firestore } from "firebase-admin/firestore";
-import fs from "fs";
-import path from "path";
+import { initializeApp, getApps, getApp } from 'firebase-admin/app';
+import { getFirestore, Firestore, FieldPath } from 'firebase-admin/firestore';
+import fs from 'fs';
+import path from 'path';
 
 let firestore: Firestore | null = null;
-let bypassFirestoreSync = false;
+// Server-side firebase-admin Firestore access requires IAM permissions (unavailable on Starter Tier projects).
+// Keep Admin SDK Firestore sync disabled by default unless explicitly opted in on a user-owned GCP project.
+let bypassFirestoreSync = process.env.FIREBASE_ADMIN_FIRESTORE_SYNC !== 'true';
+
+const ADMIN_SYNC_PAGE_SIZE = 200;
+const ADMIN_MAX_BATCH_OPS = 450;
 
 export function initFirestoreSync(): Firestore | null {
+  if (bypassFirestoreSync) return null;
   if (firestore) return firestore;
 
   try {
-    const configPath = path.join(process.cwd(), "firebase-applet-config.json");
+    const configPath = path.join(process.cwd(), 'firebase-applet-config.json');
     if (!fs.existsSync(configPath)) {
-      console.warn("[FIRESTORE-SYNC] firebase-applet-config.json not found. Operating in offline/postgres sync mode only.");
       bypassFirestoreSync = true;
       return null;
     }
 
-    const firebaseConfig = JSON.parse(fs.readFileSync(configPath, "utf8"));
-    if (!firebaseConfig.projectId) {
-      console.warn("[FIRESTORE-SYNC] No projectId in firebase-applet-config.json. Bypassing Firestore sync.");
+    const firebaseConfig = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    if (!firebaseConfig.projectId || firebaseConfig.projectId === 'remixed-project-id') {
       bypassFirestoreSync = true;
       return null;
     }
 
-    // Check if admin is already initialized to avoid duplicate initialization crashes
-    let app;
-    if (getApps().length === 0) {
-      app = initializeApp({
-        projectId: firebaseConfig.projectId,
-      });
-    } else {
-      app = getApp();
-    }
+    const app = getApps().length === 0 ? initializeApp({ projectId: firebaseConfig.projectId }) : getApp();
 
-    if (firebaseConfig.firestoreDatabaseId) {
+    if (firebaseConfig.firestoreDatabaseId && firebaseConfig.firestoreDatabaseId !== '(default)') {
       firestore = getFirestore(app, firebaseConfig.firestoreDatabaseId);
     } else {
       firestore = getFirestore(app);
     }
 
-    console.log(`[FIRESTORE-SYNC] Connected successfully to Cloud Firestore (Database: ${firebaseConfig.firestoreDatabaseId || "default"})`);
     return firestore;
   } catch (err: any) {
-    console.log("[FIRESTORE-SYNC-INFO] Bypassing Firebase Admin SDK sync initialization:", err.message);
+    console.info('[FIRESTORE-SYNC] Admin SDK sync disabled:', err.message);
     bypassFirestoreSync = true;
     return null;
   }
 }
 
 export function setBypassFirestoreSync(val: boolean) {
-  bypassFirestoreSync = val;
+  bypassFirestoreSync = val || process.env.FIREBASE_ADMIN_FIRESTORE_SYNC !== 'true';
 }
 
-// Map a SQLite table write into Cloud Firestore
-export async function syncToFirestore(sqliteSql: string, params: any[]) {
+function sanitizeSyncId(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 128 || !/^[a-zA-Z0-9_\-]+$/.test(trimmed)) return null;
+  return trimmed;
+}
+
+function clamp(val: unknown, maxLen: number): string | undefined {
+  if (typeof val !== 'string') return undefined;
+  const trimmed = val.trim();
+  return trimmed ? trimmed.slice(0, maxLen) : undefined;
+}
+
+function buildAllowlistedPayload(tableName: string, row: Record<string, any>): Record<string, any> | null {
+  const id = sanitizeSyncId(row.id || row.uid);
+  if (!id) return null;
+
+  if (tableName === 'users') {
+    const email = clamp(row.email, 254);
+    if (!email) return null;
+    const doc: Record<string, any> = {
+      uid: id,
+      email,
+      role: typeof row.role === 'string' ? row.role : 'user',
+      subscriptionTier: typeof row.subscriptionTier === 'string' ? row.subscriptionTier : 'free',
+      createdAt: clamp(row.createdAt, 64) || new Date().toISOString(),
+    };
+    const displayName = clamp(row.displayName, 120);
+    const photoURL = clamp(row.photoURL, 1024);
+    const allergies = clamp(row.allergies, 500);
+    const conditions = clamp(row.conditions, 500);
+    const bloodGroup = clamp(row.bloodGroup, 16);
+    const hospitalPreference = clamp(row.hospitalPreference, 160);
+    if (displayName) doc.displayName = displayName;
+    if (photoURL) doc.photoURL = photoURL;
+    if (allergies) doc.allergies = allergies;
+    if (conditions) doc.conditions = conditions;
+    if (bloodGroup) doc.bloodGroup = bloodGroup;
+    if (hospitalPreference) doc.hospitalPreference = hospitalPreference;
+    return doc;
+  }
+
+  if (tableName === 'doctors') {
+    const name = clamp(row.name, 200);
+    const whatsappNumber = clamp(row.whatsappNumber, 32);
+    const specialization = clamp(row.specialization, 160);
+    const location = clamp(row.location, 256);
+    if (!name || !whatsappNumber || !specialization || !location) return null;
+    return {
+      id,
+      name,
+      whatsappNumber,
+      specialization,
+      location,
+      active: Boolean(row.active),
+      createdAt: clamp(row.createdAt, 64) || new Date().toISOString(),
+    };
+  }
+
+  const userId = sanitizeSyncId(row.userId || row.uid);
+  if (!userId) return null;
+
+  if (tableName === 'records') {
+    const type = clamp(row.type, 100);
+    const value = clamp(row.value, 120);
+    if (!type || !value) return null;
+    const doc: Record<string, any> = {
+      id,
+      uid: userId,
+      type,
+      value,
+      date: clamp(row.date, 64) || new Date().toISOString(),
+    };
+    const unit = clamp(row.unit, 32);
+    const notes = clamp(row.notes, 1000);
+    if (unit) doc.unit = unit;
+    if (notes) doc.notes = notes;
+    return doc;
+  }
+
+  if (tableName === 'workouts') {
+    const type = clamp(row.type, 100);
+    const duration = Number(row.duration);
+    if (!type || !Number.isFinite(duration) || duration <= 0) return null;
+    return {
+      id,
+      userId,
+      type,
+      duration: Math.min(1440, duration),
+      date: clamp(row.date, 64) || new Date().toISOString(),
+    };
+  }
+
+  if (tableName === 'medications') {
+    const name = clamp(row.name, 160);
+    if (!name) return null;
+    return {
+      id,
+      userId,
+      name,
+      createdAt: clamp(row.createdAt, 64) || new Date().toISOString(),
+    };
+  }
+
+  if (tableName === 'tasks') {
+    const title = clamp(row.title, 200);
+    if (!title) return null;
+    return {
+      id,
+      userId,
+      title,
+      deadline: clamp(row.deadline, 64) || new Date().toISOString(),
+      completed: Boolean(row.completed),
+      createdAt: clamp(row.createdAt, 64) || new Date().toISOString(),
+    };
+  }
+
+  return null;
+}
+
+// Replicate a direct delete when parent userId is supplied (avoids collectionGroup scans)
+export async function deleteFirestoreDocByPath(
+  tableName: 'users' | 'doctors' | 'records' | 'workouts' | 'medications' | 'tasks',
+  docId: string,
+  userId?: string
+): Promise<void> {
   if (bypassFirestoreSync) return;
   const dbInstance = firestore || initFirestoreSync();
   if (!dbInstance) return;
 
-  const upperSql = sqliteSql.trim().toUpperCase();
-  if (
-    upperSql.startsWith("SELECT") || 
-    upperSql.startsWith("PRAGMA") || 
-    upperSql.startsWith("EXPLAIN") ||
-    upperSql.startsWith("CREATE") ||
-    upperSql.startsWith("ALTER") ||
-    upperSql.startsWith("DROP")
-  ) {
-    return;
-  }
+  const safeId = sanitizeSyncId(docId);
+  if (!safeId) return;
 
   try {
-    // Detect Table name
-    let tableName = "";
-    const insertMatch = sqliteSql.match(/INSERT\s+(?:OR\s+\w+\s+)?INTO\s+(\w+)/i);
-    const updateMatch = sqliteSql.match(/UPDATE\s+(\w+)/i);
-    const deleteMatch = sqliteSql.match(/DELETE\s+FROM\s+(\w+)/i);
-
-    if (insertMatch) tableName = insertMatch[1].toLowerCase();
-    else if (updateMatch) tableName = updateMatch[1].toLowerCase();
-    else if (deleteMatch) tableName = deleteMatch[1].toLowerCase();
-
-    if (!tableName) return;
-
-    // Supported collections in Firestore blueprint
-    const supportedTables = ["users", "records", "workouts", "medications", "tasks", "doctors"];
-    if (!supportedTables.includes(tableName)) return;
-
-    // 1. DELETE Operations
-    if (upperSql.startsWith("DELETE")) {
-      // Find the ID parameter from the parameters list (usually the last parameter in SQLite delete queries)
-      const id = params[params.length - 1];
-      if (typeof id !== "string") return;
-
-      if (tableName === "users") {
-        await dbInstance.collection("users").doc(id).delete();
-      } else if (tableName === "doctors") {
-        await dbInstance.collection("doctors").doc(id).delete();
-      } else {
-        // Sub-collections: Need to scan Firestore to find the parent user document first, or use a group query
-        // For simplicity and high security, let's delete using path references
-        const querySnapshot = await dbInstance.collectionGroup(tableName).where("id", "==", id).get();
-        const batch = dbInstance.batch();
-        querySnapshot.forEach((doc) => {
-          batch.delete(doc.ref);
-        });
-        await batch.commit();
-      }
-      console.log(`[FIRESTORE-SYNC] Replicated DELETE of ${tableName}:${id} to Firestore.`);
+    if (tableName === 'users' || tableName === 'doctors') {
+      await dbInstance.collection(tableName).doc(safeId).delete();
       return;
     }
-
-    // 2. INSERT or UPDATE Operations
-    // For upserts and modifications, query SQLite to fetch the complete updated row to avoid SQL parsing headaches
-    // This is 100% robust, error-free, and ensures we write pristine schemas to Cloud Firestore!
-    // We will do a callback-less direct sync back by querying SQLite directly in the server.ts
+    const safeUid = sanitizeSyncId(userId);
+    if (!safeUid) return;
+    await dbInstance.collection('users').doc(safeUid).collection(tableName).doc(safeId).delete();
   } catch (err: any) {
-    if (err.message.includes("PERMISSION_DENIED") || err.message.includes("permissions")) {
-      console.log(`[FIRESTORE-SYNC-INFO] Cloud Firestore write permission restricted. Bypassing further Firestore sync tasks.`);
-      setBypassFirestoreSync(true);
-    } else {
-      console.log(`[FIRESTORE-SYNC-INFO] Bypassing Cloud Firestore write sync:`, err.message);
+    if (err.message?.includes('PERMISSION_DENIED')) {
+      bypassFirestoreSync = true;
     }
   }
 }
 
-// Fetch master data from Cloud Firestore down to SQLite on boot to converge environments
-export async function syncFromFirestoreToSqlite(sqliteDb: any) {
-  const dbInstance = firestore || initFirestoreSync();
-  if (!dbInstance) return;
-
-  console.log("[FIRESTORE-SYNC] Initiating master Cloud Firestore convergence...");
-  setBypassFirestoreSync(true);
-
-  try {
-    // 1. Sync User Profiles
-    const usersSnapshot = await dbInstance.collection("users").get();
-    if (!usersSnapshot.empty) {
-      console.log(`[FIRESTORE-SYNC] Synchronizing ${usersSnapshot.size} user profiles...`);
-      sqliteDb.transaction(() => {
-        usersSnapshot.forEach((doc) => {
-          const u = doc.data();
-          if (!u.uid || !u.email) return;
-          
-          // Set standard defaults for local SQLite structure
-          const id = u.uid;
-          const email = u.email;
-          const password = u.password || "social_auth_secured";
-          const displayName = u.displayName || email.split("@")[0];
-          const photoURL = u.photoURL || null;
-          const role = u.role || "user";
-          const credits = u.credits !== undefined ? u.credits : 400;
-          const createdAt = u.createdAt || new Date().toISOString();
-
-          sqliteDb.prepare(`
-            INSERT OR REPLACE INTO users (id, email, password, displayName, photoURL, role, credits, createdAt)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-          `).run(id, email, password, displayName, photoURL, role, credits, createdAt);
-        });
-      })();
-    }
-
-    // 2. Sync Registered Clinical Doctors
-    const doctorsSnapshot = await dbInstance.collection("doctors").get();
-    if (!doctorsSnapshot.empty) {
-      console.log(`[FIRESTORE-SYNC] Synchronizing ${doctorsSnapshot.size} doctor profiles...`);
-      sqliteDb.transaction(() => {
-        doctorsSnapshot.forEach((doc) => {
-          const d = doc.data();
-          if (!d.id || !d.name) return;
-
-          sqliteDb.prepare(`
-            INSERT OR REPLACE INTO doctors (id, name, whatsappNumber, specialization, location, active, createdAt)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-          `).run(d.id, d.name, d.whatsappNumber, d.specialization, d.location, d.active ? 1 : 0, d.createdAt || new Date().toISOString());
-        });
-      })();
-    }
-
-    console.log("[FIRESTORE-SYNC] Master convergence completed successfully.");
-  } catch (err: any) {
-    if (err.message.includes("PERMISSION_DENIED") || err.message.includes("permissions")) {
-      console.log("[FIRESTORE-SYNC-INFO] Cloud Firestore read permission restricted. Bypassing master convergence.");
-      setBypassFirestoreSync(true);
-    } else {
-      console.log("[FIRESTORE-SYNC-INFO] Convergence sequence bypassed:", err.message);
-    }
-  } finally {
-    setBypassFirestoreSync(false);
-  }
+export async function syncToFirestore(_sqliteSql: string, _params: any[]): Promise<void> {
+  // No-op by default on Starter Tier; explicit batched methods handle targeted replication.
+  return;
 }
 
-// Function to sync a single row change directly to Firestore
-export async function syncRowToFirestore(tableName: string, row: any) {
+// Paginated cursor-based convergence (replaces unbounded .collection(...).get() scans)
+export async function syncFromFirestoreToSqlite(sqliteDb: any): Promise<void> {
   if (bypassFirestoreSync) return;
   const dbInstance = firestore || initFirestoreSync();
   if (!dbInstance) return;
 
   try {
-    const id = row.id || row.userId || row.uid;
-    if (!id) return;
+    let lastDoctorDoc: FirebaseFirestore.QueryDocumentSnapshot | null = null;
+    while (true) {
+      let q = dbInstance
+        .collection('doctors')
+        .where('active', '==', true)
+        .orderBy(FieldPath.documentId())
+        .limit(ADMIN_SYNC_PAGE_SIZE);
+      if (lastDoctorDoc) q = q.startAfter(lastDoctorDoc);
 
-    if (tableName === "users") {
-      const uid = row.id;
-      const docRef = dbInstance.collection("users").doc(uid);
-      await docRef.set({
-        uid,
-        displayName: row.displayName || null,
-        email: row.email,
-        photoURL: row.photoURL || null,
-        role: row.role || "user",
-        credits: row.credits !== undefined ? row.credits : 400,
-        createdAt: row.createdAt || new Date().toISOString(),
-        allergies: row.allergies || null,
-        conditions: row.conditions || null,
-        bloodGroup: row.bloodGroup || null,
-        hospitalPreference: row.hospitalPreference || null,
-      }, { merge: true });
-      console.log(`[FIRESTORE-SYNC] Successfully synced user profile: ${uid}`);
-    } else if (tableName === "doctors") {
-      const docRef = dbInstance.collection("doctors").doc(id);
-      await docRef.set({
-        id,
-        name: row.name,
-        whatsappNumber: row.whatsappNumber,
-        specialization: row.specialization,
-        location: row.location,
-        active: Boolean(row.active),
-        createdAt: row.createdAt || new Date().toISOString(),
-      }, { merge: true });
-      console.log(`[FIRESTORE-SYNC] Successfully synced doctor: ${id}`);
-    } else {
-      // Sub-collections: /users/{userId}/{collectionName}/{docId}
-      const userId = row.userId;
-      if (!userId) return;
+      const snapshot = await q.get();
+      if (snapshot.empty) break;
 
-      const docRef = dbInstance
-        .collection("users")
-        .doc(userId)
-        .collection(tableName)
-        .doc(id);
-        
-      await docRef.set({
-        ...row,
-        id,
-      }, { merge: true });
-      console.log(`[FIRESTORE-SYNC] Successfully synced sub-collection item: /users/${userId}/${tableName}/${id}`);
+      sqliteDb.transaction(() => {
+        for (const dDoc of snapshot.docs) {
+          const d = dDoc.data();
+          if (!d.id || !d.name) continue;
+          sqliteDb
+            .prepare(
+              `INSERT OR REPLACE INTO doctors (id, name, whatsappNumber, specialization, location, active, createdAt)
+               VALUES (?, ?, ?, ?, ?, ?, ?)`
+            )
+            .run(d.id, d.name, d.whatsappNumber, d.specialization, d.location, d.active ? 1 : 0, d.createdAt || new Date().toISOString());
+        }
+      })();
+
+      if (snapshot.size < ADMIN_SYNC_PAGE_SIZE) break;
+      lastDoctorDoc = snapshot.docs[snapshot.docs.length - 1];
     }
   } catch (err: any) {
-    if (err.message.includes("PERMISSION_DENIED") || err.message.includes("permissions")) {
-      console.log(`[FIRESTORE-SYNC-INFO] Cloud Firestore write permission restricted. Bypassing further row sync tasks.`);
-      setBypassFirestoreSync(true);
-    } else {
-      console.log(`[FIRESTORE-SYNC-INFO] Syncing row ${tableName}:${row.id || row.userId} bypassed:`, err.message);
+    if (err.message?.includes('PERMISSION_DENIED') || err.message?.includes('permissions')) {
+      bypassFirestoreSync = true;
     }
   }
+}
+
+// Batch-replicate multiple allowlisted rows in chunks <= 450 ops
+export async function syncRowsBatchToFirestore(
+  tableName: 'users' | 'doctors' | 'records' | 'workouts' | 'medications' | 'tasks',
+  rows: Record<string, any>[]
+): Promise<number> {
+  if (bypassFirestoreSync || !rows.length) return 0;
+  const dbInstance = firestore || initFirestoreSync();
+  if (!dbInstance) return 0;
+
+  let committed = 0;
+  try {
+    for (let i = 0; i < rows.length; i += ADMIN_MAX_BATCH_OPS) {
+      const chunk = rows.slice(i, i + ADMIN_MAX_BATCH_OPS);
+      const batch = dbInstance.batch();
+      let ops = 0;
+
+      for (const row of chunk) {
+        const payload = buildAllowlistedPayload(tableName, row);
+        if (!payload) continue;
+
+        if (tableName === 'users' || tableName === 'doctors') {
+          const docId = tableName === 'users' ? payload.uid : payload.id;
+          batch.set(dbInstance.collection(tableName).doc(docId), payload, { merge: true });
+          ops++;
+        } else {
+          const ownerUid = payload.uid || payload.userId;
+          batch.set(dbInstance.collection('users').doc(ownerUid).collection(tableName).doc(payload.id), payload, {
+            merge: true,
+          });
+          ops++;
+        }
+      }
+
+      if (ops > 0) {
+        await batch.commit();
+        committed += ops;
+      }
+    }
+    return committed;
+  } catch (err: any) {
+    if (err.message?.includes('PERMISSION_DENIED') || err.message?.includes('permissions')) {
+      bypassFirestoreSync = true;
+    }
+    return committed;
+  }
+}
+
+export async function syncRowToFirestore(
+  tableName: 'users' | 'doctors' | 'records' | 'workouts' | 'medications' | 'tasks',
+  row: Record<string, any>
+): Promise<void> {
+  await syncRowsBatchToFirestore(tableName, [row]);
 }

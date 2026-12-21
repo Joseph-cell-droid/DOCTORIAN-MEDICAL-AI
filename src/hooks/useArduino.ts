@@ -123,6 +123,8 @@ export const useArduino = () => {
 
   const lastAiAnalysisTime = useRef<number>(0);
   const lastCriticalSignalTime = useRef<number>(0);
+  const lastCachePersistRef = useRef<number>(0);
+  const historyRef = useRef<Vitals[]>(history);
   const isAnalyzing = useRef<boolean>(false);
   const isBroadcasterRef = useRef<boolean>(false);
   const connectionRef = useRef<ConnectionState>(connection);
@@ -410,9 +412,17 @@ export const useArduino = () => {
       broadcastVitalsOverMesh(newVitals, connectionRef.current.deviceName || 'Wireless Telemetry');
     }
 
-    setHistory(prev => {
-      const baselineSlice = prev.slice(-4);
-      const newHistory = [...prev.slice(-49), newVitals];
+    const prevHist = historyRef.current;
+    const baselineSlice = prevHist.slice(-4);
+    const newHistory = [...prevHist.slice(-49), newVitals];
+    historyRef.current = newHistory;
+    setHistory(newHistory);
+
+    const status = calculateHealthStatus(newVitals);
+    const now = Date.now();
+
+    if (now - lastCachePersistRef.current > 10000 || status.overall === 'critical' || status.overall === 'warning') {
+      lastCachePersistRef.current = now;
       try {
         if (typeof localStorage !== 'undefined') {
           localStorage.setItem(VITALS_CACHE_KEY, JSON.stringify({
@@ -421,71 +431,68 @@ export const useArduino = () => {
           }));
         }
       } catch {}
+    }
 
-      if (baselineSlice.length > 0) {
-        const avgHr = baselineSlice.reduce((s, r) => s + r.heartRate, 0) / baselineSlice.length;
-        const avgSpo2 = baselineSlice.reduce((s, r) => s + r.spo2, 0) / baselineSlice.length;
-        const avgTemp = baselineSlice.reduce((s, r) => s + r.temperature, 0) / baselineSlice.length;
-        const avgSbp = baselineSlice.reduce((s, r) => s + r.systolicBP, 0) / baselineSlice.length;
-        const avgRr = baselineSlice.reduce((s, r) => s + r.respiratoryRate, 0) / baselineSlice.length;
-        const quickDeltas = {
-          hrDelta: Math.round(newVitals.heartRate - avgHr),
-          spo2Delta: Math.round(newVitals.spo2 - avgSpo2),
-          tempDelta: Number((newVitals.temperature - avgTemp).toFixed(1)),
-          sbpDelta: Math.round(newVitals.systolicBP - avgSbp),
-          rrDelta: Math.round(newVitals.respiratoryRate - avgRr)
-        };
-        const quickHealth = calculateHealthStatus(newVitals);
-        const watchStatus: WatchHealthState =
-          quickHealth.overall === 'critical'
-            ? 'CRITICAL'
-            : quickHealth.overall === 'warning' || quickDeltas.spo2Delta <= -4 || quickDeltas.hrDelta >= 22
-            ? 'WORSENING'
-            : quickDeltas.spo2Delta >= 3 || quickDeltas.hrDelta <= -15
-            ? 'IMPROVING'
-            : quickHealth.overall === 'normal'
-            ? 'ATTENTION'
-            : 'STABLE';
-        setHealthStatus({ ...quickHealth, watchStatus, deltas: quickDeltas });
-      }
+    if (baselineSlice.length > 0) {
+      const avgHr = baselineSlice.reduce((s, r) => s + r.heartRate, 0) / baselineSlice.length;
+      const avgSpo2 = baselineSlice.reduce((s, r) => s + r.spo2, 0) / baselineSlice.length;
+      const avgTemp = baselineSlice.reduce((s, r) => s + r.temperature, 0) / baselineSlice.length;
+      const avgSbp = baselineSlice.reduce((s, r) => s + r.systolicBP, 0) / baselineSlice.length;
+      const avgRr = baselineSlice.reduce((s, r) => s + r.respiratoryRate, 0) / baselineSlice.length;
+      const quickDeltas = {
+        hrDelta: Math.round(newVitals.heartRate - avgHr),
+        spo2Delta: Math.round(newVitals.spo2 - avgSpo2),
+        tempDelta: Number((newVitals.temperature - avgTemp).toFixed(1)),
+        sbpDelta: Math.round(newVitals.systolicBP - avgSbp),
+        rrDelta: Math.round(newVitals.respiratoryRate - avgRr)
+      };
+      const watchStatus: WatchHealthState =
+        status.overall === 'critical'
+          ? 'CRITICAL'
+          : status.overall === 'warning' || quickDeltas.spo2Delta <= -4 || quickDeltas.hrDelta >= 22
+          ? 'WORSENING'
+          : quickDeltas.spo2Delta >= 3 || quickDeltas.hrDelta <= -15
+          ? 'IMPROVING'
+          : status.overall === 'normal'
+          ? 'ATTENTION'
+          : 'STABLE';
+      setHealthStatus({ ...status, watchStatus, deltas: quickDeltas });
+    } else {
+      setHealthStatus(status);
+    }
 
-      // Neural Analysis Trigger (Throttled to every 30s)
-      const now = Date.now();
-      if (!opts?.fromMesh && now - lastAiAnalysisTime.current > 30000 && !isAnalyzing.current && newHistory.length > 5) {
-        isAnalyzing.current = true;
-        const trendData = newHistory.slice(-10).map(h => 
-          `HR:${h.heartRate},SpO2:${h.spo2},Temp:${h.temperature}`
-        ).join('|');
-        
-        import('../api').then(({ api }) => {
-          api.ai.aiChat(
-            `Analyze this 2-minute vitals trend: ${trendData}. 
-             Recent: HR:${newVitals.heartRate}, SpO2:${newVitals.spo2}%, Temp:${newVitals.temperature}C.
-             Detect if patient is WORSENING or STABLE. 
-             Return JSON: {"insight": "1-sentence clinician summary", "alert": true/false}`,
-            "You are a specialized medical telemetry analyst (Doctorian AI).",
-            "gemini-4-hydrogen"
-          ).then(res => {
-            try {
-              const data = JSON.parse(res.text.replace(/```json|```/g, '').trim());
-              setNeuralInsight(data.insight);
-              setNeuralAlert(data.alert);
-              if (data.alert) {
-                console.warn('[NEURAL-ALARM] AI detected worsening condition!');
-              }
-            } catch (e) {
-              setNeuralInsight(res.text.slice(0, 100) + '...');
+    // Neural Analysis Trigger (Throttled to every 30s)
+    if (!opts?.fromMesh && now - lastAiAnalysisTime.current > 30000 && !isAnalyzing.current && newHistory.length > 5) {
+      isAnalyzing.current = true;
+      const trendData = newHistory.slice(-10).map(h =>
+        `HR:${h.heartRate},SpO2:${h.spo2},Temp:${h.temperature}`
+      ).join('|');
+
+      import('../api').then(({ api }) => {
+        api.ai.aiChat(
+          `Analyze this 2-minute vitals trend: ${trendData}. 
+           Recent: HR:${newVitals.heartRate}, SpO2:${newVitals.spo2}%, Temp:${newVitals.temperature}C.
+           Detect if patient is WORSENING or STABLE. 
+           Return JSON: {"insight": "1-sentence clinician summary", "alert": true/false}`,
+          "You are a specialized medical telemetry analyst (Doctorian AI).",
+          "gemini-4-hydrogen"
+        ).then(res => {
+          try {
+            const data = JSON.parse(res.text.replace(/```json|```/g, '').trim());
+            setNeuralInsight(data.insight);
+            setNeuralAlert(data.alert);
+            if (data.alert) {
+              console.warn('[NEURAL-ALARM] AI detected worsening condition!');
             }
-          }).finally(() => {
-            isAnalyzing.current = false;
-            lastAiAnalysisTime.current = Date.now();
-          });
+          } catch (e) {
+            setNeuralInsight(res.text.slice(0, 100) + '...');
+          }
+        }).finally(() => {
+          isAnalyzing.current = false;
+          lastAiAnalysisTime.current = Date.now();
         });
-      }
-      return newHistory;
-    });
-    const status = calculateHealthStatus(newVitals);
-    setHealthStatus(status);
+      });
+    }
 
     // Mobile haptic pulses for critical health alert or warning threshold
     if (status.overall === 'critical') {
@@ -603,6 +610,7 @@ export const useArduino = () => {
     
     let tickCount = 0;
     demoIntervalRef.current = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       const condition = typeof preset === 'boolean' 
         ? (preset ? 'critical' : 'healthy') 
         : preset;

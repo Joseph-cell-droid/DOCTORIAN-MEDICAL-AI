@@ -224,6 +224,9 @@ class SpeechEngine {
   private keepAliveTimer: number | null = null;
   private desiredListening = false;
   private restartTimer: number | null = null;
+  private activeAudioEl: HTMLAudioElement | null = null;
+  private activeAudioUrl: string | null = null;
+  private activeTtsAbort: AbortController | null = null;
 
   constructor() {
     if (typeof window !== 'undefined') {
@@ -313,9 +316,180 @@ class SpeechEngine {
     }
   }
 
-  // --- TEXT TO SPEECH (TTS) WITH CHUNKED QUEUE (FIXES CHROME 15S CUTOFF) ---
-  public speak(
-    text: string,
+  private cleanupNetworkAudio() {
+    if (this.activeTtsAbort) {
+      try {
+        this.activeTtsAbort.abort();
+      } catch {}
+      this.activeTtsAbort = null;
+    }
+    if (this.activeAudioEl) {
+      try {
+        this.activeAudioEl.onended = null;
+        this.activeAudioEl.onerror = null;
+        this.activeAudioEl.pause();
+        this.activeAudioEl.removeAttribute('src');
+        this.activeAudioEl.load();
+      } catch {}
+      this.activeAudioEl = null;
+    }
+    if (this.activeAudioUrl) {
+      try {
+        URL.revokeObjectURL(this.activeAudioUrl);
+      } catch {}
+      this.activeAudioUrl = null;
+    }
+  }
+
+  private playAudioElementFromBase64(
+    base64: string,
+    mimeType: string,
+    myGen: number,
+    options?: {
+      rate?: number;
+      volume?: number;
+      onStart?: () => void;
+      onEnd?: () => void;
+      onError?: (err: any) => void;
+    }
+  ): Promise<boolean> {
+    return new Promise((resolve) => {
+      if (typeof window === 'undefined' || this.speechGeneration !== myGen) {
+        resolve(false);
+        return;
+      }
+      try {
+        const cleanB64 = base64.includes(',') ? base64.split(',')[1] : base64;
+        const binStr = atob(cleanB64);
+        const bytes = new Uint8Array(binStr.length);
+        for (let i = 0; i < binStr.length; i++) {
+          bytes[i] = binStr.charCodeAt(i);
+        }
+        const blob = new Blob([bytes], { type: mimeType || 'audio/wav' });
+        const url = URL.createObjectURL(blob);
+        this.activeAudioUrl = url;
+
+        const audio = new Audio(url);
+        audio.playbackRate = Math.max(0.65, Math.min(1.6, options?.rate ?? 1.0));
+        audio.volume = Math.max(0, Math.min(1, options?.volume ?? 1.0));
+        this.activeAudioEl = audio;
+
+        let settled = false;
+        const finish = (ok: boolean) => {
+          if (settled) return;
+          settled = true;
+          if (this.activeAudioEl === audio) {
+            this.activeAudioEl = null;
+          }
+          if (this.activeAudioUrl === url) {
+            try {
+              URL.revokeObjectURL(url);
+            } catch {}
+            this.activeAudioUrl = null;
+          }
+          resolve(ok);
+        };
+
+        audio.onplay = () => {
+          if (this.speechGeneration !== myGen) {
+            audio.pause();
+            finish(false);
+            return;
+          }
+          this.isSpeakingState = true;
+          options?.onStart?.();
+        };
+
+        audio.onended = () => {
+          finish(true);
+        };
+
+        audio.onerror = () => {
+          finish(false);
+        };
+
+        audio.play().catch(() => {
+          finish(false);
+        });
+      } catch {
+        resolve(false);
+      }
+    });
+  }
+
+  private playAudioElementFromUrl(
+    audioUrl: string,
+    myGen: number,
+    options?: {
+      rate?: number;
+      volume?: number;
+      onStart?: () => void;
+    }
+  ): Promise<boolean> {
+    return new Promise((resolve) => {
+      if (typeof window === 'undefined' || this.speechGeneration !== myGen) {
+        resolve(false);
+        return;
+      }
+      try {
+        const audio = new Audio(audioUrl);
+        audio.playbackRate = Math.max(0.65, Math.min(1.6, options?.rate ?? 1.0));
+        audio.volume = Math.max(0, Math.min(1, options?.volume ?? 1.0));
+        this.activeAudioEl = audio;
+
+        let settled = false;
+        const finish = (ok: boolean) => {
+          if (settled) return;
+          settled = true;
+          if (this.activeAudioEl === audio) this.activeAudioEl = null;
+          resolve(ok);
+        };
+
+        audio.onplay = () => {
+          if (this.speechGeneration !== myGen) {
+            audio.pause();
+            finish(false);
+            return;
+          }
+          this.isSpeakingState = true;
+          options?.onStart?.();
+        };
+        audio.onended = () => finish(true);
+        audio.onerror = () => finish(false);
+        audio.play().catch(() => finish(false));
+      } catch {
+        resolve(false);
+      }
+    });
+  }
+
+  public async playAudioBase64(
+    audioBase64: string,
+    mimeType: string = 'audio/wav',
+    options?: {
+      rate?: number;
+      volume?: number;
+      onStart?: () => void;
+      onEnd?: () => void;
+      onError?: (err: any) => void;
+    }
+  ): Promise<boolean> {
+    if (!audioBase64) return false;
+    this.stopSpeaking();
+    const myGen = ++this.speechGeneration;
+    this.isSpeakingState = true;
+    const played = await this.playAudioElementFromBase64(audioBase64, mimeType, myGen, options);
+    if (this.speechGeneration === myGen) {
+      this.isSpeakingState = false;
+      if (played) options?.onEnd?.();
+      else options?.onError?.('Network audio playback interrupted');
+    }
+    return played;
+  }
+
+  private speakWithBrowserFallback(
+    cleanText: string,
+    myGen: number,
     options?: {
       rate?: number;
       pitch?: number;
@@ -324,34 +498,24 @@ class SpeechEngine {
       onStart?: () => void;
       onEnd?: () => void;
       onError?: (err: any) => void;
-    }
+    },
+    alreadyStarted = false
   ) {
-    if (!this.synthesis) {
-      options?.onError?.('Speech Synthesis not supported in this browser.');
+    if (!this.synthesis || this.speechGeneration !== myGen) {
+      this.isSpeakingState = false;
+      if (!this.synthesis) options?.onError?.('Speech Synthesis not supported in this browser.');
       return;
     }
 
-    this.stopSpeaking();
-
-    const cleanText = text
-      .replace(/[*_#~`]/g, '')
-      .replace(/\[(.*?)\]\(.*?\)/g, '$1')
-      .replace(/https?:\/\/\S+/g, '')
-      .replace(/🤖|👋|🩺|🫀|🫁|💊|🧪|📈|🚨|⚠️|💧|🤰|🦟|🧠/g, '')
-      .replace(/\s+/g, ' ')
-      .trim();
-
-    if (!cleanText) return;
-
-    const myGen = ++this.speechGeneration;
     const chunks = splitTextForSpeechChunks(cleanText, 190);
     const voice = this.resolveVoiceForLang(options?.lang);
     let idx = 0;
-    let startedNotified = false;
+    let startedNotified = alreadyStarted;
 
     this.isSpeakingState = true;
     // Chrome/Desktop TTS 15-second pause-bug keepalive
     if (typeof window !== 'undefined') {
+      this.clearSpeakKeepAlive();
       this.keepAliveTimer = window.setInterval(() => {
         if (!this.synthesis || this.speechGeneration !== myGen) {
           this.clearSpeakKeepAlive();
@@ -408,9 +572,139 @@ class SpeechEngine {
     speakNext();
   }
 
+  // --- TEXT TO SPEECH (NETWORK AI VOICE FIRST + BROWSER FALLBACK) ---
+  public speak(
+    text: string,
+    options?: {
+      rate?: number;
+      pitch?: number;
+      volume?: number;
+      lang?: string;
+      voice?: string;
+      style?: string;
+      forceLocal?: boolean;
+      onStart?: () => void;
+      onEnd?: () => void;
+      onError?: (err: any) => void;
+    }
+  ) {
+    this.stopSpeaking();
+
+    const cleanText = text
+      .replace(/[*_#~`]/g, '')
+      .replace(/\[(.*?)\]\(.*?\)/g, '$1')
+      .replace(/https?:\/\/\S+/g, '')
+      .replace(/🤖|👋|🩺|🫀|🫁|💊|🧪|📈|🚨|⚠️|💧|🤰|🦟|🧠/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    if (!cleanText) return;
+
+    const myGen = ++this.speechGeneration;
+    const isOfflineMode =
+      Boolean(options?.forceLocal) ||
+      typeof window === 'undefined' ||
+      (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+      (typeof localStorage !== 'undefined' && localStorage.getItem('medical_forced_offline') === 'true');
+
+    if (isOfflineMode) {
+      this.speakWithBrowserFallback(cleanText, myGen, options);
+      return;
+    }
+
+    this.isSpeakingState = true;
+    const networkChunks = splitTextForSpeechChunks(cleanText, 750);
+
+    void (async () => {
+      let startedNotified = false;
+
+      for (let i = 0; i < networkChunks.length; i++) {
+        if (this.speechGeneration !== myGen) return;
+
+        const chunk = networkChunks[i];
+        const controller = new AbortController();
+        this.activeTtsAbort = controller;
+        const timeoutId = window.setTimeout(() => controller.abort(), 16000);
+
+        let ttsData: any = null;
+        try {
+          const resp = await fetch('/api/ai/tts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            signal: controller.signal,
+            body: JSON.stringify({
+              text: chunk,
+              language: options?.lang || (typeof localStorage !== 'undefined' ? localStorage.getItem('app_lang') : null) || 'English (US)',
+              voice: options?.voice || 'Kore',
+              style: options?.style
+            })
+          });
+          window.clearTimeout(timeoutId);
+          if (resp.ok) {
+            ttsData = await resp.json().catch(() => null);
+          }
+        } catch {
+          window.clearTimeout(timeoutId);
+          ttsData = null;
+        } finally {
+          if (this.activeTtsAbort === controller) {
+            this.activeTtsAbort = null;
+          }
+        }
+
+        if (this.speechGeneration !== myGen) return;
+
+        let chunkPlayed = false;
+        if (ttsData?.success && ttsData.audioBase64) {
+          chunkPlayed = await this.playAudioElementFromBase64(
+            String(ttsData.audioBase64),
+            String(ttsData.mimeType || 'audio/wav'),
+            myGen,
+            {
+              rate: options?.rate,
+              volume: options?.volume,
+              onStart: () => {
+                if (!startedNotified) {
+                  startedNotified = true;
+                  options?.onStart?.();
+                }
+              }
+            }
+          );
+        } else if (ttsData?.success && ttsData.audioUrl) {
+          chunkPlayed = await this.playAudioElementFromUrl(String(ttsData.audioUrl), myGen, {
+            rate: options?.rate,
+            volume: options?.volume,
+            onStart: () => {
+              if (!startedNotified) {
+                startedNotified = true;
+                options?.onStart?.();
+              }
+            }
+          });
+        }
+
+        if (!chunkPlayed) {
+          if (this.speechGeneration !== myGen) return;
+          // Graceful fallback to local speech synthesis for remaining chunks if network voice fails or autoplay blocks audio
+          const remainingText = networkChunks.slice(i).join(' ');
+          this.speakWithBrowserFallback(remainingText, myGen, options, startedNotified);
+          return;
+        }
+      }
+
+      if (this.speechGeneration === myGen) {
+        this.isSpeakingState = false;
+        options?.onEnd?.();
+      }
+    })();
+  }
+
   public stopSpeaking() {
     this.speechGeneration++;
     this.clearSpeakKeepAlive();
+    this.cleanupNetworkAudio();
     if (this.synthesis) {
       this.synthesis.cancel();
     }

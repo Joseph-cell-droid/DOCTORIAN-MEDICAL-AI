@@ -18,20 +18,20 @@ export interface BubbleDensityProfile {
  */
 export function getViewBubbleDensity(view?: string, override?: BubbleDensityLevel | number): BubbleDensityProfile {
   if (typeof override === 'number') {
-    const clamped = Math.max(20, Math.min(300, override));
+    const clamped = Math.max(16, Math.min(96, override));
     return {
       targetCount: clamped,
-      maxAlpha: clamped < 80 ? 0.35 : clamped < 160 ? 0.5 : 0.7,
-      speedMultiplier: clamped < 80 ? 0.5 : 0.85,
-      level: clamped < 80 ? 'minimal' : clamped < 160 ? 'balanced' : 'dynamic',
-      category: clamped < 80 ? 'dense_dashboard' : clamped < 160 ? 'clinical_focus' : 'ambient_presentation',
+      maxAlpha: clamped < 36 ? 0.35 : clamped < 64 ? 0.5 : 0.7,
+      speedMultiplier: clamped < 36 ? 0.5 : 0.85,
+      level: clamped < 36 ? 'minimal' : clamped < 64 ? 'balanced' : 'dynamic',
+      category: clamped < 36 ? 'dense_dashboard' : clamped < 64 ? 'clinical_focus' : 'ambient_presentation',
       description: `Custom density override (${clamped} nodes)`
     };
   }
 
   if (override === 'minimal') {
     return {
-      targetCount: 45,
+      targetCount: 24,
       maxAlpha: 0.28,
       speedMultiplier: 0.45,
       level: 'minimal',
@@ -42,7 +42,7 @@ export function getViewBubbleDensity(view?: string, override?: BubbleDensityLeve
 
   if (override === 'low') {
     return {
-      targetCount: 85,
+      targetCount: 40,
       maxAlpha: 0.4,
       speedMultiplier: 0.6,
       level: 'low',
@@ -53,7 +53,7 @@ export function getViewBubbleDensity(view?: string, override?: BubbleDensityLeve
 
   if (override === 'balanced') {
     return {
-      targetCount: 130,
+      targetCount: 64,
       maxAlpha: 0.52,
       speedMultiplier: 0.75,
       level: 'balanced',
@@ -64,8 +64,8 @@ export function getViewBubbleDensity(view?: string, override?: BubbleDensityLeve
 
   if (override === 'dynamic') {
     return {
-      targetCount: 240,
-      maxAlpha: 0.75,
+      targetCount: 96,
+      maxAlpha: 0.72,
       speedMultiplier: 1.0,
       level: 'dynamic',
       category: 'ambient_presentation',
@@ -93,7 +93,7 @@ export function getViewBubbleDensity(view?: string, override?: BubbleDensityLeve
 
   if (denseDashboardViews.includes(v)) {
     return {
-      targetCount: 48,
+      targetCount: 24,
       maxAlpha: 0.3,
       speedMultiplier: 0.48,
       level: 'minimal',
@@ -120,7 +120,7 @@ export function getViewBubbleDensity(view?: string, override?: BubbleDensityLeve
 
   if (clinicalFocusViews.includes(v)) {
     return {
-      targetCount: 115,
+      targetCount: 48,
       maxAlpha: 0.48,
       speedMultiplier: 0.72,
       level: 'balanced',
@@ -131,8 +131,8 @@ export function getViewBubbleDensity(view?: string, override?: BubbleDensityLeve
 
   // 3. Overview, Explorer, Visualizer & Home Presentations (Default Dynamic)
   return {
-    targetCount: 230,
-    maxAlpha: 0.72,
+    targetCount: 84,
+    maxAlpha: 0.68,
     speedMultiplier: 0.95,
     level: 'dynamic',
     category: 'ambient_presentation',
@@ -173,14 +173,13 @@ export const AmbientBubbleBackground: React.FC<AmbientBubbleBackgroundProps> = m
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    let animationFrameId: number;
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+    let animationFrameId = 0;
     let width = (canvas.width = window.innerWidth);
     let height = (canvas.height = window.innerHeight);
-
-    let mouseX = width / 2;
-    let mouseY = height / 2;
-    let targetMouseX = width / 2;
-    let targetMouseY = height / 2;
 
     const handleResize = () => {
       if (!canvas) return;
@@ -188,13 +187,7 @@ export const AmbientBubbleBackground: React.FC<AmbientBubbleBackgroundProps> = m
       height = canvas.height = window.innerHeight;
     };
 
-    const handleMouseMove = (e: MouseEvent) => {
-      targetMouseX = e.clientX;
-      targetMouseY = e.clientY;
-    };
-
     window.addEventListener('resize', handleResize);
-    window.addEventListener('mousemove', handleMouseMove);
 
     // Google Antigravity & High-Tech Medical Palette
     const colors = isDarkMode
@@ -217,8 +210,9 @@ export const AmbientBubbleBackground: React.FC<AmbientBubbleBackgroundProps> = m
           { r: 5, g: 150, b: 105 }    // Emerald
         ];
 
-    const MAX_PARTICLES = 300;
-    
+    const lowPowerDevice = typeof navigator !== 'undefined' && (navigator.hardwareConcurrency || 8) <= 4;
+    const MAX_PARTICLES = lowPowerDevice ? 48 : 84;
+
     // Create micro-particles radiating radially like Google Antigravity
     const resetParticle = (p: any) => {
       const angle = Math.random() * Math.PI * 2;
@@ -226,12 +220,12 @@ export const AmbientBubbleBackground: React.FC<AmbientBubbleBackgroundProps> = m
       p.x = width / 2 + Math.cos(angle) * distance;
       p.y = height / 2 + Math.sin(angle) * distance;
       p.angle = angle;
-      p.baseSpeed = Math.random() * 0.42 + 0.14;
-      p.radius = Math.random() < 0.75 ? Math.random() * 1.5 + 0.8 : Math.random() * 2.6 + 1.6;
+      p.baseSpeed = Math.random() * 0.48 + 0.18;
+      p.radius = Math.random() < 0.75 ? Math.random() * 1.5 + 0.8 : Math.random() * 2.5 + 1.5;
       p.length = Math.random() < 0.5 ? Math.random() * 4 + 2 : p.radius;
       p.color = colors[Math.floor(Math.random() * colors.length)];
       p.baseAlpha = Math.random() * 0.55 + 0.3;
-      p.maxLife = Math.random() * 400 + 200;
+      p.maxLife = Math.random() * 320 + 180;
       p.life = Math.random() * p.maxLife;
       p.isDash = Math.random() < 0.6;
       p.fadeFactor = 1;
@@ -247,18 +241,16 @@ export const AmbientBubbleBackground: React.FC<AmbientBubbleBackgroundProps> = m
     let currentParticleCount = densityProfileRef.current.targetCount;
     let currentAlphaMultiplier = densityProfileRef.current.maxAlpha;
     let currentSpeedMultiplier = densityProfileRef.current.speedMultiplier;
+    let lastFrameTime = 0;
 
-    const render = () => {
+    ctx.lineCap = 'round';
+
+    const drawFrame = () => {
       const targetProfile = densityProfileRef.current;
 
-      // Smoothly interpolate towards target density settings without sudden jumps
-      currentParticleCount += (targetProfile.targetCount - currentParticleCount) * 0.04;
-      currentAlphaMultiplier += (targetProfile.maxAlpha - currentAlphaMultiplier) * 0.04;
-      currentSpeedMultiplier += (targetProfile.speedMultiplier - currentSpeedMultiplier) * 0.04;
-
-      // Smooth mouse interpolation
-      mouseX += (targetMouseX - mouseX) * 0.05;
-      mouseY += (targetMouseY - mouseY) * 0.05;
+      currentParticleCount += (targetProfile.targetCount - currentParticleCount) * 0.06;
+      currentAlphaMultiplier += (targetProfile.maxAlpha - currentAlphaMultiplier) * 0.06;
+      currentSpeedMultiplier += (targetProfile.speedMultiplier - currentSpeedMultiplier) * 0.06;
 
       ctx.clearRect(0, 0, width, height);
 
@@ -268,74 +260,90 @@ export const AmbientBubbleBackground: React.FC<AmbientBubbleBackgroundProps> = m
         const p = particles[i];
         const isActive = i < activeCount;
 
-        // Transition individual particle fade factor smoothly
         if (isActive) {
-          p.fadeFactor = Math.min(1, p.fadeFactor + 0.03);
+          p.fadeFactor = Math.min(1, p.fadeFactor + 0.05);
         } else {
-          p.fadeFactor = Math.max(0, p.fadeFactor - 0.04);
+          p.fadeFactor = Math.max(0, p.fadeFactor - 0.06);
         }
 
-        // If completely faded out and inactive, skip rendering
         if (p.fadeFactor <= 0.01) {
           continue;
         }
 
-        p.life += 1;
+        p.life += 1.6;
         if (p.life > p.maxLife) {
           resetParticle(p);
         }
 
-        // Radial outward motion + gentle swirl angle modulated by current speed
-        p.angle += 0.001 * currentSpeedMultiplier;
+        p.angle += 0.0014 * currentSpeedMultiplier;
         const currentSpeed = p.baseSpeed * currentSpeedMultiplier * (1 + (p.life / p.maxLife) * 0.5);
         p.x += Math.cos(p.angle) * currentSpeed;
         p.y += Math.sin(p.angle) * currentSpeed;
 
-        // Wrap or reset if off screen
         if (p.x < -30 || p.x > width + 30 || p.y < -30 || p.y > height + 30) {
           resetParticle(p);
         }
 
-        // Alpha fade in & out scaled by density alpha multiplier and transition fadeFactor
-        const fadeIn = Math.min(1, p.life / 40);
-        const fadeOut = Math.min(1, (p.maxLife - p.life) / 40);
+        const fadeIn = Math.min(1, p.life / 35);
+        const fadeOut = Math.min(1, (p.maxLife - p.life) / 35);
         const currentAlpha = p.baseAlpha * currentAlphaMultiplier * fadeIn * fadeOut * p.fadeFactor;
 
         if (currentAlpha <= 0.01) continue;
 
-        ctx.save();
+        const rgba = `rgba(${p.color.r}, ${p.color.g}, ${p.color.b}, ${currentAlpha.toFixed(2)})`;
         ctx.beginPath();
 
         if (p.isDash) {
-          // Elongated Antigravity micro particle dash oriented outwards
           const dashX = p.x + Math.cos(p.angle) * p.length;
           const dashY = p.y + Math.sin(p.angle) * p.length;
-          
           ctx.moveTo(p.x, p.y);
           ctx.lineTo(dashX, dashY);
-          ctx.strokeStyle = `rgba(${p.color.r}, ${p.color.g}, ${p.color.b}, ${currentAlpha})`;
+          ctx.strokeStyle = rgba;
           ctx.lineWidth = p.radius;
-          ctx.lineCap = 'round';
           ctx.stroke();
         } else {
-          // Micro glowing bubble dot
           ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
-          ctx.fillStyle = `rgba(${p.color.r}, ${p.color.g}, ${p.color.b}, ${currentAlpha})`;
+          ctx.fillStyle = rgba;
           ctx.fill();
         }
+      }
+    };
 
-        ctx.restore();
+    if (prefersReducedMotion) {
+      drawFrame();
+      return () => {
+        window.removeEventListener('resize', handleResize);
+      };
+    }
+
+    const render = (now: number) => {
+      if (document.hidden) {
+        animationFrameId = 0;
+        return;
+      }
+
+      if (now - lastFrameTime >= 42) {
+        lastFrameTime = now;
+        drawFrame();
       }
 
       animationFrameId = requestAnimationFrame(render);
     };
 
-    render();
+    const handleVisibilityChange = () => {
+      if (!document.hidden && !animationFrameId) {
+        lastFrameTime = performance.now();
+        animationFrameId = requestAnimationFrame(render);
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    animationFrameId = requestAnimationFrame(render);
 
     return () => {
       window.removeEventListener('resize', handleResize);
-      window.removeEventListener('mousemove', handleMouseMove);
-      cancelAnimationFrame(animationFrameId);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      if (animationFrameId) cancelAnimationFrame(animationFrameId);
     };
   }, [isDarkMode]);
 
@@ -347,6 +355,7 @@ export const AmbientBubbleBackground: React.FC<AmbientBubbleBackgroundProps> = m
       aria-hidden="true" 
       data-view-density={densityProfile.level}
       data-view-category={densityProfile.category}
+      style={{ contain: 'strict', transform: 'translateZ(0)' }}
       className={`fixed inset-0 pointer-events-none overflow-hidden z-[1] select-none transition-opacity duration-1000 ${className}`}
     >
       {/* Signature Airy Clinical Sky (Light) & Luminous Twilight Sapphire (Dark) Backdrop */}
@@ -358,31 +367,31 @@ export const AmbientBubbleBackground: React.FC<AmbientBubbleBackgroundProps> = m
         }`}
       />
 
-      {/* Ambient Aurora Mesh Orbs */}
+      {/* Ambient Aurora Mesh Orbs (Zero-blur radial gradients for fast GPU compositing) */}
       <div 
-        className={`absolute -top-[16%] -left-[10%] w-[58vw] h-[58vw] rounded-full blur-[130px] pointer-events-none transition-all duration-1000 ${
+        className={`absolute -top-[16%] -left-[10%] w-[58vw] h-[58vw] rounded-full pointer-events-none transition-opacity duration-1000 ${
           isDarkMode
-            ? 'bg-radial from-sky-400/24 via-cyan-400/14 to-transparent'
-            : 'bg-radial from-sky-400/22 via-blue-400/12 to-transparent'
+            ? 'bg-radial from-sky-400/20 via-cyan-400/8 to-transparent'
+            : 'bg-radial from-sky-400/18 via-blue-400/8 to-transparent'
         } ${isMinimal ? 'opacity-45' : 'opacity-100'}`}
       />
       <div 
-        className={`absolute -bottom-[16%] -right-[10%] w-[54vw] h-[54vw] rounded-full blur-[140px] pointer-events-none transition-all duration-1000 ${
+        className={`absolute -bottom-[16%] -right-[10%] w-[54vw] h-[54vw] rounded-full pointer-events-none transition-opacity duration-1000 ${
           isDarkMode
-            ? 'bg-radial from-indigo-400/22 via-blue-500/14 to-transparent'
-            : 'bg-radial from-indigo-300/20 via-teal-300/12 to-transparent'
+            ? 'bg-radial from-indigo-400/18 via-blue-500/8 to-transparent'
+            : 'bg-radial from-indigo-300/18 via-teal-300/8 to-transparent'
         } ${isMinimal ? 'opacity-45' : 'opacity-100'}`}
       />
 
       {/* Center Antigravity Soft Radial Glow with Adaptive View Intensity */}
-      <div className={`absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full blur-[130px] pointer-events-none transition-all duration-1000 ${
+      <div className={`absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full pointer-events-none transition-opacity duration-1000 ${
         isMinimal
           ? 'w-[460px] h-[460px] opacity-35'
           : 'w-[760px] h-[760px] opacity-90'
       } ${
         isDarkMode 
-          ? 'bg-radial from-cyan-400/16 via-blue-500/10 to-transparent' 
-          : 'bg-radial from-blue-400/15 via-cyan-200/14 to-transparent'
+          ? 'bg-radial from-cyan-400/14 via-blue-500/6 to-transparent' 
+          : 'bg-radial from-blue-400/14 via-cyan-200/8 to-transparent'
       }`} />
 
       {/* Precision Micro-Lattice Grid */}

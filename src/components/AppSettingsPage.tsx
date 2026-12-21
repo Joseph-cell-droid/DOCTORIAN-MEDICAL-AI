@@ -286,167 +286,32 @@ export const AppSettingsPage: React.FC<AppSettingsPageProps> = ({
     <div className="w-full doctorian-canvas text-slate-900 dark:text-slate-100 font-sans p-4 sm:p-6 lg:p-7 space-y-6 transition-colors duration-300">
       <main className="w-full space-y-6">
 
-        {/* ===================================================================== */}
-        {/* SCREEN 9: MOBILE-FIRST SETTINGS PROFILE & MENU STACK (image_2605a2cb) */}
-        {/* ===================================================================== */}
-        <section className="space-y-4">
-          <div className="doctorian-thick-card p-5 flex items-center justify-between gap-4">
-            <div className="flex items-center gap-4 min-w-0">
-              <img
-                src={profileData.photoURL}
-                alt={profileData.name}
-                className="w-16 h-16 sm:w-18 sm:h-18 rounded-full object-cover border-2 border-cyan-400/70 shadow-[0_0_20px_rgba(0,210,255,0.35)] shrink-0"
-              />
-              <div className="min-w-0">
-                <h2 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white truncate">
-                  {profileData.name}
-                </h2>
-                <p className="text-xs font-mono font-bold text-blue-600 dark:text-cyan-300 mt-0.5">
-                  {profileData.patientId}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => handleNav('profile')}
-                  className="mt-1.5 inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 dark:text-slate-300 hover:text-cyan-400 cursor-pointer"
-                >
-                  <Edit3 size={12} />
-                  <span>{t('Edit Profile')} &gt;</span>
-                </button>
-              </div>
-            </div>
-            <span className="px-3 py-1 rounded-full bg-emerald-500/15 border-2 border-emerald-400/40 text-emerald-500 dark:text-emerald-300 text-[11px] font-black hidden sm:inline-flex items-center gap-1.5">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-              {t('Verified')}
-            </span>
+        {/* Dedicated App Settings Header (Account & Profile lives in the Account Hub) */}
+        <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-200/80 dark:border-white/[0.08]">
+          <div className="space-y-1">
+            <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-[-0.025em] text-slate-900 dark:text-white">
+              {t('App Settings')}
+            </h1>
+            <p className="text-sm text-slate-500 dark:text-slate-400">
+              {t('Appearance, language, notifications, offline storage, AI engines, and connected hardware.')}
+            </p>
           </div>
-
-          <div className="doctorian-thick-card divide-y-2 divide-slate-200/70 dark:divide-cyan-500/20 overflow-hidden">
-            {/* Row 1: Account & Security */}
-            <button
-              type="button"
-              onClick={() => setIsChangePasswordOpen(true)}
-              className="w-full px-5 py-4 flex items-center justify-between hover:bg-slate-50 dark:hover:bg-blue-950/35 transition-colors cursor-pointer text-left"
-            >
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-blue-500/15 border-2 border-blue-400/35 text-blue-500 dark:text-cyan-400 flex items-center justify-center">
-                  <ShieldCheck size={18} />
-                </div>
-                <span className="text-sm font-extrabold text-slate-900 dark:text-white">{t('Account & Security')}</span>
-              </div>
-              <ChevronRight size={16} className="text-slate-400" />
-            </button>
-
-            {/* Row 2: Notifications */}
-            <button
-              type="button"
-              onClick={() => {
-                setActiveTab('notifications');
-                appSettingsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-              }}
-              className="w-full px-5 py-4 flex items-center justify-between hover:bg-slate-50 dark:hover:bg-blue-950/35 transition-colors cursor-pointer text-left"
-            >
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-cyan-500/15 border-2 border-cyan-400/35 text-cyan-500 dark:text-cyan-300 flex items-center justify-center">
-                  <Bell size={18} />
-                </div>
-                <span className="text-sm font-extrabold text-slate-900 dark:text-white">{t('Notifications')}</span>
-              </div>
-              <ChevronRight size={16} className="text-slate-400" />
-            </button>
-
-            {/* Row 3: Language */}
-            <div className="px-5 py-4 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-indigo-500/15 border-2 border-indigo-400/35 text-indigo-500 dark:text-indigo-300 flex items-center justify-center">
-                  <Globe size={18} />
-                </div>
-                <span className="text-sm font-extrabold text-slate-900 dark:text-white">{t('Language')}</span>
-              </div>
-              <select
-                aria-label={t('Language')}
-                data-no-translate
-                value={selectedLanguage}
-                onChange={(e) => {
-                  setSelectedLanguage(e.target.value);
-                  toast(`${t('Language')}: ${e.target.value}`, 'success');
-                }}
-                className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#0b1b3a] border-2 border-cyan-500/35 text-xs font-extrabold text-slate-800 dark:text-cyan-300 cursor-pointer focus:outline-none focus:border-cyan-400"
-              >
-                {SUPPORTED_LANGUAGES.map((lang) => (
-                  <option key={lang.code} value={lang.code} className="bg-slate-900 text-white">
-                    {lang.nativeLabel}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {/* Row 4: Appearance */}
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => onToggleTheme?.()}
-              className="w-full px-5 py-4 flex items-center justify-between hover:bg-slate-50 dark:hover:bg-blue-950/35 transition-colors cursor-pointer text-left"
+              className="h-9 px-3.5 rounded-xl bg-white dark:bg-white/[0.05] hover:bg-slate-50 dark:hover:bg-white/[0.09] border border-slate-200/90 dark:border-white/[0.1] text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
             >
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-purple-500/15 border-2 border-purple-400/35 text-purple-500 dark:text-purple-300 flex items-center justify-center">
-                  <Moon size={18} />
-                </div>
-                <span className="text-sm font-extrabold text-slate-900 dark:text-white">{t('Appearance')}</span>
-              </div>
-              <span className="text-xs font-extrabold text-slate-600 dark:text-cyan-300 flex items-center gap-1">
-                {isDarkMode ? t('Dark Mode') : t('Light Mode')} <ChevronRight size={15} />
-              </span>
+              <Moon size={14} />
+              <span>{isDarkMode ? t('Dark Mode') : t('Light Mode')}</span>
             </button>
-
-            {/* Row 5: Offline Mode */}
-            <div className="px-5 py-4 flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-amber-500/15 border-2 border-amber-400/35 text-amber-500 flex items-center justify-center">
-                  <WifiOff size={18} />
-                </div>
-                <span className="text-sm font-extrabold text-slate-900 dark:text-white">{t('Offline Mode')}</span>
-              </div>
-              <button
-                type="button"
-                onClick={handleToggleOfflineMode}
-                aria-label={t('Offline Mode')}
-                className={`w-12 h-7 rounded-full p-1 transition-colors cursor-pointer border-2 ${
-                  offlineModeEnabled ? 'bg-cyan-500 border-cyan-300' : 'bg-slate-300 dark:bg-slate-700 border-slate-500/40'
-                }`}
-              >
-                <div className={`w-4 h-4 rounded-full bg-white shadow-sm transform transition-transform ${
-                  offlineModeEnabled ? 'translate-x-5' : 'translate-x-0'
-                }`} />
-              </button>
-            </div>
-
-            {/* Row 6: Connected Devices */}
             <button
               type="button"
-              onClick={() => handleNav('smart_watch')}
-              className="w-full px-5 py-4 flex items-center justify-between hover:bg-slate-50 dark:hover:bg-blue-950/35 transition-colors cursor-pointer text-left"
+              onClick={() => handleNav('profile')}
+              className="h-9 px-3.5 rounded-xl bg-slate-900 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 text-white dark:text-slate-950 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
             >
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border-2 border-emerald-400/35 text-emerald-500 flex items-center justify-center">
-                  <Watch size={18} />
-                </div>
-                <span className="text-sm font-extrabold text-slate-900 dark:text-white">{t('Connected Devices')}</span>
-              </div>
-              <ChevronRight size={16} className="text-slate-400" />
-            </button>
-
-            {/* Row 7: About Doctorian AI */}
-            <button
-              type="button"
-              onClick={() => setIsAboutModalOpen(true)}
-              className="w-full px-5 py-4 flex items-center justify-between hover:bg-slate-50 dark:hover:bg-blue-950/35 transition-colors cursor-pointer text-left"
-            >
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-cyan-500/15 border-2 border-cyan-400/35 text-cyan-500 flex items-center justify-center">
-                  <Info size={18} />
-                </div>
-                <span className="text-sm font-extrabold text-slate-900 dark:text-white">{t('About Doctorian AI')}</span>
-              </div>
-              <ChevronRight size={16} className="text-slate-400" />
+              <User size={14} />
+              <span>{t('Manage Account')}</span>
             </button>
           </div>
         </section>

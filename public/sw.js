@@ -1,58 +1,16 @@
-// Doctorian Service Worker v11 — Fast Online Loading + Full Offline App Shell, All Media, Translation & Clinical API Resilience
-const SHELL_CACHE = 'doctorian-shell-v11';
-const RUNTIME_CACHE = 'doctorian-runtime-v11';
-const API_CACHE = 'doctorian-api-v11';
+// Doctorian Service Worker v12 — Ultra-Fast Shell Install + Smart Runtime & Clinical API Caching
+const SHELL_CACHE = 'doctorian-shell-v12';
+const RUNTIME_CACHE = 'doctorian-runtime-v12';
+const API_CACHE = 'doctorian-api-v12';
 
+// Only tiny core shell assets on initial SW install; all photos/chunks cache lazily on use or via offline sync
 const PRECACHE_ASSETS = [
   '/',
   '/index.html',
   '/manifest.webmanifest',
-  '/favicon.ico',
   '/favicon.png',
-  '/logo.svg',
   '/logo.png',
-  '/doctorian-logo.png',
-  '/doctorian_auth_bg.jpg',
-  '/uganda_hospital_building.jpg',
-  '/apple-touch-icon.png',
-  '/pwa_logo.png',
-  '/pwa-maskable-192x192.png',
-  '/pwa-maskable-512x512.png',
-  '/logo-512.png',
-  '/logo-192.png',
-  '/logo-144.png',
-  '/logo-96.png',
-  '/logo-72.png',
-  '/logo-48.png',
-  '/rx_hero_banner.png',
-  '/rx_capsule_3d.png',
-  '/rx_doctor_telemed.png',
-  '/rx_patient_avatar.png',
-  '/pharmacy_photo.png',
-  '/pharmacy_content.png',
-  '/african_doctor_female.png',
-  '/african_doctor_male.png',
-  '/african_doctor_videocall.png',
-  '/portraits/dr_sarah_nakalema.jpg',
-  '/portraits/dr_emmanuel_kato.jpg',
-  '/portraits/dr_achan_grace.jpg',
-  '/portraits/dr_joseph_mukasa.jpg',
-  '/portraits/patient_sarah.jpg',
-  '/portraits/akora_joseph_formal.jpg',
-  '/portraits/akora_joseph.jpg',
-  '/portraits/ceo_ebro.jpg',
-  '/evidence/doctorian_ward_doctor_use.jpg',
-  '/evidence/doctorian_triage_nurse_use.jpg',
-  '/evidence/doctorian_community_medic_use.jpg',
-  '/hospitals/mulago_real.jpg',
-  '/hospitals/nakasero_real.jpg',
-  '/hospitals/mbarara.jpg',
-  '/hospitals/gulu.jpg',
-  '/hospitals/mbale.jpg',
-  '/hospitals/jinja.jpg',
-  '/hospitals/lira.jpg',
-  '/hospitals/arua.jpg',
-  '/downloads/Doctorian-Offline-Package-Suite.json'
+  '/logo-192.png'
 ];
 
 const CACHEABLE_API_PREFIXES = [

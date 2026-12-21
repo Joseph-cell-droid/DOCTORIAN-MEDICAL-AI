@@ -1,63 +1,45 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
-  Phone,
-  PhoneOff,
-  Mic,
-  MicOff,
+  ChevronLeft,
+  Info,
   Volume2,
   VolumeX,
-  Video,
-  X,
-  Clock,
+  Mic,
+  MicOff,
+  Grid3X3,
+  MessageSquare,
+  PhoneOff,
+  Headphones,
   Send,
+  Radio,
+  Languages,
   Copy,
   Check,
-  MessageSquare,
-  PhoneCall,
-  BellRing,
-  Sparkles,
-  Languages,
-  WifiOff,
   FileText,
-  SlidersHorizontal,
-  Plus,
-  Trash2,
   Download,
-  Lock,
-  ChevronDown,
-  UserPlus,
-  MoreHorizontal
+  Video,
+  X,
+  WifiOff
 } from 'lucide-react';
-import { api, type TelephonyContact } from '../api';
 import { DoctorianLoader } from './DoctorianLoader';
-import { triggerDoctorMentorCallAlarm } from '../utils/doctorMentorAlarmEngine';
-import { UGANDAN_CLINICIAN_PERSONAS, ClinicianPersona } from '../utils/ugandanMedicalLexicon';
-import {
-  speechEngine,
-  getVoiceCalibrationRules,
-  addVoiceCalibrationRule,
-  removeVoiceCalibrationRule,
-  applyVoiceCalibration,
-  type VoiceCalibrationRule
-} from '../utils/speechEngine';
+import { speechEngine } from '../utils/speechEngine';
 import { SUPPORTED_LANGUAGES, getAppLanguage, getLanguageFontProfile, normalizeLanguageCode } from '../utils/translations';
+import { getSpeechLocaleForLanguage } from '../utils/voiceTranslator';
 import {
   createCallRoomId,
-  generateClinicalCallReply,
+  CrossLocationVoiceBroadcaster,
+  generateAiVoiceCallReply,
   generatePostCallSoapSummary,
-  getCallHistoryRecords,
-  getGreetingForLanguage,
   getLocalPatientContext,
-  getSavedSoapSummaries,
   playSoftCallTone,
   saveCallHistoryRecord,
   savePostCallSoapSummary,
   TelehealthWebRTCSession,
   CallTranscriptEntry,
-  PersistedCallRecord,
   PostCallSoapSummary
 } from '../utils/telehealthCallEngine';
+import { UGANDAN_CLINICIAN_PERSONAS } from '../utils/ugandanMedicalLexicon';
 
 interface DoctorianVoiceCallModalProps {
   isOpen: boolean;
@@ -69,107 +51,95 @@ interface DoctorianVoiceCallModalProps {
   initialPeerAvatar?: string;
 }
 
-const VOICE_BCP47_MAP: Record<string, { stt: string; tts: string }> = {
-  English: { stt: 'en-US', tts: 'en-US' },
-  Swahili: { stt: 'sw-KE', tts: 'sw-KE' },
-  Luganda: { stt: 'en-UG', tts: 'en-UG' },
-  Acholi: { stt: 'en-UG', tts: 'en-UG' },
-  Runyankole: { stt: 'en-UG', tts: 'en-UG' },
-  French: { stt: 'fr-FR', tts: 'fr-FR' },
-  Spanish: { stt: 'es-ES', tts: 'es-ES' },
-  Arabic: { stt: 'ar-SA', tts: 'ar-SA' }
-};
+const QUICK_LANGUAGES = [
+  'Auto-Detect',
+  'English',
+  'Luganda',
+  'Swahili',
+  'Acholi',
+  'Runyankole',
+  'Lusoga',
+  'Iteso',
+  'Lugbara',
+  'Kinyarwanda',
+  'Lingala',
+  'French',
+  'Arabic',
+  'Spanish',
+  'Hindi',
+  'Mandarin'
+];
 
 export const DoctorianVoiceCallModal: React.FC<DoctorianVoiceCallModalProps> = ({
   isOpen,
   onClose,
   onSwitchToVideo,
-  initialRoomId,
-  initialPeerName,
-  initialPeerSubtitle,
-  initialPeerAvatar
+  initialRoomId
 }) => {
-  const [selectedClinician, setSelectedClinician] = useState<ClinicianPersona>(UGANDAN_CLINICIAN_PERSONAS[0]);
   const [selectedLanguage, setSelectedLanguage] = useState<string>(() => {
     const appLang = normalizeLanguageCode(getAppLanguage());
-    if (appLang === 'Acholi-Luo') return 'Acholi';
-    if (appLang === 'Runyankole-Rukiga') return 'Runyankole';
     if (appLang.startsWith('English')) return 'English';
-    return appLang;
+    return appLang || 'English';
   });
-  const [selectedVoiceRate, setSelectedVoiceRate] = useState<'normal' | 'clear' | 'calm'>('normal');
-  const [liveVoiceTranslate, setLiveVoiceTranslate] = useState<boolean>(true);
-  const [activeSheet, setActiveSheet] = useState<'none' | 'transcript' | 'soap' | 'contacts' | 'accent'>('none');
+  const [customLanguageInput, setCustomLanguageInput] = useState('');
+  const [activeSheet, setActiveSheet] = useState<'none' | 'chat' | 'keypad' | 'info' | 'soap'>('none');
   const [activeSoap, setActiveSoap] = useState<PostCallSoapSummary | null>(null);
-  const [savedSoaps, setSavedSoaps] = useState<PostCallSoapSummary[]>(() => getSavedSoapSummaries());
   const [copiedSoap, setCopiedSoap] = useState(false);
-  const [calibrationRules, setCalibrationRules] = useState<VoiceCalibrationRule[]>(() => getVoiceCalibrationRules());
-  const [spokenAliasInput, setSpokenAliasInput] = useState('');
-  const [clinicalTargetInput, setClinicalTargetInput] = useState('');
-  const [testPhrasePreview, setTestPhrasePreview] = useState<string>('');
 
-  // Call Media & WebRTC Controls
-  const [isMicOn, setIsMicOn] = useState<boolean>(() => Boolean(initialRoomId));
-  const [isSpeakerOn, setIsSpeakerOn] = useState(true);
-  const [showCaptions, setShowCaptions] = useState(false);
+  // Call Media & Broadcast Controls
+  const [isMicOn, setIsMicOn] = useState<boolean>(true);
+  const [isSpeakerOn, setIsSpeakerOn] = useState<boolean>(true);
+  const [isBroadcastingLive, setIsBroadcastingLive] = useState<boolean>(true);
+  const [broadcastChannel, setBroadcastChannel] = useState<string>('global_voice_broadcast');
+  const [lastRemoteBroadcaster, setLastRemoteBroadcaster] = useState<string | null>(null);
+  const [dtmfDigits, setDtmfDigits] = useState<string>('');
   const [callSeconds, setCallSeconds] = useState(0);
   const [startedAt] = useState(() => new Date().toISOString());
-  const [roomId] = useState(() => initialRoomId || createCallRoomId());
+  const [roomId, setRoomId] = useState(() => initialRoomId || createCallRoomId());
+  const [joinRoomInput, setJoinRoomInput] = useState('');
   const [copiedRoom, setCopiedRoom] = useState(false);
   const [isOfflineMode, setIsOfflineMode] = useState(() =>
     typeof window !== 'undefined' && (localStorage.getItem('medical_forced_offline') === 'true' || !navigator.onLine)
   );
 
-  // Genuine Live Audio FFT Spectrum & Speech Recognition State
-  const [audioBars, setAudioBars] = useState<number[]>(Array(24).fill(14));
+  // Live FFT Waveform & AI Voice State
+  const [audioBars, setAudioBars] = useState<number[]>(() => Array(29).fill(18));
   const [micAmplitude, setMicAmplitude] = useState<number>(0);
   const [interimSpoken, setInterimSpoken] = useState<string>('');
-  const [isClinicianSpeaking, setIsClinicianSpeaking] = useState(false);
-  const [isThinking, setIsThinking] = useState(false);
-  const [activeTranscript, setActiveTranscript] = useState<CallTranscriptEntry[]>(() => {
-    const g = getGreetingForLanguage(UGANDAN_CLINICIAN_PERSONAS[0], 'English');
-    return [
-      {
-        id: 'voice-init-1',
-        speaker: 'Doctor',
-        speakerName: UGANDAN_CLINICIAN_PERSONAS[0].name,
-        text: g.primary,
-        translatedText: g.translation,
-        time: '00:00'
-      }
-    ];
-  });
-  const [liveSubtitle, setLiveSubtitle] = useState<{ primary: string; translated?: string }>(() => {
-    const g = getGreetingForLanguage(UGANDAN_CLINICIAN_PERSONAS[0], 'English');
-    return { primary: g.primary, translated: g.translation };
-  });
+  const [isAiSpeaking, setIsAiSpeaking] = useState<boolean>(false);
+  const [isThinking, setIsThinking] = useState<boolean>(false);
+  const [currentPromptLine, setCurrentPromptLine] = useState<string>('How can I help you today?');
+  const [activeTranscript, setActiveTranscript] = useState<CallTranscriptEntry[]>([
+    {
+      id: 'voice-ai-init',
+      speaker: 'Doctor',
+      speakerName: 'Doctorian AI',
+      text: 'How can I help you today? You can speak to me in any language.',
+      time: '00:00'
+    }
+  ]);
   const [voiceInputText, setVoiceInputText] = useState('');
   const [patientCtx] = useState(() => getLocalPatientContext());
-  const [callHistory, setCallHistory] = useState<PersistedCallRecord[]>(() => getCallHistoryRecords());
-  const [statusNotice, setStatusNotice] = useState<string>('Gemini Live Voice Studio ready. Tap Speak or orb to talk.');
-
-  // Registered Doctors & Patients Telephony + Auto-SMS State
-  const [directory, setDirectory] = useState<{
-    doctors: TelephonyContact[];
-    patients: TelephonyContact[];
-    emergency: TelephonyContact[];
-  }>({ doctors: [], patients: [], emergency: [] });
-  const [directoryTab, setDirectoryTab] = useState<'doctor' | 'patient'>('doctor');
-  const [selectedContact, setSelectedContact] = useState<TelephonyContact | null>(null);
-  const [pairedNotifyId, setPairedNotifyId] = useState<string>('');
-  const [customSmsText, setCustomSmsText] = useState<string>('');
-  const [isPlacingCallSms, setIsPlacingCallSms] = useState<boolean>(false);
+  const [statusNotice, setStatusNotice] = useState<string>('Voice Call in Progress');
 
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   const webrtcRef = useRef<TelehealthWebRTCSession | null>(null);
+  const broadcasterRef = useRef<CrossLocationVoiceBroadcaster | null>(null);
   const rafRef = useRef<number | null>(null);
   const speakPhaseRef = useRef<number>(0);
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
+  const transcriptRef = useRef<CallTranscriptEntry[]>(activeTranscript);
 
-  const formatTimer = (secs: number) => {
-    const mins = Math.floor(secs / 60);
+  useEffect(() => {
+    transcriptRef.current = activeTranscript;
+  }, [activeTranscript]);
+
+  // Format HH:MM:SS cleanly as shown in the Voice Call design
+  const formatHms = (secs: number) => {
+    const hrs = Math.floor(secs / 3600);
+    const mins = Math.floor((secs % 3600) / 60);
     const rem = secs % 60;
-    return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+    return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
   };
 
   useEffect(() => {
@@ -190,20 +160,10 @@ export const DoctorianVoiceCallModal: React.FC<DoctorianVoiceCallModalProps> = (
     if (!isOpen) return;
     playSoftCallTone('connect');
     const timer = window.setInterval(() => setCallSeconds((s) => s + 1), 1000);
-
-    let cancelled = false;
-    void api.telephony.getDirectory().then((dir) => {
-      if (cancelled) return;
-      setDirectory(dir);
-      setSelectedContact((prev) => prev || dir.doctors[0] || dir.patients[0] || null);
-    });
-
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
+    return () => window.clearInterval(timer);
   }, [isOpen]);
 
+  // WebRTC Peer Audio + Cross-Location WebSocket Voice Broadcast Relay
   useEffect(() => {
     if (!isOpen) return;
     const session = new TelehealthWebRTCSession({
@@ -212,21 +172,66 @@ export const DoctorianVoiceCallModal: React.FC<DoctorianVoiceCallModalProps> = (
       onRemoteStream: (stream) => {
         if (remoteAudioRef.current) {
           remoteAudioRef.current.srcObject = stream;
+          remoteAudioRef.current.muted = !isSpeakerOn;
+          void remoteAudioRef.current.play().catch(() => {});
         }
-        setStatusNotice(`Peer voice audio linked in Room ${roomId}.`);
+        setStatusNotice(`Voice Linked · Room ${roomId}`);
       },
       onStateChange: (st) => {
-        if (st === 'ringing') setStatusNotice(`Ringing peer in Room ${roomId}...`);
-        if (st === 'connected') setStatusNotice(`Connected · Encrypted Voice Room ${roomId}.`);
+        if (st === 'connected') setStatusNotice(`Live Voice Broadcast · Room ${roomId}`);
       }
     });
     session.startListening();
     webrtcRef.current = session;
+
+    const broadcaster = new CrossLocationVoiceBroadcaster({
+      roomId,
+      channelName: broadcastChannel,
+      onPeerVoiceChunk: ({ fromName }) => {
+        setLastRemoteBroadcaster(fromName);
+      }
+    });
+    broadcaster.startListeningForBroadcasts(isSpeakerOn);
+    broadcasterRef.current = broadcaster;
+
+    if (isBroadcastingLive && isMicOn) {
+      void broadcaster.startBroadcast({
+        fromName: patientCtx.name,
+        targetRole: 'all',
+        channelName: broadcastChannel
+      });
+    }
+
     return () => {
+      broadcaster.dispose();
+      broadcasterRef.current = null;
       session.close();
       webrtcRef.current = null;
     };
   }, [isOpen, roomId]);
+
+  useEffect(() => {
+    broadcasterRef.current?.setSpeakerEnabled(isSpeakerOn);
+    if (remoteAudioRef.current) remoteAudioRef.current.muted = !isSpeakerOn;
+  }, [isSpeakerOn]);
+
+  useEffect(() => {
+    broadcasterRef.current?.setMuted(!isMicOn);
+  }, [isMicOn]);
+
+  useEffect(() => {
+    if (!isOpen || !broadcasterRef.current) return;
+    broadcasterRef.current.updateChannel(broadcastChannel);
+    if (isBroadcastingLive && isMicOn) {
+      void broadcasterRef.current.startBroadcast({
+        fromName: patientCtx.name,
+        targetRole: 'all',
+        channelName: broadcastChannel
+      });
+    } else {
+      broadcasterRef.current.stopBroadcast();
+    }
+  }, [isOpen, isBroadcastingLive, isMicOn, broadcastChannel, patientCtx.name]);
 
   useEffect(() => {
     if (isOpen) return;
@@ -236,83 +241,71 @@ export const DoctorianVoiceCallModal: React.FC<DoctorianVoiceCallModalProps> = (
     if (rafRef.current) cancelAnimationFrame(rafRef.current);
   }, [isOpen]);
 
-  const speakRate = selectedVoiceRate === 'clear' ? 0.88 : selectedVoiceRate === 'calm' ? 0.92 : 1.0;
-
-  const processVoiceQuery = useCallback(
+  // Process spoken/typed query strictly with Doctorian AI (in any chosen language)
+  const processAiVoiceQuery = useCallback(
     async (spokenText: string) => {
       const cleaned = spokenText.trim();
       if (!cleaned) return;
 
       setInterimSpoken('');
+      const stamp = formatHms(callSeconds);
       const userEntry: CallTranscriptEntry = {
         id: `pt-v-${Date.now()}`,
         speaker: 'Patient',
         speakerName: patientCtx.name,
         text: cleaned,
-        time: formatTimer(callSeconds)
+        time: stamp
       };
       setActiveTranscript((prev) => [...prev, userEntry]);
       setIsThinking(true);
-      setStatusNotice(
-        liveVoiceTranslate && selectedLanguage !== 'English'
-          ? `Translating speech & consulting in ${selectedLanguage}...`
-          : `Consulting ${selectedClinician.name}...`
-      );
+      setCurrentPromptLine(`“${cleaned}”`);
 
-      const { reply, translation, offlineUsed } = await generateClinicalCallReply({
+      const history = transcriptRef.current.map((t) => ({
+        role: (t.speaker === 'Patient' ? 'user' : 'assistant') as 'user' | 'assistant',
+        text: t.text
+      }));
+
+      const { reply, offlineUsed } = await generateAiVoiceCallReply({
         query: cleaned,
-        clinician: selectedClinician,
         language: selectedLanguage,
+        conversationHistory: history,
         patientName: patientCtx.name,
         vitals: patientCtx.vitals,
         forceOffline: isOfflineMode
       });
 
       setIsThinking(false);
-      const translatedLine = liveVoiceTranslate && selectedLanguage !== 'English' ? translation : undefined;
-      setLiveSubtitle({ primary: reply, translated: translatedLine });
+      setCurrentPromptLine(reply);
       setStatusNotice(
         offlineUsed
-          ? `Gemini Live Voice (${selectedLanguage}) · Offline Clinical Engine`
-          : `Gemini Live Voice (${selectedLanguage}) · Active`
+          ? `Voice Call in Progress · Offline AI (${selectedLanguage})`
+          : `Voice Call in Progress`
       );
 
-      const docEntry: CallTranscriptEntry = {
-        id: `doc-v-${Date.now()}`,
+      const aiEntry: CallTranscriptEntry = {
+        id: `ai-v-${Date.now()}`,
         speaker: 'Doctor',
-        speakerName: selectedClinician.name,
+        speakerName: 'Doctorian AI',
         text: reply,
-        translatedText: translatedLine,
-        time: formatTimer(callSeconds + 1)
+        time: formatHms(callSeconds + 1)
       };
-      setActiveTranscript((prev) => [...prev, docEntry]);
+      setActiveTranscript((prev) => [...prev, aiEntry]);
 
       if (isSpeakerOn) {
-        const spokenOutput = translatedLine && liveVoiceTranslate ? translatedLine : reply;
-        const bcp = VOICE_BCP47_MAP[selectedLanguage]?.tts || getLanguageFontProfile(selectedLanguage).bcp47;
-        speechEngine.speak(spokenOutput, {
-          rate: speakRate,
+        const bcp = getSpeechLocaleForLanguage(selectedLanguage) || getLanguageFontProfile(selectedLanguage).bcp47 || 'en-US';
+        speechEngine.speak(reply, {
+          rate: 0.98,
           lang: bcp,
-          onStart: () => setIsClinicianSpeaking(true),
-          onEnd: () => setIsClinicianSpeaking(false),
-          onError: () => setIsClinicianSpeaking(false)
+          onStart: () => setIsAiSpeaking(true),
+          onEnd: () => setIsAiSpeaking(false),
+          onError: () => setIsAiSpeaking(false)
         });
       }
     },
-    [
-      callSeconds,
-      isOfflineMode,
-      isSpeakerOn,
-      liveVoiceTranslate,
-      patientCtx.name,
-      patientCtx.vitals,
-      selectedClinician,
-      selectedLanguage,
-      speakRate
-    ]
+    [callSeconds, isOfflineMode, isSpeakerOn, patientCtx.name, patientCtx.vitals, selectedLanguage]
   );
 
-  // Genuine Web Audio FFT Spectrum + Continuous Speech-to-Text when Mic Active
+  // Genuine Web Audio FFT Spectrum + Continuous Multilingual STT
   useEffect(() => {
     if (!isOpen) return;
 
@@ -323,21 +316,27 @@ export const DoctorianVoiceCallModal: React.FC<DoctorianVoiceCallModalProps> = (
       setMicAmplitude(0);
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
 
-      if (isClinicianSpeaking) {
+      if (isAiSpeaking) {
         const timer = window.setInterval(() => {
-          speakPhaseRef.current += 0.35;
+          speakPhaseRef.current += 0.36;
           const p = speakPhaseRef.current;
           setAudioBars(
-            Array.from({ length: 24 }, (_, idx) => {
-              const envelope = Math.sin((idx / 23) * Math.PI);
-              return Math.round(18 + envelope * 58 * (0.45 + 0.55 * Math.abs(Math.sin(p + idx * 0.45))));
+            Array.from({ length: 29 }, (_, idx) => {
+              const distFromCenter = Math.abs(idx - 14) / 14;
+              const envelope = Math.pow(1 - distFromCenter, 1.35);
+              return Math.max(8, Math.round(10 + envelope * 82 * (0.4 + 0.6 * Math.abs(Math.sin(p + idx * 0.42)))));
             })
           );
         }, 65);
         return () => window.clearInterval(timer);
       }
 
-      setAudioBars(Array(24).fill(14));
+      setAudioBars(
+        Array.from({ length: 29 }, (_, idx) => {
+          const distFromCenter = Math.abs(idx - 14) / 14;
+          return Math.max(8, Math.round(12 + (1 - distFromCenter) * 28));
+        })
+      );
       return;
     }
 
@@ -350,48 +349,63 @@ export const DoctorianVoiceCallModal: React.FC<DoctorianVoiceCallModalProps> = (
       const tick = (now: number) => {
         if (cancelled) return;
         rafRef.current = requestAnimationFrame(tick);
-        if (now - lastDraw < 60) return; // ~16 fps smooth metering
+        if (now - lastDraw < 65) return;
         lastDraw = now;
+
+        if (isAiSpeaking) {
+          speakPhaseRef.current += 0.36;
+          const p = speakPhaseRef.current;
+          setAudioBars(
+            Array.from({ length: 29 }, (_, idx) => {
+              const distFromCenter = Math.abs(idx - 14) / 14;
+              const envelope = Math.pow(1 - distFromCenter, 1.3);
+              return Math.max(10, Math.round(12 + envelope * 85 * (0.45 + 0.55 * Math.abs(Math.sin(p + idx * 0.45)))));
+            })
+          );
+          return;
+        }
 
         if (analyser) {
           speechEngine.getAnalyserData(freqBins);
           let sum = 0;
-          const nextBars = Array.from({ length: 24 }, (_, i) => {
-            const raw = freqBins[i % 16] || 0;
+          const nextBars = Array.from({ length: 29 }, (_, idx) => {
+            const distFromCenter = Math.abs(idx - 14) / 14;
+            const envelope = 0.25 + 0.75 * (1 - distFromCenter);
+            const raw = freqBins[Math.abs(idx - 14) % 16] || 0;
             sum += raw;
-            return Math.max(14, Math.min(100, Math.round((raw / 255) * 95) + 12));
+            return Math.max(10, Math.min(100, Math.round((raw / 255) * 95 * envelope + 12 * envelope)));
           });
           setAudioBars(nextBars);
-          setMicAmplitude(Math.min(1, sum / (24 * 160)));
-        } else {
-          setAudioBars(Array(24).fill(22));
+          setMicAmplitude(Math.min(1, sum / (29 * 130)));
         }
       };
       rafRef.current = requestAnimationFrame(tick);
     });
 
-    const sttLang = VOICE_BCP47_MAP[selectedLanguage]?.stt || getLanguageFontProfile(selectedLanguage).bcp47 || 'en-US';
+    const sttLang =
+      selectedLanguage === 'Auto-Detect'
+        ? (navigator.language || 'en-US')
+        : getSpeechLocaleForLanguage(selectedLanguage) || getLanguageFontProfile(selectedLanguage).bcp47 || 'en-US';
+
     if (speechEngine.isSTTSupported()) {
       speechEngine.startListening(
         {
           onResult: (spoken, isFinal) => {
             if (isFinal && spoken.trim().length > 1) {
-              void processVoiceQuery(spoken);
-            } else {
+              void processAiVoiceQuery(spoken);
+            } else if (spoken.trim().length > 0) {
               setInterimSpoken(spoken);
             }
           },
           onError: (err) => {
             if (err === 'not-allowed') {
-              setStatusNotice('Microphone permission blocked — use text input or allow mic access.');
               setIsMicOn(false);
+              setCurrentPromptLine('Tap Chat or allow microphone to speak');
             }
           }
         },
         { continuous: true, lang: sttLang }
       );
-    } else {
-      setStatusNotice('Live audio visualizer active (use text box if STT unavailable in this browser).');
     }
 
     return () => {
@@ -400,7 +414,38 @@ export const DoctorianVoiceCallModal: React.FC<DoctorianVoiceCallModalProps> = (
       speechEngine.stopMicrophoneAnalyser();
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
     };
-  }, [isOpen, isMicOn, isClinicianSpeaking, selectedLanguage, processVoiceQuery]);
+  }, [isOpen, isMicOn, isAiSpeaking, selectedLanguage, processAiVoiceQuery]);
+
+  const handlePlayDtmfTone = (key: string) => {
+    setDtmfDigits((prev) => (prev + key).slice(-14));
+    try {
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const map: Record<string, [number, number]> = {
+        '1': [697, 1209], '2': [697, 1336], '3': [697, 1477],
+        '4': [770, 1209], '5': [770, 1336], '6': [770, 1477],
+        '7': [852, 1209], '8': [852, 1336], '9': [852, 1477],
+        '*': [941, 1209], '0': [941, 1336], '#': [941, 1477]
+      };
+      const [f1, f2] = map[key] || [941, 1336];
+      const osc1 = ctx.createOscillator();
+      const osc2 = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc1.frequency.value = f1;
+      osc2.frequency.value = f2;
+      gain.gain.setValueAtTime(0.06, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.14);
+      osc1.connect(gain);
+      osc2.connect(gain);
+      gain.connect(ctx.destination);
+      osc1.start();
+      osc2.start();
+      osc1.stop(ctx.currentTime + 0.15);
+      osc2.stop(ctx.currentTime + 0.15);
+      setTimeout(() => void ctx.close().catch(() => {}), 250);
+    } catch {}
+  };
 
   const handleGenerateSoap = useCallback(() => {
     const generated = generatePostCallSoapSummary({
@@ -408,30 +453,37 @@ export const DoctorianVoiceCallModal: React.FC<DoctorianVoiceCallModalProps> = (
       mode: 'voice',
       durationSec: callSeconds,
       patientName: patientCtx.name,
-      clinician: selectedClinician,
+      clinician: {
+        ...UGANDAN_CLINICIAN_PERSONAS[0],
+        name: 'Doctorian AI',
+        specialty: `Multilingual AI Voice (${selectedLanguage})`
+      },
       language: selectedLanguage,
       vitals: patientCtx.vitals,
       transcript: activeTranscript
     });
-    const updated = savePostCallSoapSummary(generated);
+    savePostCallSoapSummary(generated);
     setActiveSoap(generated);
-    setSavedSoaps(updated);
     setActiveSheet('soap');
-    setStatusNotice(`Post-call SOAP summary generated for Room ${roomId}.`);
     return generated;
-  }, [activeTranscript, callSeconds, patientCtx.name, patientCtx.vitals, roomId, selectedClinician, selectedLanguage]);
+  }, [activeTranscript, callSeconds, patientCtx.name, patientCtx.vitals, roomId, selectedLanguage]);
 
   const handleHangUp = () => {
     speechEngine.stopSpeaking();
     speechEngine.stopListening();
     speechEngine.stopMicrophoneAnalyser();
     playSoftCallTone('end');
+
     const summaryNote = generatePostCallSoapSummary({
       roomId,
       mode: 'voice',
       durationSec: callSeconds,
       patientName: patientCtx.name,
-      clinician: selectedClinician,
+      clinician: {
+        ...UGANDAN_CLINICIAN_PERSONAS[0],
+        name: 'Doctorian AI',
+        specialty: `Multilingual AI Voice (${selectedLanguage})`
+      },
       language: selectedLanguage,
       vitals: patientCtx.vitals,
       transcript: activeTranscript
@@ -442,60 +494,14 @@ export const DoctorianVoiceCallModal: React.FC<DoctorianVoiceCallModalProps> = (
       mode: 'voice',
       startedAt,
       durationSec: callSeconds,
-      peerName: selectedClinician.name,
-      peerSpecialty: selectedClinician.specialty,
+      peerName: 'Doctorian AI',
+      peerSpecialty: `AI Voice Companion (${selectedLanguage})`,
       language: selectedLanguage,
       roomId,
-      summary: `SOAP (${summaryNote.trajectory}, NEWS2 ${summaryNote.news2Score}) · ${selectedClinician.name}`,
+      summary: `SOAP (${summaryNote.trajectory}, NEWS2 ${summaryNote.news2Score}) · Doctorian AI`,
       transcript: activeTranscript
     });
-    setCallHistory(getCallHistoryRecords());
     onClose();
-  };
-
-  const triggerCallAndAutoSms = async () => {
-    if (!selectedContact) return;
-    setIsPlacingCallSms(true);
-    playSoftCallTone('ring');
-    webrtcRef.current?.sendRoomInvite(selectedContact.role === 'patient' ? 'patient' : 'doctor', selectedContact.name);
-
-    try {
-      const smsNote = customSmsText.trim() || `Doctorian Gemini Live Voice consultation in Room ${roomId} with ${selectedContact.name}.`;
-      await api.telephony.callAndSms({
-        roomId,
-        callMode: 'voice',
-        calleeId: selectedContact.id,
-        calleeName: selectedContact.name,
-        calleeRole: selectedContact.role,
-        calleePhone: selectedContact.phone,
-        autoSendSms: true,
-        customSmsMessage: smsNote,
-        notifyPatientId: selectedContact.role !== 'patient' && pairedNotifyId ? pairedNotifyId : undefined,
-        notifyDoctorId: selectedContact.role === 'patient' && pairedNotifyId ? pairedNotifyId : undefined
-      });
-      setStatusNotice(`Voice Call & Auto-SMS sent to ${selectedContact.name} (${selectedContact.phone}).`);
-      setCustomSmsText('');
-    } catch (err: any) {
-      setStatusNotice(`Call queued (${err?.message || 'Offline SMS relay active'}).`);
-    } finally {
-      setIsPlacingCallSms(false);
-    }
-  };
-
-  const handleTriggerEscalationAlarm = async () => {
-    await triggerDoctorMentorCallAlarm({
-      targetRole: 'both',
-      doctorName: selectedClinician.name,
-      doctorPhone: selectedContact?.role === 'doctor' ? selectedContact.phone : null,
-      senderName: patientCtx.name,
-      priority: 'stat_emergency',
-      reason: `Urgent Gemini Live voice escalation requested from Room ${roomId}`,
-      vitals: {
-        heartRate: patientCtx.vitals.hr,
-        spo2: patientCtx.vitals.spo2
-      }
-    });
-    setStatusNotice(`Emergency Doctor & Mentor alarm dispatched for Room ${roomId}.`);
   };
 
   useEffect(() => {
@@ -504,267 +510,385 @@ export const DoctorianVoiceCallModal: React.FC<DoctorianVoiceCallModalProps> = (
 
   if (!isOpen) return null;
 
-  const currentContacts = directoryTab === 'doctor' ? directory.doctors : directory.patients;
-  const activeCallName = initialPeerName || selectedClinician.name;
-  const activeCallSubtitle = initialPeerSubtitle || selectedClinician.specialty;
-  const activeCallInitials = activeCallName
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((p) => p[0]?.toUpperCase() || '')
-    .join('') || 'DR';
-  const callTimerLabel =
-    callSeconds < 3 && !isClinicianSpeaking && !isMicOn
-      ? 'Calling…'
-      : isThinking
-      ? 'Connecting reply…'
-      : formatTimer(callSeconds);
+  const statusHeadline = isAiSpeaking
+    ? 'Speaking...'
+    : isThinking
+    ? 'Thinking...'
+    : isMicOn
+    ? 'Listening...'
+    : 'Mic Muted';
+
+  const displayPromptText = isThinking
+    ? 'Preparing your response...'
+    : interimSpoken
+    ? `“${interimSpoken}”`
+    : currentPromptLine;
 
   return (
     <div
-      className="fixed inset-0 z-[140] bg-[#0b141a] text-white flex flex-col justify-between overflow-hidden select-none"
+      className="fixed inset-0 z-[150] h-screen h-[100dvh] w-screen text-white flex flex-col justify-between overflow-hidden select-none"
+      style={{
+        background: 'radial-gradient(circle at 50% 38%, #0a2a75 0%, #051644 45%, #02081f 100%)'
+      }}
       role="dialog"
       aria-modal="true"
-      aria-label="WhatsApp-style Voice Call"
+      aria-label="Doctorian AI Voice Call"
     >
       <audio ref={remoteAudioRef} autoPlay playsInline />
 
-      {/* Warm WhatsApp ambient radial backdrop */}
-      <div
-        className="absolute inset-0 pointer-events-none"
-        style={{
-          backgroundImage:
-            'radial-gradient(circle at 50% 34%, rgba(0, 168, 132, 0.16), rgba(11, 20, 26, 0.4) 55%, rgba(11, 20, 26, 1) 90%)'
-        }}
-      />
+      {/* FUTURISTIC ROYAL-BLUE WAVE RIBBONS & DOTTED MATRICES (Matching Uploaded Photo) */}
+      <div className="absolute inset-0 pointer-events-none overflow-hidden" aria-hidden="true">
+        {/* Diagonal flowing luminous blue ribbons */}
+        <svg viewBox="0 0 430 932" preserveAspectRatio="none" className="absolute inset-0 w-full h-full opacity-75">
+          <defs>
+            <linearGradient id="dvcWave1" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stopColor="#0ea5e9" stopOpacity="0.05" />
+              <stop offset="50%" stopColor="#2563eb" stopOpacity="0.38" />
+              <stop offset="100%" stopColor="#06b6d4" stopOpacity="0.08" />
+            </linearGradient>
+            <linearGradient id="dvcWave2" x1="100%" y1="0%" x2="0%" y2="100%">
+              <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.22" />
+              <stop offset="55%" stopColor="#1d4ed8" stopOpacity="0.45" />
+              <stop offset="100%" stopColor="#020617" stopOpacity="0.1" />
+            </linearGradient>
+          </defs>
+          <path d="M-40 600 Q 120 490 250 670 T 480 560 L 480 950 L -40 950 Z" fill="url(#dvcWave1)" />
+          <path d="M-40 650 Q 150 790 290 610 T 480 680 L 480 950 L -40 950 Z" fill="url(#dvcWave2)" />
+          <path d="M-40 610 Q 110 510 245 680 T 470 570" fill="none" stroke="#38bdf8" strokeOpacity="0.32" strokeWidth="2" />
+          <path d="M-40 680 Q 160 810 310 630 T 470 700" fill="none" stroke="#60a5fa" strokeOpacity="0.25" strokeWidth="1.5" />
+        </svg>
 
-      {/* WHATSAPP TOP HEADER BAR (Clean, Friendly, Uncluttered) */}
-      <header className="relative z-10 flex items-center justify-between gap-3 px-4 sm:px-8 pt-[calc(env(safe-area-inset-top,0px)+14px)] pb-2 shrink-0">
+        {/* Subtle glowing dot matrices at top-right & bottom-left */}
+        <div
+          className="absolute top-28 right-0 w-24 h-44 opacity-35"
+          style={{
+            backgroundImage: 'radial-gradient(#38bdf8 1.4px, transparent 1.4px)',
+            backgroundSize: '10px 10px'
+          }}
+        />
+        <div
+          className="absolute bottom-24 left-0 w-24 h-36 opacity-30"
+          style={{
+            backgroundImage: 'radial-gradient(#38bdf8 1.4px, transparent 1.4px)',
+            backgroundSize: '10px 10px'
+          }}
+        />
+      </div>
+
+      {/* TOP BAR: Back < · Centered Heart ECG "Doctorian / Your Health Companion" · Info i */}
+      <header className="relative z-20 pt-[calc(env(safe-area-inset-top,0px)+14px)] px-4 sm:px-8 pb-2 flex items-start justify-between shrink-0">
         <button
           type="button"
           onClick={handleHangUp}
-          className="min-h-[44px] min-w-[44px] rounded-full bg-white/[0.06] hover:bg-white/[0.12] flex items-center justify-center text-white cursor-pointer transition-colors"
-          aria-label="Minimize or leave call"
-          title="Leave call"
+          aria-label="Leave AI voice call"
+          className="w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-[#0a1d4d]/75 hover:bg-[#112c6e] backdrop-blur-md border border-cyan-300/25 flex items-center justify-center text-white cursor-pointer transition-colors shrink-0"
         >
-          <ChevronDown size={22} />
+          <ChevronLeft size={21} />
         </button>
 
-        <div className="flex flex-col items-center text-center min-w-0">
-          <div className="flex items-center gap-1.5 text-[11px] text-[#8696a0] font-medium">
-            <Lock size={11} className="text-[#00a884] shrink-0" />
-            <span>End-to-end encrypted</span>
-            {isOfflineMode && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="inline-flex items-center gap-1 text-amber-300">
-                  <WifiOff size={11} />
-                  <span>Offline</span>
-                </span>
-              </>
-            )}
+        <div className="flex flex-col items-center text-center">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-blue-500 to-cyan-400 p-1.5 shadow-[0_0_20px_rgba(37,99,235,0.65)] flex items-center justify-center shrink-0">
+              <svg viewBox="0 0 32 32" className="w-full h-full text-white" fill="none">
+                <path
+                  d="M16 28s-10-6.2-10-14.2C6 9.5 9.2 6.5 12.8 6.5c2 0 3.2 1.1 3.2 1.1s1.2-1.1 3.2-1.1C22.8 6.5 26 9.5 26 13.8 26 21.8 16 28 16 28Z"
+                  fill="currentColor"
+                  fillOpacity="0.28"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                />
+                <path
+                  d="M7.5 16h4.2l1.8-4 2.6 8 2.1-5.2 1.4 1.2h4.9"
+                  stroke="white"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </div>
+            <div className="text-left">
+              <h1 className="text-lg sm:text-xl font-bold tracking-tight text-white leading-none">Doctorian</h1>
+              <p className="text-[11px] sm:text-xs text-cyan-200/90 italic mt-0.5 leading-none">Your Health Companion</p>
+            </div>
           </div>
-          <span className="text-[11px] text-[#8696a0] font-mono tabular-nums mt-0.5">
-            {roomId}
-          </span>
+          {/* Thin cyan luminous divider underline */}
+          <div className="w-40 sm:w-48 h-[1.5px] mt-2.5 bg-gradient-to-r from-transparent via-cyan-400 to-transparent opacity-80" />
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              const next = !showCaptions;
-              setShowCaptions(next);
-              if (next) setLiveVoiceTranslate(true);
-            }}
-            aria-label="Toggle live captions"
-            title={`Live translation (${selectedLanguage})`}
-            className={`min-h-[44px] min-w-[44px] rounded-full flex items-center justify-center cursor-pointer transition-colors ${
-              showCaptions
-                ? 'bg-[#00a884] text-white'
-                : 'bg-white/[0.06] hover:bg-white/[0.12] text-white/90'
-            }`}
-          >
-            <Languages size={18} />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveSheet((s) => (s === 'contacts' ? 'none' : 'contacts'))}
-            aria-label="Add or call participant"
-            title="Call & SMS Contacts"
-            className={`min-h-[44px] min-w-[44px] rounded-full flex items-center justify-center cursor-pointer transition-colors ${
-              activeSheet === 'contacts'
-                ? 'bg-[#00a884] text-white'
-                : 'bg-white/[0.06] hover:bg-white/[0.12] text-white/90'
-            }`}
-          >
-            <UserPlus size={18} />
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => setActiveSheet((s) => (s === 'info' ? 'none' : 'info'))}
+          aria-label="Call info, languages and live broadcast"
+          className={`w-10 h-10 sm:w-11 sm:h-11 rounded-full backdrop-blur-md border flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
+            activeSheet === 'info'
+              ? 'bg-cyan-500 text-slate-950 border-cyan-300'
+              : 'bg-[#0a1d4d]/75 hover:bg-[#112c6e] text-white border-cyan-300/25'
+          }`}
+        >
+          <Info size={18} />
+        </button>
       </header>
 
-      {/* FRIENDLY WHATSAPP CENTER CONTACT STAGE */}
-      <main className="relative z-10 flex-1 min-h-0 flex flex-col items-center justify-center px-6 sm:px-10 text-center max-w-2xl w-full mx-auto space-y-5">
-        {/* Caller Name & Friendly Call Status */}
-        <div className="space-y-1">
-          <h2 className="text-2xl sm:text-3xl font-semibold text-white tracking-tight truncate max-w-[90vw]">
-            {activeCallName}
-          </h2>
-          <p className="text-sm text-[#8696a0] font-medium">
-            {activeCallSubtitle}
-            <span aria-hidden="true"> · </span>
-            <span className="font-mono tabular-nums text-[#25d366]">{callTimerLabel}</span>
+      {/* MAIN CENTERSTAGE: Green Status Pill + HH:MM:SS + 3D Multi-Axis Spinning App Logo + Equalizer + AI Prompt + Listening Pill */}
+      <main className="relative z-10 flex-1 min-h-0 flex flex-col items-center justify-evenly px-4 sm:px-8 text-center max-w-xl w-full mx-auto py-1">
+        {/* Call Status Pill & Large HH:MM:SS Timer */}
+        <div className="flex flex-col items-center gap-1.5">
+          <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-[#071947]/80 border border-cyan-400/30 shadow-[0_0_20px_rgba(37,99,235,0.3)] backdrop-blur-md">
+            <span className="w-2.5 h-2.5 rounded-full bg-[#22c55e] shadow-[0_0_10px_#22c55e]" />
+            <span className="text-xs sm:text-sm font-medium text-white tracking-wide">{statusNotice}</span>
+            {isOfflineMode && <WifiOff size={12} className="text-amber-300 ml-1" />}
+          </div>
+          <p className="font-mono tabular-nums text-xl sm:text-2xl font-bold text-white tracking-wider drop-shadow-md">
+            {formatHms(callSeconds)}
           </p>
         </div>
 
-        {/* Circular Avatar Portrait with Voice-Reactive WhatsApp Ripples */}
-        <div className="relative flex items-center justify-center my-2">
+        {/* CENTER ORBITAL RINGS WITH REAL DOCTORIAN APP LOGO SPINNING & TURNING ON ALL 3D SIDES */}
+        <div
+          className="relative flex items-center justify-center w-44 h-44 sm:w-52 sm:h-52 my-1"
+          style={{ perspective: 950 }}
+        >
+          {/* Outer diffused cobalt glow */}
           <div
-            className="absolute w-52 h-52 sm:w-60 sm:h-60 rounded-full border border-[#00a884]/25 transition-transform duration-150 pointer-events-none"
+            className="absolute inset-0 rounded-full pointer-events-none transition-transform duration-150"
             style={{
-              transform: `scale(${isClinicianSpeaking ? 1.12 : 1 + micAmplitude * 0.25})`
-            }}
-          />
-          <div
-            className="absolute w-44 h-44 sm:w-52 sm:h-52 rounded-full bg-[#00a884]/10 transition-transform duration-150 pointer-events-none"
-            style={{
-              transform: `scale(${isClinicianSpeaking ? 1.08 : 1 + micAmplitude * 0.18})`
+              background: 'radial-gradient(circle, rgba(56,189,248,0.35) 0%, rgba(37,99,235,0.18) 45%, transparent 72%)',
+              transform: `scale(${isAiSpeaking ? 1.16 : 1 + micAmplitude * 0.22})`
             }}
           />
 
-          <motion.button
-            type="button"
-            onClick={() => setIsMicOn((v) => !v)}
-            animate={{
-              scale: isClinicianSpeaking ? [1, 1.04, 1] : isMicOn ? 1 + micAmplitude * 0.08 : 1
-            }}
-            transition={isClinicianSpeaking ? { repeat: Infinity, duration: 1.5 } : { duration: 0.14 }}
-            aria-label={isMicOn ? 'Tap to mute microphone' : 'Tap to speak'}
-            className="relative w-32 h-32 sm:w-40 sm:h-40 rounded-full bg-[#202c33] border-2 border-[#00a884]/60 shadow-2xl overflow-hidden flex items-center justify-center cursor-pointer focus-visible:outline-2 focus-visible:outline-[#25d366]"
+          {/* Orbiting outer light ring */}
+          <motion.div
+            animate={{ rotate: 360 }}
+            transition={{ duration: 11, repeat: Infinity, ease: 'linear' }}
+            className="absolute inset-1 rounded-full border border-cyan-400/30 pointer-events-none"
           >
-            {initialPeerAvatar ? (
+            <span className="absolute top-1/2 -left-1 -translate-y-1/2 w-2 h-2 rounded-full bg-cyan-300 shadow-[0_0_10px_#67e8f9]" />
+            <span className="absolute top-1/2 -right-1 -translate-y-1/2 w-2 h-2 rounded-full bg-blue-300 shadow-[0_0_10px_#93c5fd]" />
+          </motion.div>
+
+          {/* Dashed inner orbital ring */}
+          <motion.div
+            animate={{ rotate: -360 }}
+            transition={{ duration: 15, repeat: Infinity, ease: 'linear' }}
+            className="absolute inset-4 rounded-full border border-dashed border-cyan-300/35 pointer-events-none"
+          />
+
+          {/* Glowing Cyan Medallion containing the 3D Spinning & All-Sides-Turning Real App Logo */}
+          <div className="relative w-32 h-32 sm:w-36 sm:h-36 rounded-full bg-[#061844]/90 border-2 border-cyan-300/85 shadow-[0_0_40px_rgba(34,211,238,0.55),inset_0_0_24px_rgba(59,130,246,0.4)] flex items-center justify-center overflow-hidden">
+            <motion.div
+              animate={{
+                rotateX: [0, 360],
+                rotateY: [0, 360],
+                rotateZ: [0, 360]
+              }}
+              transition={{
+                duration: isAiSpeaking ? 5.5 : 8.5,
+                repeat: Infinity,
+                ease: 'linear'
+              }}
+              style={{ transformStyle: 'preserve-3d' }}
+              className="w-24 h-24 sm:w-28 sm:h-28 flex items-center justify-center"
+            >
               <img
-                src={initialPeerAvatar}
-                alt={activeCallName}
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-cover"
+                src="/logo.png"
+                alt="Doctorian App Logo"
+                className="w-full h-full object-contain drop-shadow-[0_0_16px_rgba(56,189,248,0.6)]"
               />
-            ) : (
-              <span className="text-3xl sm:text-4xl font-semibold text-[#25d366] tracking-tight">
-                {activeCallInitials}
-              </span>
-            )}
-          </motion.button>
-        </div>
-
-        {/* Live Soft Soundwave Equalizer */}
-        <div className="flex items-center justify-center gap-1 h-8 w-full max-w-xs" aria-hidden="true">
-          {audioBars.slice(0, 18).map((val, idx) => (
-            <div
-              key={idx}
-              className={`w-1 rounded-full transition-all duration-75 ${
-                isClinicianSpeaking
-                  ? 'bg-[#25d366]'
-                  : isMicOn
-                  ? 'bg-[#00a884]'
-                  : 'bg-[#2a3942]'
-              }`}
-              style={{ height: `${Math.max(18, val)}%` }}
-            />
-          ))}
-        </div>
-
-        {/* Optional Live Translation / Caption Bubble */}
-        {(showCaptions || interimSpoken || isThinking) && (
-          <div className="w-full max-w-lg rounded-2xl bg-[#1f2c34]/85 backdrop-blur-md border border-white/10 px-4 py-3 text-center space-y-1.5">
-            {isThinking ? (
-              <p className="text-xs text-[#25d366] flex items-center justify-center gap-2">
-                <DoctorianLoader size={13} />
-                <span>{statusNotice}</span>
-              </p>
-            ) : interimSpoken ? (
-              <p className="text-sm text-white leading-snug">“{interimSpoken}”</p>
-            ) : (
-              <>
-                <p className="text-xs sm:text-sm text-white leading-relaxed line-clamp-3">
-                  {liveSubtitle.primary}
-                </p>
-                {liveSubtitle.translated && liveVoiceTranslate && (
-                  <p className="text-xs text-[#25d366] leading-snug line-clamp-2">
-                    {selectedLanguage}: {liveSubtitle.translated}
-                  </p>
-                )}
-              </>
-            )}
+            </motion.div>
           </div>
-        )}
+        </div>
+
+        {/* DOCTORIAN AI LABEL + STATUS + LIVE WAVEFORM + PROMPT CAPSULE + LISTENING PILL */}
+        <div className="w-full flex flex-col items-center gap-2.5">
+          <div>
+            <h2 className="text-2xl sm:text-3xl font-bold text-white tracking-tight leading-tight">
+              Doctorian AI
+            </h2>
+            <p className="text-xs sm:text-sm text-cyan-200 font-medium mt-0.5">
+              {statusHeadline}
+              <span className="text-cyan-300/80"> · {selectedLanguage}</span>
+            </p>
+          </div>
+
+          {/* Symmetric Royal-Blue / Cyan Voice Waveform Bars */}
+          <div className="flex items-center justify-center gap-[3px] sm:gap-1 h-12 sm:h-14 w-full max-w-xs" aria-hidden="true">
+            {audioBars.map((val, idx) => (
+              <div
+                key={idx}
+                className="w-[3px] sm:w-1 rounded-full transition-all duration-75 bg-gradient-to-t from-blue-600 via-cyan-400 to-sky-200 shadow-[0_0_6px_rgba(56,189,248,0.45)]"
+                style={{ height: `${Math.max(10, val)}%` }}
+              />
+            ))}
+          </div>
+
+          {/* Live AI Speech / Question Capsule */}
+          <div
+            className="w-full max-w-sm rounded-2xl bg-[#091f56]/75 backdrop-blur-md border border-cyan-400/25 px-4 py-2.5 flex items-center justify-center gap-2.5 shadow-lg"
+            dir={getLanguageFontProfile(selectedLanguage).dir}
+          >
+            <div className="flex items-center gap-[2px] h-4 shrink-0" aria-hidden="true">
+              {[45, 85, 60, 100, 50].map((h, i) => (
+                <span
+                  key={i}
+                  className="w-[2.5px] rounded-full bg-cyan-300"
+                  style={{ height: `${h}%` }}
+                />
+              ))}
+            </div>
+            <p className="text-xs sm:text-sm text-white font-medium line-clamp-2 text-center">
+              {displayPromptText}
+            </p>
+          </div>
+
+          {/* Interactive Headphones "Listening..." Pill with Side Arcs */}
+          <div className="flex items-center justify-center gap-2.5 pt-0.5">
+            <span className="text-cyan-400/75 text-lg font-light select-none" aria-hidden="true">((</span>
+            <button
+              type="button"
+              onClick={() => setIsMicOn((v) => !v)}
+              className={`px-5 py-2 rounded-full border backdrop-blur-md flex items-center gap-2 text-xs sm:text-sm font-medium cursor-pointer transition-all active:scale-95 ${
+                isMicOn
+                  ? 'bg-[#0b2666]/85 border-cyan-400/50 text-white shadow-[0_0_24px_rgba(56,189,248,0.3)]'
+                  : 'bg-slate-900/80 border-rose-400/50 text-rose-200'
+              }`}
+            >
+              {isThinking ? (
+                <DoctorianLoader size={15} />
+              ) : (
+                <Headphones size={15} className={isMicOn ? 'text-cyan-300' : 'text-rose-300'} />
+              )}
+              <span>{isMicOn ? 'Listening...' : 'Mic Muted'}</span>
+            </button>
+            <span className="text-cyan-400/75 text-lg font-light select-none" aria-hidden="true">))</span>
+          </div>
+
+          {lastRemoteBroadcaster && (
+            <p className="text-[11px] text-emerald-300 flex items-center gap-1.5">
+              <Radio size={12} className="animate-pulse" />
+              <span>Receiving live voice broadcast from {lastRemoteBroadcaster}</span>
+            </p>
+          )}
+        </div>
       </main>
 
-      {/* ON-DEMAND SLIDE-UP SHEET (Only visible when user taps a lower tool button) */}
+      {/* SLIDE-UP SHEET FOR CHAT / KEYPAD / ANY-LANGUAGE / VOICE BROADCAST / SOAP */}
       <AnimatePresence>
         {activeSheet !== 'none' && (
           <motion.div
-            initial={{ opacity: 0, y: 18 }}
+            initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 18 }}
+            exit={{ opacity: 0, y: 20 }}
             transition={{ duration: 0.16 }}
-            className="relative z-20 w-full max-w-2xl mx-auto px-4 sm:px-6 pb-2"
+            className="relative z-30 w-full max-w-md mx-auto px-3.5 pb-2"
           >
-            <div className="bg-slate-950/95 backdrop-blur-xl border border-slate-800 rounded-2xl p-4 space-y-3 max-h-[42dvh] overflow-y-auto shadow-2xl">
-              <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-800 text-xs">
-                <span className="font-bold text-cyan-300 uppercase tracking-wider">
-                  {activeSheet === 'transcript' && `Dialogue & Composer (${activeTranscript.length})`}
-                  {activeSheet === 'soap' && `Post-Call SOAP Note · Room ${roomId}`}
-                  {activeSheet === 'contacts' && `Registered Call & Auto-SMS · Room ${roomId}`}
-                  {activeSheet === 'accent' && `Regional Accent Calibration (${calibrationRules.length})`}
-                </span>
+            <div className="rounded-3xl bg-[#061439]/95 backdrop-blur-2xl border border-cyan-400/25 p-4 space-y-3 max-h-[44dvh] overflow-y-auto shadow-2xl">
+              <div className="flex items-center justify-between gap-2 pb-2 border-b border-cyan-400/20 text-xs">
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                  {(
+                    [
+                      { id: 'chat', label: 'AI Chat & Lang' },
+                      { id: 'keypad', label: 'Keypad & Broadcast' },
+                      { id: 'info', label: 'Call Info' },
+                      { id: 'soap', label: 'SOAP' }
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => {
+                        if (tab.id === 'soap') handleGenerateSoap();
+                        else setActiveSheet(tab.id);
+                      }}
+                      className={`px-2.5 py-1 rounded-full font-semibold whitespace-nowrap cursor-pointer ${
+                        activeSheet === tab.id ? 'bg-cyan-400 text-slate-950' : 'bg-white/10 text-slate-200'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
                 <button
                   type="button"
                   onClick={() => setActiveSheet('none')}
-                  className="text-slate-400 hover:text-white cursor-pointer flex items-center gap-1"
+                  aria-label="Close panel"
+                  className="w-7 h-7 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white cursor-pointer shrink-0"
                 >
                   <X size={14} />
-                  <span>Hide</span>
                 </button>
               </div>
 
-              {activeSheet === 'transcript' && (
-                <div className="space-y-2.5">
-                  <div className="flex items-center gap-2 overflow-x-auto pb-1">
-                    {UGANDAN_CLINICIAN_PERSONAS.map((doc) => (
+              {/* TAB: MULTILINGUAL AI CHAT & ANY-LANGUAGE SELECTOR */}
+              {activeSheet === 'chat' && (
+                <div className="space-y-2.5 text-xs">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px] text-cyan-200">
+                      <span className="flex items-center gap-1 font-semibold">
+                        <Languages size={13} />
+                        Speak or chat in ANY language:
+                      </span>
+                      <span className="font-mono text-emerald-300">{selectedLanguage}</span>
+                    </div>
+                    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+                      {QUICK_LANGUAGES.map((lang) => (
+                        <button
+                          key={lang}
+                          type="button"
+                          onClick={() => setSelectedLanguage(lang)}
+                          className={`px-2.5 py-1 rounded-full text-[11px] font-medium shrink-0 cursor-pointer ${
+                            selectedLanguage === lang
+                              ? 'bg-cyan-400 text-slate-950 font-bold'
+                              : 'bg-white/10 text-slate-200 hover:bg-white/20'
+                          }`}
+                        >
+                          {lang}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        value={customLanguageInput}
+                        onChange={(e) => setCustomLanguageInput(e.target.value)}
+                        placeholder="Type any language (e.g. Runyoro, Somali, French, Zulu)..."
+                        className="flex-1 min-w-0 bg-white/10 border border-cyan-400/25 rounded-full px-3 py-1.5 text-xs text-white placeholder:text-slate-400 focus:outline-none"
+                      />
                       <button
-                        key={doc.id}
                         type="button"
                         onClick={() => {
-                          setSelectedClinician(doc);
-                          const g = getGreetingForLanguage(doc, selectedLanguage);
-                          setLiveSubtitle({ primary: g.primary, translated: g.translation });
+                          if (!customLanguageInput.trim()) return;
+                          setSelectedLanguage(customLanguageInput.trim());
+                          setCustomLanguageInput('');
                         }}
-                        className={`px-2.5 py-1 rounded-lg text-xs font-medium shrink-0 cursor-pointer border ${
-                          doc.id === selectedClinician.id
-                            ? 'bg-cyan-500/20 border-cyan-500/50 text-white'
-                            : 'bg-slate-900 border-slate-800 text-slate-400'
+                        className="px-3 py-1.5 rounded-full bg-blue-600 hover:bg-blue-500 text-white font-semibold cursor-pointer"
+                      >
+                        Set
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="max-h-32 overflow-y-auto space-y-1.5 pr-1">
+                    {activeTranscript.map((entry) => (
+                      <div
+                        key={entry.id}
+                        className={`p-2 rounded-2xl ${
+                          entry.speaker === 'Patient'
+                            ? 'bg-blue-600/30 text-white ml-6'
+                            : 'bg-white/10 text-cyan-50 mr-6'
                         }`}
                       >
-                        {doc.name}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="max-h-36 overflow-y-auto space-y-2 pr-1 text-xs">
-                    {activeTranscript.map((entry) => (
-                      <div key={entry.id} className={entry.speaker === 'Doctor' ? 'text-slate-200' : 'text-cyan-300 text-right'}>
-                        <span className="font-semibold">{entry.speakerName}: </span>
-                        <span>{entry.text}</span>
+                        <span className="font-semibold text-[10px] text-cyan-300 block">{entry.speakerName}</span>
+                        <p>{entry.text}</p>
                       </div>
                     ))}
                     <div ref={transcriptEndRef} />
                   </div>
+
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
                       if (voiceInputText.trim() && !isThinking) {
-                        void processVoiceQuery(voiceInputText);
+                        void processAiVoiceQuery(voiceInputText);
                         setVoiceInputText('');
                       }
                     }}
@@ -774,13 +898,13 @@ export const DoctorianVoiceCallModal: React.FC<DoctorianVoiceCallModalProps> = (
                       type="text"
                       value={voiceInputText}
                       onChange={(e) => setVoiceInputText(e.target.value)}
-                      placeholder={`Ask ${selectedClinician.name} in ${selectedLanguage}...`}
-                      className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white focus:outline-none focus:border-cyan-500"
+                      placeholder={`Ask Doctorian AI in ${selectedLanguage}...`}
+                      className="flex-1 min-w-0 px-3.5 py-2 rounded-full bg-white/10 border border-cyan-400/25 text-xs text-white placeholder:text-slate-400 focus:outline-none"
                     />
                     <button
                       type="submit"
                       disabled={isThinking || !voiceInputText.trim()}
-                      className="min-h-[38px] px-3.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                      className="w-9 h-9 rounded-full bg-cyan-500 hover:bg-cyan-400 disabled:opacity-40 text-slate-950 flex items-center justify-center cursor-pointer shrink-0"
                     >
                       <Send size={14} />
                     </button>
@@ -788,42 +912,137 @@ export const DoctorianVoiceCallModal: React.FC<DoctorianVoiceCallModalProps> = (
                 </div>
               )}
 
-              {activeSheet === 'soap' && activeSoap && (
-                <div className="space-y-2.5 text-xs">
-                  <div className="flex items-center justify-between font-mono tabular-nums text-[11px] text-cyan-300">
-                    <span>NEWS2 {activeSoap.news2Score}/20 · qSOFA {activeSoap.qsofaScore}/3 · {activeSoap.trajectory}</span>
+              {/* TAB: KEYPAD + CROSS-LOCATION LIVE VOICE BROADCAST */}
+              {activeSheet === 'keypad' && (
+                <div className="space-y-3 text-xs">
+                  <div className="flex items-center justify-between bg-white/5 rounded-2xl px-3 py-2 border border-cyan-400/20">
+                    <div>
+                      <p className="font-semibold text-white flex items-center gap-1.5">
+                        <Radio size={13} className={isBroadcastingLive ? 'text-emerald-400 animate-pulse' : 'text-slate-400'} />
+                        Live Network Voice Broadcast
+                      </p>
+                      <p className="text-[10px] text-cyan-200/80">
+                        Streams real voice across locations · Channel: {broadcastChannel}
+                      </p>
+                    </div>
                     <button
                       type="button"
-                      onClick={() => handleGenerateSoap()}
-                      className="text-emerald-300 hover:text-emerald-200 font-sans font-semibold cursor-pointer"
+                      onClick={() => setIsBroadcastingLive((v) => !v)}
+                      className={`px-3 py-1 rounded-full font-bold cursor-pointer ${
+                        isBroadcastingLive ? 'bg-emerald-500 text-white' : 'bg-white/10 text-slate-300'
+                      }`}
                     >
-                      Refresh
+                      {isBroadcastingLive ? 'LIVE ON' : 'OFF'}
                     </button>
                   </div>
-                  <div className="space-y-1 text-slate-200 leading-relaxed">
+
+                  {dtmfDigits && (
+                    <div className="text-center font-mono text-base font-bold text-cyan-300 tracking-widest bg-white/5 rounded-xl py-1">
+                      {dtmfDigits}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-3 gap-2">
+                    {['1', '2', '3', '4', '5', '6', '7', '8', '9', '*', '0', '#'].map((k) => (
+                      <button
+                        key={k}
+                        type="button"
+                        onClick={() => handlePlayDtmfTone(k)}
+                        className="py-2 rounded-2xl bg-white/10 hover:bg-white/20 text-white font-mono font-bold text-sm cursor-pointer active:scale-95 transition-transform"
+                      >
+                        {k}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* TAB: CALL INFO & ROOM LINKING */}
+              {activeSheet === 'info' && (
+                <div className="space-y-3 text-xs">
+                  <div className="flex items-center justify-between bg-white/5 rounded-2xl px-3 py-2">
+                    <div>
+                      <p className="text-[10px] text-cyan-200/70 uppercase">Broadcast / Voice Room</p>
+                      <p className="font-mono font-bold text-sm text-cyan-300">{roomId}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(roomId);
+                        setCopiedRoom(true);
+                        setTimeout(() => setCopiedRoom(false), 1800);
+                      }}
+                      className="px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center gap-1 cursor-pointer"
+                    >
+                      {copiedRoom ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
+                      <span>{copiedRoom ? 'Copied' : 'Copy ID'}</span>
+                    </button>
+                  </div>
+
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={joinRoomInput}
+                      onChange={(e) => setJoinRoomInput(e.target.value)}
+                      placeholder="Join another voice broadcast Room ID..."
+                      className="flex-1 min-w-0 bg-white/10 rounded-full px-3.5 py-2 text-xs text-white placeholder:text-slate-400 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!joinRoomInput.trim()) return;
+                        const nextRoom = joinRoomInput.trim().toUpperCase();
+                        setRoomId(nextRoom);
+                        setBroadcastChannel(`voice_room_${nextRoom}`);
+                        setJoinRoomInput('');
+                        setStatusNotice(`Broadcasting Live · Room ${nextRoom}`);
+                      }}
+                      className="px-4 py-2 rounded-full bg-cyan-400 text-slate-950 font-bold cursor-pointer"
+                    >
+                      Link
+                    </button>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-cyan-200 font-semibold block">All Supported Languages</label>
+                    <select
+                      value={selectedLanguage}
+                      onChange={(e) => setSelectedLanguage(e.target.value)}
+                      className="w-full bg-[#091c4d] border border-cyan-400/30 rounded-xl px-3 py-2 text-xs text-white"
+                    >
+                      {QUICK_LANGUAGES.map((l) => (
+                        <option key={l} value={l}>{l}</option>
+                      ))}
+                      {SUPPORTED_LANGUAGES.map((l) => (
+                        <option key={l.code} value={l.code}>{l.nativeLabel}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {onSwitchToVideo && (
+                    <button
+                      type="button"
+                      onClick={onSwitchToVideo}
+                      className="w-full py-2.5 rounded-full bg-blue-600 hover:bg-blue-500 text-white font-semibold flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <Video size={14} />
+                      <span>Connect Online Doctor Video Assessment</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* TAB: SOAP NOTE */}
+              {activeSheet === 'soap' && activeSoap && (
+                <div className="space-y-2.5 text-xs">
+                  <p className="font-mono text-[11px] text-cyan-300">
+                    NEWS2 {activeSoap.news2Score}/20 · qSOFA {activeSoap.qsofaScore}/3 · {activeSoap.trajectory}
+                  </p>
+                  <div className="space-y-1 text-slate-100 leading-relaxed">
                     <p><strong className="text-cyan-300">S:</strong> {activeSoap.subjective}</p>
                     <p><strong className="text-cyan-300">O:</strong> {activeSoap.objective}</p>
                     <p><strong className="text-cyan-300">A:</strong> {activeSoap.assessment}</p>
                     <p><strong className="text-cyan-300">P:</strong> {activeSoap.plan}</p>
-                  </div>
-                  <div className="pt-1 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-cyan-200 flex-1">{activeSoap.patientAdviceTranslated}</p>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const bcp = VOICE_BCP47_MAP[selectedLanguage]?.tts || getLanguageFontProfile(selectedLanguage).bcp47;
-                        speechEngine.speak(activeSoap.patientAdviceTranslated, {
-                          rate: speakRate,
-                          lang: bcp,
-                          onStart: () => setIsClinicianSpeaking(true),
-                          onEnd: () => setIsClinicianSpeaking(false)
-                        });
-                      }}
-                      className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-semibold flex items-center gap-1 cursor-pointer shrink-0"
-                    >
-                      <Volume2 size={12} />
-                      <span>Speak</span>
-                    </button>
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     <button
@@ -833,9 +1052,9 @@ export const DoctorianVoiceCallModal: React.FC<DoctorianVoiceCallModalProps> = (
                         setCopiedSoap(true);
                         setTimeout(() => setCopiedSoap(false), 1800);
                       }}
-                      className="min-h-[36px] rounded-xl bg-slate-800 hover:bg-slate-700 font-semibold text-white flex items-center justify-center gap-1.5 cursor-pointer"
+                      className="py-2 rounded-full bg-white/10 text-white font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
                     >
-                      {copiedSoap ? <Check size={13} className="text-emerald-400" /> : <Copy size={13} />}
+                      {copiedSoap ? <Check size={13} className="text-emerald-400" /> : <FileText size={13} />}
                       <span>{copiedSoap ? 'Copied' : 'Copy SOAP'}</span>
                     </button>
                     <button
@@ -845,180 +1064,15 @@ export const DoctorianVoiceCallModal: React.FC<DoctorianVoiceCallModalProps> = (
                         const url = URL.createObjectURL(blob);
                         const a = document.createElement('a');
                         a.href = url;
-                        a.download = `Doctorian_SOAP_${roomId}.txt`;
+                        a.download = `Doctorian_AI_Voice_SOAP_${roomId}.txt`;
                         a.click();
                         URL.revokeObjectURL(url);
                       }}
-                      className="min-h-[36px] rounded-xl bg-blue-600 hover:bg-blue-500 font-semibold text-white flex items-center justify-center gap-1.5 cursor-pointer"
+                      className="py-2 rounded-full bg-cyan-400 text-slate-950 font-bold flex items-center justify-center gap-1.5 cursor-pointer"
                     >
                       <Download size={13} />
                       <span>Export .TXT</span>
                     </button>
-                  </div>
-                  {savedSoaps.length > 1 && (
-                    <p className="text-[11px] text-slate-400">{savedSoaps.length} saved session SOAP records stored locally.</p>
-                  )}
-                </div>
-              )}
-
-              {activeSheet === 'contacts' && (
-                <div className="space-y-2.5 text-xs">
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDirectoryTab('doctor');
-                        setPairedNotifyId('');
-                        if (directory.doctors[0]) setSelectedContact(directory.doctors[0]);
-                      }}
-                      className={`px-3 py-1 rounded-lg font-semibold cursor-pointer ${
-                        directoryTab === 'doctor' ? 'bg-blue-600 text-white' : 'bg-slate-900 text-slate-400'
-                      }`}
-                    >
-                      Doctors ({directory.doctors.length})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDirectoryTab('patient');
-                        setPairedNotifyId('');
-                        if (directory.patients[0]) setSelectedContact(directory.patients[0]);
-                      }}
-                      className={`px-3 py-1 rounded-lg font-semibold cursor-pointer ${
-                        directoryTab === 'patient' ? 'bg-blue-600 text-white' : 'bg-slate-900 text-slate-400'
-                      }`}
-                    >
-                      Patients ({directory.patients.length})
-                    </button>
-                    {copiedRoom && <span className="text-emerald-400 ml-auto">Room copied</span>}
-                    {!copiedRoom && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          navigator.clipboard?.writeText(roomId);
-                          setCopiedRoom(true);
-                          setTimeout(() => setCopiedRoom(false), 1800);
-                        }}
-                        className="ml-auto text-cyan-300 font-mono cursor-pointer"
-                      >
-                        Copy {roomId}
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="flex items-center gap-2 overflow-x-auto pb-1">
-                    {currentContacts.map((c) => (
-                      <button
-                        key={c.id}
-                        type="button"
-                        onClick={() => setSelectedContact(c)}
-                        className={`px-2.5 py-1.5 rounded-lg border shrink-0 text-left cursor-pointer ${
-                          selectedContact?.id === c.id ? 'bg-cyan-500/20 border-cyan-400 text-white' : 'bg-slate-900 border-slate-800 text-slate-300'
-                        }`}
-                      >
-                        {c.name} · {c.phone}
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="flex flex-col sm:flex-row gap-2">
-                    <input
-                      type="text"
-                      value={customSmsText}
-                      onChange={(e) => setCustomSmsText(e.target.value)}
-                      placeholder="Optional custom SMS message..."
-                      className="flex-1 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white"
-                    />
-                    <button
-                      type="button"
-                      disabled={!selectedContact || isPlacingCallSms}
-                      onClick={() => void triggerCallAndAutoSms()}
-                      className="min-h-[38px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      {isPlacingCallSms ? <DoctorianLoader size={14} className="text-white" /> : <Phone size={14} />}
-                      <span>Call &amp; SMS {selectedContact?.name.split(' ')[0] || ''}</span>
-                    </button>
-                  </div>
-                  {callHistory.length > 0 && (
-                    <p className="text-[11px] text-slate-400">{callHistory.length} previous call recordings logged.</p>
-                  )}
-                </div>
-              )}
-
-              {activeSheet === 'accent' && (
-                <div className="space-y-2.5 text-xs">
-                  <div className="flex items-center justify-between">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const sample = applyVoiceCalibration('Patient has omusujja and high presha');
-                        setTestPhrasePreview(`"omusujja + presha" → "${sample.calibrated}"`);
-                      }}
-                      className="text-cyan-300 hover:text-cyan-200 font-semibold cursor-pointer"
-                    >
-                      Run Sample Calibration Check
-                    </button>
-                    <div className="flex items-center gap-1 text-[11px] text-slate-400">
-                      {(['normal', 'clear', 'calm'] as const).map((mode) => (
-                        <button
-                          key={mode}
-                          type="button"
-                          onClick={() => setSelectedVoiceRate(mode)}
-                          className={`px-2 py-0.5 rounded capitalize cursor-pointer ${
-                            selectedVoiceRate === mode ? 'bg-slate-800 text-cyan-300 font-semibold' : 'hover:text-white'
-                          }`}
-                        >
-                          {mode}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  {testPhrasePreview && <p className="font-mono text-emerald-300">{testPhrasePreview}</p>}
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      value={spokenAliasInput}
-                      onChange={(e) => setSpokenAliasInput(e.target.value)}
-                      placeholder="Spoken word"
-                      className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-white"
-                    />
-                    <input
-                      type="text"
-                      value={clinicalTargetInput}
-                      onChange={(e) => setClinicalTargetInput(e.target.value)}
-                      placeholder="Clinical meaning"
-                      className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-white"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!spokenAliasInput.trim() || !clinicalTargetInput.trim()) return;
-                        setCalibrationRules(addVoiceCalibrationRule(spokenAliasInput, clinicalTargetInput, selectedLanguage));
-                        setSpokenAliasInput('');
-                        setClinicalTargetInput('');
-                      }}
-                      className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-semibold flex items-center gap-1 cursor-pointer"
-                    >
-                      <Plus size={12} />
-                      <span>Add</span>
-                    </button>
-                  </div>
-                  <div className="flex flex-wrap gap-2 text-[11px] text-slate-300">
-                    {calibrationRules.slice(0, 10).map((r) => (
-                      <span key={r.id} className="inline-flex items-center gap-1">
-                        <span className="font-mono text-cyan-300">{r.spoken}</span> → {r.clinical}
-                        {!r.isDefault && (
-                          <button
-                            type="button"
-                            onClick={() => setCalibrationRules(removeVoiceCalibrationRule(r.id))}
-                            className="text-rose-400 cursor-pointer"
-                            aria-label={`Remove ${r.spoken}`}
-                          >
-                            <Trash2 size={10} />
-                          </button>
-                        )}
-                      </span>
-                    ))}
                   </div>
                 </div>
               )}
@@ -1027,135 +1081,96 @@ export const DoctorianVoiceCallModal: React.FC<DoctorianVoiceCallModalProps> = (
         )}
       </AnimatePresence>
 
-      {/* SIGNATURE WHATSAPP FLOATING BOTTOM CONTROL BAR */}
-      <footer className="relative z-10 w-full max-w-md mx-auto px-4 pb-[calc(env(safe-area-inset-bottom,0px)+22px)] pt-2 flex flex-col items-center gap-3 shrink-0">
-        {/* Sleek Floating Pill Dock */}
-        <div className="w-full flex items-center justify-between gap-2 px-4 py-3 rounded-[2rem] bg-[#1f2c34]/95 backdrop-blur-xl border border-white/10 shadow-2xl">
-          {/* 1. More / Call Tools */}
-          <button
-            type="button"
-            onClick={() => setActiveSheet((s) => (s === 'none' ? 'transcript' : 'none'))}
-            aria-label="More call tools, chat, and SOAP note"
-            title="Chat, SOAP & Call Tools"
-            className={`w-12 h-12 sm:w-13 sm:h-13 rounded-full flex items-center justify-center cursor-pointer transition-colors active:scale-95 ${
-              activeSheet !== 'none'
-                ? 'bg-white text-[#0b141a]'
-                : 'bg-[#2a3942] hover:bg-[#374852] text-white'
-            }`}
-          >
-            <MoreHorizontal size={21} />
-          </button>
-
-          {/* 2. Switch to Video Call */}
-          <button
-            type="button"
-            onClick={() => onSwitchToVideo?.()}
-            disabled={!onSwitchToVideo}
-            aria-label="Switch to video call"
-            title="Switch to Video Call"
-            className="w-12 h-12 sm:w-13 sm:h-13 rounded-full bg-[#2a3942] hover:bg-[#374852] disabled:opacity-40 text-white flex items-center justify-center cursor-pointer transition-colors active:scale-95"
-          >
-            <Video size={20} />
-          </button>
-
-          {/* 3. Speaker Toggle */}
+      {/* BOTTOM 5-BUTTON DOCK: Speaker · Mute · Keypad · Chat · End Call */}
+      <footer className="relative z-20 w-full max-w-md mx-auto px-3 sm:px-5 pb-[calc(env(safe-area-inset-bottom,0px)+14px)] pt-1 shrink-0">
+        <div className="rounded-[28px] bg-[#07163e]/85 backdrop-blur-2xl border border-cyan-400/25 shadow-2xl px-3 sm:px-4 py-2.5 grid grid-cols-5 gap-1">
+          {/* 1. Speaker */}
           <button
             type="button"
             onClick={() => {
               if (isSpeakerOn) speechEngine.stopSpeaking();
               setIsSpeakerOn((v) => !v);
             }}
-            aria-label={isSpeakerOn ? 'Turn speaker off' : 'Turn speaker on'}
-            title={isSpeakerOn ? 'Speaker On' : 'Speaker Muted'}
-            className={`w-12 h-12 sm:w-13 sm:h-13 rounded-full flex items-center justify-center cursor-pointer transition-colors active:scale-95 ${
-              isSpeakerOn
-                ? 'bg-white text-[#0b141a]'
-                : 'bg-[#2a3942] hover:bg-[#374852] text-white'
-            }`}
+            className="flex flex-col items-center justify-center gap-1 cursor-pointer group"
           >
-            {isSpeakerOn ? <Volume2 size={20} /> : <VolumeX size={20} />}
+            <span
+              className={`w-11 h-11 sm:w-12 sm:h-12 rounded-full flex items-center justify-center transition-all group-active:scale-90 ${
+                isSpeakerOn
+                  ? 'bg-[#17367d]/85 border border-cyan-400/35 text-white'
+                  : 'bg-white text-slate-950'
+              }`}
+            >
+              {isSpeakerOn ? <Volume2 size={19} /> : <VolumeX size={19} />}
+            </span>
+            <span className="text-[11px] font-medium text-white/90">Speaker</span>
           </button>
 
-          {/* 4. Microphone Mute / Unmute */}
+          {/* 2. Mute */}
           <button
             type="button"
             onClick={() => setIsMicOn((v) => !v)}
-            aria-label={isMicOn ? 'Mute microphone' : 'Unmute microphone'}
-            title={isMicOn ? 'Mic Live (Tap to mute)' : 'Muted (Tap to speak)'}
-            className={`w-12 h-12 sm:w-13 sm:h-13 rounded-full flex items-center justify-center cursor-pointer transition-colors active:scale-95 ${
-              !isMicOn
-                ? 'bg-white text-[#0b141a]'
-                : 'bg-[#00a884] hover:bg-[#02b58e] text-white'
-            }`}
+            className="flex flex-col items-center justify-center gap-1 cursor-pointer group"
           >
-            {isMicOn ? <Mic size={20} /> : <MicOff size={20} />}
+            <span
+              className={`w-11 h-11 sm:w-12 sm:h-12 rounded-full flex items-center justify-center transition-all group-active:scale-90 ${
+                isMicOn
+                  ? 'bg-[#17367d]/85 border border-cyan-400/35 text-white'
+                  : 'bg-white text-slate-950'
+              }`}
+            >
+              {isMicOn ? <Mic size={19} /> : <MicOff size={19} />}
+            </span>
+            <span className="text-[11px] font-medium text-white/90">Mute</span>
+          </button>
+
+          {/* 3. Keypad */}
+          <button
+            type="button"
+            onClick={() => setActiveSheet((s) => (s === 'keypad' ? 'none' : 'keypad'))}
+            className="flex flex-col items-center justify-center gap-1 cursor-pointer group"
+          >
+            <span
+              className={`w-11 h-11 sm:w-12 sm:h-12 rounded-full flex items-center justify-center transition-all group-active:scale-90 ${
+                activeSheet === 'keypad'
+                  ? 'bg-cyan-400 text-slate-950'
+                  : 'bg-[#17367d]/85 border border-cyan-400/35 text-white'
+              }`}
+            >
+              <Grid3X3 size={19} />
+            </span>
+            <span className="text-[11px] font-medium text-white/90">Keypad</span>
+          </button>
+
+          {/* 4. Chat */}
+          <button
+            type="button"
+            onClick={() => setActiveSheet((s) => (s === 'chat' ? 'none' : 'chat'))}
+            className="flex flex-col items-center justify-center gap-1 cursor-pointer group"
+          >
+            <span
+              className={`w-11 h-11 sm:w-12 sm:h-12 rounded-full flex items-center justify-center transition-all group-active:scale-90 ${
+                activeSheet === 'chat'
+                  ? 'bg-cyan-400 text-slate-950'
+                  : 'bg-[#17367d]/85 border border-cyan-400/35 text-white'
+              }`}
+            >
+              <MessageSquare size={19} />
+            </span>
+            <span className="text-[11px] font-medium text-white/90">Chat</span>
           </button>
 
           {/* 5. End Call */}
           <button
             type="button"
             onClick={handleHangUp}
-            aria-label="End call"
-            title="End Call"
-            className="w-12 h-12 sm:w-13 sm:h-13 rounded-full bg-[#ea4335] hover:bg-[#d93025] text-white flex items-center justify-center cursor-pointer shadow-lg transition-colors active:scale-95"
+            className="flex flex-col items-center justify-center gap-1 cursor-pointer group"
           >
-            <PhoneOff size={20} />
+            <span className="w-11 h-11 sm:w-12 sm:h-12 rounded-full bg-[#ef4444] hover:bg-[#dc2626] text-white flex items-center justify-center shadow-[0_0_20px_rgba(239,68,68,0.5)] transition-all group-active:scale-90">
+              <PhoneOff size={19} />
+            </span>
+            <span className="text-[11px] font-medium text-white/90">End Call</span>
           </button>
         </div>
-
-        {/* Clean Tool Tabs Row (Only shown when drawer is open or quick switch needed) */}
-        {activeSheet !== 'none' && (
-          <div className="flex flex-wrap items-center justify-center gap-1.5 text-xs">
-            <button
-              type="button"
-              onClick={() => setActiveSheet('transcript')}
-              className={`px-3 py-1.5 rounded-full font-medium flex items-center gap-1.5 cursor-pointer transition-colors ${
-                activeSheet === 'transcript' ? 'bg-[#00a884] text-white' : 'text-slate-300 bg-[#1f2c34]'
-              }`}
-            >
-              <MessageSquare size={12} />
-              <span>Chat</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleGenerateSoap()}
-              className={`px-3 py-1.5 rounded-full font-medium flex items-center gap-1.5 cursor-pointer transition-colors ${
-                activeSheet === 'soap' ? 'bg-[#00a884] text-white' : 'text-slate-300 bg-[#1f2c34]'
-              }`}
-            >
-              <FileText size={12} />
-              <span>SOAP</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveSheet('contacts')}
-              className={`px-3 py-1.5 rounded-full font-medium flex items-center gap-1.5 cursor-pointer transition-colors ${
-                activeSheet === 'contacts' ? 'bg-[#00a884] text-white' : 'text-slate-300 bg-[#1f2c34]'
-              }`}
-            >
-              <PhoneCall size={12} />
-              <span>Call &amp; SMS</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveSheet('accent')}
-              className={`px-3 py-1.5 rounded-full font-medium flex items-center gap-1.5 cursor-pointer transition-colors ${
-                activeSheet === 'accent' ? 'bg-[#00a884] text-white' : 'text-slate-300 bg-[#1f2c34]'
-              }`}
-            >
-              <SlidersHorizontal size={12} />
-              <span>Accent</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleTriggerEscalationAlarm}
-              className="px-3 py-1.5 rounded-full font-medium flex items-center gap-1.5 cursor-pointer text-amber-300 bg-[#1f2c34]"
-            >
-              <BellRing size={12} />
-              <span>Alert Team</span>
-            </button>
-          </div>
-        )}
       </footer>
     </div>
   );

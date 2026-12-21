@@ -121,11 +121,8 @@ function yieldToIdle(): Promise<void> {
 const FAST_BOOT_LOADERS: ModuleLoader[] = [
   () => import('../components/Dashboard'),
   () => import('../components/MedicalAI'),
-  () => import('../components/AppServerNetwork'),
-  () => import('../components/AppSettingsPage'),
   () => import('../components/UgandaPatientTriage'),
-  () => import('../components/NeuralTrainingHub'),
-  () => import('../components/ResearchEngine')
+  () => import('../components/DoctorianVoiceCallModal')
 ];
 
 async function warmServiceWorkerResourceCache(): Promise<void> {
@@ -208,7 +205,7 @@ export async function prefetchAllAppModules(options?: {
 
     const total = queue.length;
     let loaded = 0;
-    const batchSize = options?.quickBoot ? 3 : 5;
+    const batchSize = 2;
 
     for (let i = 0; i < total; i += batchSize) {
       if (typeof navigator !== 'undefined' && !navigator.onLine) break;

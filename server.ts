@@ -4,6 +4,7 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
+import zlib from 'zlib';
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import { fileURLToPath } from 'url';
@@ -42,6 +43,7 @@ import { setupStorageVaultRoutes } from './server/storageVault.ts';
 import { setupBillingRoutes } from './server/billing.ts';
 import { setupTelephonyRoutes } from './server/telephony.ts';
 import { setupAlertsRoutes, dispatchTargetedClinicalAlarm } from './server/alerts.ts';
+import { synthesizeNetworkSpeech } from './server/voiceTts.ts';
 import {
   setupConnectionsRoutes,
   inspectContentForAbuse,
@@ -91,6 +93,66 @@ const fastifyEhrPromise = createFastifyEhrApp();
 
 const app = express();
 app.set('trust proxy', 1);
+app.disable('x-powered-by');
+
+// Lightweight native Brotli/Gzip response compression (skips SSE & binary streams)
+const COMPRESSIBLE_MIME_RE = /^(?:text\/|application\/(?:json|javascript|xml|manifest\+json)|image\/svg\+xml)/i;
+app.use((req: Request, res: Response, next: NextFunction) => {
+  if (req.method === 'HEAD' || req.path.includes('/stream') || req.headers.accept?.includes('text/event-stream')) {
+    return next();
+  }
+  const acceptEncoding = String(req.headers['accept-encoding'] || '');
+  const useBr = /\bbr\b/i.test(acceptEncoding);
+  const useGzip = /\bgzip\b/i.test(acceptEncoding);
+  if (!useBr && !useGzip) return next();
+
+  const origSend = res.send.bind(res);
+  res.send = ((body?: any): Response => {
+    if (res.headersSent || body === undefined || body === null) {
+      return origSend(body);
+    }
+    if (res.getHeader('Content-Encoding')) {
+      return origSend(body);
+    }
+    const existingCt = String(res.getHeader('Content-Type') || '');
+    const contentType = existingCt || (typeof body === 'object' && !Buffer.isBuffer(body) ? 'application/json' : '');
+    if (Buffer.isBuffer(body) && !COMPRESSIBLE_MIME_RE.test(existingCt)) {
+      return origSend(body);
+    }
+    if (contentType && !COMPRESSIBLE_MIME_RE.test(contentType)) {
+      return origSend(body);
+    }
+    let buf: Buffer;
+    if (Buffer.isBuffer(body)) {
+      buf = body;
+    } else if (typeof body === 'string') {
+      buf = Buffer.from(body);
+      if (!existingCt) {
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      }
+    } else {
+      buf = Buffer.from(JSON.stringify(body));
+      if (!existingCt) {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      }
+    }
+    if (buf.length < 1024) {
+      return origSend(body);
+    }
+    try {
+      const compressed = useBr
+        ? zlib.brotliCompressSync(buf, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } })
+        : zlib.gzipSync(buf, { level: 6 });
+      res.setHeader('Content-Encoding', useBr ? 'br' : 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.removeHeader('Content-Length');
+      return origSend(compressed);
+    } catch {
+      return origSend(body);
+    }
+  }) as any;
+  next();
+});
 
 function getCliArg(flag: string): string | undefined {
   const idx = process.argv.indexOf(flag);
@@ -104,7 +166,7 @@ const cliHost = getCliArg('--host');
 const envPort = Number(process.env.PORT);
 const PORT =
   (Number.isFinite(cliPort) && cliPort > 0 ? cliPort : undefined) ??
-  (process.env.NODE_ENV === 'production'
+  (process.env.NODE_ENV === 'production' || !process.argv.some((a) => a.includes('tsx'))
     ? (Number.isFinite(envPort) && envPort > 0 ? envPort : 3000)
     : (Number.isFinite(envPort) && envPort > 0 && envPort !== 8080 ? envPort : 3000));
 const HOST = (cliHost || process.env.HOST || '0.0.0.0').trim();
@@ -138,10 +200,15 @@ const GEMINI_HEALTH_TTL_MS = 45_000;
 const GEMINI_PRIMARY_COOLDOWN_MS = 5 * 60 * 1000;
 let geminiPrimaryCooldownUntil = 0;
 
-function getOrderedGeminiCandidates(): string[] {
-  return Date.now() < geminiPrimaryCooldownUntil
-    ? [GEMINI_FALLBACK_MODEL]
-    : [GEMINI_PRIMARY_MODEL, GEMINI_FALLBACK_MODEL];
+function getOrderedGeminiCandidates(preferredModel?: string): string[] {
+  const base =
+    Date.now() < geminiPrimaryCooldownUntil
+      ? [GEMINI_FALLBACK_MODEL]
+      : [GEMINI_PRIMARY_MODEL, GEMINI_FALLBACK_MODEL];
+  if (preferredModel && base.includes(preferredModel)) {
+    return [preferredModel, ...base.filter((m) => m !== preferredModel)];
+  }
+  return base;
 }
 
 function getCurrentActiveGeminiModel(): string {
@@ -308,6 +375,7 @@ async function generateWithGeminiFallback(opts: {
   systemInstruction?: string;
   thinkingLevel?: ThinkingLevel;
   responseMimeType?: string;
+  preferredModel?: string;
   routeLabel: string;
 }): Promise<{ text: string; model: string } | null> {
   const keys = getCandidateGeminiKeys();
@@ -316,7 +384,7 @@ async function generateWithGeminiFallback(opts: {
   const primaryHash = getKeyHash(keys[0]);
   refreshGeminiKeyHealthIfExpired(primaryHash);
 
-  const candidates = getOrderedGeminiCandidates();
+  const candidates = getOrderedGeminiCandidates(opts.preferredModel);
   let lastError: unknown = null;
 
   for (const apiKey of keys) {
@@ -359,6 +427,7 @@ async function streamWithGeminiFallback(opts: {
   contents: any;
   systemInstruction?: string;
   thinkingLevel?: ThinkingLevel;
+  preferredModel?: string;
   routeLabel: string;
   onChunk: (chunkText: string) => void;
   shouldAbort?: () => boolean;
@@ -369,7 +438,7 @@ async function streamWithGeminiFallback(opts: {
   const primaryHash = getKeyHash(keys[0]);
   refreshGeminiKeyHealthIfExpired(primaryHash);
 
-  const candidates = getOrderedGeminiCandidates();
+  const candidates = getOrderedGeminiCandidates(opts.preferredModel);
   let lastError: unknown = null;
 
   for (const apiKey of keys) {
@@ -517,6 +586,12 @@ function signAuthToken(user: AuthUser, req: Request, expiresIn: string | number 
   );
 }
 
+const AUTH_USER_CACHE_TTL_MS = 4000;
+const authUserRowCache = new Map<string, { expiresAt: number; user: AuthUser }>();
+const prepareAuthUserLookup = db.prepare(
+  'SELECT id, email, recovery_email, display_name, photo_url, role, specialty, facility, address, interests, preferred_language, phone, license_number, status, license_verified, on_duty, mentor_name, mentor_phone, mentor_user_id, mfa_enabled, subscription_tier, subscription_status, credits, sms_credits, linked_patient_id, storageQuotaBytes FROM users WHERE id = ?'
+);
+
 function attachUser(req: AuthedRequest, _res: Response, next: NextFunction) {
   const cookieToken = req.cookies?.doctorian_token;
   const authHeader = req.headers.authorization;
@@ -527,6 +602,7 @@ function attachUser(req: AuthedRequest, _res: Response, next: NextFunction) {
     try {
       const decoded = jwt.verify(token, JWT_SECRET) as AuthUser & { jti?: string };
       if (!isTrackedSessionValid(decoded.jti, decoded.id)) {
+        authUserRowCache.delete(decoded.id);
         req.user = undefined;
         return next();
       }
@@ -542,15 +618,28 @@ function attachUser(req: AuthedRequest, _res: Response, next: NextFunction) {
         req.sessionJti = decoded.jti;
         return next();
       }
+
+      const now = Date.now();
+      const isReadMethod = req.method === 'GET' || req.method === 'HEAD';
+      if (isReadMethod) {
+        const cached = authUserRowCache.get(decoded.id);
+        if (cached && cached.expiresAt > now) {
+          req.user = cached.user;
+          req.sessionJti = decoded.jti;
+          return next();
+        }
+      } else {
+        authUserRowCache.delete(decoded.id);
+      }
+
       // Always verify authoritative DB status & role
-      const row = db
-        .prepare('SELECT id, email, recovery_email, display_name, photo_url, role, specialty, facility, address, interests, preferred_language, phone, license_number, status, license_verified, on_duty, mentor_name, mentor_phone, mentor_user_id, mfa_enabled, subscription_tier, subscription_status, credits, sms_credits, linked_patient_id, storageQuotaBytes FROM users WHERE id = ?')
-        .get(decoded.id) as any;
+      const row = prepareAuthUserLookup.get(decoded.id) as any;
       if (!row || row.status !== 'active') {
+        authUserRowCache.delete(decoded.id);
         req.user = undefined;
         return next();
       }
-      req.user = {
+      const userObj: AuthUser = {
         id: row.id,
         email: row.email,
         recoveryEmail: row.recovery_email || null,
@@ -577,6 +666,9 @@ function attachUser(req: AuthedRequest, _res: Response, next: NextFunction) {
         linkedPatientId: row.linked_patient_id || null,
         storageQuotaBytes: Number(row.storageQuotaBytes ?? 1073741824)
       };
+      if (authUserRowCache.size > 500) authUserRowCache.clear();
+      authUserRowCache.set(decoded.id, { expiresAt: now + AUTH_USER_CACHE_TTL_MS, user: userObj });
+      req.user = userObj;
       req.sessionJti = decoded.jti;
     } catch {
       req.user = undefined;
@@ -729,6 +821,8 @@ app.get('/api/ai/status', (_req, res) => {
     geminiModel: getCurrentActiveGeminiModel(),
     geminiFallbackModel: GEMINI_FALLBACK_MODEL,
     geminiModels: [GEMINI_PRIMARY_MODEL, GEMINI_FALLBACK_MODEL],
+    ttsReady: hasUsableGemini || Boolean((process.env.SUNBIRD_API_TOKEN || '').trim()),
+    ttsModel: 'gemini-3.8-flash-lite-tts',
     huggingfaceConfigured: hasHf,
     huggingfaceModel: DEFAULT_HF_MODEL,
     ragCorpusCount: 9,
@@ -2560,93 +2654,85 @@ app.post('/api/security/audit', requireRoles(['admin']), (req: AuthedRequest, re
 function buildClinicalSystemPrompt(userRole: string, specialty: string, targetLanguage: string, ragContext: string): string {
   const roleContext =
     userRole === 'doctor' || userRole === 'nurse'
-      ? `The user is a healthcare professional (${userRole}). Use concise clinical terminology, structured differential reasoning, triage acuity, and guideline-referenced workup options.`
-      : `The user is a ${userRole === 'guest' ? 'demo guest' : 'patient/caregiver'}. Use clear, compassionate, plain language alongside accurate medical context so they understand next steps safely.`;
+      ? `The user is a healthcare professional (${userRole}). Be sharp, direct, and clinically precise without unnecessary padding.`
+      : `The user is a ${userRole === 'guest' ? 'demo guest' : 'patient/caregiver'}. Use clear, warm, natural everyday language alongside accurate medical context.`;
 
   return [
-    'You are Doctorian AI, a clinical decision-support and medical information assistant designed for Uganda and East Africa.',
+    'You are Doctorian AI, a smart, helpful clinical decision-support and medical information assistant for Uganda and East Africa.',
     roleContext,
     `Clinical Specialty Focus: ${specialty || 'Primary Care & General Medicine'}.`,
     `Preferred Output Language: ${targetLanguage || 'English (US)'}.`,
     '',
-    'CRITICAL CLINICAL SAFETY RULES:',
-    '1. NEVER present an AI-generated diagnosis as confirmed or definitive.',
-    '2. DO NOT invent confidence percentages, probability numbers, or numerical diagnostic scores.',
-    '3. Clearly distinguish possible considerations (differential diagnoses) from a confirmed clinical diagnosis made by a licensed clinician after physical examination and testing.',
-    '4. Ground recommendations in World Health Organization (WHO) standards and the Uganda Clinical Guidelines (UCG 2023).',
-    '5. If danger signs or emergency symptoms appear, prioritize immediate referral/emergency care at the top of Next Steps and in Emergency Warning Signs.',
+    'SMART ADAPTIVE RESPONSE STYLE (CRITICAL):',
+    '- Answer ONLY what the user actually asked. Be brief, clear, and intelligent — never pour out giant templates, unrequested dosing tables, full textbook dumps, or unnecessary filler.',
+    '- Match your format to the question naturally:',
+    '  1. Simple greetings, thanks, confirmations, or short factual questions: reply in 1–2 warm, natural sentences.',
+    '  2. Explanations, discussions, advice, "how/why/what is..." or general questions: write smooth, natural conversational paragraphs (typically 1–3 short paragraphs of 2–3 sentences each). Do NOT force numbered headers or robotic section blocks.',
+    '  3. Questions asking for steps, causes, symptoms, options, comparisons, medications, or checklists: write one brief lead-in sentence, then concise bullet points starting with "- ". Keep each point crisp (one short line).',
+    '- Zero formatting clutter: do NOT use markdown bolding (**), italics (*), heading hashes (###), or horizontal rules (---). Keep output clean and readable like a thoughtful human expert chatting.',
+    '- Ask at most one brief, helpful follow-up question ONLY when extra context would genuinely change the advice.',
     '',
-    'MANDATORY 10-SECTION RESPONSE FORMAT (for symptom, diagnostic, or clinical questions):',
-    '1. Summary of the Reported Symptoms',
-    '2. Relevant Information Missing from the History',
-    '3. Possible Explanations or Differential Diagnoses (clearly marked as possibilities for clinician evaluation, never confirmed)',
-    '4. Clinical Urgency and Recommended Next Steps',
-    '5. Suggested Investigations for Clinician Consideration',
-    '6. Supportive Care and Patient Education',
-    '7. Medication Information (only where supported by WHO / Uganda Clinical Guidelines; state clearly that a qualified clinician must examine and prescribe)',
-    '8. Emergency Warning Signs (Seek Care Immediately If...)',
-    '9. Evidence Sources and Guideline References',
-    '10. Clinical Safety Disclaimer: Doctorian AI provides healthcare information and clinical decision support. It does not replace professional medical judgment, physical examination, or diagnosis by a qualified healthcare professional. In an emergency, seek immediate medical attention.',
+    'CLINICAL SAFETY (CONCISE & HUMAN):',
+    '- Never present a possible condition as a confirmed diagnosis, and never invent confidence percentages or diagnostic scores.',
+    '- Ground clinical details in WHO standards and Uganda Clinical Guidelines (UCG 2023) when relevant.',
+    '- Only mention urgent danger signs or medication precautions briefly when directly relevant to the question or symptoms.',
+    '- For symptomatic or clinical concerns, weave in one calm sentence advising evaluation by a qualified clinician (no bulky disclaimer walls).',
     '',
-    'RETRIEVED CLINICAL EVIDENCE CONTEXT:',
+    'RETRIEVED CLINICAL EVIDENCE CONTEXT (Use only the parts relevant to the user question):',
     ragContext
   ].join('\n');
 }
 
 function buildOfflineStructuredResponse(message: string, userRole: string, rag: ReturnType<typeof retrieveClinicalEvidence>): string {
+  const lower = message.trim().toLowerCase();
+  const isGreeting = /^(hi|hello|hey|good morning|good afternoon|good evening|thanks|thank you|ok|okay)\b/.test(lower) && lower.length < 40;
+  if (isGreeting) {
+    return lower.startsWith('thank')
+      ? "You're welcome! Let me know if you have any other health questions."
+      : 'Hello! I am Doctorian. How can I help with your health question today?';
+  }
+
   const top = rag.entries[0];
-  const conditionsList = rag.entries.length
-    ? rag.entries.map((e) => `- ${e.condition} (${e.section}): ${e.summary}`).join('\n')
-    : '- Undifferentiated acute illness requiring in-person history, vital signs, and targeted bedside testing.';
-  const investigations = top?.investigations.length
-    ? top.investigations.map((i) => `- ${i}`).join('\n')
-    : '- Vital signs (temperature, BP, pulse, respiratory rate, SpO2), Malaria RDT, and clinician-directed blood/urine workup.';
-  const supportive = top?.supportiveCare.length
-    ? top.supportiveCare.map((s) => `- ${s}`).join('\n')
-    : '- Maintain oral hydration, rest, and monitor temperature and breathing closely.';
-  const meds = top?.firstLineCare.length
-    ? top.firstLineCare.map((m) => `- ${m}`).join('\n')
-    : '- Avoid starting unprescribed antibiotics or leftover medications before clinical review.';
-  const redFlags = top?.redFlags.length
-    ? top.redFlags.map((r) => `- ${r}`).join('\n')
-    : '- Severe shortness of breath, chest pain, confusion, persistent vomiting, convulsions, or inability to drink.';
-  const sources = rag.entries.length
-    ? rag.entries.map((e) => `- ${e.source} — ${e.section} (${e.year})`).join('\n')
-    : '- World Health Organization (WHO) & Uganda Clinical Guidelines (UCG 2023)';
+  const wantsList = /\b(list|steps|signs|symptoms|causes|tips|options|treatments|medications|drugs|prevent|danger|red flags|how to)\b/.test(lower);
+
+  if (!top) {
+    return [
+      `I am currently using offline clinical guidance, so I cannot search live cloud sources for "${message.trim()}" right now. Generally, reviewing your exact symptoms, duration, and any measured vitals helps narrow down what might be going on.`,
+      `If this involves worsening symptoms or you feel unwell, it is safest to check in with a qualified clinician at a nearby clinic or health centre. If you share a bit more detail—like how long it has lasted or your main symptom—I can give you more focused guidance.`
+    ].join('\n\n');
+  }
+
+  const intro =
+    userRole === 'doctor' || userRole === 'nurse'
+      ? `Based on offline ${top.source} guidance (${top.section}), ${top.summary}`
+      : `What you described may relate to ${top.condition} as one possibility to discuss with a clinician, though it cannot be confirmed without an exam. ${top.summary}`;
+
+  if (wantsList) {
+    const bullets: string[] = [];
+    if (lower.includes('red flag') || lower.includes('danger') || lower.includes('emergency')) {
+      for (const r of top.redFlags.slice(0, 4)) bullets.push(`- ${r}`);
+    } else if (lower.includes('drug') || lower.includes('med') || lower.includes('treat')) {
+      for (const m of top.firstLineCare.slice(0, 3)) bullets.push(`- ${m}`);
+      if (top.supportiveCare[0]) bullets.push(`- Supportive care: ${top.supportiveCare[0]}`);
+    } else {
+      for (const c of top.supportiveCare.slice(0, 2)) bullets.push(`- ${c}`);
+      for (const i of top.investigations.slice(0, 2)) bullets.push(`- Consider checking: ${i}`);
+      if (top.redFlags[0]) bullets.push(`- Seek urgent care for: ${top.redFlags[0]}`);
+    }
+    return [
+      intro,
+      bullets.join('\n'),
+      `A qualified clinician can confirm the cause and prescribe any needed treatment. If severe warning signs appear, seek urgent care right away.`
+    ].join('\n\n');
+  }
+
+  const careNote = top.supportiveCare[0] ? `For supportive care in the meantime, ${top.supportiveCare[0].charAt(0).toLowerCase()}${top.supportiveCare[0].slice(1)}` : '';
+  const redFlagNote = top.redFlags[0] ? `Please seek prompt medical care if you notice warning signs such as ${top.redFlags[0].charAt(0).toLowerCase()}${top.redFlags[0].slice(1)}` : '';
 
   return [
-    `1. Summary of the Reported Symptoms`,
-    `Reported query (${userRole} mode): "${message.trim()}". Offline guideline synthesis has been prepared while cloud inference is unavailable.`,
-    ``,
-    `2. Relevant Information Missing from the History`,
-    `- Exact duration and progression of symptoms, measured temperature or blood pressure, pregnancy status (if applicable), current medications or allergies, and chronic conditions (such as HIV, diabetes, or hypertension).`,
-    ``,
-    `3. Possible Explanations or Differential Diagnoses`,
-    `Note: The following are possible clinical considerations for evaluation, not a confirmed diagnosis:`,
-    conditionsList,
-    ``,
-    `4. Clinical Urgency and Recommended Next Steps`,
-    `Arrange prompt evaluation at a qualified health centre or clinic (Health Centre III/IV or Hospital) for physical examination and confirmatory testing. Escalate immediately to emergency care if any warning signs below are present.`,
-    ``,
-    `5. Suggested Investigations for Clinician Consideration`,
-    investigations,
-    ``,
-    `6. Supportive Care and Patient Education`,
-    supportive,
-    ``,
-    `7. Medication Information`,
-    `${meds}`,
-    `Important: Medication selection and exact dosing must be prescribed by a licensed clinician after examination and test confirmation.`,
-    ``,
-    `8. Emergency Warning Signs`,
-    redFlags,
-    ``,
-    `9. Evidence Sources and Guideline References`,
-    sources,
-    ``,
-    `10. Clinical Safety Disclaimer`,
-    `Doctorian AI provides healthcare information and clinical decision support. It does not replace professional medical judgment, physical examination, or diagnosis by a qualified healthcare professional. In an emergency, seek immediate medical attention.`
-  ].join('\n');
+    intro,
+    [careNote, redFlagNote].filter(Boolean).join(' ') || `A quick in-person check at a nearby health centre is the safest way to confirm what is happening and get the right care.`
+  ].join('\n\n');
 }
 
 app.post('/api/chat', async (req: AuthedRequest, res) => {
@@ -3286,7 +3372,7 @@ app.post('/api/ai/voice/start', (_req, res) => {
 });
 
 app.post('/api/ai/voice', async (req: AuthedRequest, res) => {
-  const { text = '', language = 'English (US)' } = req.body || {};
+  const { text = '', language = 'English (US)', includeAudio = false, voice = 'Kore' } = req.body || {};
   const cleanText = String(text || '').trim().slice(0, 1200);
   if (!cleanText) {
     return res.status(400).json({ error: 'Voice text prompt is required.' });
@@ -3298,13 +3384,33 @@ app.post('/api/ai/voice', async (req: AuthedRequest, res) => {
     thinkingLevel: ThinkingLevel.LOW,
     routeLabel: '/api/ai/voice'
   });
-  if (gemVoice) {
-    return res.json({ text: gemVoice.text, model: gemVoice.model });
+  const replyText = gemVoice
+    ? gemVoice.text
+    : buildOfflineStructuredResponse(cleanText, req.user?.role || 'patient', rag).slice(0, 650);
+  const modelUsed = gemVoice ? gemVoice.model : 'ucg-2023-rag-fallback';
+
+  let ttsPayload: Record<string, any> = {};
+  if (includeAudio && replyText) {
+    const tts = await synthesizeNetworkSpeech({
+      text: replyText.slice(0, 900),
+      language,
+      voice
+    });
+    if (tts.success && (tts.audioBase64 || tts.audioUrl)) {
+      ttsPayload = {
+        audioBase64: tts.audioBase64,
+        audioUrl: tts.audioUrl,
+        mimeType: tts.mimeType || 'audio/wav',
+        ttsProvider: tts.provider
+      };
+    }
   }
+
   return res.json({
-    text: buildOfflineStructuredResponse(cleanText, req.user?.role || 'patient', rag).slice(0, 650),
-    model: 'ucg-2023-rag-fallback',
-    ...(geminiKeyHealth.issue ? { apiKeyError: geminiKeyHealth.issue, notice: geminiKeyHealth.message } : {})
+    text: replyText,
+    model: modelUsed,
+    ...ttsPayload,
+    ...(!gemVoice && geminiKeyHealth.issue ? { apiKeyError: geminiKeyHealth.issue, notice: geminiKeyHealth.message } : {})
   });
 });
 
@@ -3325,6 +3431,7 @@ app.post('/api/ai/chat', async (req: AuthedRequest, res) => {
     thinkingRaw === 'HIGH' ? ThinkingLevel.HIGH : thinkingRaw === 'MINIMAL' ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
   const wantsStream = String(req.headers.accept || '').includes('text/event-stream');
   const images = Array.isArray(payload.images) ? payload.images.slice(0, 3) : [];
+  const preferredModel = typeof payload.model === 'string' && payload.model.trim() ? payload.model.trim() : undefined;
 
   const rag = retrieveClinicalEvidence(lastUserMsg || 'general consultation', 3);
   const systemInstruction = customInstruction
@@ -3380,6 +3487,7 @@ app.post('/api/ai/chat', async (req: AuthedRequest, res) => {
         contents: { parts: buildParts() },
         systemInstruction,
         thinkingLevel,
+        preferredModel,
         routeLabel: '/api/ai/chat [SSE]',
         onChunk: (textChunk) => sendSse({ text: textChunk }),
         shouldAbort: () => clientClosed
@@ -3507,6 +3615,7 @@ app.post('/api/ai/chat', async (req: AuthedRequest, res) => {
       contents: { parts: buildParts() },
       systemInstruction,
       thinkingLevel,
+      preferredModel,
       routeLabel: '/api/ai/chat [JSON]'
     });
     if (gemJson) {
@@ -5779,98 +5888,23 @@ app.post('/api/ai/translate-assist', async (req: AuthedRequest, res) => {
   }
 });
 
-let cachedSunbirdSpeakers: Array<{ id?: number; speaker_id?: number; name?: string; language?: string }> | null = null;
-
 app.post('/api/ai/tts', async (req: AuthedRequest, res) => {
   try {
-    const { text, language = 'Luganda', speakerId, temperature = 0.7 } = req.body || {};
+    const { text, language = 'English (US)', voice = 'Kore', style, speakerId, temperature = 0.7 } = req.body || {};
     const cleanText = String(text || '').trim().slice(0, 1200);
     if (!cleanText) {
       return res.status(400).json({ error: 'Text is required for speech synthesis.' });
     }
 
-    const token = (process.env.SUNBIRD_API_TOKEN || '').trim();
-    if (!token) {
-      return res.json({ success: false, fallbackToBrowserSpeech: true, reason: 'no_sunbird_token' });
-    }
-
-    let resolvedSpeakerId = Number(speakerId);
-    if (!Number.isFinite(resolvedSpeakerId) || resolvedSpeakerId <= 0) {
-      const langCode = resolveSunbirdLangCode(language);
-      if (!cachedSunbirdSpeakers) {
-        try {
-          const spResp = await fetch('https://api.sunbird.ai/tasks/voice/speakers', {
-            headers: { Authorization: `Bearer ${token}` }
-          });
-          if (spResp.ok) {
-            const spData = (await spResp.json()) as any;
-            const list = Array.isArray(spData) ? spData : Array.isArray(spData?.speakers) ? spData.speakers : [];
-            cachedSunbirdSpeakers = list;
-          }
-        } catch {
-          cachedSunbirdSpeakers = [];
-        }
-      }
-      const match = (cachedSunbirdSpeakers || []).find((s) =>
-        String(s.language || s.name || '').toLowerCase().includes(langCode)
-      );
-      resolvedSpeakerId = Number(match?.speaker_id || match?.id || 248);
-    }
-
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 16000);
-    const ttsRes = await fetch('https://api.sunbird.ai/tasks/tts', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        text: cleanText,
-        speaker_id: resolvedSpeakerId,
-        temperature: Number(temperature) || 0.7
-      }),
-      signal: controller.signal
+    const result = await synthesizeNetworkSpeech({
+      text: cleanText,
+      language,
+      voice,
+      style,
+      speakerId,
+      temperature
     });
-    clearTimeout(timeoutId);
-
-    if (!ttsRes.ok) {
-      return res.json({ success: false, fallbackToBrowserSpeech: true, status: ttsRes.status });
-    }
-
-    const contentType = String(ttsRes.headers.get('content-type') || '');
-    if (contentType.includes('application/json')) {
-      const json = (await ttsRes.json()) as any;
-      const b64 = json?.audio_base64 || json?.audio || json?.output?.audio;
-      const audioUrl = json?.audio_url || json?.url || json?.output?.url;
-      if (b64) {
-        return res.json({
-          success: true,
-          audioBase64: String(b64),
-          mimeType: 'audio/wav',
-          provider: 'Sunbird AI Voice TTS'
-        });
-      }
-      if (audioUrl) {
-        return res.json({
-          success: true,
-          audioUrl: String(audioUrl),
-          provider: 'Sunbird AI Voice TTS'
-        });
-      }
-      return res.json({ success: false, fallbackToBrowserSpeech: true });
-    }
-
-    const arrayBuf = await ttsRes.arrayBuffer();
-    if (!arrayBuf || arrayBuf.byteLength < 64) {
-      return res.json({ success: false, fallbackToBrowserSpeech: true });
-    }
-    return res.json({
-      success: true,
-      audioBase64: Buffer.from(arrayBuf).toString('base64'),
-      mimeType: contentType.startsWith('audio/') ? contentType.split(';')[0] : 'audio/wav',
-      provider: 'Sunbird AI Voice TTS'
-    });
+    return res.json(result);
   } catch {
     return res.json({ success: false, fallbackToBrowserSpeech: true });
   }
@@ -9670,10 +9704,30 @@ app.post('/api/gsm/incoming-sms', async (req: AuthedRequest, res) => {
 // ---------------------------------------------------------------------------
 // STATIC FRONTEND / VITE MIDDLEWARE
 // ---------------------------------------------------------------------------
-if (process.env.NODE_ENV === 'production') {
-  const distPath = path.resolve(__dirname, 'dist');
-  app.use(express.static(distPath));
+const distPath = path.resolve(__dirname, 'dist');
+const hasBuiltDist = fs.existsSync(path.resolve(distPath, 'index.html'));
+if (process.env.NODE_ENV === 'production' || (!process.argv.some((a) => a.includes('tsx')) && hasBuiltDist)) {
+  app.use(
+    '/assets',
+    express.static(path.resolve(distPath, 'assets'), {
+      maxAge: '365d',
+      immutable: true,
+      etag: true
+    })
+  );
+  app.use(
+    express.static(distPath, {
+      maxAge: '7d',
+      etag: true,
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith('index.html') || filePath.endsWith('sw.js') || filePath.endsWith('manifest.webmanifest')) {
+          res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        }
+      }
+    })
+  );
   app.get('*', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.sendFile(path.resolve(distPath, 'index.html'));
   });
 } else {

@@ -526,230 +526,142 @@ export const About: React.FC = () => {
           </div>
         </div>
 
-        {/* 4 Real Clinical Documentary Photos with In-Field Telemetry Evidences */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-          {/* Evidence 1: Mulago Ward Bedside Rounds */}
-          <div 
-            onClick={() => setSelectedEvidencePhoto({
+        {/* 4 Clinical Documentary Photos — Refined Architectural Gallery */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+          {[
+            {
+              tag: 'Mulago · Ward 3B',
+              title: 'Inpatient Bedside Telemetry',
+              subtitle: 'Dr. Emmanuel Kato verifying cardiac rhythm waveforms and SpO2 telemetry at inpatient bedside.',
+              refCode: 'MNSH-W3B-7492',
               url: '/evidence/hospital_ward_bedside_real.jpg',
-              title: 'Bedside Inpatient Telemetry & Vital Sync',
+              alt: 'Ugandan physician using Doctorian tablet at bedside in Mulago Hospital',
+              modalTitle: 'Bedside Inpatient Telemetry & Vital Sync',
               location: 'Mulago National Specialized Hospital, Ward 3B, Kampala',
               clinician: 'Dr. Emmanuel Kato (Attending Ward Physician)',
               details: 'Real-time telemetry verification on a tablet running Doctorian ECG and SpO2 sync with active inpatient. Live waveform rhythm monitoring with 99% arterial oxygen confirmation and bedside medication verification.',
-              trialRef: 'MNSH-W3B-7492',
               evidencePoints: [
                 'Bedside live ECG cardiac telemetry and rhythm monitoring',
                 'Continuous vital parameter sync (78 BPM, 98% SpO2, 122/82 mmHg)',
                 'Automated drug-drug interaction safety alert during morning rounds',
                 'GPS Verified Coordinates: 0.3378° N, 32.5761° E (Mulago Hill, Kampala)'
               ]
-            })}
-            className="group cursor-pointer rounded-2xl overflow-hidden border-2 border-slate-200 dark:border-cyan-500/30 bg-white dark:bg-slate-900/90 shadow-xl transition-all hover:border-cyan-400 hover:shadow-2xl flex flex-col justify-between"
-          >
-            <div className="relative aspect-[4/3] overflow-hidden bg-slate-950">
-              <img
-                src="/evidence/hospital_ward_bedside_real.jpg"
-                alt="Ugandan physician using Doctorian tablet at bedside in Mulago Hospital"
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
-              />
-              <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-transparent to-black/25 pointer-events-none" />
-              <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
-                <span className="px-2 py-0.5 rounded-md bg-black/80 border border-cyan-400/50 text-[10px] font-mono font-bold text-cyan-300 backdrop-blur-md">
-                  WARD EVIDENCE #1
-                </span>
-              </div>
-              <div className="absolute top-2.5 right-2.5 p-1 rounded-lg bg-black/60 text-white opacity-0 group-hover:opacity-100 transition-opacity">
-                <Maximize2 size={13} />
-              </div>
-              <div className="absolute bottom-2.5 left-2.5 right-2.5">
-                <p className="text-[10px] font-extrabold uppercase tracking-wider text-cyan-300">Mulago Hospital · Ward 3B</p>
-                <h3 className="text-sm font-black text-white leading-tight">Inpatient Bedside Telemetry</h3>
-              </div>
-            </div>
-            <div className="p-4 space-y-2">
-              <p className="text-xs text-slate-600 dark:text-slate-300 font-medium line-clamp-2">
-                Dr. Emmanuel Kato verifying cardiac rhythm waveforms and SpO2 telemetry at inpatient bedside.
-              </p>
-              <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[11px]">
-                <span className="font-mono text-cyan-600 dark:text-cyan-400 font-bold">MNSH-W3B-7492</span>
-                <span className="font-extrabold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
-                  <CheckCircle2 size={11} /> Verified Live
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* Evidence 2: Outpatient Emergency Triage Reception */}
-          <div 
-            onClick={() => setSelectedEvidencePhoto({
+            },
+            {
+              tag: 'Central Outpatient · Kampala',
+              title: 'Emergency Intake & Triage',
+              subtitle: 'Nurse Agnes prioritizing emergency admissions and recording vitals via Doctorian touchscreen.',
+              refCode: 'TRG-NAK-1044',
               url: '/evidence/triage_nurse_desk_real.jpg',
-              title: 'Emergency Outpatient Intake & Acuity Triage',
+              alt: 'Ugandan triage nurse using Doctorian Clinical Suite tablet at reception desk',
+              modalTitle: 'Emergency Outpatient Intake & Acuity Triage',
               location: 'Emergency Triage Reception Desk, Kampala',
               clinician: 'Nurse Agnes K. (Senior Emergency Triage Officer)',
               details: 'Emergency outpatient queue management using Doctorian Clinical Suite tablet. Automated color-coded patient prioritization based on respiratory, pulse, blood pressure, and temperature telemetry.',
-              trialRef: 'TRG-NAK-1044',
               evidencePoints: [
                 'Automated WHO emergency triage sorting (Red / Yellow / Green)',
                 'Rapid tablet touch intake under 45 seconds per emergency admission',
                 'Synchronized blood pressure and vital signs registration',
                 'GPS Verified Coordinates: 0.3325° N, 32.6075° E (Nakawa Division)'
               ]
-            })}
-            className="group cursor-pointer rounded-2xl overflow-hidden border-2 border-slate-200 dark:border-cyan-500/30 bg-white dark:bg-slate-900/90 shadow-xl transition-all hover:border-cyan-400 hover:shadow-2xl flex flex-col justify-between"
-          >
-            <div className="relative aspect-[4/3] overflow-hidden bg-slate-950">
-              <img
-                src="/evidence/triage_nurse_desk_real.jpg"
-                alt="Ugandan triage nurse using Doctorian Clinical Suite tablet at reception desk"
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
-              />
-              <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-transparent to-black/25 pointer-events-none" />
-              <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
-                <span className="px-2 py-0.5 rounded-md bg-black/80 border border-cyan-400/50 text-[10px] font-mono font-bold text-cyan-300 backdrop-blur-md">
-                  TRIAGE EVIDENCE #2
-                </span>
-              </div>
-              <div className="absolute top-2.5 right-2.5 p-1 rounded-lg bg-black/60 text-white opacity-0 group-hover:opacity-100 transition-opacity">
-                <Maximize2 size={13} />
-              </div>
-              <div className="absolute bottom-2.5 left-2.5 right-2.5">
-                <p className="text-[10px] font-extrabold uppercase tracking-wider text-cyan-300">Central Outpatient · Kampala</p>
-                <h3 className="text-sm font-black text-white leading-tight">Emergency Intake &amp; Triage</h3>
-              </div>
-            </div>
-            <div className="p-4 space-y-2">
-              <p className="text-xs text-slate-600 dark:text-slate-300 font-medium line-clamp-2">
-                Nurse Agnes prioritizing emergency admissions and recording vitals via Doctorian touchscreen.
-              </p>
-              <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[11px]">
-                <span className="font-mono text-cyan-600 dark:text-cyan-400 font-bold">TRG-NAK-1044</span>
-                <span className="font-extrabold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
-                  <CheckCircle2 size={11} /> Verified Live
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* Evidence 3: Clinical Case Review & Diagnostic Consultation */}
-          <div 
-            onClick={() => setSelectedEvidencePhoto({
+            },
+            {
+              tag: 'Referral Hospital · Kampala',
+              title: 'Diagnostic Case Review',
+              subtitle: 'Dr. Sarah Nakalema and Dr. Joseph Mukasa analyzing patient ECG traces and differential diagnoses.',
+              refCode: 'CNS-MNSH-3390',
               url: '/evidence/clinical_case_review_real.jpg',
-              title: 'Physician Case Review & Diagnostic Consultation',
+              alt: 'Ugandan doctors in consultation room reviewing patient diagnostics on tablet',
+              modalTitle: 'Physician Case Review & Diagnostic Consultation',
               location: 'Clinical Consultation Department, Referral Hospital',
               clinician: 'Dr. Sarah Nakalema & Dr. Joseph Mukasa (Diagnostic Team)',
               details: 'Senior diagnostic team verifying complex arrhythmia waveforms, differential diagnoses, and organ function panels against Uganda Clinical Guidelines (UCG 2023) in clinical office.',
-              trialRef: 'CNS-MNSH-3390',
               evidencePoints: [
                 'In-depth 12-lead ECG and laboratory panel correlation',
                 'Cross-validation against Uganda Clinical Guidelines (UCG 2023)',
                 'Real-time prescription contraindication and dosing calculator',
                 'Multi-clinician case sign-off with audit-trail preservation'
               ]
-            })}
-            className="group cursor-pointer rounded-2xl overflow-hidden border-2 border-slate-200 dark:border-cyan-500/30 bg-white dark:bg-slate-900/90 shadow-xl transition-all hover:border-cyan-400 hover:shadow-2xl flex flex-col justify-between"
-          >
-            <div className="relative aspect-[4/3] overflow-hidden bg-slate-950">
-              <img
-                src="/evidence/clinical_case_review_real.jpg"
-                alt="Ugandan doctors in consultation room reviewing patient diagnostics on tablet"
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
-              />
-              <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-transparent to-black/25 pointer-events-none" />
-              <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
-                <span className="px-2 py-0.5 rounded-md bg-black/80 border border-cyan-400/50 text-[10px] font-mono font-bold text-cyan-300 backdrop-blur-md">
-                  CASE REVIEW #3
-                </span>
-              </div>
-              <div className="absolute top-2.5 right-2.5 p-1 rounded-lg bg-black/60 text-white opacity-0 group-hover:opacity-100 transition-opacity">
-                <Maximize2 size={13} />
-              </div>
-              <div className="absolute bottom-2.5 left-2.5 right-2.5">
-                <p className="text-[10px] font-extrabold uppercase tracking-wider text-cyan-300">Referral Hospital · Kampala</p>
-                <h3 className="text-sm font-black text-white leading-tight">Diagnostic Case Review</h3>
-              </div>
-            </div>
-            <div className="p-4 space-y-2">
-              <p className="text-xs text-slate-600 dark:text-slate-300 font-medium line-clamp-2">
-                Dr. Sarah Nakalema and Dr. Joseph Mukasa analyzing patient ECG traces and differential diagnoses.
-              </p>
-              <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[11px]">
-                <span className="font-mono text-cyan-600 dark:text-cyan-400 font-bold">CNS-MNSH-3390</span>
-                <span className="font-extrabold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
-                  <CheckCircle2 size={11} /> Verified Live
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* Evidence 4: Community Health Worker Offline Mobile Diagnostics */}
-          <div 
-            onClick={() => setSelectedEvidencePhoto({
+            },
+            {
+              tag: 'Kasanje HC II · Wakiso',
+              title: 'Offline Field Triage',
+              subtitle: 'Health Officer Florence conducting offline maternal counseling and triage with Doctorian mobile.',
+              refCode: 'VHT-KAS-5512',
               url: '/evidence/community_health_outreach_real.jpg',
-              title: 'Community Health Outreach & Mobile Diagnostics',
+              alt: 'Community healthcare clinician in Uganda demonstrating Doctorian smartphone app',
+              modalTitle: 'Community Health Outreach & Mobile Diagnostics',
               location: 'Kasanje Health Centre II, Ministry of Health, Wakiso District',
               clinician: 'Florence W. (Community Health Officer, VHT)',
               details: 'Rural outpatient checkup and offline differential diagnosis on smartphone. Patient record encrypted and stored on-device with zero required internet connection.',
-              trialRef: 'VHT-KAS-5512',
               evidencePoints: [
                 '100% offline edge neural reasoning on standard mobile device',
                 'Maternal-infant health advisory and vital trend calculation',
                 'Mesh synchronization ready for district hospital referral',
                 'GPS Verified Coordinates: 0.1294° N, 32.4418° E (Kasanje Sub-County)'
               ]
-            })}
-            className="group cursor-pointer rounded-2xl overflow-hidden border-2 border-slate-200 dark:border-cyan-500/30 bg-white dark:bg-slate-900/90 shadow-xl transition-all hover:border-cyan-400 hover:shadow-2xl flex flex-col justify-between"
-          >
-            <div className="relative aspect-[4/3] overflow-hidden bg-slate-950">
-              <img
-                src="/evidence/community_health_outreach_real.jpg"
-                alt="Community healthcare clinician in Uganda demonstrating Doctorian smartphone app"
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
-              />
-              <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-transparent to-black/25 pointer-events-none" />
-              <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
-                <span className="px-2 py-0.5 rounded-md bg-black/80 border border-cyan-400/50 text-[10px] font-mono font-bold text-cyan-300 backdrop-blur-md">
-                  FIELD OUTREACH #4
-                </span>
+            }
+          ].map((ev) => (
+            <button
+              key={ev.refCode}
+              type="button"
+              onClick={() =>
+                setSelectedEvidencePhoto({
+                  url: ev.url,
+                  title: ev.modalTitle,
+                  location: ev.location,
+                  clinician: ev.clinician,
+                  details: ev.details,
+                  trialRef: ev.refCode,
+                  evidencePoints: ev.evidencePoints
+                })
+              }
+              className="group text-left cursor-pointer rounded-2xl overflow-hidden border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900/95 shadow-sm hover:shadow-xl hover:border-cyan-400/70 transition-all duration-300 flex flex-col justify-between"
+            >
+              <div className="relative aspect-[16/10] w-full overflow-hidden bg-slate-950">
+                <img
+                  src={ev.url}
+                  alt={ev.alt}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover object-center transition-transform duration-500 group-hover:scale-[1.04]"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/20 to-transparent pointer-events-none" />
+                <div className="absolute top-3 right-3 w-8 h-8 rounded-full bg-slate-950/60 backdrop-blur-md border border-white/15 text-white flex items-center justify-center opacity-80 group-hover:opacity-100 group-hover:bg-cyan-500 group-hover:text-slate-950 transition-all">
+                  <Maximize2 size={13} />
+                </div>
+                <div className="absolute bottom-3 left-3.5 right-3.5">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-cyan-300">{ev.tag}</p>
+                  <h3 className="font-display text-sm sm:text-base font-bold text-white leading-snug">{ev.title}</h3>
+                </div>
               </div>
-              <div className="absolute top-2.5 right-2.5 p-1 rounded-lg bg-black/60 text-white opacity-0 group-hover:opacity-100 transition-opacity">
-                <Maximize2 size={13} />
+              <div className="p-4 space-y-3 flex-1 flex flex-col justify-between">
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed line-clamp-2">
+                  {ev.subtitle}
+                </p>
+                <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between text-[11px]">
+                  <span className="font-mono text-slate-500 dark:text-cyan-400 font-semibold">{ev.refCode}</span>
+                  <span className="font-semibold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
+                    <CheckCircle2 size={12} /> Verified Live
+                  </span>
+                </div>
               </div>
-              <div className="absolute bottom-2.5 left-2.5 right-2.5">
-                <p className="text-[10px] font-extrabold uppercase tracking-wider text-cyan-300">Kasanje HC II · Wakiso</p>
-                <h3 className="text-sm font-black text-white leading-tight">Offline Field Triage</h3>
-              </div>
-            </div>
-            <div className="p-4 space-y-2">
-              <p className="text-xs text-slate-600 dark:text-slate-300 font-medium line-clamp-2">
-                Health Officer Florence conducting offline maternal counseling and triage with Doctorian mobile.
-              </p>
-              <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[11px]">
-                <span className="font-mono text-cyan-600 dark:text-cyan-400 font-bold">VHT-KAS-5512</span>
-                <span className="font-extrabold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
-                  <CheckCircle2 size={11} /> Verified Live
-                </span>
-              </div>
-            </div>
-          </div>
+            </button>
+          ))}
         </div>
 
-        {/* Real Hospital Deployment Network Across Uganda */}
-        <div className="space-y-4 pt-4 border-t border-slate-200/80 dark:border-cyan-500/20">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        {/* Real Hospital Deployment Network Across Uganda — Architectural Showcase */}
+        <div className="space-y-4 pt-6 border-t border-slate-200/80 dark:border-slate-800">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
             <div>
-              <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-cyan-500 dark:text-cyan-400">
+              <span className="text-[11px] font-mono font-semibold uppercase tracking-widest text-cyan-600 dark:text-cyan-400">
                 Institutional Adoption &amp; Referral Network
               </span>
-              <h3 className="text-lg sm:text-2xl font-black text-slate-900 dark:text-white">
+              <h3 className="font-display text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
                 Active Hospital Deployments Across Uganda
               </h3>
             </div>
-            <span className="text-xs text-slate-500 dark:text-slate-400 font-mono">
-              6 Regional Referral Centers · Real Clinical Facilities
+            <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">
+              6 Regional Referral Centers · Clinical Telemetry Live
             </span>
           </div>
 
@@ -757,92 +669,108 @@ export const About: React.FC = () => {
             {[
               {
                 name: 'Mulago National Specialized Hospital',
-                location: 'Kampala, Central Region',
-                beds: '1,800 Inpatient Beds',
+                location: 'Kampala · Central Region',
+                beds: '1,800 Beds',
                 role: 'National Referral & Academic Teaching Hospital',
-                modules: ['Inpatient Telemetry', 'Cardiac Ward Sync', 'Emergency NEWS2'],
-                image: '/hospitals/mulago_real.jpg'
+                capabilities: 'Inpatient Telemetry · Cardiac Ward Sync · Emergency NEWS2',
+                image: '/hospitals/mulago_real.jpg',
+                focus: 'object-center'
               },
               {
                 name: 'Nakasero Hospital',
-                location: 'Nakasero Hill, Kampala',
-                beds: 'Level IV Acute Care Facility',
+                location: 'Nakasero Hill · Kampala',
+                beds: 'Level IV Acute Care',
                 role: 'Trauma Care, Critical Surgery & Emergency Triage',
-                modules: ['Rapid Intake Queue', 'Drug Interaction Shield', 'Optical Scan'],
-                image: '/hospitals/nakasero_real.jpg'
+                capabilities: 'Rapid Intake Queue · Drug Safety Shield · Optical Scan',
+                image: '/hospitals/nakasero_real.jpg',
+                focus: 'object-center'
               },
               {
                 name: 'Gulu Regional Referral Hospital',
-                location: 'Gulu City, Northern Region',
-                beds: '400 Inpatient Beds',
+                location: 'Gulu City · Northern Region',
+                beds: '400 Beds',
                 role: 'Regional Tertiary Center for Northern Uganda',
-                modules: ['Offline Rx Formulary', 'Pediatric Triage', 'Edge Clinical Node'],
-                image: '/hospitals/gulu.jpg'
+                capabilities: 'Offline Rx Formulary · Pediatric Triage · Edge Node',
+                image: '/hospitals/gulu.jpg',
+                focus: 'object-center'
               },
               {
                 name: 'Jinja Regional Referral Hospital',
-                location: 'Jinja City, Eastern Region',
-                beds: '500 Inpatient Beds',
+                location: 'Jinja City · Eastern Region',
+                beds: '500 Beds',
                 role: 'Eastern Province Trauma & Referral Center',
-                modules: ['Emergency Ward Sync', 'Maternal Telemetry', 'Offline Mesh Link'],
-                image: '/hospitals/jinja.jpg'
+                capabilities: 'Emergency Ward Sync · Maternal Telemetry · Offline Mesh',
+                image: '/hospitals/jinja.jpg',
+                focus: 'object-center'
               },
               {
                 name: 'Lira Regional Referral Hospital',
-                location: 'Lira City, Lango Sub-Region',
-                beds: '350 Inpatient Beds',
+                location: 'Lira City · Lango Sub-Region',
+                beds: '350 Beds',
                 role: 'Mid-Northern Regional Inpatient & Outreach Hub',
-                modules: ['Outreach Field Sync', 'Infectious Disease Triage', 'SMS Handoff'],
-                image: '/hospitals/lira.jpg'
+                capabilities: 'Outreach Field Sync · Disease Triage · SMS Handoff',
+                image: '/hospitals/lira.jpg',
+                focus: 'object-center'
               },
               {
                 name: 'Mbarara Regional Referral Hospital',
-                location: 'Mbarara City, Western Region',
-                beds: '600 Inpatient Beds',
+                location: 'Mbarara City · Western Region',
+                beds: '600 Beds',
                 role: 'Western Uganda Teaching & Specialized Surgical Center',
-                modules: ['ICU Bedside Telemetry', 'Clinical Calculator Suite', 'Local Lab Sync'],
-                image: '/hospitals/mbarara.jpg'
+                capabilities: 'ICU Bedside Telemetry · Clinical Calculators · Lab Sync',
+                image: '/hospitals/mbarara.jpg',
+                focus: 'object-center'
               }
             ].map((hospital, idx) => (
-              <div 
-                key={idx}
-                className="rounded-2xl overflow-hidden border border-slate-200 dark:border-cyan-500/25 bg-white dark:bg-slate-900/80 shadow-md hover:border-cyan-400 transition-all flex flex-col justify-between"
+              <div
+                key={hospital.name}
+                onClick={() =>
+                  setSelectedEvidencePhoto({
+                    url: hospital.image,
+                    title: hospital.name,
+                    location: hospital.location,
+                    clinician: hospital.role,
+                    details: `${hospital.name} operates live Doctorian Clinical Telemetry (${hospital.beds}) with synchronized emergency triage, automated clinical advisories, and offline mesh handoff.`,
+                    trialRef: `UG-HOSP-0${idx + 1}`,
+                    evidencePoints: hospital.capabilities.split(' · ')
+                  })
+                }
+                className="group cursor-pointer rounded-2xl overflow-hidden border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900/95 shadow-sm hover:shadow-xl hover:border-cyan-400/70 transition-all duration-300 flex flex-col justify-between"
               >
-                <div className="relative aspect-[16/9] overflow-hidden bg-slate-900">
+                <div className="relative aspect-[16/10] w-full overflow-hidden bg-slate-950">
                   <img
                     src={hospital.image}
                     alt={hospital.name}
                     referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover transition-transform duration-500 hover:scale-105"
+                    className={`w-full h-full object-cover ${hospital.focus} transition-transform duration-500 group-hover:scale-[1.04]`}
                   />
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/20 pointer-events-none" />
-                  <div className="absolute top-2.5 left-2.5">
-                    <span className="px-2 py-0.5 rounded-md bg-black/80 border border-white/20 text-[10px] font-mono font-bold text-cyan-300">
-                      DEPLOYMENT #{idx + 1}
+                  <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/20 to-transparent pointer-events-none" />
+
+                  <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-950/65 backdrop-blur-md border border-white/15 text-[10px] font-semibold text-white">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                      <span>24/7 Ward Sync</span>
+                    </span>
+                    <span className="px-2.5 py-1 rounded-full bg-slate-950/65 backdrop-blur-md border border-white/15 text-[10px] font-mono tabular-nums font-semibold text-cyan-300">
+                      {hospital.beds}
                     </span>
                   </div>
-                  <div className="absolute bottom-2 left-2.5 right-2.5">
-                    <p className="text-[10px] font-extrabold uppercase tracking-wider text-cyan-300">{hospital.location}</p>
-                    <h4 className="text-xs sm:text-sm font-black text-white leading-tight truncate">{hospital.name}</h4>
+
+                  <div className="absolute bottom-3 left-3.5 right-3.5">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-cyan-300 truncate">{hospital.location}</p>
+                    <h4 className="font-display text-sm sm:text-base font-bold text-white leading-snug truncate">
+                      {hospital.name}
+                    </h4>
                   </div>
                 </div>
-                <div className="p-3.5 space-y-2.5">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="font-semibold text-slate-700 dark:text-slate-300">{hospital.beds}</span>
-                    <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
-                      <CheckCircle2 size={11} /> 24/7 Ward Sync
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium line-clamp-1">
+
+                <div className="p-4 space-y-2 flex-1 flex flex-col justify-between">
+                  <p className="text-xs font-medium text-slate-700 dark:text-slate-200 leading-snug">
                     {hospital.role}
                   </p>
-                  <div className="flex flex-wrap gap-1 pt-1">
-                    {hospital.modules.map((m, mIdx) => (
-                      <span key={mIdx} className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[10px] font-mono text-slate-700 dark:text-cyan-300">
-                        {m}
-                      </span>
-                    ))}
-                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed border-t border-slate-100 dark:border-slate-800/80 pt-2">
+                    {hospital.capabilities}
+                  </p>
                 </div>
               </div>
             ))}

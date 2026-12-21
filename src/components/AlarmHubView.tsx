@@ -7,7 +7,15 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { api } from '../api';
-import { triggerDoctorMentorCallAlarm, type CallAlarmTargetRole } from '../utils/doctorMentorAlarmEngine';
+import {
+  triggerDoctorMentorCallAlarm,
+  getAutoGuardianConfig,
+  saveAutoGuardianConfig,
+  launchNativePhoneDial,
+  type AutoGuardianConfig,
+  type CallAlarmTargetRole
+} from '../utils/doctorMentorAlarmEngine';
+import { speechEngine } from '../utils/speechEngine';
 
 const checkAppOffline = (): boolean =>
   typeof window !== 'undefined' &&
@@ -90,18 +98,110 @@ export const AlarmHubView: React.FC<AlarmHubViewProps> = ({
   const [callAlarmLogs, setCallAlarmLogs] = useState<any[]>([]);
   const [realSmsLogs, setRealSmsLogs] = useState<any[]>([]);
   const [alarmDispatchNotice, setAlarmDispatchNotice] = useState<string | null>(null);
+  const [guardianCfg, setGuardianCfg] = useState<AutoGuardianConfig>(() => getAutoGuardianConfig(user));
+  const [directPhoneInput, setDirectPhoneInput] = useState<string>(() => getAutoGuardianConfig(user).directAlarmPhone);
+  const [isSavingDirectPhone, setIsSavingDirectPhone] = useState<boolean>(false);
+  const [isTestingAiVoice, setIsTestingAiVoice] = useState<boolean>(false);
 
   const isClinicianUser = Boolean(user?.role && ['doctor', 'nurse', 'hospital_admin', 'admin'].includes(user.role));
 
+  const updateGuardianSetting = (partial: Partial<AutoGuardianConfig>) => {
+    const next = saveAutoGuardianConfig(partial);
+    setGuardianCfg(next);
+  };
+
+  const handleSaveDirectPhone = async () => {
+    const clean = directPhoneInput.trim();
+    setIsSavingDirectPhone(true);
+    try {
+      const res = await api.alerts.saveDirectPhoneConfig(clean);
+      const saved = res.directAlarmPhone || clean;
+      setDirectPhoneInput(saved);
+      updateGuardianSetting({ directAlarmPhone: saved });
+      setAlarmDispatchNotice(
+        saved
+          ? `Direct App Telephone target saved: ${saved}. Alarms will dispatch directly to this number.`
+          : 'Direct App Telephone target cleared.'
+      );
+    } catch (err: any) {
+      setAlarmDispatchNotice(err?.message || 'Could not save direct telephone number.');
+    } finally {
+      setIsSavingDirectPhone(false);
+    }
+  };
+
+  const handleDirectTelephoneAlarm = async () => {
+    const targetPhone = directPhoneInput.trim() || guardianCfg.directAlarmPhone.trim();
+    if (!targetPhone) {
+      setAlarmDispatchNotice('Enter a Telephone Number first to dispatch a direct app-to-phone alarm.');
+      return;
+    }
+    if (isRingingAlarm) return;
+    setIsRingingAlarm(true);
+    setAlarmDispatchNotice(null);
+    try {
+      updateGuardianSetting({ directAlarmPhone: targetPhone });
+      void api.alerts.saveDirectPhoneConfig(targetPhone).catch(() => {});
+      const res = await triggerDoctorMentorCallAlarm({
+        targetRole: 'both',
+        directPhone: targetPhone,
+        directOnly: true,
+        senderName: user?.displayName || 'Doctorian Station',
+        priority: 'stat_emergency',
+        reason: alarmReason || `Direct Telephone Clinical Alarm for ${targetPhone}`,
+        vitals: vitals
+          ? {
+              heartRate: vitals.heartRate,
+              spo2: vitals.spo2,
+              temperature: vitals.temperature,
+              systolicBP: vitals.systolicBP
+            }
+          : null,
+        autoEscalateSeconds: 0,
+        triggerNativeDial: guardianCfg.autoDialNativePhone
+      });
+      addAlarmLog('high', 'Direct Telephone Alarm', targetPhone, `${res.alarm.voiceProvider || targetPhone}: ${alarmReason}`);
+      setAlarmDispatchNotice(
+        `Direct App Alarm dispatched to ${targetPhone} (Room ${res.alarm.roomId}, ${res.smsCount} carrier SMS${res.offline ? ', Offline/Native Tel queued' : ''}).`
+      );
+      void loadLiveAlarmFeeds();
+    } finally {
+      setIsRingingAlarm(false);
+    }
+  };
+
+  const handleTestNetworkAiVoice = () => {
+    setIsTestingAiVoice(true);
+    const vitalsMsg = vitals
+      ? `Current live vitals show heart rate ${Math.round(vitals.heartRate)} beats per minute, oxygen saturation ${Math.round(vitals.spo2)} percent, temperature ${Number(vitals.temperature).toFixed(1)} degrees Celsius.`
+      : 'Automated continuous telemetry monitoring is active.';
+    const targetMsg = directPhoneInput.trim()
+      ? ` Direct emergency alarm calls are routed to ${directPhoneInput.trim()}.`
+      : '';
+    speechEngine.speak(
+      `Hello, this is Doctorian Clinical AI speaking through the network voice system. ${vitalsMsg}${targetMsg}`,
+      {
+        style: 'Clear, warm, trustworthy medical clinician',
+        onEnd: () => setIsTestingAiVoice(false),
+        onError: () => setIsTestingAiVoice(false)
+      }
+    );
+  };
+
   const loadLiveAlarmFeeds = async () => {
     try {
-      const [alarms, logs, roster] = await Promise.all([
+      const [alarms, logs, roster, phoneCfg] = await Promise.all([
         api.alerts.listDoctorMentorAlarms(),
         api.telephony.getLogs().catch(() => []),
-        api.alerts.listOnDutyDoctors().catch(() => null)
+        api.alerts.listOnDutyDoctors().catch(() => null),
+        api.alerts.getDirectPhoneConfig().catch(() => null)
       ]);
       setCallAlarmLogs(Array.isArray(alarms) ? alarms.slice(0, 10) : []);
       setRealSmsLogs(Array.isArray(logs) ? logs.slice(0, 12) : []);
+      if (phoneCfg?.directAlarmPhone && !directPhoneInput) {
+        setDirectPhoneInput(phoneCfg.directAlarmPhone);
+        updateGuardianSetting({ directAlarmPhone: phoneCfg.directAlarmPhone });
+      }
       if (roster) {
         setOnDutyDoctors(roster.doctors || []);
         setOnDutyCount(roster.onDutyCount || 0);
@@ -156,6 +256,7 @@ export const AlarmHubView: React.FC<AlarmHubViewProps> = ({
         mentorUserId: mentorUserId || undefined,
         mentorName: mentorName.trim() || undefined,
         mentorPhone: mentorPhone.trim() || undefined,
+        directPhone: directPhoneInput.trim() || guardianCfg.directAlarmPhone || undefined,
         senderName: user?.displayName || 'Patient Monitor',
         priority: 'stat_emergency',
         reason: alarmReason,
@@ -306,6 +407,121 @@ export const AlarmHubView: React.FC<AlarmHubViewProps> = ({
 
   return (
     <div className="space-y-8 animate-fade-in text-slate-900 dark:text-slate-100">
+      {/* Direct App-to-Telephone Alarm & Autonomous Operation Center */}
+      <div className="bg-white dark:bg-slate-900 rounded-[2.5rem] p-6 sm:p-8 border-2 border-emerald-500/25 dark:border-emerald-500/30 shadow-xl space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="p-3 bg-emerald-600 text-white rounded-2xl shadow-lg shadow-emerald-600/25">
+              <Smartphone size={22} />
+            </div>
+            <div>
+              <h3 className="text-lg font-black uppercase tracking-tight">Direct Telephone Alarm &amp; Auto Guardian</h3>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 font-semibold">
+                Rings &amp; messages your designated telephone number directly, talks over network AI voice, and monitors vitals automatically
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleTestNetworkAiVoice}
+            className="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-700 text-white text-xs font-black uppercase tracking-wider flex items-center gap-2 self-start sm:self-auto cursor-pointer shadow-md"
+          >
+            <Volume2 size={15} className={isTestingAiVoice ? 'animate-pulse' : ''} />
+            <span>{isTestingAiVoice ? 'AI Speaking...' : 'Test Network AI Voice'}</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
+          <label className="lg:col-span-5 space-y-1 text-xs">
+            <span className="text-[10px] font-black uppercase text-slate-400">Direct Alarm Telephone Number</span>
+            <input
+              type="tel"
+              value={directPhoneInput}
+              onChange={(e) => setDirectPhoneInput(e.target.value)}
+              placeholder="+256 7XX XXX XXX"
+              className="w-full px-4 py-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm font-mono font-bold outline-none focus:border-emerald-500"
+            />
+          </label>
+          <div className="lg:col-span-7 flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={isSavingDirectPhone}
+              onClick={() => void handleSaveDirectPhone()}
+              className="px-4 py-3 rounded-xl bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs font-black uppercase tracking-wider cursor-pointer"
+            >
+              {isSavingDirectPhone ? 'Saving...' : 'Save Telephone'}
+            </button>
+            <button
+              type="button"
+              disabled={isRingingAlarm}
+              onClick={() => void handleDirectTelephoneAlarm()}
+              className="flex-1 min-w-[180px] px-4 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer shadow-md"
+            >
+              <PhoneCall size={15} />
+              <span>Alarm Telephone Now</span>
+            </button>
+            {directPhoneInput.trim() && (
+              <button
+                type="button"
+                onClick={() => launchNativePhoneDial(directPhoneInput.trim())}
+                className="px-4 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black uppercase tracking-wider flex items-center gap-1.5 cursor-pointer shadow-md"
+              >
+                <PhoneCall size={14} />
+                <span>Dial</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
+          {[
+            {
+              key: 'autoMonitoringEnabled' as const,
+              label: 'Auto Startup Monitor',
+              desc: 'Run sensor & vitals guardian continuously',
+              active: guardianCfg.autoMonitoringEnabled
+            },
+            {
+              key: 'autoDirectPhoneAlarm' as const,
+              label: 'Auto-Alarm Telephone',
+              desc: 'Dispatch alarm directly to phone on breach',
+              active: guardianCfg.autoDirectPhoneAlarm
+            },
+            {
+              key: 'autoAiVoiceBriefing' as const,
+              label: 'Network AI Voice Talk',
+              desc: 'AI speaks live clinical briefings via network',
+              active: guardianCfg.autoAiVoiceBriefing
+            },
+            {
+              key: 'autoDialNativePhone' as const,
+              label: 'Auto-Launch Dialer',
+              desc: 'Open native tel: call on STAT emergency',
+              active: guardianCfg.autoDialNativePhone
+            }
+          ].map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              onClick={() => updateGuardianSetting({ [item.key]: !item.active })}
+              className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer ${
+                item.active
+                  ? 'bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-300 dark:border-emerald-700'
+                  : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 opacity-80'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-black text-slate-900 dark:text-white">{item.label}</span>
+                <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${item.active ? 'bg-emerald-600 text-white' : 'bg-slate-300 dark:bg-slate-700 text-slate-700 dark:text-slate-300'}`}>
+                  {item.active ? 'AUTO ON' : 'OFF'}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">{item.desc}</p>
+            </button>
+          ))}
+        </div>
+      </div>
+
       {/* Live Private On-Duty Doctor & Registered Patient Mentor Call Alarm Console */}
       <div className="bg-white dark:bg-slate-900 rounded-[2.5rem] p-6 sm:p-8 border-2 border-rose-500/20 dark:border-rose-500/30 shadow-xl space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">

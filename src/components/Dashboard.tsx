@@ -3,7 +3,6 @@ import { motion, AnimatePresence } from 'motion/react';
 import { 
   Activity, 
   Search, 
-  Bell, 
   Moon, 
   Sun, 
   Calendar, 
@@ -12,7 +11,6 @@ import {
   Clock, 
   Pill, 
   FlaskConical, 
-  ArrowUpRight, 
   ChevronRight, 
   Send, 
   Mic, 
@@ -31,7 +29,6 @@ import {
   Droplet, 
   Wind, 
   Cpu, 
-  Wifi, 
   WifiOff, 
   Lock, 
   Globe, 
@@ -67,7 +64,7 @@ import {
   CreditCard,
   ShieldCheck as AdminShield,
   Smartphone,
-  Play
+  Lightbulb
 } from 'lucide-react';
 import { Vitals, HealthStatus } from '../hooks/useArduino';
 import { HospitalLocationGuideModal } from './HospitalLocationGuideModal';
@@ -77,6 +74,30 @@ import { useAppLanguage } from '../utils/translations';
 
 const DoctorianVideoConsultationModal = React.lazy(() => import('./DoctorianVideoConsultationModal'));
 const DoctorianVoiceCallModal = React.lazy(() => import('./DoctorianVoiceCallModal'));
+
+const formatEatClock = (date: Date) =>
+  new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Africa/Kampala',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: true,
+  }).format(date);
+
+const LiveEatClock: React.FC<{ className?: string }> = React.memo(({ className = '' }) => {
+  const [timeStr, setTimeStr] = useState(() => formatEatClock(new Date()));
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (!document.hidden) {
+        setTimeStr(formatEatClock(new Date()));
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  return <span className={className}>{timeStr} EAT</span>;
+});
 
 interface DashboardProps {
   onNavigate: (view: any) => void;
@@ -93,7 +114,7 @@ interface DashboardProps {
   currentLanguage?: string;
 }
 
-export const Dashboard: React.FC<DashboardProps> = ({ 
+export const Dashboard: React.FC<DashboardProps> = React.memo(({ 
   onNavigate, 
   user, 
   aiInsight, 
@@ -167,7 +188,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
     }, 20000);
     return () => clearInterval(timer);
   }, [isAdvisoryPaused]);
-  const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
+  const [isHandoverModalOpen, setIsHandoverModalOpen] = useState(false);
   const [isVideoModalOpen, setIsVideoModalOpen] = useState(false);
   const [isVoiceModalOpen, setIsVoiceModalOpen] = useState(false);
   const [isSensorModalOpen, setIsSensorModalOpen] = useState(false);
@@ -198,13 +219,15 @@ export const Dashboard: React.FC<DashboardProps> = ({
     togglePhonePedometer
   } = useLiveDashboardSummary(hospital.id, user?.id || user?.email || 'default-user');
 
-  // Real-time Clock following exact current time
-  const [currentTime, setCurrentTime] = useState(new Date());
+  // Minute-level clock for greeting time-of-day & date (isolated LiveEatClock handles second ticks)
+  const [currentTime, setCurrentTime] = useState(() => new Date());
 
   useEffect(() => {
     const timer = setInterval(() => {
-      setCurrentTime(new Date());
-    }, 1000);
+      if (!document.hidden) {
+        setCurrentTime(new Date());
+      }
+    }, 60000);
     return () => clearInterval(timer);
   }, []);
 
@@ -218,8 +241,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
   // Selected Patient or Machine Hardware for Live Health Monitoring
   const [selectedPatientId, setSelectedPatientId] = useState<'sarah' | 'john' | 'mary' | 'machine'>('sarah');
 
-  // Patient profiles
-  const patientsData = {
+  // Memoized patient profiles
+  const patientsData = React.useMemo(() => ({
     sarah: {
       name: 'Sarah Nakato',
       id: 'PT-00124',
@@ -296,7 +319,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
         { time: '8PM', hr: vitals?.heartRate ?? 74, bp: vitals?.systolicBP ?? 120, temp: vitals?.temperature ?? 36.7 }
       ]
     }
-  };
+  }), [vitals]);
 
   const currentPatient = patientsData[selectedPatientId] || patientsData.sarah;
 
@@ -316,7 +339,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   }, []);
 
   // Build dynamic SVG waveform paths from selected patient or live sensor history
-  const chartPoints = (() => {
+  const chartPoints = React.useMemo(() => {
     if (selectedPatientId === 'machine' && history && history.length >= 2) {
       const slice = history.slice(-6);
       return slice.map((item, idx) => ({
@@ -327,31 +350,36 @@ export const Dashboard: React.FC<DashboardProps> = ({
       }));
     }
     return currentPatient.trendPoints;
-  })();
+  }, [selectedPatientId, history, currentPatient.trendPoints]);
 
-  const buildTrendPath = (values: number[], minVal: number, maxVal: number) => {
-    const xs = [10, 66, 122, 178, 234, 290];
-    const span = Math.max(1, maxVal - minVal);
-    return values
-      .slice(0, 6)
-      .map((val, i) => {
-        const clamped = Math.max(minVal, Math.min(maxVal, val));
-        const y = 70 - ((clamped - minVal) / span) * 54;
-        return `${i === 0 ? 'M' : 'L'}${xs[i] ?? 290},${y.toFixed(1)}`;
-      })
-      .join(' ');
-  };
+  const { hrDots, hrTrendPath, bpTrendPath, tempTrendPath } = React.useMemo(() => {
+    const buildTrendPath = (values: number[], minVal: number, maxVal: number) => {
+      const xs = [10, 66, 122, 178, 234, 290];
+      const span = Math.max(1, maxVal - minVal);
+      return values
+        .slice(0, 6)
+        .map((val, i) => {
+          const clamped = Math.max(minVal, Math.min(maxVal, val));
+          const y = 70 - ((clamped - minVal) / span) * 54;
+          return `${i === 0 ? 'M' : 'L'}${xs[i] ?? 290},${y.toFixed(1)}`;
+        })
+        .join(' ');
+    };
 
-  const hrDots = chartPoints.slice(0, 6).map((pt, i) => {
-    const xs = [10, 66, 122, 178, 234, 290];
-    const clamped = Math.max(50, Math.min(120, pt.hr));
-    const y = 70 - ((clamped - 50) / 70) * 54;
-    return { x: xs[i] ?? 290, y: Number(y.toFixed(1)) };
-  });
+    const dots = chartPoints.slice(0, 6).map((pt, i) => {
+      const xs = [10, 66, 122, 178, 234, 290];
+      const clamped = Math.max(50, Math.min(120, pt.hr));
+      const y = 70 - ((clamped - 50) / 70) * 54;
+      return { x: xs[i] ?? 290, y: Number(y.toFixed(1)) };
+    });
 
-  const hrTrendPath = buildTrendPath(chartPoints.map((p) => p.hr), 50, 120);
-  const bpTrendPath = buildTrendPath(chartPoints.map((p) => p.bp), 95, 160);
-  const tempTrendPath = buildTrendPath(chartPoints.map((p) => Number(p.temp) || 36.6), 35.5, 39.5);
+    return {
+      hrDots: dots,
+      hrTrendPath: buildTrendPath(chartPoints.map((p) => p.hr), 50, 120),
+      bpTrendPath: buildTrendPath(chartPoints.map((p) => p.bp), 95, 160),
+      tempTrendPath: buildTrendPath(chartPoints.map((p) => Number(p.temp) || 36.6), 35.5, 39.5)
+    };
+  }, [chartPoints]);
 
   // Reactive feedback state for feature clicks
   const [activeFeaturePulse, setActiveFeaturePulse] = useState<string | null>(null);
@@ -364,38 +392,30 @@ export const Dashboard: React.FC<DashboardProps> = ({
   };
 
   // Explicit East African Time (Africa/Kampala / UTC+3) helper
-  const getEatParts = (date: Date) => {
+  const { eatHour, todayFormatted } = React.useMemo(() => {
     const hourStr = new Intl.DateTimeFormat('en-US', {
       timeZone: 'Africa/Kampala',
       hour: 'numeric',
       hour12: false,
-    }).format(date);
-    const eatHour = (parseInt(hourStr, 10) || 0) % 24;
-    const eatTimeString = new Intl.DateTimeFormat('en-US', {
-      timeZone: 'Africa/Kampala',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hour12: true,
-    }).format(date);
+    }).format(currentTime);
+    const hour = (parseInt(hourStr, 10) || 0) % 24;
     const eatDateString = new Intl.DateTimeFormat('en-US', {
       timeZone: 'Africa/Kampala',
       weekday: 'short',
       month: 'short',
       day: 'numeric',
       year: 'numeric',
-    }).format(date);
-    return { eatHour, eatTimeString, eatDateString };
-  };
-
-  const { eatHour, eatTimeString: liveTimeString, eatDateString: todayFormatted } = getEatParts(currentTime);
+    }).format(currentTime);
+    return { eatHour: hour, todayFormatted: eatDateString };
+  }, [currentTime]);
 
   // Dynamic East African Time-aware greeting
-  const getGreetingData = (hour: number) => {
+  const greetingData = React.useMemo(() => {
     const firstName = user?.displayName || 'Akora Joseph';
-    if (hour >= 5 && hour < 12) {
+    if (eatHour >= 5 && eatHour < 12) {
       return {
         prefix: 'Good Morning,',
+        periodWord: 'Morning!',
         greeting: `Good Morning, ${firstName}!`,
         subtext: 'Energized for morning clinical rounds and patient care.',
         icon: Sunrise,
@@ -403,9 +423,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
         shift: 'Morning Ward Rounds',
         timeWindow: '05:00 - 11:59 EAT'
       };
-    } else if (hour >= 12 && hour < 17) {
+    } else if (eatHour >= 12 && eatHour < 17) {
       return {
         prefix: 'Good Afternoon,',
+        periodWord: 'Afternoon!',
         greeting: `Good Afternoon, ${firstName}!`,
         subtext: 'Active afternoon clinical consultations and diagnostic reviews.',
         icon: Sun,
@@ -413,9 +434,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
         shift: 'Afternoon Specialized Clinic',
         timeWindow: '12:00 - 16:59 EAT'
       };
-    } else if (hour >= 17 && hour < 21) {
+    } else if (eatHour >= 17 && eatHour < 21) {
       return {
         prefix: 'Good Evening,',
+        periodWord: 'Evening!',
         greeting: `Good Evening, ${firstName}!`,
         subtext: 'Evening clinical handovers, patient reviews, and treatment summaries.',
         icon: Sunset,
@@ -426,6 +448,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
     } else {
       return {
         prefix: 'Good Night,',
+        periodWord: 'Night!',
         greeting: `Good Night, ${firstName}!`,
         subtext: '24/7 emergency telemetry and night on-call surveillance active.',
         icon: Moon,
@@ -434,9 +457,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
         timeWindow: '21:00 - 04:59 EAT'
       };
     }
-  };
-
-  const greetingData = getGreetingData(eatHour);
+  }, [eatHour, user?.displayName]);
 
   // AI Assistant Chat State
   const [chatMessages, setChatMessages] = useState<Array<{ sender: 'ai' | 'user'; text: string; structured?: any }>>([
@@ -599,6 +620,19 @@ export const Dashboard: React.FC<DashboardProps> = ({
     : 0;
   const labAbnormalPct = liveCounts && liveCounts.totalLabs > 0 ? Math.max(0, 100 - labNormalPct) : 0;
 
+  const acuityLabel = news2Score >= 5 ? 'High Acuity' : news2Score >= 3 ? 'Medium Alert' : 'Stable';
+  const acuityToneClass =
+    news2Score >= 5
+      ? 'text-rose-700 dark:text-rose-300'
+      : news2Score >= 3
+      ? 'text-amber-700 dark:text-amber-300'
+      : 'text-emerald-700 dark:text-emerald-300';
+
+  const adviceMarqueeText = React.useMemo(
+    () => HEALTH_ADVISORIES.map((item) => t(item)).join('   •   '),
+    [HEALTH_ADVISORIES, t]
+  );
+
   return (
     <div className="w-full doctorian-canvas text-slate-900 dark:text-slate-100 font-sans p-3 sm:p-5 lg:p-6 xl:p-8 space-y-5 transition-colors duration-300">
       <main className="w-full space-y-5 max-w-[1640px] mx-auto">
@@ -618,286 +652,128 @@ export const Dashboard: React.FC<DashboardProps> = ({
         </AnimatePresence>
 
         {/* ===================================================================== */}
-        {/* SCREEN 3: CENTERED LIVE EAST AFRICAN TIME GREETING & HEALTH OVERVIEW   */}
+        {/* COMPACT RECTANGULAR GREETINGS CARD WITH BREATHING CYBER LIGHT         */}
         {/* ===================================================================== */}
-        <section className="space-y-4">
-          {/* Cyber-Light Elevated Clinical Workstation Greeting Banner */}
-          <div className="relative overflow-hidden rounded-3xl border-2 border-cyan-400/80 dark:border-cyan-400/90 bg-gradient-to-br from-white/98 via-sky-50/90 to-slate-50/95 dark:from-[#081224]/98 dark:via-[#0c1c38]/98 dark:to-[#050d1a]/99 backdrop-blur-2xl shadow-[0_0_36px_-6px_rgba(6,182,212,0.45),0_18px_45px_-12px_rgba(14,45,98,0.3)] p-4 sm:p-6 space-y-4 transition-all group">
-            {/* Cyberpunk Optical Scanning Beam */}
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute top-0 left-0 right-0 h-[2.5px] bg-gradient-to-r from-transparent via-cyan-400 via-sky-300 to-transparent animate-pulse shadow-[0_0_12px_rgba(6,182,212,1)]"
-            />
-            {/* Cyber High-Tech Corner Brackets [ + ] */}
-            <div aria-hidden="true" className="pointer-events-none absolute top-2.5 left-2.5 w-4 h-4 border-t-2 border-l-2 border-cyan-400/90 shadow-[0_0_8px_rgba(6,182,212,0.8)]" />
-            <div aria-hidden="true" className="pointer-events-none absolute top-2.5 right-2.5 w-4 h-4 border-t-2 border-r-2 border-cyan-400/90 shadow-[0_0_8px_rgba(6,182,212,0.8)]" />
-            <div aria-hidden="true" className="pointer-events-none absolute bottom-2.5 left-2.5 w-4 h-4 border-b-2 border-l-2 border-cyan-400/90 shadow-[0_0_8px_rgba(6,182,212,0.8)]" />
-            <div aria-hidden="true" className="pointer-events-none absolute bottom-2.5 right-2.5 w-4 h-4 border-b-2 border-r-2 border-cyan-400/90 shadow-[0_0_8px_rgba(6,182,212,0.8)]" />
+        <section className="pt-0.5">
+          <div className="doctorian-greeting-cyber-shell">
+            <div className="doctorian-greeting-cyber-card">
+              <div aria-hidden="true" className="doctorian-greeting-cyber-beam" />
+              <div aria-hidden="true" className="doctorian-greeting-cyber-halo" />
 
-            {/* Cyber Grid Texture Overlay */}
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0 opacity-[0.06] dark:opacity-[0.14] [background-image:radial-gradient(#06b6d4_1.5px,transparent_1.5px)] [background-size:24px_24px]"
-            />
-            {/* Soft Ambient Corner Cyber Glows */}
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute -top-20 -right-20 w-80 h-80 rounded-full bg-gradient-to-bl from-cyan-400/25 via-blue-500/15 to-transparent blur-3xl animate-pulse"
-            />
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute -bottom-20 -left-20 w-72 h-72 rounded-full bg-gradient-to-tr from-indigo-500/20 via-cyan-400/15 to-transparent blur-3xl"
-            />
-
-            {/* Cyber Metadata Header Strip */}
-            <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-cyan-400/20 dark:border-cyan-400/25 text-[10.5px] font-mono font-bold tracking-wider uppercase">
-              <div className="flex items-center gap-2 text-cyan-600 dark:text-cyan-300">
-                <span className="w-2 h-2 rounded-full bg-cyan-400 animate-ping" />
-                <span>EBRO NEURAL MESH v4.2 · CLINICAL ACTIVE</span>
-                <span className="text-slate-300 dark:text-slate-700 hidden sm:inline">|</span>
-                <span className="text-slate-500 dark:text-slate-400 hidden sm:inline">LEAD ARCHITECT: AKORA JOSEPH (EBRO CO. LTD)</span>
-              </div>
-              <div className="flex items-center gap-2 text-slate-500 dark:text-slate-300">
-                <span className="px-2 py-0.5 rounded-md bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border border-cyan-400/30">
-                  MULAGO SPECIALIZED / EAT NODE
-                </span>
-                <span className="text-emerald-600 dark:text-emerald-400 font-bold">99.8% TELEMETRY SYNC</span>
-              </div>
-            </div>
-
-            {/* Header Row: Greeting Typography + Live EAT Clock + Play Guide + Duty Status */}
-            <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-3.5">
-              <div className="flex items-center gap-3.5 min-w-0">
-                <div
-                  className={`w-12 h-12 rounded-2xl border flex items-center justify-center shrink-0 shadow-sm ${
-                    eatHour >= 5 && eatHour < 17
-                      ? 'bg-gradient-to-br from-amber-400/20 to-orange-500/15 border-amber-400/50 text-amber-600 dark:text-amber-300'
-                      : 'bg-gradient-to-br from-cyan-400/20 to-blue-600/20 border-cyan-400/50 text-blue-600 dark:text-cyan-300'
-                  }`}
+              <div className="doctorian-greeting-cyber-inner">
+                {/* Precision Multi-Color Corner Brackets Following Chamfered Edges */}
+                <svg
+                  aria-hidden="true"
+                  className="doctorian-cyber-edge-ticks hidden sm:block w-full h-full"
+                  viewBox="0 0 1000 180"
+                  preserveAspectRatio="none"
+                  fill="none"
                 >
-                  <greetingData.icon size={22} strokeWidth={2.2} />
-                </div>
+                  <path d="M2 28 L2 18 L18 2 L44 2" stroke="#22d3ee" strokeWidth="1.5" strokeOpacity="0.9" vectorEffect="non-scaling-stroke" />
+                  <path d="M956 2 L982 2 L998 18 L998 28" stroke="#a78bfa" strokeWidth="1.5" strokeOpacity="0.9" vectorEffect="non-scaling-stroke" />
+                  <path d="M2 152 L2 162 L18 178 L44 178" stroke="#10b981" strokeWidth="1.5" strokeOpacity="0.85" vectorEffect="non-scaling-stroke" />
+                  <path d="M956 178 L982 178 L998 162 L998 152" stroke="#f0abfc" strokeWidth="1.5" strokeOpacity="0.85" vectorEffect="non-scaling-stroke" />
+                </svg>
 
-                <div className="min-w-0 space-y-1">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white leading-tight truncate">
-                      {t(greetingData.prefix)} {user?.displayName || 'Akora Joseph'}
-                    </h1>
-                    <span className="doctorian-greeting-wave text-lg select-none" role="img" aria-label="Greeting wave">
-                      👋
-                    </span>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs font-medium text-slate-600 dark:text-slate-300">
-                    <span className="font-mono tabular-nums font-bold text-blue-700 dark:text-cyan-300">
-                      {liveTimeString} EAT
-                    </span>
-                    <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">·</span>
-                    <span>{todayFormatted}</span>
-                    <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">·</span>
-                    <span className="font-semibold text-slate-800 dark:text-slate-100">{t(greetingData.shift)}</span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Action Controls: Play Guide + Semantic Duty Status Selector */}
-              <div className="flex flex-wrap items-center gap-2.5 self-start lg:self-center shrink-0">
-                <button
-                  type="button"
-                  onClick={() => window.dispatchEvent(new CustomEvent('doctorian_open_page_tutorial'))}
-                  className="px-4 py-2 rounded-xl bg-gradient-to-r from-sky-500 via-blue-600 to-indigo-600 hover:brightness-110 active:scale-[0.98] text-white text-xs font-bold flex items-center gap-1.5 shadow-md shadow-blue-600/25 transition-all cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <Play size={13} className="fill-current" />
-                  <span>{t('Play Guide')}</span>
-                </button>
-
-                <div
-                  role="group"
-                  aria-label="Clinical Duty Status"
-                  className="inline-flex items-center p-1 rounded-xl bg-slate-100/95 dark:bg-[#0b1832]/95 border border-slate-200 dark:border-slate-700/80 shadow-xs"
-                >
-                  {(
-                    [
-                      {
-                        id: 'on_duty',
-                        label: 'On Duty',
-                        activeClass: 'bg-emerald-600 text-white shadow-sm shadow-emerald-600/25'
-                      },
-                      {
-                        id: 'consult',
-                        label: 'Consults',
-                        activeClass: 'bg-blue-600 text-white shadow-sm shadow-blue-600/25'
-                      },
-                      {
-                        id: 'rounds',
-                        label: 'Ward Rounds',
-                        activeClass: 'bg-indigo-600 text-white shadow-sm shadow-indigo-600/25'
-                      }
-                    ] as const
-                  ).map((mode) => {
-                    const active = clinicianStatus === mode.id;
-                    return (
-                      <button
-                        key={mode.id}
-                        type="button"
-                        onClick={() => handleCycleStatus(mode.id)}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
-                          active
-                            ? mode.activeClass
-                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                        }`}
-                      >
-                        {t(mode.label)}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-
-            {/* Clinical Readiness Strip */}
-            <div className="relative z-10 grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 text-center">
-              <div className="p-2 rounded-xl bg-white/60 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-800">
-                <div className="text-[10px] uppercase font-mono text-slate-500 dark:text-slate-400">Ward Beds Monitored</div>
-                <div className="text-sm font-black text-slate-900 dark:text-white font-mono">18 Inpatients</div>
-              </div>
-              <div className="p-2 rounded-xl bg-white/60 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-800">
-                <div className="text-[10px] uppercase font-mono text-slate-500 dark:text-slate-400">NEWS2 Acuity State</div>
-                <div className="text-sm font-black text-emerald-600 dark:text-emerald-400 font-mono">Score 1 · Stable</div>
-              </div>
-              <div className="p-2 rounded-xl bg-white/60 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-800">
-                <div className="text-[10px] uppercase font-mono text-slate-500 dark:text-slate-400">SpO2 Hypoxia Risk</div>
-                <div className="text-sm font-black text-cyan-600 dark:text-cyan-300 font-mono">0 Critical Drops</div>
-              </div>
-              <div className="p-2 rounded-xl bg-white/60 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-800">
-                <div className="text-[10px] uppercase font-mono text-slate-500 dark:text-slate-400">Uganda MoH Protocols</div>
-                <div className="text-sm font-black text-blue-600 dark:text-blue-400 font-mono">Synced &amp; Active</div>
-              </div>
-            </div>
-
-            {/* Clean Hairline-Separated Preventive Advisory Strip */}
-            <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-3 py-3 border-y border-slate-200/80 dark:border-cyan-400/20">
-              <div className="min-w-0 flex-1 space-y-0.5">
-                <div className="flex items-center gap-2 text-xs font-semibold text-blue-700 dark:text-cyan-300">
-                  <span className="px-1.5 py-0.5 rounded-md bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 font-mono text-[10px]">
-                    CLINICAL ADVISORY
-                  </span>
-                  <span>{t(greetingData.subtext)}</span>
-                  <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">·</span>
-                  <span className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
-                    {activeAdvisoryIndex + 1}/{HEALTH_ADVISORIES.length}
-                  </span>
-                </div>
-                <p className="text-[13px] sm:text-sm font-normal text-slate-700 dark:text-slate-200 leading-relaxed">
-                  {t(HEALTH_ADVISORIES[activeAdvisoryIndex])}
-                </p>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setActiveAdvisoryIndex((prev) => (prev - 1 + HEALTH_ADVISORIES.length) % HEALTH_ADVISORIES.length)
-                  }
-                  aria-label="Previous health advisory"
-                  className="min-h-[34px] px-3 py-1 rounded-lg bg-slate-100 hover:bg-slate-200/80 dark:bg-slate-800/80 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  Prev
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIsAdvisoryPaused((p) => !p)}
-                  aria-label={isAdvisoryPaused ? 'Resume advisory rotation' : 'Pause advisory rotation'}
-                  className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                    isAdvisoryPaused
-                      ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 hover:bg-amber-500/25'
-                      : 'bg-sky-500/15 text-blue-700 dark:text-cyan-300 hover:bg-sky-500/25'
-                  }`}
-                >
-                  {isAdvisoryPaused ? 'Resume' : 'Pause'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveAdvisoryIndex((prev) => (prev + 1) % HEALTH_ADVISORIES.length)}
-                  aria-label="Next health advisory"
-                  className="min-h-[34px] px-3 py-1 rounded-lg bg-slate-100 hover:bg-slate-200/80 dark:bg-slate-800/80 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  Next
-                </button>
-              </div>
-            </div>
-
-            {/* Domain Color-Coded Primary Workflow Shortcuts */}
-            <div className="relative z-10 grid grid-cols-1 xs:grid-cols-2 lg:grid-cols-4 gap-2.5">
-              {[
-                {
-                  id: 'biomatic',
-                  label: 'Search Hub',
-                  subtitle: 'Medical & web index',
-                  icon: Compass,
-                  iconGrad: 'from-sky-500 to-blue-600',
-                  borderHover: 'hover:border-sky-400 dark:hover:border-sky-400/70',
-                  titleHover: 'group-hover:text-sky-700 dark:group-hover:text-sky-300'
-                },
-                {
-                  id: 'symptoms',
-                  label: 'Symptom Triage',
-                  subtitle: 'NEWS2 & intake queue',
-                  icon: Stethoscope,
-                  iconGrad: 'from-emerald-500 to-teal-600',
-                  borderHover: 'hover:border-emerald-400 dark:hover:border-emerald-400/70',
-                  titleHover: 'group-hover:text-emerald-700 dark:group-hover:text-emerald-300'
-                },
-                {
-                  id: 'ai_nexus',
-                  label: 'Medbot AI',
-                  subtitle: 'Clinical reasoning',
-                  icon: Bot,
-                  iconGrad: 'from-indigo-500 to-cyan-500',
-                  borderHover: 'hover:border-indigo-400 dark:hover:border-cyan-400/70',
-                  titleHover: 'group-hover:text-indigo-700 dark:group-hover:text-cyan-300'
-                },
-                {
-                  id: 'training',
-                  label: 'Languages AI',
-                  subtitle: '5+ Uganda dialects',
-                  icon: Globe,
-                  iconGrad: 'from-amber-500 to-orange-600',
-                  borderHover: 'hover:border-amber-400 dark:hover:border-amber-400/70',
-                  titleHover: 'group-hover:text-amber-700 dark:group-hover:text-amber-300'
-                }
-              ].map((shortcut) => {
-                const SIcon = shortcut.icon;
-                return (
-                  <button
-                    key={shortcut.id}
-                    type="button"
-                    onClick={() => onNavigate(shortcut.id)}
-                    className={`min-h-[52px] px-3 py-2 rounded-2xl bg-white/90 dark:bg-[#152546]/90 hover:bg-white dark:hover:bg-[#1a2f58] border border-slate-200/90 dark:border-slate-700/80 ${shortcut.borderHover} flex items-center justify-between gap-2.5 text-left transition-all hover:-translate-y-0.5 cursor-pointer group shadow-xs`}
-                  >
-                    <span className="flex items-center gap-2.5 min-w-0">
-                      <span
-                        className={`w-8 h-8 rounded-xl bg-gradient-to-br ${shortcut.iconGrad} text-white flex items-center justify-center shrink-0 shadow-xs`}
-                      >
-                        <SIcon size={15} />
-                      </span>
-                      <span className="min-w-0">
-                        <span
-                          className={`block font-display text-xs sm:text-[13px] font-bold text-slate-900 dark:text-white ${shortcut.titleHover} whitespace-nowrap truncate transition-colors`}
-                        >
-                          {t(shortcut.label)}
-                        </span>
-                        <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap truncate">
-                          {t(shortcut.subtitle)}
-                        </span>
-                      </span>
-                    </span>
-                    <ArrowUpRight
-                      size={14}
-                      className="text-slate-400 group-hover:text-slate-700 dark:group-hover:text-white shrink-0 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
+                <div className="relative z-10 grid grid-cols-1 lg:grid-cols-12 items-stretch">
+                  {/* LEFT ZONE: Compact Diagonal-Cut Clinical Team Photo & Brand Motto */}
+                  <div className="doctorian-cyber-photo-frame lg:col-span-4 h-[118px] sm:h-[130px] lg:h-auto lg:min-h-[150px]">
+                    <img
+                      src="/assets/greeting_doctors_team.jpg"
+                      alt="Doctorian clinical care team"
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover object-[center_18%] transition-transform duration-700 hover:scale-[1.04]"
                     />
-                  </button>
-                );
-              })}
+                    <div className="absolute inset-0 bg-gradient-to-t from-[#051229]/92 via-[#081c3e]/25 to-[#051229]/20 pointer-events-none" />
+
+                    <div
+                      aria-hidden="true"
+                      className="hidden lg:block absolute inset-y-0 right-0 w-px bg-gradient-to-b from-cyan-300/70 via-violet-400/50 to-emerald-400/70 pointer-events-none"
+                    />
+
+                    <div className="absolute bottom-2.5 left-3 right-3 lg:right-8 flex items-center gap-2 px-2.5 py-1.5 bg-[#061630]/82 backdrop-blur-sm border border-cyan-400/35 doctorian-cyber-notch">
+                      <img
+                        src="/logo.png"
+                        alt="Doctorian logo"
+                        referrerPolicy="no-referrer"
+                        className="w-6 h-6 object-contain bg-white/95 p-0.5 shrink-0 doctorian-cyber-notch"
+                      />
+                      <div className="min-w-0">
+                        <p className="font-display text-[11px] font-extrabold text-white leading-tight truncate">
+                          Better Health.
+                        </p>
+                        <p className="text-[10px] font-semibold text-cyan-300 leading-tight truncate">
+                          A Healthier Community.
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* RIGHT ZONE: Live Metadata, Breathing Cyber Greeting & Small Moving Advice Card */}
+                  <div className="lg:col-span-8 px-4 py-3 sm:px-5 sm:py-3.5 flex flex-col justify-between gap-2 text-[#0c2347] dark:text-slate-100">
+                    {/* Top Live Metadata Line */}
+                    <div className="flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1 text-[10.5px] font-semibold text-slate-600 dark:text-slate-300 border-b border-sky-200/70 dark:border-cyan-400/15 pb-1.5">
+                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0">
+                        <span className="text-[#0a234a] dark:text-white font-bold whitespace-nowrap">{todayFormatted}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="truncate max-w-[140px] sm:max-w-[180px]">{t(greetingData.shift)}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="inline-flex items-center gap-1 font-mono tabular-nums text-sky-700 dark:text-cyan-300 font-bold whitespace-nowrap">
+                          <Clock size={11} className="shrink-0" />
+                          <LiveEatClock />
+                        </span>
+                      </div>
+
+                      <div className={`flex items-center gap-1 font-mono tabular-nums text-[10.5px] font-bold whitespace-nowrap shrink-0 ${acuityToneClass}`}>
+                        <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
+                          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-current opacity-60" />
+                          <span className="relative inline-flex rounded-full h-2 w-2 bg-current" />
+                        </span>
+                        <Activity size={11} className="shrink-0" />
+                        <span>NEWS2 {news2Score}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-sans">{t(acuityLabel)}</span>
+                      </div>
+                    </div>
+
+                    {/* Smart Cyber Greeting Headline */}
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-9 h-9 bg-gradient-to-br from-cyan-500/20 via-violet-500/15 to-emerald-500/20 border border-cyan-400/45 dark:border-cyan-300/40 flex items-center justify-center text-sky-700 dark:text-cyan-300 shrink-0 doctorian-cyber-notch shadow-[0_0_12px_rgba(34,211,238,0.22)]">
+                        <greetingData.icon size={17} />
+                      </div>
+                      <div className="min-w-0">
+                        <h1 className="font-display text-lg sm:text-[21px] font-extrabold tracking-tight leading-tight truncate">
+                          <span className="doctorian-cyber-breathing-text">
+                            {t(greetingData.prefix)} {user?.displayName || 'Health Champion'}!
+                          </span>
+                        </h1>
+                        <p className="text-[11px] font-medium text-slate-600 dark:text-slate-300/95 truncate">
+                          {t(greetingData.subtext)}
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Dedicated Small Daily Advice Card with Slow Moving Text */}
+                    <div
+                      className="bg-white/80 dark:bg-[#061124]/75 backdrop-blur-sm border border-cyan-300/45 dark:border-cyan-400/30 px-2.5 py-2 flex items-center gap-2 doctorian-cyber-notch shadow-[inset_0_0_18px_rgba(34,211,238,0.08)]"
+                      title={t('Hover to pause daily health advice')}
+                    >
+                      <div className="flex items-center gap-1.5 pr-2 border-r border-cyan-300/40 dark:border-cyan-400/25 shrink-0">
+                        <Lightbulb size={13} className="text-emerald-600 dark:text-emerald-300 shrink-0" />
+                        <span className="text-[10px] font-display font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300 whitespace-nowrap">
+                          {t('Daily Advice')}
+                        </span>
+                      </div>
+                      <div className="doctorian-advice-marquee-viewport flex-1 min-w-0">
+                        <div className="doctorian-advice-marquee-track text-[11.5px] font-medium text-slate-700 dark:text-cyan-100/95">
+                          <span className="pr-10">{adviceMarqueeText}   •   </span>
+                          <span className="pr-10" aria-hidden="true">{adviceMarqueeText}   •   </span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -1151,7 +1027,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                       {hospital.name}
                     </h2>
                     <span className="text-[10px] text-cyan-300 font-bold uppercase tracking-wider block font-mono tabular-nums">
-                      {greetingData.shift} · {liveTimeString} EAT
+                      {greetingData.shift} · <LiveEatClock />
                     </span>
                   </div>
                 </div>
@@ -2195,7 +2071,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               </div>
 
               <div className="text-[10px] text-slate-400 text-center font-mono pt-1 border-t border-slate-100 dark:border-blue-900/40 tabular-nums">
-                {liveTimeString} EAT · {liveCounts ? `${liveCounts.totalPatients} pts` : 'Syncing DB...'}
+                <LiveEatClock /> · {liveCounts ? `${liveCounts.totalPatients} pts` : 'Syncing DB...'}
               </div>
             </div>
 
@@ -3075,6 +2951,104 @@ export const Dashboard: React.FC<DashboardProps> = ({
           </div>
         </div>
       )}
+      {isHandoverModalOpen && (
+        <div className="fixed inset-0 z-[250] bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
+          <div className="bg-[#0b1b3d] border-2 border-cyan-400/60 rounded-3xl max-w-xl w-full p-6 text-white space-y-4 shadow-[0_0_36px_rgba(6,182,212,0.35)]">
+            <div className="flex items-center justify-between border-b border-cyan-400/25 pb-3">
+              <div>
+                <span className="text-[10px] font-mono uppercase tracking-wider text-cyan-300">
+                  {t(greetingData.shift)} · {hospital.name}
+                </span>
+                <h3 className="text-lg font-black text-white">{t('Clinical Handover Summary')}</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsHandoverModalOpen(false)}
+                className="p-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2.5 text-center">
+              <div className="p-3 rounded-2xl bg-white/5 border border-cyan-400/25">
+                <div className="text-xl font-black text-white tabular-nums">{liveCounts?.totalPatients ?? 18}</div>
+                <div className="text-[11px] text-sky-200">Inpatients</div>
+              </div>
+              <div className="p-3 rounded-2xl bg-rose-500/10 border border-rose-400/35">
+                <div className="text-xl font-black text-rose-300 tabular-nums">{liveCounts?.emergencyCases ?? 0}</div>
+                <div className="text-[11px] text-rose-200">Critical Cases</div>
+              </div>
+              <div className="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-400/35">
+                <div className="text-xl font-black text-emerald-300 tabular-nums">
+                  {liveBeds ? `${liveBeds.available}/${liveBeds.total}` : '6/18'}
+                </div>
+                <div className="text-[11px] text-emerald-200">Free Ward Beds</div>
+              </div>
+            </div>
+
+            <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+              <div className="text-xs font-bold uppercase tracking-wider text-cyan-300">
+                Recent Ward Activity &amp; Labs
+              </div>
+              {(liveSummary?.recentLogs && liveSummary.recentLogs.length > 0
+                ? liveSummary.recentLogs.slice(0, 4).map((log) => ({
+                    id: log.id,
+                    title: log.action,
+                    detail: log.details,
+                    role: log.actor_role
+                  }))
+                : [
+                    {
+                      id: 'handover-1',
+                      title: 'Vital Signs Telemetry Synchronized',
+                      detail: `Live HR ${liveHeartRate} bpm, BP ${liveBP} mmHg, SpO2 ${liveSpo2}%. All ward telemetry stable.`,
+                      role: 'Telemetry Bus'
+                    },
+                    {
+                      id: 'handover-2',
+                      title: 'Pending Laboratory Review',
+                      detail: `${liveCounts?.pendingLabs ?? 1} lab panel(s) ready for clinician sign-off.`,
+                      role: 'Pathology'
+                    }
+                  ]
+              ).map((entry) => (
+                <div key={entry.id} className="p-3 rounded-xl bg-white/5 border border-white/10 space-y-0.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-white">{entry.title}</span>
+                    <span className="text-[10px] font-mono text-cyan-300">{entry.role}</span>
+                  </div>
+                  <p className="text-[11px] text-slate-300">{entry.detail}</p>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-cyan-400/20">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsHandoverModalOpen(false);
+                  onNavigate('records');
+                }}
+                className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold text-white cursor-pointer"
+              >
+                Open Patient Records
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsHandoverModalOpen(false);
+                  onNavigate('doctors_dashboard');
+                }}
+                className="px-4 py-2 rounded-xl bg-gradient-to-r from-[#2dd4bf] to-[#10b981] text-[#04232e] text-xs font-black cursor-pointer"
+              >
+                Go to Clinical Ward Board →
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <HospitalLocationGuideModal
         isOpen={isHospitalGuideOpen}
         onClose={() => setIsHospitalGuideOpen(false)}
@@ -3096,6 +3070,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
       />
     </div>
   );
-};
+});
 
 export default Dashboard;

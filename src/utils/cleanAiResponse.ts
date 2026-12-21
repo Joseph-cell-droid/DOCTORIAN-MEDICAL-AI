@@ -8,6 +8,9 @@ export function cleanAiResponse(text: string): string {
   if (!text || typeof text !== 'string') return '';
 
   const cleaned = text
+    // Strip robotic bracketed local channel headers or log footers if any model emits them
+    .replace(/^\[Doctorian[^\]]*\]\s*\n*/i, '')
+    .replace(/\n*\*?Self-Correction Logs:[\s\S]*$/i, '')
     // Strip bolding double-asterisks: **text** -> text
     .replace(/\*\*(.*?)\*\*/g, '$1')
     // Strip single-asterisk italics/emphasis: *text* -> text
@@ -25,7 +28,8 @@ export function cleanAiResponse(text: string): string {
     .replace(/(?<!`)`([^`\n]+)`(?!`)/g, '$1')
     // Convert markdown bullet asterisks or dashes into clean round bullets
     .replace(/^\s*[\*\-]\s+/gm, '• ')
-    // Clean up excessive blank lines
+    // Normalize trailing spaces on lines and collapse excessive blank lines
+    .replace(/[ \t]+$/gm, '')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 
@@ -40,19 +44,22 @@ export function ensureModernEmojiInteractivity(text: string): string {
 }
 
 /**
- * Parses a bot message and extracts concise, natural-language clinical follow-up
- * prompts so the user can continue the consultation in one tap.
+ * Parses a bot message and extracts concise, contextual clinical follow-up
+ * prompts only when they add real value (avoids cluttering simple greetings/short replies).
  */
 export function extractInteractiveSuggestions(text: string): string[] {
-  const lower = (text || '').toLowerCase();
+  const clean = (text || '').trim();
+  if (clean.length < 110) return [];
+
+  const lower = clean.toLowerCase();
   const suggestions: string[] = [];
 
   const pushUnique = (item: string) => {
     if (!suggestions.includes(item)) suggestions.push(item);
   };
 
-  // Look for direct questions in the text (lines ending in ? or starting with ❓)
-  const lines = (text || '').split('\n');
+  // Look for direct clinical questions asked by the assistant
+  const lines = clean.split('\n');
   for (const line of lines) {
     const trimmed = line.trim();
     if (
@@ -82,21 +89,12 @@ export function extractInteractiveSuggestions(text: string): string[] {
   // Contextual follow-ups based on clinical topic
   if (lower.includes('fever') || lower.includes('temperature') || lower.includes('musujja')) {
     if (suggestions.length < 3) pushUnique('What fever medicine is safest?');
-    if (suggestions.length < 4) pushUnique('Oral rehydration guidance');
   } else if (lower.includes('malaria') || lower.includes('mosquito')) {
     if (suggestions.length < 3) pushUnique('When should I take an RDT test?');
-    if (suggestions.length < 4) pushUnique('Artemether-Lumefantrine dosing');
   } else if (lower.includes('cough') || lower.includes('breathe') || lower.includes('chest')) {
-    if (suggestions.length < 3) pushUnique('Breathing comfort steps');
-    if (suggestions.length < 4) pushUnique('Pneumonia warning signs');
+    if (suggestions.length < 3) pushUnique('Pneumonia warning signs');
   } else if (lower.includes('headache') || lower.includes('migraine')) {
     if (suggestions.length < 3) pushUnique('Non-drug relief options');
-  }
-
-  if (suggestions.length === 0) {
-    pushUnique('Explain in simpler terms');
-    pushUnique('What should I avoid?');
-    pushUnique('When should I see a doctor?');
   }
 
   return suggestions.slice(0, 3);

@@ -479,6 +479,81 @@ export async function generateClinicalCallReply(params: {
   };
 }
 
+export async function generateAiVoiceCallReply(params: {
+  query: string;
+  language: string;
+  conversationHistory?: Array<{ role: 'user' | 'assistant'; text: string }>;
+  patientName: string;
+  vitals: { hr: number; spo2: number; bp: string; temp: number };
+  forceOffline?: boolean;
+}): Promise<{ reply: string; detectedLanguage?: string; offlineUsed: boolean }> {
+  const { query, language, conversationHistory = [], patientName, vitals, forceOffline } = params;
+  const isOfflineNow =
+    Boolean(forceOffline) ||
+    (typeof window !== 'undefined' &&
+      (localStorage.getItem('medical_forced_offline') === 'true' || navigator.onLine === false));
+
+  const targetLangLabel =
+    !language || language.toLowerCase().includes('auto')
+      ? 'the exact same language the user just spoke or wrote in'
+      : language;
+
+  if (!isOfflineNow) {
+    try {
+      const systemInstruction = [
+        `You are Doctorian AI, a powerful, compassionate, highly accurate clinical intelligence voice companion (NOT a human doctor persona — you are Doctorian AI).`,
+        `Respond naturally in ${targetLangLabel}. Never switch back to English unless ${targetLangLabel} is English or Auto-Detect received English.`,
+        `Deliver clear, medically sound, actionable guidance in 2-4 crisp spoken sentences with zero markdown asterisks, bullets, or symbols so text-to-speech sounds warm and human.`,
+        `Patient: ${patientName}. Live biometrics: HR ${vitals.hr} bpm, SpO2 ${vitals.spo2}%, BP ${vitals.bp} mmHg, Temp ${vitals.temp}°C.`,
+        `If urgent red flags (chest pain, difficulty breathing, SpO2 < 92%, severe bleeding, unconsciousness) appear, advise immediate emergency care while staying calm.`
+      ].join(' ');
+
+      const historyMessages = conversationHistory.slice(-8).map((m) => ({
+        role: m.role === 'assistant' ? 'model' : 'user',
+        text: m.text
+      }));
+
+      const res = await api.ai.aiChat(
+        [...historyMessages, { role: 'user', text: query }],
+        systemInstruction
+      );
+      const rawReply = res?.text || '';
+      if (rawReply && rawReply.trim().length > 6 && !rawReply.includes('Connection Unavailable')) {
+        const cleanReply = rawReply
+          .replace(/[*_`#]/g, '')
+          .replace(/\[[^\]]*\]/g, '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        return {
+          reply: cleanReply,
+          offlineUsed: false
+        };
+      }
+    } catch {
+      // Seamless automatic failover to offline medical AI engine
+    }
+  }
+
+  const fallbackLang = !language || language.toLowerCase().includes('auto') ? 'English' : language;
+  const offlineText = runAutonomousOfflineMedicalAI(query, fallbackLang);
+  const conciseSpoken = offlineText
+    .replace(/[*_`#]/g, '')
+    .replace(/\n+/g, ' ')
+    .split(/(?<=[.!?])\s+/)
+    .slice(0, 3)
+    .join(' ')
+    .trim();
+
+  const localizedFallback = localizeSnippet(fallbackLang, query);
+  return {
+    reply:
+      (fallbackLang !== 'English' && localizedFallback) ||
+      conciseSpoken ||
+      `I am Doctorian AI. I hear you clearly, ${patientName}, and recommend staying hydrated and checking a clinician promptly if symptoms persist.`,
+    offlineUsed: true
+  };
+}
+
 export class TelehealthWebRTCSession {
   private pc: RTCPeerConnection | null = null;
   private roomId: string;
@@ -718,7 +793,11 @@ export class TelehealthWebRTCSession {
     window.addEventListener('doctorian-call-signal', this.signalListener);
   }
 
-  public sendRoomInvite(targetRole: 'doctor' | 'admin' | 'patient' | 'all' = 'all', fromName?: string) {
+  public sendRoomInvite(
+    targetRole: 'doctor' | 'admin' | 'patient' | 'all' = 'all',
+    fromName?: string,
+    targetUserId?: string
+  ) {
     this.startListening();
     this.ensurePeerConnection();
     this.onStateChange('ringing');
@@ -727,15 +806,17 @@ export class TelehealthWebRTCSession {
       roomId: this.roomId,
       mode: this.mode,
       targetRole,
+      targetUserId,
       fromName
     });
     void sendNeuralSignal({
       channel: 'telehealth_calls',
       eventType: 'signal',
       targetRole,
+      targetUserId,
       subject: `Live ${this.mode.toUpperCase()} Consultation Room ${this.roomId}`,
       content: `${fromName || 'User'} opened ${this.mode} consultation room ${this.roomId}. Join using Room ID ${this.roomId}.`,
-      payload: { roomId: this.roomId, mode: this.mode },
+      payload: { roomId: this.roomId, mode: this.mode, targetUserId },
       priority: 'urgent'
     });
   }
@@ -771,6 +852,262 @@ export class TelehealthWebRTCSession {
         this.pc.close();
       } catch {}
       this.pc = null;
+    }
+  }
+}
+
+/**
+ * Real-time cross-location voice broadcaster & receiver over /ws/neural WebSocket + BroadcastChannel.
+ * Captures 16kHz mono Int16 PCM voice frames (~256ms) and broadcasts live audio across connected devices/locations,
+ * playing incoming audio gaplessly via Web Audio API AudioBufferSourceNode across any firewall/NAT.
+ */
+export class CrossLocationVoiceBroadcaster {
+  private roomId: string;
+  private channelName: string;
+  private captureCtx: AudioContext | null = null;
+  private playbackCtx: AudioContext | null = null;
+  private processorNode: ScriptProcessorNode | null = null;
+  private sourceNode: MediaStreamAudioSourceNode | null = null;
+  private micStream: MediaStream | null = null;
+  private signalListener: ((e: Event) => void) | null = null;
+  private isBroadcasting = false;
+  private isMuted = false;
+  private isSpeakerEnabled = true;
+  private seq = 0;
+  private nextPlayTime = 0;
+  private pcmAccumulator: number[] = [];
+  private onPeerVoiceChunk?: (info: { fromName: string; fromUserId: string; channel: string; ts: number }) => void;
+
+  constructor(opts: {
+    roomId: string;
+    channelName?: string;
+    onPeerVoiceChunk?: (info: { fromName: string; fromUserId: string; channel: string; ts: number }) => void;
+  }) {
+    this.roomId = opts.roomId;
+    this.channelName = opts.channelName || 'global_voice_broadcast';
+    this.onPeerVoiceChunk = opts.onPeerVoiceChunk;
+  }
+
+  public setMuted(muted: boolean) {
+    this.isMuted = muted;
+  }
+
+  public setSpeakerEnabled(enabled: boolean) {
+    this.isSpeakerEnabled = enabled;
+  }
+
+  public updateChannel(channelName: string) {
+    this.channelName = channelName || 'global_voice_broadcast';
+  }
+
+  private downsampleFloat32ToInt16Base64(samples: number[], inputRate: number, targetRate = 16000): string {
+    const ratio = inputRate / targetRate;
+    const outLength = Math.max(1, Math.floor(samples.length / ratio));
+    const int16 = new Int16Array(outLength);
+    for (let i = 0; i < outLength; i++) {
+      const idx = Math.min(samples.length - 1, Math.floor(i * ratio));
+      const clamped = Math.max(-1, Math.min(1, samples[idx]));
+      int16[i] = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
+    }
+    const bytes = new Uint8Array(int16.buffer);
+    let binary = '';
+    const chunkSize = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+    }
+    return btoa(binary);
+  }
+
+  public startListeningForBroadcasts(enabledSpeaker = true) {
+    this.isSpeakerEnabled = enabledSpeaker;
+    if (typeof window === 'undefined' || this.signalListener) return;
+
+    this.signalListener = (ev: Event) => {
+      const detail = (ev as CustomEvent).detail;
+      if (!detail || detail.type !== 'call:audio_chunk' || !detail.payload?.chunk) return;
+      const sameRoom =
+        detail.roomId === this.roomId ||
+        detail.payload?.channel === this.channelName ||
+        detail.payload?.channel === 'all';
+      if (!sameRoom) return;
+
+      this.onPeerVoiceChunk?.({
+        fromName: detail.fromName || 'Remote Node',
+        fromUserId: detail.fromUserId || 'peer',
+        channel: detail.payload?.channel || this.channelName,
+        ts: detail.ts || Date.now()
+      });
+
+      if (!this.isSpeakerEnabled) return;
+
+      try {
+        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+        if (!AudioCtx) return;
+        if (!this.playbackCtx || this.playbackCtx.state === 'closed') {
+          this.playbackCtx = new AudioCtx();
+          this.nextPlayTime = this.playbackCtx.currentTime;
+        }
+        if (this.playbackCtx.state === 'suspended') {
+          void this.playbackCtx.resume().catch(() => {});
+        }
+
+        const binary = atob(detail.payload.chunk);
+        const byteLen = binary.length;
+        const buf = new ArrayBuffer(byteLen);
+        const view = new Uint8Array(buf);
+        for (let i = 0; i < byteLen; i++) {
+          view[i] = binary.charCodeAt(i);
+        }
+        const int16 = new Int16Array(buf);
+        if (int16.length === 0) return;
+
+        const sampleRate = Number(detail.payload.sampleRate || 16000);
+        const audioBuf = this.playbackCtx.createBuffer(1, int16.length, sampleRate);
+        const channelData = audioBuf.getChannelData(0);
+        for (let i = 0; i < int16.length; i++) {
+          channelData[i] = int16[i] / 0x8000;
+        }
+
+        const src = this.playbackCtx.createBufferSource();
+        src.buffer = audioBuf;
+        src.connect(this.playbackCtx.destination);
+        const now = this.playbackCtx.currentTime;
+        if (this.nextPlayTime < now || this.nextPlayTime - now > 1.2) {
+          this.nextPlayTime = now + 0.04;
+        }
+        src.start(this.nextPlayTime);
+        this.nextPlayTime += audioBuf.duration;
+      } catch {
+        // Ignore malformed PCM chunk
+      }
+    };
+
+    window.addEventListener('doctorian-call-signal', this.signalListener);
+  }
+
+  public async startBroadcast(opts: {
+    fromName?: string;
+    targetRole?: string;
+    targetUserId?: string;
+    channelName?: string;
+  }): Promise<boolean> {
+    if (typeof window === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      return false;
+    }
+    if (opts.channelName) this.channelName = opts.channelName;
+    if (this.isBroadcasting) return true;
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true
+        },
+        video: false
+      });
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (!AudioCtx) {
+        stream.getTracks().forEach((t) => t.stop());
+        return false;
+      }
+
+      const ctx = new AudioCtx();
+      const source = ctx.createMediaStreamSource(stream);
+      const processor = ctx.createScriptProcessor(4096, 1, 1);
+
+      this.micStream = stream;
+      this.captureCtx = ctx;
+      this.sourceNode = source;
+      this.processorNode = processor;
+      this.isBroadcasting = true;
+      this.pcmAccumulator = [];
+
+      const flushThresholdSamples = Math.round(ctx.sampleRate * 0.25);
+
+      processor.onaudioprocess = (event) => {
+        if (!this.isBroadcasting || this.isMuted) {
+          this.pcmAccumulator = [];
+          return;
+        }
+        const input = event.inputBuffer.getChannelData(0);
+        for (let i = 0; i < input.length; i++) {
+          this.pcmAccumulator.push(input[i]);
+        }
+        if (this.pcmAccumulator.length >= flushThresholdSamples) {
+          const chunkSamples = this.pcmAccumulator.splice(0, this.pcmAccumulator.length);
+          const base64Pcm = this.downsampleFloat32ToInt16Base64(chunkSamples, ctx.sampleRate, 16000);
+          if (base64Pcm && base64Pcm.length <= 96000) {
+            this.seq += 1;
+            sendCallSignal({
+              type: 'call:audio_chunk',
+              roomId: this.roomId,
+              mode: 'voice',
+              targetRole: opts.targetRole || 'all',
+              targetUserId: opts.targetUserId,
+              fromName: opts.fromName,
+              payload: {
+                chunk: base64Pcm,
+                encoding: 'pcm16',
+                sampleRate: 16000,
+                seq: this.seq,
+                channel: this.channelName
+              }
+            });
+          }
+        }
+      };
+
+      const silentGain = ctx.createGain();
+      silentGain.gain.value = 0;
+      source.connect(processor);
+      processor.connect(silentGain);
+      silentGain.connect(ctx.destination);
+      return true;
+    } catch {
+      this.stopBroadcast();
+      return false;
+    }
+  }
+
+  public stopBroadcast() {
+    this.isBroadcasting = false;
+    this.pcmAccumulator = [];
+    if (this.processorNode) {
+      try {
+        this.processorNode.disconnect();
+      } catch {}
+      this.processorNode = null;
+    }
+    if (this.sourceNode) {
+      try {
+        this.sourceNode.disconnect();
+      } catch {}
+      this.sourceNode = null;
+    }
+    if (this.captureCtx) {
+      try {
+        void this.captureCtx.close();
+      } catch {}
+      this.captureCtx = null;
+    }
+    if (this.micStream) {
+      this.micStream.getTracks().forEach((t) => t.stop());
+      this.micStream = null;
+    }
+  }
+
+  public dispose() {
+    this.stopBroadcast();
+    if (this.signalListener) {
+      window.removeEventListener('doctorian-call-signal', this.signalListener);
+      this.signalListener = null;
+    }
+    if (this.playbackCtx) {
+      try {
+        void this.playbackCtx.close();
+      } catch {}
+      this.playbackCtx = null;
     }
   }
 }

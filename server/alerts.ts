@@ -4,6 +4,7 @@ import { db, logAudit } from './db.ts';
 import { dispatchRegisteredSms, normalizeUgPhone } from './telephony.ts';
 import { inspectContentForAbuse } from './connections.ts';
 import { getOnlineUserIds } from './neuralBus.ts';
+import { synthesizeNetworkSpeech } from './voiceTts.ts';
 
 export interface CallAlarmRow {
   id: string;
@@ -18,6 +19,7 @@ export interface CallAlarmRow {
   mentor_name: string | null;
   mentor_phone: string | null;
   mentor_user_id: string | null;
+  direct_phone?: string | null;
   priority: 'high' | 'stat_emergency';
   reason: string;
   vitals_json: string | null;
@@ -56,6 +58,7 @@ export function mapAlarmRow(row: CallAlarmRow) {
     mentorName: row.mentor_name,
     mentorPhone: row.mentor_phone,
     mentorUserId: row.mentor_user_id,
+    directPhone: row.direct_phone || null,
     priority: row.priority,
     reason: row.reason,
     vitals,
@@ -79,39 +82,69 @@ function escapeXml(raw: string): string {
 }
 
 async function placeExternalVoiceCall(toPhone: string, spokenMessage: string): Promise<{ provider: string; sid?: string } | null> {
-  const twSid = (process.env.TWILIO_ACCOUNT_SID || '').trim();
-  const twToken = (process.env.TWILIO_AUTH_TOKEN || '').trim();
-  const twFrom = (process.env.TWILIO_FROM_NUMBER || '').trim();
-  if (!twSid || !twToken || !twFrom || twSid.includes('your_')) {
-    return null;
-  }
-
   const normalized = normalizeUgPhone(toPhone);
   if (!normalized || normalized.replace(/\D/g, '').length < 9) return null;
 
-  try {
-    const auth = Buffer.from(`${twSid}:${twToken}`).toString('base64');
-    const twiml = `<Response><Say voice="alice">${escapeXml(spokenMessage.slice(0, 320))}</Say><Pause length="1"/><Say voice="alice">Press any key or open Doctorian Clinical Portal immediately.</Say></Response>`;
-    const form = new URLSearchParams({
-      To: normalized,
-      From: twFrom,
-      Twiml: twiml
-    });
-    const resp = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${twSid}/Calls.json`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Basic ${auth}`,
-        'Content-Type': 'application/x-www-form-urlencoded'
-      },
-      body: form.toString()
-    });
-    if (resp.ok) {
-      const json = (await resp.json()) as any;
-      return { provider: 'Twilio Voice Relay', sid: json?.sid };
+  // 1. Twilio Programmable Voice Gateway
+  const twSid = (process.env.TWILIO_ACCOUNT_SID || '').trim();
+  const twToken = (process.env.TWILIO_AUTH_TOKEN || '').trim();
+  const twFrom = (process.env.TWILIO_FROM_NUMBER || '').trim();
+  if (twSid && twToken && twFrom && !twSid.includes('your_')) {
+    try {
+      const auth = Buffer.from(`${twSid}:${twToken}`).toString('base64');
+      const twiml = `<Response><Say voice="alice">${escapeXml(spokenMessage.slice(0, 320))}</Say><Pause length="1"/><Say voice="alice">Press any key or open Doctorian Clinical Portal immediately.</Say></Response>`;
+      const form = new URLSearchParams({
+        To: normalized,
+        From: twFrom,
+        Twiml: twiml
+      });
+      const resp = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${twSid}/Calls.json`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Basic ${auth}`,
+          'Content-Type': 'application/x-www-form-urlencoded'
+        },
+        body: form.toString()
+      });
+      if (resp.ok) {
+        const json = (await resp.json()) as any;
+        return { provider: 'Twilio Direct Telephone Voice Relay', sid: json?.sid };
+      }
+    } catch {
+      // Soft failover
     }
-  } catch {
-    // Soft failover to Doctorian WebSocket + GSM SMS alarm bus
   }
+
+  // 2. Africa's Talking Voice Gateway (Uganda / East Africa Direct Voice Call)
+  const atKey = (process.env.AFRICASTALKING_API_KEY || '').trim();
+  const atUser = (process.env.AFRICASTALKING_USERNAME || '').trim();
+  const atVoiceFrom = (process.env.AFRICASTALKING_VOICE_NUMBER || '').trim();
+  if (atKey && atUser && atVoiceFrom && !atKey.includes('your_')) {
+    try {
+      const form = new URLSearchParams({
+        username: atUser,
+        to: normalized,
+        from: atVoiceFrom
+      });
+      const resp = await fetch('https://voice.africastalking.com/call', {
+        method: 'POST',
+        headers: {
+          apiKey: atKey,
+          Accept: 'application/json',
+          'Content-Type': 'application/x-www-form-urlencoded'
+        },
+        body: form.toString()
+      });
+      if (resp.ok) {
+        const json = (await resp.json()) as any;
+        const sessionId = json?.entries?.[0]?.sessionId;
+        return { provider: "Africa's Talking Direct Voice Call", sid: sessionId };
+      }
+    } catch {
+      // Soft failover
+    }
+  }
+
   return null;
 }
 
@@ -289,6 +322,8 @@ export interface TargetedClinicalAlarmParams {
   mentorUserId?: string | null;
   mentorName?: string | null;
   mentorPhone?: string | null;
+  directPhone?: string | null;
+  directOnly?: boolean;
   priority?: 'high' | 'stat_emergency';
   reason: string;
   vitals?: Record<string, any> | null;
@@ -351,6 +386,17 @@ export async function dispatchTargetedClinicalAlarm(
     registeredMentor.phone || params.mentorPhone || ''
   ).trim().slice(0, 32);
 
+  // Resolve explicit direct alarm telephone number (stored or supplied)
+  const rawUserDirectRow = params.senderId
+    ? (db.prepare('SELECT direct_alarm_phone, phone FROM users WHERE id = ? LIMIT 1').get(params.senderId) as
+        | { direct_alarm_phone?: string | null; phone?: string | null }
+        | undefined)
+    : undefined;
+  const candidateDirectRaw = String(
+    params.directPhone || rawUserDirectRow?.direct_alarm_phone || ''
+  ).trim().slice(0, 32);
+  const finalDirectPhone = candidateDirectRaw ? normalizeUgPhone(candidateDirectRaw) : '';
+
   const alarmId = `alm-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
   const alarmRoomId = String(params.roomId || `ROOM-${crypto.randomBytes(3).toString('hex').toUpperCase()}`).slice(0, 48);
   const nowIso = new Date().toISOString();
@@ -358,19 +404,24 @@ export async function dispatchTargetedClinicalAlarm(
   const smsDispatches: any[] = [];
   const smsIds: string[] = [];
   const smsErrors: string[] = [];
-  let voiceProvider = 'Doctorian Targeted WebSocket Ring + Native Tel';
+  let voiceProvider = finalDirectPhone
+    ? `Direct Telephone Alarm (${finalDirectPhone})`
+    : 'Doctorian Targeted WebSocket Ring + Native Tel';
 
   const v = params.vitals;
   const vitalsNote = v && typeof v === 'object'
     ? ` [HR ${v.heartRate ?? '--'} bpm · SpO2 ${v.spo2 ?? '--'}% · Temp ${v.temperature ?? '--'}°C]`
     : '';
 
-  if ((cleanTargetRole === 'doctor' || cleanTargetRole === 'both') && finalDocPhone) {
-    const docVoice = await placeExternalVoiceCall(
-      finalDocPhone,
-      `Urgent Doctorian Call Alarm from ${params.senderName}. ${cleanReason}${vitalsNote}`
+  const dispatchedPhoneSet = new Set<string>();
+
+  if (finalDirectPhone && finalDirectPhone.replace(/\D/g, '').length >= 9) {
+    dispatchedPhoneSet.add(finalDirectPhone);
+    const directVoice = await placeExternalVoiceCall(
+      finalDirectPhone,
+      `Urgent Doctorian Direct Telephone Alarm for ${params.senderName}. ${cleanReason}${vitalsNote}`
     );
-    if (docVoice) voiceProvider = docVoice.provider;
+    if (directVoice) voiceProvider = `${directVoice.provider} (${finalDirectPhone})`;
 
     try {
       const sms = await dispatchRegisteredSms(
@@ -378,48 +429,85 @@ export async function dispatchTargetedClinicalAlarm(
           senderId: params.senderId,
           senderName: params.senderName,
           senderRole: params.senderRole,
-          recipientId: finalDocUserId,
-          recipientName: finalDocName,
-          recipientRole: 'doctor',
-          recipientPhone: finalDocPhone,
-          messageBody: `[ON-DUTY DOCTOR ALARM] ${params.senderName} requires urgent clinical evaluation. ${cleanReason}${vitalsNote} Join Room ${alarmRoomId}.`,
-          dispatchMode: 'doctor_call_alarm'
+          recipientId: params.senderId,
+          recipientName: `Direct Alarm Phone`,
+          recipientRole: 'emergency',
+          recipientPhone: finalDirectPhone,
+          messageBody: `[DOCTORIAN DIRECT ALARM] Urgent alert for ${params.senderName}: ${cleanReason}${vitalsNote} Room ${alarmRoomId}.`,
+          dispatchMode: 'direct_phone_alarm'
         },
         dispatchNeuralSignal
       );
       smsDispatches.push(sms);
       smsIds.push(sms.id);
     } catch (smsErr: any) {
-      smsErrors.push(smsErr?.message || 'Doctor SMS dispatch skipped');
+      smsErrors.push(smsErr?.message || 'Direct telephone SMS dispatch skipped');
     }
   }
 
-  if ((cleanTargetRole === 'patient_mentor' || cleanTargetRole === 'both') && finalMentorPhone) {
-    const mentorVoice = await placeExternalVoiceCall(
-      finalMentorPhone,
-      `Doctorian Patient Mentor Escalation Alarm for ${params.senderName}. ${cleanReason}${vitalsNote}`
-    );
-    if (mentorVoice) voiceProvider = mentorVoice.provider;
-
-    try {
-      const sms = await dispatchRegisteredSms(
-        {
-          senderId: params.senderId,
-          senderName: params.senderName,
-          senderRole: params.senderRole,
-          recipientId: finalMentorUserId,
-          recipientName: finalMentorName,
-          recipientRole: 'nurse',
-          recipientPhone: finalMentorPhone,
-          messageBody: `[PATIENT MENTOR ALARM] Urgent worsening alert for ${params.senderName}. ${cleanReason}${vitalsNote} Room ${alarmRoomId}.`,
-          dispatchMode: 'mentor_call_alarm'
-        },
-        dispatchNeuralSignal
+  if (!params.directOnly && (cleanTargetRole === 'doctor' || cleanTargetRole === 'both') && finalDocPhone) {
+    const normalizedDoc = normalizeUgPhone(finalDocPhone);
+    if (!dispatchedPhoneSet.has(normalizedDoc)) {
+      dispatchedPhoneSet.add(normalizedDoc);
+      const docVoice = await placeExternalVoiceCall(
+        normalizedDoc,
+        `Urgent Doctorian Call Alarm from ${params.senderName}. ${cleanReason}${vitalsNote}`
       );
-      smsDispatches.push(sms);
-      smsIds.push(sms.id);
-    } catch (smsErr: any) {
-      smsErrors.push(smsErr?.message || 'Patient Mentor SMS dispatch skipped');
+      if (docVoice) voiceProvider = docVoice.provider;
+
+      try {
+        const sms = await dispatchRegisteredSms(
+          {
+            senderId: params.senderId,
+            senderName: params.senderName,
+            senderRole: params.senderRole,
+            recipientId: finalDocUserId,
+            recipientName: finalDocName,
+            recipientRole: 'doctor',
+            recipientPhone: normalizedDoc,
+            messageBody: `[ON-DUTY DOCTOR ALARM] ${params.senderName} requires urgent clinical evaluation. ${cleanReason}${vitalsNote} Join Room ${alarmRoomId}.`,
+            dispatchMode: 'doctor_call_alarm'
+          },
+          dispatchNeuralSignal
+        );
+        smsDispatches.push(sms);
+        smsIds.push(sms.id);
+      } catch (smsErr: any) {
+        smsErrors.push(smsErr?.message || 'Doctor SMS dispatch skipped');
+      }
+    }
+  }
+
+  if (!params.directOnly && (cleanTargetRole === 'patient_mentor' || cleanTargetRole === 'both') && finalMentorPhone) {
+    const normalizedMentor = normalizeUgPhone(finalMentorPhone);
+    if (!dispatchedPhoneSet.has(normalizedMentor)) {
+      dispatchedPhoneSet.add(normalizedMentor);
+      const mentorVoice = await placeExternalVoiceCall(
+        normalizedMentor,
+        `Doctorian Patient Mentor Escalation Alarm for ${params.senderName}. ${cleanReason}${vitalsNote}`
+      );
+      if (mentorVoice) voiceProvider = mentorVoice.provider;
+
+      try {
+        const sms = await dispatchRegisteredSms(
+          {
+            senderId: params.senderId,
+            senderName: params.senderName,
+            senderRole: params.senderRole,
+            recipientId: finalMentorUserId,
+            recipientName: finalMentorName,
+            recipientRole: 'nurse',
+            recipientPhone: normalizedMentor,
+            messageBody: `[PATIENT MENTOR ALARM] Urgent worsening alert for ${params.senderName}. ${cleanReason}${vitalsNote} Room ${alarmRoomId}.`,
+            dispatchMode: 'mentor_call_alarm'
+          },
+          dispatchNeuralSignal
+        );
+        smsDispatches.push(sms);
+        smsIds.push(sms.id);
+      } catch (smsErr: any) {
+        smsErrors.push(smsErr?.message || 'Patient Mentor SMS dispatch skipped');
+      }
     }
   }
 
@@ -427,9 +515,9 @@ export async function dispatchTargetedClinicalAlarm(
     INSERT INTO clinical_call_alarms (
       id, room_id, sender_id, sender_name, sender_role, target_role,
       doctor_name, doctor_phone, doctor_user_id,
-      mentor_name, mentor_phone, mentor_user_id,
+      mentor_name, mentor_phone, mentor_user_id, direct_phone,
       priority, reason, vitals_json, status, sms_dispatch_ids, voice_call_provider, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ringing', ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ringing', ?, ?, ?)
   `).run(
     alarmId,
     alarmRoomId,
@@ -443,6 +531,7 @@ export async function dispatchTargetedClinicalAlarm(
     finalMentorName,
     finalMentorPhone || null,
     finalMentorUserId,
+    finalDirectPhone || null,
     cleanPriority,
     cleanReason,
     v ? JSON.stringify(v) : null,
@@ -599,7 +688,37 @@ export function setupAlertsRoutes(
     res.json({ success: true, onDuty });
   });
 
-  // 1. Trigger Targeted Random On-Duty Doctor & Registered Patient Mentor Call Alarm
+  // 0b. Persist & read Direct Telephone Number alarm target
+  app.get('/api/alerts/direct-phone-config', (req: any, res) => {
+    if (!req.user || req.user.role === 'guest') {
+      return res.status(401).json({ error: 'Registered sign-in required.' });
+    }
+    const row = db
+      .prepare('SELECT direct_alarm_phone, phone, mentor_phone FROM users WHERE id = ? LIMIT 1')
+      .get(req.user.id) as { direct_alarm_phone?: string | null; phone?: string | null; mentor_phone?: string | null } | undefined;
+    const resolved = row?.direct_alarm_phone || row?.phone || row?.mentor_phone || '';
+    res.json({
+      success: true,
+      directAlarmPhone: resolved ? normalizeUgPhone(resolved) : '',
+      accountPhone: row?.phone || ''
+    });
+  });
+
+  app.post('/api/alerts/direct-phone-config', (req: any, res) => {
+    if (!req.user || req.user.role === 'guest') {
+      return res.status(401).json({ error: 'Registered sign-in required.' });
+    }
+    const rawPhone = String(req.body?.directAlarmPhone || '').trim().slice(0, 32);
+    const normalized = rawPhone ? normalizeUgPhone(rawPhone) : '';
+    if (rawPhone && (!normalized || normalized.replace(/\D/g, '').length < 9)) {
+      return res.status(400).json({ error: 'Please enter a valid telephone number (at least 9 digits).' });
+    }
+    db.prepare('UPDATE users SET direct_alarm_phone = ? WHERE id = ?').run(normalized || null, req.user.id);
+    logAudit(req.user.id, req.user.email, req.user.role, 'DIRECT_ALARM_PHONE_SAVED', req.user.id, normalized || 'cleared');
+    res.json({ success: true, directAlarmPhone: normalized });
+  });
+
+  // 1. Trigger Targeted Random On-Duty Doctor & Registered Patient Mentor Call Alarm (+ optional directPhone)
   app.post('/api/alerts/doctor-mentor-alarm', async (req: any, res) => {
     try {
       if (!req.user || req.user.role === 'guest') {
@@ -614,6 +733,8 @@ export function setupAlertsRoutes(
         mentorName,
         mentorPhone,
         mentorUserId,
+        directPhone,
+        directOnly = false,
         patientId,
         priority = 'stat_emergency',
         reason = 'Urgent Random On-Duty Doctor & Patient Mentor consultation alarm triggered.',
@@ -641,6 +762,8 @@ export function setupAlertsRoutes(
           mentorUserId: mentorUserId || null,
           mentorName: mentorName || null,
           mentorPhone: mentorPhone || null,
+          directPhone: directPhone || null,
+          directOnly: Boolean(directOnly),
           priority,
           reason: cleanReason,
           vitals,
@@ -650,9 +773,31 @@ export function setupAlertsRoutes(
         dispatchNeuralSignal
       );
 
+      // Synthesize spoken AI voice briefing over the network if configured
+      let audioPayload: Record<string, any> = {};
+      try {
+        const vitalsSpeech = vitals
+          ? ` Heart rate ${vitals.heartRate ?? '--'} beats per minute, oxygen saturation ${vitals.spo2 ?? '--'} percent, temperature ${vitals.temperature ?? '--'} degrees Celsius.`
+          : '';
+        const spokenBrief = `Doctorian Clinical Alarm activated for ${req.user.displayName}. ${cleanReason}.${vitalsSpeech}`;
+        const tts = await synthesizeNetworkSpeech({
+          text: spokenBrief,
+          language: 'English (US)',
+          style: 'Urgent, clear, calm clinical emergency dispatcher'
+        });
+        if (tts.success && tts.audioBase64) {
+          audioPayload = {
+            audioBase64: tts.audioBase64,
+            audioMimeType: tts.mimeType || 'audio/wav',
+            ttsProvider: tts.provider
+          };
+        }
+      } catch {}
+
       return res.status(201).json({
         success: true,
-        ...result
+        ...result,
+        ...audioPayload
       });
     } catch (err: any) {
       return res.status(400).json({ error: err?.message || 'Failed to dispatch doctor & mentor call alarm.' });
@@ -829,7 +974,7 @@ export function setupAlertsRoutes(
       if (!req.user || req.user.role === 'guest') {
         return res.status(401).json({ error: 'Registered sign-in required to place automated clinical alert calls.' });
       }
-      const { message, toDoctor, toMentor } = req.body || {};
+      const { message, toDoctor, toMentor, toPatient, directPhone } = req.body || {};
       const cleanMessage = String(message || 'Urgent Doctorian targeted clinical alert call').trim();
       const targetRole: 'doctor' | 'patient_mentor' | 'both' =
         toDoctor && toMentor ? 'both' : toMentor ? 'patient_mentor' : 'both';
@@ -844,20 +989,41 @@ export function setupAlertsRoutes(
           targetRole,
           doctorPhone: toDoctor || null,
           mentorPhone: toMentor || null,
+          directPhone: directPhone || toPatient || null,
           priority: 'stat_emergency',
           reason: cleanMessage
         },
         dispatchNeuralSignal
       );
 
+      let audioBase64: string | null = null;
+      let audioMimeType: string | undefined;
+      let ttsProvider: string | undefined;
+      try {
+        const tts = await synthesizeNetworkSpeech({
+          text: cleanMessage,
+          language: 'English (US)',
+          style: 'Clear, steady, urgent medical clinician'
+        });
+        if (tts.success && tts.audioBase64) {
+          audioBase64 = tts.audioBase64;
+          audioMimeType = tts.mimeType || 'audio/wav';
+          ttsProvider = tts.provider;
+        }
+      } catch {}
+
       return res.json({
         success: true,
         simulated: false,
-        message: `Targeted ring alarm dispatched privately to on-duty doctor (${result.alarm.doctorName}) & registered mentor (${result.alarm.mentorName}).`,
+        message: result.alarm.directPhone
+          ? `Direct telephone alarm dispatched to ${result.alarm.directPhone} & care team (${result.alarm.doctorName}).`
+          : `Targeted ring alarm dispatched privately to on-duty doctor (${result.alarm.doctorName}) & registered mentor (${result.alarm.mentorName}).`,
         alarm: result.alarm,
         signalId: result.alarm.id,
         aiText: cleanMessage,
-        audioBase64: null,
+        audioBase64,
+        audioMimeType,
+        ttsProvider,
         isAIBrainGenerated: true
       });
     } catch (err: any) {

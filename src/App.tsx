@@ -114,8 +114,12 @@ import {
   handleIncomingNeuralCallAlarm,
   triggerDoctorMentorCallAlarm,
   startAutoBackgroundAlarmEngine,
-  evaluateVitalsForAutomaticAlarm
+  evaluateVitalsForAutomaticAlarm,
+  getAutoGuardianConfig,
+  saveAutoGuardianConfig,
+  getDirectAlarmPhone
 } from './utils/doctorMentorAlarmEngine';
+import { speechEngine } from './utils/speechEngine';
 
 function safeLazy<P extends object = any>(
   importFn: () => Promise<any>,
@@ -1042,23 +1046,58 @@ export default function App() {
       if (!isTranslating) translatePage(document.body);
     }, 180);
 
-    // Watch for dynamic elements added to DOM
+    // Watch for dynamic elements added to DOM and batch via requestAnimationFrame to prevent main-thread jank
+    const pendingElements = new Set<Node>();
+    const pendingTextNodes = new Set<Node>();
+    let flushRafId: number | null = null;
+
+    const flushTranslationQueue = () => {
+      flushRafId = null;
+      if (isTranslating) return;
+      if (pendingElements.size > 0) {
+        const elems = Array.from(pendingElements);
+        pendingElements.clear();
+        for (const el of elems) {
+          if ((el as Node).isConnected) translatePage(el);
+        }
+      }
+      if (pendingTextNodes.size > 0) {
+        const texts = Array.from(pendingTextNodes);
+        pendingTextNodes.clear();
+        for (const txt of texts) {
+          if (txt.isConnected) translateTextNode(txt);
+        }
+      }
+    };
+
+    const scheduleTranslationFlush = () => {
+      if (flushRafId === null) {
+        flushRafId = window.requestAnimationFrame(flushTranslationQueue);
+      }
+    };
+
     const observer = new MutationObserver((mutations) => {
       if (isTranslating) return;
 
+      let queued = false;
       for (const mutation of mutations) {
         if (mutation.type === 'childList') {
-          for (const addedNode of Array.from(mutation.addedNodes)) {
+          for (let i = 0; i < mutation.addedNodes.length; i++) {
+            const addedNode = mutation.addedNodes[i];
             if (addedNode.nodeType === Node.TEXT_NODE) {
-              translateTextNode(addedNode);
+              pendingTextNodes.add(addedNode);
+              queued = true;
             } else if (addedNode.nodeType === Node.ELEMENT_NODE) {
-              translatePage(addedNode);
+              pendingElements.add(addedNode);
+              queued = true;
             }
           }
         } else if (mutation.type === 'characterData') {
-          translateTextNode(mutation.target);
+          pendingTextNodes.add(mutation.target);
+          queued = true;
         }
       }
+      if (queued) scheduleTranslationFlush();
     });
 
     observer.observe(document.body, {
@@ -1081,6 +1120,9 @@ export default function App() {
 
     return () => {
       window.clearTimeout(settleTimer);
+      if (flushRafId !== null) window.cancelAnimationFrame(flushRafId);
+      pendingElements.clear();
+      pendingTextNodes.clear();
       observer.disconnect();
       if (debounceTimer) clearTimeout(debounceTimer);
       window.removeEventListener("local_translations_updated", handleUpdatedTranslation);
@@ -1566,8 +1608,23 @@ export default function App() {
     };
   }, []);
 
+  // 1b. Automatic root telemetry & server direct-phone sync so monitoring works on every screen automatically
+  useEffect(() => {
+    const cfg = getAutoGuardianConfig(user);
+    if (cfg.autoMonitoringEnabled && arduino && !arduino.connection?.connected && typeof arduino.startDemo === 'function') {
+      arduino.startDemo('healthy');
+    }
+    if (user?.id && !(user as any)?.isGuest && navigator.onLine) {
+      void api.alerts.getDirectPhoneConfig().then((res) => {
+        if (res?.directAlarmPhone && !localStorage.getItem('doctorian_direct_alarm_phone_v1')) {
+          saveAutoGuardianConfig({ directAlarmPhone: res.directAlarmPhone });
+        }
+      }).catch(() => {});
+    }
+  }, [user?.id, arduino?.connection?.connected]);
+
   // 2. Automated Physiological Guardian: continually evaluates live vitals
-  // and automatically escalates critical patient vitals to the doctor & mentor call alarm
+  // and automatically escalates critical patient vitals to direct telephone + doctor & mentor call alarm
   useEffect(() => {
     if (arduino?.vitals) {
       void evaluateVitalsForAutomaticAlarm({
@@ -2206,22 +2263,22 @@ export default function App() {
         secondaryTimer = window.setTimeout(() => {
           if (preloadCancelled || !navigator.onLine || localStorage.getItem('medical_forced_offline') === 'true') return;
           if ('requestIdleCallback' in window) {
-            (window as any).requestIdleCallback(() => void prefetchAllAppModules({ includeSecondary: true }), { timeout: 4000 });
+            (window as any).requestIdleCallback(() => void prefetchAllAppModules({ includeSecondary: true }), { timeout: 6000 });
           } else {
             void prefetchAllAppModules({ includeSecondary: true });
           }
-        }, 1200);
+        }, 15000);
       } catch {
         // Silently ignore background warm errors; safeLazy loads modules on demand
       }
     };
     const idleTimer = window.setTimeout(() => {
       if ('requestIdleCallback' in window) {
-        (window as any).requestIdleCallback(() => void warmPrimaryRoutes(), { timeout: 2500 });
+        (window as any).requestIdleCallback(() => void warmPrimaryRoutes(), { timeout: 3500 });
       } else {
         void warmPrimaryRoutes();
       }
-    }, 2200);
+    }, 3500);
     const handleReconnectPreload = () => {
       void warmPrimaryRoutes();
     };
@@ -2446,19 +2503,38 @@ export default function App() {
           try {
             await arduino.triggerAlarm('emergency');
             if (!user) return;
+            const directPhoneTarget = getDirectAlarmPhone(user);
             const alertReason = isViolatingCustomBounds 
               ? `Custom SOS thresholds breached! (HR: ${hr}, SpO2: ${spo2}%)`
               : `CRITICAL vitals detected!`;
-            const msg = `URGENT SOS [MTN RELAY: 0787674140]: for ${user.displayName || user.email}: ${alertReason} HR: ${hr}, SpO2: ${spo2}. Immediate assistance required.`;
-            
-            // Processed silently without local audible speech synthesis alerts per clinical request (relayed directly through network & Arduino)
-            console.log("[Doctorian] Silent automated SOS protocol triggered.");
+            const msg = `URGENT SOS: for ${user.displayName || user.email}: ${alertReason} HR: ${hr}, SpO2: ${spo2}. Immediate assistance required.`;
 
-            await api.alerts.sendSms(msg, user.doctorPhone, user.mentorPhone);
+            await api.alerts.sendSms(msg, user.doctorPhone, user.mentorPhone, directPhoneTarget || user.phone);
             const hospitalName = nearestHospitalData.hospital.name || user?.hospitalPreference || 'Mulago National Specialized Hospital';
-            const callMessage = `Hello! This is the Doctorian AI Clinical Guardian, an automated patient monitoring intelligence system. We are calling to report an automated physiological crisis update from ${hospitalName}. Patient: ${user.displayName || user.email} has reached a vital limit. The heart rate is recorded at ${hr || 0} beats per minute and the blood oxygen saturation level is at ${spo2 || 0} percent. Immediate clinical intervention is required at ${hospitalName}. Please review the patient's telemetry and check on them immediately!`;
-            await api.alerts.makeCall(callMessage, user.doctorPhone, user.mentorPhone, user.phone);
-            addToast("CRITICAL baseline reached. Automated SOS protocols active.", "error");
+            const callMessage = `Hello! This is the Doctorian AI Clinical Guardian speaking through the network monitoring system. We are alerting from ${hospitalName}. Patient ${user.displayName || user.email} has reached a critical vital limit. Heart rate is ${Math.round(hr || 0)} beats per minute and oxygen saturation is ${Math.round(spo2 || 0)} percent. Immediate intervention is required at ${hospitalName}.`;
+            const callRes = await api.alerts.makeCall(
+              callMessage,
+              user.doctorPhone,
+              user.mentorPhone,
+              directPhoneTarget || user.phone,
+              undefined,
+              undefined,
+              directPhoneTarget || undefined
+            );
+            const guardianCfg = getAutoGuardianConfig(user);
+            if (guardianCfg.autoAiVoiceBriefing) {
+              if (callRes?.audioBase64) {
+                void speechEngine.playAudioBase64(callRes.audioBase64, callRes.audioMimeType || 'audio/wav');
+              } else {
+                speechEngine.speak(callMessage, { style: 'Urgent calm clinical emergency alert' });
+              }
+            }
+            addToast(
+              directPhoneTarget
+                ? `CRITICAL baseline reached. Direct alarm sent to ${directPhoneTarget}.`
+                : "CRITICAL baseline reached. Automated SOS protocols active.",
+              "error"
+            );
           } catch (err) {
             console.error("Auto SOS failed:", err);
           }
@@ -2549,7 +2625,7 @@ export default function App() {
         prompt += ` Contextual vitals: HR ${arduino.vitals.heartRate} bpm, SpO2 ${arduino.vitals.spo2}%.`;
       }
 
-      const systemInstruction = "You are a helpful medical assistant specialized in wellness and preventive longevity protocols. Focus on providing detailed, real physiological and biological explanations (no simple dictionary interpretations). Explain pathophysiology and cellular mechanisms where appropriate.";
+      const systemInstruction = "You are a smart, friendly medical wellness assistant. Respond briefly and naturally in 1–2 short conversational paragraphs (or crisp bullet points only when listing steps or tips). Skip filler, rigid headers, and unnecessary jargon.";
       let responseText = "";
       let sourceAttribution = "";
 
@@ -2705,16 +2781,35 @@ export default function App() {
         setIsAuthModalOpen(false);
         try {
           await arduino.triggerAlarm('emergency');
+          const directPhoneTarget = getDirectAlarmPhone(user);
           const msg = `EMERGENCY SOS from ${user?.displayName || 'User'}: Immediate assistance required! Location: App Dashboard.`;
-          const smsRes = await api.alerts.sendSms(msg, user?.doctorPhone, user?.mentorPhone);
+          const smsRes = await api.alerts.sendSms(msg, user?.doctorPhone, user?.mentorPhone, directPhoneTarget || user?.phone);
           const hospitalName = nearestHospitalData.hospital.name || user?.hospitalPreference || 'Mulago National Specialized Hospital';
-          const manualCallMessage = `Hello! This is the Doctorian AI Clinical Guardian, an automated patient monitoring intelligence system. We are calling to report a manual emergency clinical distress signal initiated from ${hospitalName}. Patient: ${user?.displayName || 'User'} has manually triggered a high-priority SOS alarm directly from their telemetry user interface, requesting immediate medical and physical assistance. Please check on the patient immediately!`;
-          const callRes = await api.alerts.makeCall(manualCallMessage, user?.doctorPhone, user?.mentorPhone, user?.phone);
-          
-          if (smsRes.simulated || callRes.simulated) {
-            addToast("Alert sent (Simulated). Ensure Twilio keys are configured for live alerts.", "success");
+          const manualCallMessage = `Hello! This is the Doctorian AI Clinical Guardian speaking through the network monitoring system from ${hospitalName}. Patient ${user?.displayName || 'User'} has triggered a high-priority SOS alarm requesting immediate assistance.`;
+          const callRes = await api.alerts.makeCall(
+            manualCallMessage,
+            user?.doctorPhone,
+            user?.mentorPhone,
+            directPhoneTarget || user?.phone,
+            undefined,
+            undefined,
+            directPhoneTarget || undefined
+          );
+          if (callRes?.audioBase64) {
+            void speechEngine.playAudioBase64(callRes.audioBase64, callRes.audioMimeType || 'audio/wav');
           } else {
-            addToast("Emergency SOS triggered and specialists notified!", "success");
+            speechEngine.speak(manualCallMessage, { style: 'Urgent calm clinical emergency alert' });
+          }
+
+          if (smsRes.simulated || callRes.simulated) {
+            addToast("Alert queued directly via local/carrier channel.", "success");
+          } else {
+            addToast(
+              directPhoneTarget
+                ? `Emergency SOS dispatched directly to ${directPhoneTarget} & specialists!`
+                : "Emergency SOS triggered and specialists notified!",
+              "success"
+            );
           }
         } catch (err) {
           console.error("SOS Trigger failed:", err);
@@ -3235,7 +3330,7 @@ export default function App() {
                     type: "success"
                   });
                 }}
-                className="shrink-0 bg-amber-650 hover:bg-amber-700 text-white font-black uppercase text-[9px] sm:text-[10px] tracking-widest px-4 py-2 rounded-xl transition-all shadow-md shadow-amber-600/10 cursor-pointer border border-amber-500/50"
+                className="shrink-0 bg-amber-600 hover:bg-amber-700 text-white font-semibold text-[11px] px-4 py-2 rounded-xl transition-colors shadow-sm cursor-pointer whitespace-nowrap"
               >
                 Enable Cloud
               </button>

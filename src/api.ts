@@ -4870,7 +4870,85 @@ export const api = {
         error?: string;
       };
     },
-    async googleSearch(query: string, mode?: string, specialty?: string, studyType?: string) {
+    async googleSearch(
+      query: string,
+      mode?: string,
+      specialty?: string,
+      studyType?: string,
+      conversationHistory?: Array<{ role: 'user' | 'assistant'; text: string }>,
+      signal?: AbortSignal
+    ) {
+      const normalized = query.trim().replace(/\s+/g, ' ').toLowerCase();
+      const cacheKey = `${normalized}::${mode || 'digest'}::${studyType || 'all'}::${specialty || ''}`;
+      const isFollowUp = Array.isArray(conversationHistory) && conversationHistory.length > 0;
+      const CACHE_LS_KEY = 'doctorian_search_persisted_cache_v1';
+      const CACHE_TTL_MS = 20 * 60 * 1000;
+
+      const getCacheMap = (): Map<string, { exp: number; data: any }> => {
+        const g = globalThis as any;
+        if (!g.__doctorianSearchCache) {
+          const map = new Map<string, { exp: number; data: any }>();
+          try {
+            if (typeof localStorage !== 'undefined') {
+              const raw = localStorage.getItem(CACHE_LS_KEY);
+              if (raw) {
+                const parsed = JSON.parse(raw);
+                const now = Date.now();
+                if (Array.isArray(parsed)) {
+                  for (const entry of parsed) {
+                    if (entry && typeof entry.k === 'string' && entry.exp > now && entry.data) {
+                      map.set(entry.k, { exp: entry.exp, data: entry.data });
+                    }
+                  }
+                }
+              }
+            }
+          } catch {}
+          g.__doctorianSearchCache = map;
+        }
+        return g.__doctorianSearchCache;
+      };
+
+      const saveCacheEntry = (k: string, payload: any) => {
+        const map = getCacheMap();
+        if (map.size > 60) {
+          const oldest = map.keys().next().value;
+          if (oldest) map.delete(oldest);
+        }
+        const entry = { exp: Date.now() + CACHE_TTL_MS, data: payload };
+        map.delete(k);
+        map.set(k, entry);
+        try {
+          if (typeof localStorage !== 'undefined') {
+            const entries = Array.from(map.entries())
+              .filter(([, v]) => v.exp > Date.now())
+              .slice(-18)
+              .map(([key, v]) => ({
+                k: key,
+                exp: v.exp,
+                data: {
+                  ...v.data,
+                  searchResults: Array.isArray(v.data?.searchResults) ? v.data.searchResults.slice(0, 10) : [],
+                  imageResults: Array.isArray(v.data?.imageResults) ? v.data.imageResults.slice(0, 8) : [],
+                },
+              }));
+            localStorage.setItem(CACHE_LS_KEY, JSON.stringify(entries));
+          }
+        } catch {}
+      };
+
+      if (!isFollowUp) {
+        const hit = getCacheMap().get(cacheKey);
+        if (hit && hit.exp > Date.now()) {
+          return {
+            ...hit.data,
+            cachedResult: true,
+            elapsedMs: 1,
+            timestamp: new Date().toISOString()
+          };
+        }
+      }
+
       if (isOffline()) {
         const encodedQ = encodeURIComponent(query);
         return {
@@ -4879,25 +4957,31 @@ export const api = {
           searchQueries: [query],
           searchResults: [
             {
-              title: `Google Scholar Index: ${query}`,
-              url: `https://scholar.google.com/scholar?q=${encodedQ}`,
-              snippet: `Peer-reviewed scientific articles, medical trials, and Cochrane meta-analyses indexed for ${query}.`,
-              domain: "scholar.google.com"
+              title: `WHO Global Health Search: ${query}`,
+              url: `https://www.who.int/search?indexCatalogue=genericsearchindex1&searchQuery=${encodedQ}`,
+              snippet: `Official World Health Organization guidelines and protocols matching ${query}.`,
+              domain: "who.int",
+              sourceProvider: "World Health Organization",
+              sourceType: "who" as const,
             },
             {
-              title: `PubMed / MEDLINE NLM Repository: ${query}`,
+              title: `PubMed / MEDLINE Repository: ${query}`,
               url: `https://pubmed.ncbi.nlm.nih.gov/?term=${encodedQ}`,
-              snippet: `Biomedical literature repository records and PubMed citations for ${query}.`,
-              domain: "pubmed.ncbi.nlm.nih.gov"
+              snippet: `Peer-reviewed biomedical literature repository and PubMed citations for ${query}.`,
+              domain: "pubmed.ncbi.nlm.nih.gov",
+              sourceProvider: "PubMed",
+              sourceType: "literature" as const,
             },
-            {
-              title: `ClinicalTrials.gov Registry: ${query}`,
-              url: `https://clinicaltrials.gov/search?term=${encodedQ}`,
-              snippet: `Global registry of clinical trials and outcome measures for ${query}.`,
-              domain: "clinicaltrials.gov"
-            }
           ],
-          aiAnalysis: generateOfflineMedicalResponse(`Provide a complete clinical research briefing on: ${query}`),
+          aiAnalysis: generateOfflineMedicalResponse(`Provide a direct clinical briefing on: ${query}`),
+          synthesisAvailable: true,
+          synthesisError: null,
+          sourceBreakdown: ["Offline Clinical Reference"],
+          model: "offline-reference",
+          groundedCount: 2,
+          scope: studyType || "all",
+          elapsedMs: 4,
+          cachedResult: false,
           timestamp: new Date().toISOString()
         };
       }
@@ -4905,22 +4989,243 @@ export const api = {
       const res = await fetch(`${API_BASE}/ai/google-search`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query, mode, specialty, studyType }),
+        body: JSON.stringify({ query, mode, specialty, studyType, conversationHistory }),
         credentials: "include",
+        signal,
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Google Search failed");
+      if (!res.ok) throw new Error(data.error || "Search request failed");
+      if (!isFollowUp && (data?.aiAnalysis || data?.searchResults?.length)) {
+        saveCacheEntry(cacheKey, data);
+      }
       return data as {
         success: boolean;
         query: string;
         searchQueries: string[];
-        searchResults: Array<{ title: string; url: string; snippet: string; domain: string; sourceProvider?: string; publicationDate?: string }>;
+        searchResults: Array<{
+          title: string;
+          url: string;
+          snippet: string;
+          domain: string;
+          sourceProvider?: string;
+          publicationDate?: string;
+          sourceType?: 'guideline' | 'who' | 'literature' | 'web' | 'reference';
+        }>;
+        imageResults?: Array<{
+          title: string;
+          url: string;
+          imageUrl: string;
+          thumbnailUrl: string;
+          domain: string;
+          sourceProvider: string;
+          snippet: string;
+          width?: number;
+          height?: number;
+        }>;
         aiAnalysis: string;
+        synthesisAvailable?: boolean;
+        synthesisError?: string | null;
         sourceBreakdown?: string[];
         model?: string;
         groundedCount?: number;
+        scope?: string;
+        elapsedMs?: number;
+        cachedResult?: boolean;
         timestamp: string;
       };
+    },
+    peekCachedSearch(query: string, mode = 'digest', studyType = 'all', specialty = '') {
+      const normalized = query.trim().replace(/\s+/g, ' ').toLowerCase();
+      if (!normalized) return null;
+      const cacheKey = `${normalized}::${mode || 'digest'}::${studyType || 'all'}::${specialty || ''}`;
+      const g = globalThis as any;
+      if (!g.__doctorianSearchCache) {
+        const map = new Map<string, { exp: number; data: any }>();
+        try {
+          if (typeof localStorage !== 'undefined') {
+            const raw = localStorage.getItem('doctorian_search_persisted_cache_v1');
+            if (raw) {
+              const parsed = JSON.parse(raw);
+              const now = Date.now();
+              if (Array.isArray(parsed)) {
+                for (const entry of parsed) {
+                  if (entry && typeof entry.k === 'string' && entry.exp > now && entry.data) {
+                    map.set(entry.k, { exp: entry.exp, data: entry.data });
+                  }
+                }
+              }
+            }
+          }
+        } catch {}
+        g.__doctorianSearchCache = map;
+      }
+      const hit = (g.__doctorianSearchCache as Map<string, { exp: number; data: any }>).get(cacheKey);
+      if (hit && hit.exp > Date.now()) {
+        return {
+          ...hit.data,
+          cachedResult: true,
+          elapsedMs: 1,
+          timestamp: new Date().toISOString()
+        };
+      }
+      return null;
+    },
+    prefetchSearch(query: string, studyType = 'all') {
+      const clean = query.trim();
+      if (!clean || isOffline()) return;
+      const g = globalThis as any;
+      const prefetched: Set<string> = g.__doctorianPrefetched || (g.__doctorianPrefetched = new Set<string>());
+      if (prefetched.size >= 4) return;
+      const cacheKey = `${clean.replace(/\s+/g, ' ').toLowerCase()}::digest::${studyType || 'all'}::`;
+      if (prefetched.has(cacheKey)) return;
+      if (api.ai.peekCachedSearch(clean, 'digest', studyType)) return;
+      prefetched.add(cacheKey);
+      void api.ai.googleSearch(clean, 'digest', undefined, studyType).catch(() => {});
+    },
+    async googleSearchStream(
+      query: string,
+      opts: {
+        mode?: string;
+        specialty?: string;
+        studyType?: string;
+        conversationHistory?: Array<{ role: 'user' | 'assistant'; text: string }>;
+        signal?: AbortSignal;
+        onStage?: (stage: {
+          phase: 'instant' | 'delta' | 'sources';
+          ucgItems?: any[];
+          draftAnswer?: string;
+          deltaText?: string;
+          searchResults?: any[];
+          imageResults?: any[];
+          sourceBreakdown?: string[];
+        }) => void;
+      } = {}
+    ) {
+      const { mode = 'digest', specialty, studyType, conversationHistory, signal, onStage } = opts;
+      const normalized = query.trim().replace(/\s+/g, ' ').toLowerCase();
+      const cacheKey = `${normalized}::${mode}::${studyType || 'all'}::${specialty || ''}`;
+      const isFollowUp = Array.isArray(conversationHistory) && conversationHistory.length > 0;
+      const CACHE_LS_KEY = 'doctorian_search_persisted_cache_v1';
+      const CACHE_TTL_MS = 20 * 60 * 1000;
+
+      const g = globalThis as any;
+      if (!g.__doctorianSearchCache) {
+        const map = new Map<string, { exp: number; data: any }>();
+        try {
+          if (typeof localStorage !== 'undefined') {
+            const raw = localStorage.getItem(CACHE_LS_KEY);
+            if (raw) {
+              const parsed = JSON.parse(raw);
+              const now = Date.now();
+              if (Array.isArray(parsed)) {
+                for (const entry of parsed) {
+                  if (entry && typeof entry.k === 'string' && entry.exp > now && entry.data) {
+                    map.set(entry.k, { exp: entry.exp, data: entry.data });
+                  }
+                }
+              }
+            }
+          }
+        } catch {}
+        g.__doctorianSearchCache = map;
+      }
+      const clientCache: Map<string, { exp: number; data: any }> = g.__doctorianSearchCache;
+
+      if (!isFollowUp) {
+        const hit = clientCache.get(cacheKey);
+        if (hit && hit.exp > Date.now()) {
+          return {
+            ...hit.data,
+            cachedResult: true,
+            elapsedMs: 1,
+            timestamp: new Date().toISOString()
+          };
+        }
+      }
+
+      if (isOffline()) {
+        return api.ai.googleSearch(query, mode, specialty, studyType, conversationHistory, signal);
+      }
+
+      try {
+        const res = await fetch(`${API_BASE}/ai/google-search-stream`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ query, mode, specialty, studyType, conversationHistory }),
+          credentials: "include",
+          signal,
+        });
+        if (!res.ok || !res.body) {
+          return api.ai.googleSearch(query, mode, specialty, studyType, conversationHistory, signal);
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let finalPayload: any = null;
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const frames = buffer.split('\n\n');
+          buffer = frames.pop() || '';
+          for (const frame of frames) {
+            const lines = frame.split('\n');
+            let eventName = 'message';
+            let dataStr = '';
+            for (const line of lines) {
+              if (line.startsWith('event:')) eventName = line.slice(6).trim();
+              else if (line.startsWith('data:')) dataStr += line.slice(5).trim();
+            }
+            if (!dataStr) continue;
+            try {
+              const parsed = JSON.parse(dataStr);
+              if (eventName === 'stage' && onStage) {
+                onStage(parsed);
+              } else if (eventName === 'complete') {
+                finalPayload = parsed;
+              } else if (eventName === 'error') {
+                throw new Error(parsed.error || 'Search stream failed');
+              }
+            } catch (parseErr: any) {
+              if (parseErr?.message === 'Search stream failed') throw parseErr;
+            }
+          }
+        }
+
+        if (finalPayload) {
+          if (!isFollowUp && (finalPayload.aiAnalysis || finalPayload.searchResults?.length)) {
+            if (clientCache.size > 60) {
+              const oldest = clientCache.keys().next().value;
+              if (oldest) clientCache.delete(oldest);
+            }
+            clientCache.delete(cacheKey);
+            clientCache.set(cacheKey, { exp: Date.now() + CACHE_TTL_MS, data: finalPayload });
+            try {
+              if (typeof localStorage !== 'undefined') {
+                const entries = Array.from(clientCache.entries())
+                  .filter(([, v]) => v.exp > Date.now())
+                  .slice(-18)
+                  .map(([key, v]) => ({
+                    k: key,
+                    exp: v.exp,
+                    data: {
+                      ...v.data,
+                      searchResults: Array.isArray(v.data?.searchResults) ? v.data.searchResults.slice(0, 10) : [],
+                      imageResults: Array.isArray(v.data?.imageResults) ? v.data.imageResults.slice(0, 8) : [],
+                    },
+                  }));
+                localStorage.setItem(CACHE_LS_KEY, JSON.stringify(entries));
+              }
+            } catch {}
+          }
+          return finalPayload;
+        }
+      } catch (err: any) {
+        if (err?.name === 'AbortError') throw err;
+      }
+      return api.ai.googleSearch(query, mode, specialty, studyType, conversationHistory, signal);
     },
     async readUrl(url: string, fallbackTitle = "", fallbackSnippet = "") {
       const res = await fetch(`${API_BASE}/search/read-url`, {
@@ -4943,6 +5248,44 @@ export const api = {
         relatedLinks: Array<{ title: string; url: string; domain: string }>;
         readMinutes: number;
         fetchMode: string;
+        securityReport?: {
+          isHttps: boolean;
+          riskLevel: 'safe' | 'caution' | 'warning';
+          reasons: string[];
+          strippedParamsCount: number;
+          ssrfVerified: boolean;
+        };
+      };
+    },
+    async agentPlan(payload: {
+      goal: string;
+      openTabs: Array<{ title: string; url?: string; group?: string }>;
+      activePageTitle?: string;
+      activePageUrl?: string;
+      activePageExcerpt?: string;
+    }) {
+      const res = await fetch(`${API_BASE}/browser/agent-plan`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        credentials: "include",
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Unable to create browsing plan");
+      return data as {
+        success: boolean;
+        summary: string;
+        groupName?: string;
+        model?: string;
+        steps: Array<{
+          id: string;
+          action: 'search' | 'open_url' | 'summarize_active' | 'compare_tabs' | 'group_tabs' | 'bookmark_active' | 'save_offline';
+          label: string;
+          detail: string;
+          target?: string;
+          scope?: string;
+          risk: 'low' | 'medium';
+        }>;
       };
     },
     async deepResearch(query: string, category = "all", language = "en", depth = "comprehensive") {

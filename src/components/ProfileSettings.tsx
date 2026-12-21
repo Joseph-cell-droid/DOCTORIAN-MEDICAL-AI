@@ -37,7 +37,9 @@ import {
   RotateCcw,
   Shield,
   Sparkles,
-  CheckCircle2
+  CheckCircle2,
+  Send,
+  AlertCircle
 } from 'lucide-react';
 import { api, User as UserType } from '../api';
 import { SUPPORTED_LANGUAGES } from '../utils/translations';
@@ -125,7 +127,31 @@ function getBrowserDeviceLabel(): string {
   return `${browser} on ${os}`;
 }
 
-export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
+async function compressAvatarFile(file: File, maxDim = 320): Promise<string> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Failed to load image'));
+      el.src = objectUrl;
+    });
+    const ratio = Math.min(1, maxDim / Math.max(img.width || maxDim, img.height || maxDim));
+    const width = Math.max(1, Math.round((img.width || maxDim) * ratio));
+    const height = Math.max(1, Math.round((img.height || maxDim) * ratio));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas unavailable');
+    ctx.drawImage(img, 0, 0, width, height);
+    return canvas.toDataURL('image/jpeg', 0.86);
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+export const ProfileSettings: React.FC<ProfileSettingsProps> = React.memo(({
   user,
   onUpdate,
   onLogout,
@@ -164,11 +190,13 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
   const [showCurrentPw, setShowCurrentPw] = useState(false);
   const [showNewPw, setShowNewPw] = useState(false);
   const [isUpdatingPassword, setIsUpdatingPassword] = useState(false);
-  const [twoFactorEnabled, setTwoFactorEnabled] = useState<boolean>(Boolean(u.twoFactorEnabled));
+  const [twoFactorEnabled, setTwoFactorEnabled] = useState<boolean>(Boolean(u.twoFactorEnabled || u.mfaEnabled));
 
   // UI feedback state
   const [isSavingProfile, setIsSavingProfile] = useState(false);
   const [isSavingMedical, setIsSavingMedical] = useState(false);
+  const [isSendingRecoveryLink, setIsSendingRecoveryLink] = useState(false);
+  const [recoveryNotice, setRecoveryNotice] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState(false);
   const [copiedQr, setCopiedQr] = useState(false);
   const [showUpgradeModal, setShowUpgradeModal] = useState(false);
@@ -178,7 +206,7 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
 
   useEffect(() => {
     const next = (user || {}) as Record<string, any>;
-    setDisplayName(user?.displayName || 'Akora Joseph');
+    setDisplayName(user?.displayName || '');
     setPhotoURL(user?.photoURL || '');
     setPhone(user?.phone || '');
     setAddress(user?.address || '');
@@ -192,7 +220,7 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
     setDoctorName(next.doctorName || '');
     setDoctorPhone(next.doctorPhone || '');
     setDoctorEmail(next.doctorEmail || '');
-    setTwoFactorEnabled(Boolean(next.twoFactorEnabled));
+    setTwoFactorEnabled(Boolean(next.twoFactorEnabled || next.mfaEnabled));
   }, [user]);
 
   const notify = (msg: string, type: 'success' | 'error' | 'info' = 'info') => {
@@ -210,8 +238,10 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
   const tierLabel = useMemo(() => {
     const raw = String(user?.subscriptionTier || 'free').toLowerCase();
     if (raw === 'enterprise') return 'Enterprise';
+    if (raw === 'business') return 'Business';
     if (raw === 'pro') return 'Pro';
-    if (raw === 'plus' || raw === 'standard') return 'Standard';
+    if (raw === 'gold') return 'Gold';
+    if (raw === 'silver' || raw === 'plus' || raw === 'standard') return 'Silver';
     return 'Free';
   }, [user?.subscriptionTier]);
 
@@ -235,6 +265,51 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
     ];
     return Math.round((checks.filter(Boolean).length / checks.length) * 100);
   }, [displayName, user?.email, phone, address, photoURL, bloodGroup, doctorPhone, doctorName, twoFactorEnabled]);
+
+  const nextProfileAction = useMemo<{ label: string; onTrigger: () => void } | null>(() => {
+    if (!photoURL) return { label: 'Add profile photo', onTrigger: () => fileInputRef.current?.click() };
+    if (!phone.trim()) return { label: 'Add phone number', onTrigger: () => setActiveTab('identity') };
+    if (bloodGroup === 'Not specified') return { label: 'Set blood group', onTrigger: () => setActiveTab('medical') };
+    if (!doctorPhone.trim() && !doctorName.trim()) return { label: 'Add emergency physician', onTrigger: () => setActiveTab('medical') };
+    if (!twoFactorEnabled) return { label: 'Enable two-factor security', onTrigger: () => setActiveTab('security') };
+    return null;
+  }, [photoURL, phone, bloodGroup, doctorPhone, doctorName, twoFactorEnabled]);
+
+  const isIdentityDirty = useMemo(() => {
+    return (
+      displayName !== (user?.displayName || '') ||
+      phone !== (user?.phone || '') ||
+      address !== (user?.address || '') ||
+      facility !== (u.facility || '') ||
+      specialty !== (u.specialty || '') ||
+      recoveryEmail !== (u.recoveryEmail || '') ||
+      hospitalPreference !== (u.hospitalPreference || '')
+    );
+  }, [displayName, phone, address, facility, specialty, recoveryEmail, hospitalPreference, user?.displayName, user?.phone, user?.address, u.facility, u.specialty, u.recoveryEmail, u.hospitalPreference]);
+
+  const isMedicalDirty = useMemo(() => {
+    return (
+      bloodGroup !== (u.bloodGroup || 'Not specified') ||
+      allergies !== (u.allergies || '') ||
+      conditions !== (u.conditions || '') ||
+      doctorName !== (u.doctorName || '') ||
+      doctorPhone !== (u.doctorPhone || '') ||
+      doctorEmail !== (u.doctorEmail || '')
+    );
+  }, [bloodGroup, allergies, conditions, doctorName, doctorPhone, doctorEmail, u.bloodGroup, u.allergies, u.conditions, u.doctorName, u.doctorPhone, u.doctorEmail]);
+
+  const passwordMetrics = useMemo(() => {
+    if (!newPassword) return { score: 0, label: 'Enter password', color: 'bg-slate-200 dark:bg-white/10' };
+    let score = 0;
+    if (newPassword.length >= 8) score++;
+    if (newPassword.length >= 12) score++;
+    if (/[A-Z]/.test(newPassword) && /[a-z]/.test(newPassword)) score++;
+    if (/\d/.test(newPassword) || /[^A-Za-z0-9]/.test(newPassword)) score++;
+    if (score <= 1) return { score, label: 'Weak', color: 'bg-rose-500' };
+    if (score === 2) return { score, label: 'Fair', color: 'bg-amber-500' };
+    if (score === 3) return { score, label: 'Strong', color: 'bg-cyan-500' };
+    return { score, label: 'Very strong', color: 'bg-emerald-500' };
+  }, [newPassword]);
 
   const emergencyShareUrl = useMemo(() => {
     if (typeof window === 'undefined') return '';
@@ -271,23 +346,25 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
   const handlePhotoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 4 * 1024 * 1024) {
-      notify('Please pick an image smaller than 4 MB.', 'error');
+    if (file.size > 6 * 1024 * 1024) {
+      notify('Please pick an image smaller than 6 MB.', 'error');
       return;
     }
-    const reader = new FileReader();
-    reader.onload = async () => {
-      const nextUrl = String(reader.result || '');
-      setPhotoURL(nextUrl);
+    try {
+      const compressedUrl = await compressAvatarFile(file, 320);
+      setPhotoURL(compressedUrl);
       try {
-        const updated = await api.auth.updateProfile({ photoURL: nextUrl });
+        const updated = await api.auth.updateProfile({ photoURL: compressedUrl });
         if (updated) onUpdate(updated);
-        notify('Profile photo updated.', 'success');
+        notify('Profile photo optimized and updated.', 'success');
       } catch {
-        notify('Profile photo saved locally.', 'info');
+        notify('Profile photo optimized and saved locally.', 'info');
       }
-    };
-    reader.readAsDataURL(file);
+    } catch {
+      notify('Could not process the selected image.', 'error');
+    } finally {
+      e.target.value = '';
+    }
   };
 
   const handleRemovePhoto = async () => {
@@ -385,6 +462,26 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
       notify(err?.message || 'Password change failed. Check your current password.', 'error');
     } finally {
       setIsUpdatingPassword(false);
+    }
+  };
+
+  const handleSendRecoveryLink = async () => {
+    const targetEmail = (recoveryEmail || user?.email || '').trim();
+    if (!targetEmail) {
+      notify('Add a primary or recovery email first.', 'error');
+      return;
+    }
+    setIsSendingRecoveryLink(true);
+    setRecoveryNotice(null);
+    try {
+      const res = await api.auth.sendMagicLink(targetEmail, 'recovery');
+      const masked = res.maskedEmail || targetEmail;
+      setRecoveryNotice(res.message || `Verification & recovery link prepared for ${masked}.`);
+      notify(res.message || `Sign-in link sent to ${masked}.`, 'success');
+    } catch (err: any) {
+      notify(err?.message || 'Unable to send email recovery link right now.', 'error');
+    } finally {
+      setIsSendingRecoveryLink(false);
     }
   };
 
@@ -512,11 +609,11 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
           {/* LEFT: Refined Identity Card */}
           <aside className="lg:col-span-4 space-y-4">
             <div className="relative overflow-hidden rounded-2xl bg-white dark:bg-[#0d182d] border border-slate-200/85 dark:border-white/[0.09] shadow-[0_1px_2px_rgba(15,23,42,0.04),0_12px_32px_-12px_rgba(15,23,42,0.08)] dark:shadow-[0_16px_40px_-14px_rgba(2,6,23,0.6)]">
-              {/* Subtle architectural top band */}
-              <div className="h-20 bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900 dark:from-[#0f2447] dark:via-[#0b1b36] dark:to-[#071124] relative">
+              {/* Refined cyber-slate top band */}
+              <div className="h-20 bg-gradient-to-br from-[#09172e] via-[#0e264d] to-[#08152b] relative">
                 <div
                   aria-hidden="true"
-                  className="absolute inset-x-0 bottom-0 h-px bg-gradient-to-r from-transparent via-cyan-400/50 to-transparent"
+                  className="absolute inset-x-0 bottom-0 h-px bg-gradient-to-r from-transparent via-cyan-400/60 to-transparent"
                 />
               </div>
 
@@ -624,24 +721,34 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
                     {completionScore === 100
                       ? 'Identity, medical card, and security are fully configured.'
-                      : 'Add blood group, emergency physician, or 2FA to reach 100%.'}
+                      : 'Complete the remaining fields for faster emergency triage.'}
                   </p>
+                  {nextProfileAction && (
+                    <button
+                      type="button"
+                      onClick={nextProfileAction.onTrigger}
+                      className="text-xs font-semibold text-blue-600 dark:text-cyan-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <span>Next: {nextProfileAction.label}</span>
+                      <ChevronRight size={13} />
+                    </button>
+                  )}
                 </div>
 
                 {/* Primary Sidebar Actions */}
                 <div className="mt-4 pt-4 border-t border-slate-100 dark:border-white/[0.07] grid grid-cols-2 gap-2">
                   <button
                     type="button"
-                    onClick={() => setActiveTab('medical')}
-                    className="h-9 px-3 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-950 text-xs font-semibold hover:bg-slate-800 dark:hover:bg-slate-100 inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                    onClick={handleCopyEmergencyLink}
+                    className="h-9 px-3 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-950 text-xs font-semibold hover:bg-slate-800 dark:hover:bg-slate-100 inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                   >
-                    <QrCode size={14} />
-                    <span>Member QR</span>
+                    {copiedQr ? <Check size={14} /> : <QrCode size={14} />}
+                    <span>{copiedQr ? 'Link Copied' : 'Share Pass'}</span>
                   </button>
                   <button
                     type="button"
                     onClick={handleExportAccountData}
-                    className="h-9 px-3 rounded-xl border border-slate-200 dark:border-white/[0.1] hover:bg-slate-50 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                    className="h-9 px-3 rounded-xl border border-slate-200 dark:border-white/[0.1] hover:bg-slate-50 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                   >
                     <Download size={14} />
                     <span>Export Data</span>
@@ -668,6 +775,51 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
 
           {/* RIGHT: Tabbed Modern Account Workspace */}
           <section className="lg:col-span-8 space-y-5 min-w-0">
+            {/* Compact Account Health & Security Strip */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <button
+                type="button"
+                onClick={() => setActiveTab('identity')}
+                className="p-3.5 rounded-2xl bg-white dark:bg-[#0d182d] border border-slate-200/85 dark:border-white/[0.09] text-left hover:border-blue-300 dark:hover:border-cyan-500/40 transition-colors cursor-pointer"
+              >
+                <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Recovery Channel</p>
+                <p className="text-xs font-semibold text-slate-900 dark:text-white truncate mt-1">
+                  {recoveryEmail.trim() || user?.email || 'No email linked'}
+                </p>
+                <p className="text-[11px] text-blue-600 dark:text-cyan-400 mt-0.5">
+                  {recoveryEmail.trim() ? 'Backup email ready' : 'Add backup recovery email'}
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('security')}
+                className="p-3.5 rounded-2xl bg-white dark:bg-[#0d182d] border border-slate-200/85 dark:border-white/[0.09] text-left hover:border-blue-300 dark:hover:border-cyan-500/40 transition-colors cursor-pointer"
+              >
+                <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Account Protection</p>
+                <p className="text-xs font-semibold text-slate-900 dark:text-white mt-1">
+                  {twoFactorEnabled ? 'Two-Factor Enabled' : 'Standard Password'}
+                </p>
+                <p className={`text-[11px] mt-0.5 ${twoFactorEnabled ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}`}>
+                  {twoFactorEnabled ? '2FA verification active' : 'Enable 2FA for protection'}
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('medical')}
+                className="p-3.5 rounded-2xl bg-white dark:bg-[#0d182d] border border-slate-200/85 dark:border-white/[0.09] text-left hover:border-blue-300 dark:hover:border-cyan-500/40 transition-colors cursor-pointer"
+              >
+                <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Emergency Card</p>
+                <p className="text-xs font-semibold text-slate-900 dark:text-white tabular-nums mt-1">
+                  Blood {bloodGroup === 'Not specified' ? 'Not set' : bloodGroup}
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                  {doctorPhone.trim() || doctorName.trim() ? `Contact: ${doctorName.trim() || doctorPhone.trim()}` : 'No emergency contact set'}
+                </p>
+              </button>
+            </div>
+
             {/* Segmented Tab Bar */}
             <div
               role="tablist"
@@ -684,7 +836,7 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
                     role="tab"
                     aria-selected={active}
                     onClick={() => setActiveTab(tab.id)}
-                    className={`flex-1 min-w-[100px] h-9 px-3 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all duration-150 cursor-pointer whitespace-nowrap ${
+                    className={`flex-1 min-w-[100px] h-9 px-3 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all duration-150 cursor-pointer whitespace-nowrap shrink-0 ${
                       active
                         ? 'bg-white dark:bg-[#13223d] text-slate-900 dark:text-white shadow-[0_1px_2px_rgba(15,23,42,0.08)]'
                         : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -830,21 +982,29 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
                   </div>
 
                   <div className="px-5 sm:px-6 py-4 bg-slate-50/70 dark:bg-white/[0.02] border-t border-slate-100 dark:border-white/[0.07] flex items-center justify-between gap-3 flex-wrap">
-                    <button
-                      type="button"
-                      onClick={handleResetIdentity}
-                      className="h-9 px-3 rounded-xl text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <RotateCcw size={13} />
-                      <span>Revert</span>
-                    </button>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={handleResetIdentity}
+                        disabled={!isIdentityDirty}
+                        className="h-9 px-3 rounded-xl text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                      >
+                        <RotateCcw size={13} />
+                        <span>Revert</span>
+                      </button>
+                      {isIdentityDirty && (
+                        <span className="text-xs font-medium text-amber-600 dark:text-amber-400">
+                          Unsaved changes
+                        </span>
+                      )}
+                    </div>
                     <button
                       type="submit"
-                      disabled={isSavingProfile}
-                      className="h-9 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer disabled:opacity-60"
+                      disabled={isSavingProfile || !isIdentityDirty}
+                      className="h-9 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
                     >
                       <Save size={14} />
-                      <span>{isSavingProfile ? 'Saving...' : 'Save Identity'}</span>
+                      <span>{isSavingProfile ? 'Saving...' : isIdentityDirty ? 'Save Changes' : 'Saved'}</span>
                     </button>
                   </div>
                 </motion.form>
@@ -989,14 +1149,17 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
                       </div>
                     </div>
 
-                    <div className="px-5 sm:px-6 py-4 bg-slate-50/70 dark:bg-white/[0.02] border-t border-slate-100 dark:border-white/[0.07] flex justify-end">
+                    <div className="px-5 sm:px-6 py-4 bg-slate-50/70 dark:bg-white/[0.02] border-t border-slate-100 dark:border-white/[0.07] flex items-center justify-between gap-3">
+                      <span className="text-xs font-medium text-amber-600 dark:text-amber-400">
+                        {isMedicalDirty ? 'Unsaved medical changes' : ''}
+                      </span>
                       <button
                         type="submit"
-                        disabled={isSavingMedical}
-                        className="h-9 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer disabled:opacity-60"
+                        disabled={isSavingMedical || !isMedicalDirty}
+                        className="h-9 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
                       >
                         <Save size={14} />
-                        <span>{isSavingMedical ? 'Saving...' : 'Save Medical ID'}</span>
+                        <span>{isSavingMedical ? 'Saving...' : isMedicalDirty ? 'Save Medical ID' : 'Saved'}</span>
                       </button>
                     </div>
                   </form>
@@ -1073,6 +1236,23 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
                             {showNewPw ? <EyeOff size={15} /> : <Eye size={15} />}
                           </button>
                         </div>
+                        {newPassword && (
+                          <div className="mt-2 space-y-1">
+                            <div className="grid grid-cols-4 gap-1">
+                              {[1, 2, 3, 4].map((step) => (
+                                <div
+                                  key={step}
+                                  className={`h-1 rounded-full transition-colors ${
+                                    passwordMetrics.score >= step ? passwordMetrics.color : 'bg-slate-200 dark:bg-white/10'
+                                  }`}
+                                />
+                              ))}
+                            </div>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                              Strength: <span className="font-semibold text-slate-700 dark:text-slate-200">{passwordMetrics.label}</span>
+                            </p>
+                          </div>
+                        )}
                       </div>
 
                       <div>
@@ -1085,6 +1265,18 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
                           placeholder="Repeat new password"
                           className={inputClass}
                         />
+                        {confirmPassword && (
+                          <p
+                            className={`mt-1.5 text-[11px] inline-flex items-center gap-1 font-medium ${
+                              newPassword === confirmPassword
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-rose-600 dark:text-rose-400'
+                            }`}
+                          >
+                            {newPassword === confirmPassword ? <Check size={12} /> : <AlertCircle size={12} />}
+                            <span>{newPassword === confirmPassword ? 'Passwords match' : 'Passwords do not match'}</span>
+                          </p>
+                        )}
                       </div>
                     </div>
 
@@ -1092,15 +1284,42 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
                       <button
                         type="submit"
                         disabled={isUpdatingPassword}
-                        className="h-9 px-4 rounded-xl bg-slate-900 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 text-white dark:text-slate-950 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60"
+                        className="h-9 px-4 rounded-xl bg-slate-900 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 text-white dark:text-slate-950 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
                       >
                         {isUpdatingPassword ? 'Updating...' : 'Update Password'}
                       </button>
                     </div>
                   </form>
 
-                  {/* 2FA & Active Session List */}
+                  {/* 2FA, Gmail Verification Link & Active Session List */}
                   <div className="rounded-2xl bg-white dark:bg-[#0d182d] border border-slate-200/85 dark:border-white/[0.09] shadow-[0_1px_2px_rgba(15,23,42,0.04)] divide-y divide-slate-100 dark:divide-white/[0.07]">
+                    <div className="p-5 sm:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <div className="flex items-start gap-3 min-w-0">
+                        <Mail size={18} className="text-blue-600 dark:text-cyan-400 mt-0.5 shrink-0" />
+                        <div className="min-w-0">
+                          <h4 className="text-sm font-semibold text-slate-900 dark:text-white">
+                            Email Sign-In &amp; Recovery Link
+                          </h4>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                            Send a one-tap verification link to {recoveryEmail.trim() || user?.email || 'your linked email'} for fast recovery.
+                          </p>
+                          {recoveryNotice && (
+                            <p className="text-xs text-emerald-600 dark:text-emerald-400 mt-1 font-medium">
+                              {recoveryNotice}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleSendRecoveryLink}
+                        disabled={isSendingRecoveryLink || !(recoveryEmail.trim() || user?.email)}
+                        className="h-9 px-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors disabled:opacity-50 whitespace-nowrap"
+                      >
+                        <Send size={13} />
+                        <span>{isSendingRecoveryLink ? 'Sending...' : 'Send Verification Link'}</span>
+                      </button>
+                    </div>
                     <div className="p-5 sm:px-6 flex items-center justify-between gap-4">
                       <div className="flex items-start gap-3 min-w-0">
                         <Shield size={18} className={twoFactorEnabled ? 'text-emerald-600 dark:text-emerald-400 mt-0.5 shrink-0' : 'text-slate-400 mt-0.5 shrink-0'} />
@@ -1337,4 +1556,5 @@ export const ProfileSettings: React.FC<ProfileSettingsProps> = ({
       )}
     </div>
   );
-};
+});
+ProfileSettings.displayName = 'ProfileSettings';

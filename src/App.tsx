@@ -1894,7 +1894,11 @@ export default function App() {
 
     if (user) {
       checkNotifications();
-      const interval = setInterval(checkNotifications, 15 * 1000); // Check every 15 seconds for emergencies
+      const interval = setInterval(() => {
+        if (!document.hidden) {
+          checkNotifications();
+        }
+      }, 15 * 1000);
       return () => clearInterval(interval);
     }
   }, [user]);
@@ -2150,8 +2154,9 @@ export default function App() {
     window.addEventListener('storage', checkStatus);
     window.addEventListener('offline_forced_changed', checkStatus);
     
-    // Periodically sync offline actions if online
+    // Periodically sync offline actions if online and active
     const interval = setInterval(() => {
+      if (document.hidden) return;
       const forced = localStorage.getItem("medical_forced_offline");
       if (forced !== "true" && navigator.onLine) {
         import('./api').then(({ syncOfflineActions }) => {
@@ -3834,7 +3839,10 @@ export default function App() {
                 <DoctorianLoader size={32} />
               </div>
             }>
-              <ResearchEngine />
+              <ResearchEngine
+                onNavigate={setCurrentView}
+                onOpenProfile={() => setIsDoctorianProfileModalOpen(true)}
+              />
             </Suspense>
           </motion.div>
         ) : currentView === 'app_medics' ? (
@@ -5073,6 +5081,7 @@ export default function App() {
                   key="modal-doctorian-profile"
                   isOpen={isDoctorianProfileModalOpen}
                   user={user}
+                  vitals={arduino.vitals}
                   onClose={() => setIsDoctorianProfileModalOpen(false)}
                   onNavigate={(view) => {
                     setIsDoctorianProfileModalOpen(false);

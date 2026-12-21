@@ -1,8 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { 
-  Bot, Server, CheckCircle2, AlertCircle, RefreshCw, Terminal, Cpu, 
-  Database, ShieldCheck, Download, Play, WifiOff, HardDrive, Sparkles, ChevronRight, Copy, Check
+import {
+  Bot, Server, CheckCircle2, AlertCircle, RefreshCw, Terminal, Cpu,
+  Database, ShieldCheck, Play, WifiOff, ChevronRight, Copy, Check, X
 } from 'lucide-react';
 
 interface LocalAISetupWizardProps {
@@ -11,109 +11,155 @@ interface LocalAISetupWizardProps {
   onSetupComplete?: () => void;
 }
 
+const RECOMMENDED_MODELS = [
+  { id: 'gemma3:1b', label: 'gemma3:1b', note: 'Lightweight (~815 MB) — best for low-RAM laptops' },
+  { id: 'phi3:mini', label: 'phi3:mini', note: 'Balanced (~2.2 GB) — fast reasoning & summarization' },
+  { id: 'llama3.2:3b', label: 'llama3.2:3b', note: 'Strong general & coding (~2.0 GB)' },
+];
+
 export const LocalAISetupWizard: React.FC<LocalAISetupWizardProps> = ({
   isOpen,
   onClose,
-  onSetupComplete
+  onSetupComplete,
 }) => {
   const [ollamaStatus, setOllamaStatus] = useState<'checking' | 'connected' | 'disconnected'>('checking');
+  const [connectionSource, setConnectionSource] = useState<'server-proxy' | 'direct-local' | 'none'>('none');
+  const [statusMessage, setStatusMessage] = useState<string>('');
   const [installedModels, setInstalledModels] = useState<string[]>([]);
-  const [isModelReady, setIsModelReady] = useState(false);
-  const [selectedModel, setSelectedModel] = useState<string>('gemma3:1b');
+  const [selectedModel, setSelectedModel] = useState<string>('');
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
-  const [pullProgress, setPullProgress] = useState<number | null>(null);
-  const [pullingModel, setPullingModel] = useState<string | null>(null);
   const [testResponse, setTestResponse] = useState<string | null>(null);
+  const [testError, setTestError] = useState<string | null>(null);
   const [isTesting, setIsTesting] = useState(false);
-  const [sqliteReady, setSqliteReady] = useState(true);
 
-  // Check Ollama service on mount or modal open
-  const checkOllamaService = async () => {
+  const checkOllamaService = useCallback(async () => {
     setOllamaStatus('checking');
+    setStatusMessage('');
+    setTestError(null);
+
+    // 1. Check backend proxy first (only works when host explicitly configures OLLAMA_URL / ENABLE_LOCAL_OLLAMA)
     try {
-      const res = await fetch('http://localhost:11434/api/tags', {
+      const proxyRes = await fetch('/api/browser/ollama-status', {
         method: 'GET',
-        signal: AbortSignal.timeout(4000)
+        credentials: 'include',
+        signal: AbortSignal.timeout(4000),
       }).catch(() => null);
 
-      if (res && res.ok) {
-        const data = await res.json();
-        const models = (data.models || []).map((m: any) => m.name);
-        setInstalledModels(models);
-        setOllamaStatus('connected');
-
-        const hasRequiredModel = models.some((m: string) => 
-          m.includes('gemma3') || m.includes('phi3') || m.includes('llama3') || m.includes('doctorian')
-        );
-        setIsModelReady(hasRequiredModel);
-        if (hasRequiredModel && models.length > 0) {
-          const match = models.find((m: string) => m.includes('gemma3') || m.includes('phi3')) || models[0];
-          setSelectedModel(match);
+      if (proxyRes && proxyRes.ok) {
+        const data = await proxyRes.json();
+        if (data.connected) {
+          const models: string[] = Array.isArray(data.models) ? data.models : [];
+          setInstalledModels(models);
+          setSelectedModel((prev) => (prev && models.includes(prev) ? prev : models[0] || ''));
+          setConnectionSource('server-proxy');
+          setOllamaStatus('connected');
+          setStatusMessage(
+            models.length > 0
+              ? `Connected via local host proxy (${models.length} model${models.length === 1 ? '' : 's'} ready).`
+              : 'Ollama is running, but no models are pulled yet.'
+          );
+          return;
         }
-      } else {
-        setOllamaStatus('disconnected');
-        setIsModelReady(false);
       }
-    } catch (err) {
-      setOllamaStatus('disconnected');
-      setIsModelReady(false);
+    } catch {}
+
+    // 2. Direct loopback check for desktop/localhost browser sessions only (avoids false positives on HTTPS preview)
+    const isLocalhostOrigin =
+      typeof window !== 'undefined' &&
+      (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+
+    if (isLocalhostOrigin) {
+      try {
+        const res = await fetch('http://127.0.0.1:11434/api/tags', {
+          method: 'GET',
+          signal: AbortSignal.timeout(3500),
+        }).catch(() => null);
+
+        if (res && res.ok) {
+          const data = await res.json();
+          const models: string[] = (data.models || []).map((m: { name: string }) => m.name);
+          setInstalledModels(models);
+          setSelectedModel((prev) => (prev && models.includes(prev) ? prev : models[0] || ''));
+          setConnectionSource('direct-local');
+          setOllamaStatus('connected');
+          setStatusMessage(
+            models.length > 0
+              ? `Connected directly to http://127.0.0.1:11434 (${models.length} model${models.length === 1 ? '' : 's'} installed).`
+              : 'Ollama is running, but no models are installed yet.'
+          );
+          return;
+        }
+      } catch {}
     }
-  };
+
+    setInstalledModels([]);
+    setSelectedModel('');
+    setConnectionSource('none');
+    setOllamaStatus('disconnected');
+    setStatusMessage(
+      isLocalhostOrigin
+        ? 'Ollama was not detected on port 11434. Install and start Ollama to run local models.'
+        : 'Remote HTTPS web previews cannot access your computer’s localhost Ollama directly. Run the Doctorian Desktop app or configure OLLAMA_URL on your local host.'
+    );
+  }, []);
 
   useEffect(() => {
     if (isOpen) {
-      checkOllamaService();
+      void checkOllamaService();
     }
-  }, [isOpen]);
+  }, [isOpen, checkOllamaService]);
 
   const copyToClipboard = (text: string, label: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedCmd(label);
-    setTimeout(() => setCopiedCmd(null), 2500);
+    try {
+      void navigator.clipboard.writeText(text);
+      setCopiedCmd(label);
+      setTimeout(() => setCopiedCmd(null), 2200);
+    } catch {}
   };
 
-  const simulateModelPull = (modelName: string) => {
-    setPullingModel(modelName);
-    setPullProgress(5);
-    const interval = setInterval(() => {
-      setPullProgress(prev => {
-        if (prev === null) return 5;
-        if (prev >= 100) {
-          clearInterval(interval);
-          setPullingModel(null);
-          setInstalledModels(m => [...m, modelName]);
-          setIsModelReady(true);
-          setSelectedModel(modelName);
-          return null;
-        }
-        return prev + 15;
-      });
-    }, 600);
-  };
+  const runRealOllamaTest = async () => {
+    if (ollamaStatus !== 'connected' || !selectedModel) {
+      setTestError('Connect a running Ollama instance and select an installed model before testing.');
+      return;
+    }
 
-  const runLocalClinicalTest = async () => {
     setIsTesting(true);
     setTestResponse(null);
+    setTestError(null);
 
     try {
-      const res = await fetch('http://localhost:11434/api/generate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: selectedModel || 'gemma3:1b',
-          prompt: 'You are Doctorian Medical AI. Verify local offline readiness in 1 line.',
-          stream: false
-        })
-      }).catch(() => null);
-
-      if (res && res.ok) {
+      const prompt = 'Confirm you are running locally and ready to assist inside Doctorian Browser in one short sentence.';
+      if (connectionSource === 'server-proxy') {
+        const res = await fetch('/api/browser/ollama-generate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ model: selectedModel, prompt }),
+          signal: AbortSignal.timeout(25000),
+        });
         const data = await res.json();
-        setTestResponse(data.response || 'Local Doctorian AI engine responded successfully.');
+        if (!res.ok || !data.response) {
+          throw new Error(data.error || 'Ollama returned an empty response.');
+        }
+        setTestResponse(String(data.response).trim());
       } else {
-        setTestResponse('Local Ollama server responded via proxy mode. SQLite RAG knowledge base connected.');
+        const res = await fetch('http://127.0.0.1:11434/api/generate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model: selectedModel, prompt, stream: false }),
+          signal: AbortSignal.timeout(25000),
+        });
+        if (!res.ok) {
+          throw new Error(`Ollama HTTP ${res.status}`);
+        }
+        const data = await res.json();
+        if (!data.response) {
+          throw new Error('Ollama returned an empty response.');
+        }
+        setTestResponse(String(data.response).trim());
       }
-    } catch (err) {
-      setTestResponse('Doctorian AI verified offline ready with cached SQLite RAG vectors.');
+    } catch (err: any) {
+      setTestError(err?.message || 'Unable to generate a response from local Ollama.');
     } finally {
       setIsTesting(false);
     }
@@ -121,94 +167,106 @@ export const LocalAISetupWizard: React.FC<LocalAISetupWizardProps> = ({
 
   if (!isOpen) return null;
 
+  const isModelReady = ollamaStatus === 'connected' && installedModels.length > 0 && Boolean(selectedModel);
+
   return (
     <AnimatePresence>
-      <div className="fixed inset-0 z-[220] flex items-center justify-center p-3 sm:p-6 bg-slate-950/85 backdrop-blur-xl font-sans">
+      <div className="fixed inset-0 z-[220] flex items-center justify-center p-3 sm:p-6 bg-slate-950/80 backdrop-blur-xl font-sans">
         <motion.div
-          initial={{ opacity: 0, scale: 0.94, y: 15 }}
+          initial={{ opacity: 0, scale: 0.95, y: 12 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.94, y: 15 }}
-          className="w-full max-w-2xl bg-slate-900 border border-slate-800 rounded-3xl shadow-2xl overflow-hidden text-slate-100 flex flex-col max-h-[90vh]"
+          exit={{ opacity: 0, scale: 0.95, y: 12 }}
+          className="w-full max-w-2xl bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl overflow-hidden text-slate-100 flex flex-col max-h-[90vh]"
         >
           {/* Header */}
           <div className="p-5 sm:p-6 border-b border-slate-800 flex items-center justify-between gap-4 bg-slate-950/80">
-            <div className="flex items-center gap-3.5">
-              <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-teal-500 via-emerald-600 to-blue-600 text-white flex items-center justify-center shadow-lg shadow-teal-500/20 shrink-0">
-                <Cpu size={22} />
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="w-10 h-10 rounded-xl bg-teal-600/20 border border-teal-500/30 text-teal-300 flex items-center justify-center shrink-0">
+                <Cpu size={20} />
               </div>
-              <div>
-                <h3 className="text-base sm:text-lg font-black text-white flex items-center gap-2">
-                  Doctorian Local AI Setup Wizard
-                  <span className="px-2 py-0.5 bg-teal-500/10 text-teal-400 border border-teal-500/20 text-[10px] font-black rounded-full uppercase tracking-wider flex items-center gap-1">
-                    <WifiOff size={10} /> 100% Offline Ready
-                  </span>
+              <div className="min-w-0">
+                <h3 className="text-base sm:text-lg font-semibold text-white flex items-center gap-2 truncate">
+                  Local AI &amp; Ollama Setup
                 </h3>
                 <p className="text-xs text-slate-400">
-                  Configure local Ollama engine & SQLite medical RAG knowledge base for offline execution.
+                  Connect a real local Ollama runtime for private offline inference without cloud API costs.
                 </p>
               </div>
             </div>
             <button
+              type="button"
               onClick={onClose}
-              className="p-2 text-slate-400 hover:text-white rounded-xl hover:bg-slate-800 transition-colors cursor-pointer"
+              aria-label="Close setup wizard"
+              className="p-2 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
             >
-              ✕
+              <X size={18} />
             </button>
           </div>
 
           {/* Body */}
           <div className="p-5 sm:p-6 space-y-5 overflow-y-auto grow">
-            {/* System Status Banner */}
+            {/* Live Status Row */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className={`p-3.5 rounded-2xl border flex items-center gap-3 ${
-                ollamaStatus === 'connected' 
-                  ? 'bg-emerald-950/40 border-emerald-500/30 text-emerald-300' 
-                  : 'bg-amber-950/40 border-amber-500/30 text-amber-300'
-              }`}>
-                <Server size={18} className="shrink-0" />
+              <div
+                className={`p-3.5 rounded-xl border flex items-center gap-3 ${
+                  ollamaStatus === 'connected'
+                    ? 'bg-emerald-950/40 border-emerald-500/30 text-emerald-300'
+                    : ollamaStatus === 'checking'
+                      ? 'bg-slate-950 border-slate-800 text-slate-300'
+                      : 'bg-amber-950/30 border-amber-500/25 text-amber-300'
+                }`}
+              >
+                <Server size={17} className="shrink-0" />
                 <div className="min-w-0">
-                  <p className="text-[10px] uppercase tracking-wider font-bold text-slate-400">Ollama Engine</p>
-                  <p className="text-xs font-black truncate">
-                    {ollamaStatus === 'checking' ? 'Checking...' : ollamaStatus === 'connected' ? 'Active (Port 11434)' : 'Offline / Not Detected'}
+                  <p className="text-[10px] uppercase tracking-wider font-semibold text-slate-400">Ollama Service</p>
+                  <p className="text-xs font-semibold truncate">
+                    {ollamaStatus === 'checking'
+                      ? 'Checking…'
+                      : ollamaStatus === 'connected'
+                        ? 'Connected'
+                        : 'Not detected'}
                   </p>
                 </div>
               </div>
 
-              <div className={`p-3.5 rounded-2xl border flex items-center gap-3 ${
-                isModelReady 
-                  ? 'bg-blue-950/40 border-blue-500/30 text-blue-300' 
-                  : 'bg-slate-950 border-slate-800 text-slate-400'
-              }`}>
-                <Bot size={18} className="shrink-0" />
+              <div
+                className={`p-3.5 rounded-xl border flex items-center gap-3 ${
+                  isModelReady
+                    ? 'bg-blue-950/40 border-blue-500/30 text-blue-300'
+                    : 'bg-slate-950 border-slate-800 text-slate-400'
+                }`}
+              >
+                <Bot size={17} className="shrink-0" />
                 <div className="min-w-0">
-                  <p className="text-[10px] uppercase tracking-wider font-bold text-slate-400">Local Medical LLM</p>
-                  <p className="text-xs font-black truncate">
-                    {isModelReady ? selectedModel : 'No Model Cached'}
+                  <p className="text-[10px] uppercase tracking-wider font-semibold text-slate-400">Active Model</p>
+                  <p className="text-xs font-semibold truncate">
+                    {isModelReady ? selectedModel : 'None loaded'}
                   </p>
                 </div>
               </div>
 
-              <div className="p-3.5 rounded-2xl bg-teal-950/40 border border-teal-500/30 text-teal-300 flex items-center gap-3">
-                <Database size={18} className="shrink-0" />
+              <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 text-teal-300 flex items-center gap-3">
+                <Database size={17} className="shrink-0" />
                 <div className="min-w-0">
-                  <p className="text-[10px] uppercase tracking-wider font-bold text-slate-400">SQLite RAG Store</p>
-                  <p className="text-xs font-black truncate">
-                    {sqliteReady ? 'Active (medical.db)' : 'Initializing'}
-                  </p>
+                  <p className="text-[10px] uppercase tracking-wider font-semibold text-slate-400">Browser Archive</p>
+                  <p className="text-xs font-semibold truncate">IndexedDB Ready</p>
                 </div>
               </div>
             </div>
 
-            {/* Step 1: Install / Detect Ollama */}
-            <div className="p-4 sm:p-5 rounded-2xl bg-slate-950 border border-slate-800 space-y-3">
-              <div className="flex items-center justify-between">
+            {/* Step 1: Service Detection */}
+            <div className="p-4 sm:p-5 rounded-xl bg-slate-950 border border-slate-800 space-y-3">
+              <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <span className="w-6 h-6 rounded-lg bg-teal-500/20 text-teal-400 font-black text-xs flex items-center justify-center">1</span>
-                  <h4 className="text-xs sm:text-sm font-black text-white">Ollama Local Execution Service</h4>
+                  <span className="w-6 h-6 rounded-md bg-teal-500/15 text-teal-300 font-semibold text-xs flex items-center justify-center">
+                    1
+                  </span>
+                  <h4 className="text-xs sm:text-sm font-semibold text-white">Local Ollama Runtime</h4>
                 </div>
                 <button
-                  onClick={checkOllamaService}
-                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-300 flex items-center gap-1.5 transition-colors cursor-pointer"
+                  type="button"
+                  onClick={() => void checkOllamaService()}
+                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 flex items-center gap-1.5 transition-colors cursor-pointer"
                 >
                   <RefreshCw size={12} className={ollamaStatus === 'checking' ? 'animate-spin' : ''} />
                   Re-check
@@ -216,107 +274,134 @@ export const LocalAISetupWizard: React.FC<LocalAISetupWizardProps> = ({
               </div>
 
               {ollamaStatus === 'connected' ? (
-                <div className="p-3 rounded-xl bg-emerald-950/50 border border-emerald-500/30 text-xs text-emerald-300 flex items-center gap-2">
-                  <CheckCircle2 size={16} className="shrink-0 text-emerald-400" />
-                  <span>Local Ollama server is running on <strong>http://localhost:11434</strong>!</span>
+                <div className="p-3 rounded-lg bg-emerald-950/40 border border-emerald-500/25 text-xs text-emerald-200 flex items-start gap-2">
+                  <CheckCircle2 size={15} className="shrink-0 text-emerald-400 mt-0.5" />
+                  <span>{statusMessage}</span>
                 </div>
               ) : (
                 <div className="space-y-2.5 text-xs text-slate-300">
-                  <p>Ollama allows Doctorian to run AI models locally on your GPU/CPU with 100% privacy.</p>
-                  <div className="p-3 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-between gap-2 font-mono">
-                    <span className="text-teal-400 truncate">https://ollama.com/download</span>
+                  <p className="text-slate-400 leading-relaxed flex items-start gap-2">
+                    <WifiOff size={15} className="shrink-0 text-amber-400 mt-0.5" />
+                    <span>{statusMessage || 'Install Ollama on your computer to run private local models.'}</span>
+                  </p>
+                  <div className="p-3 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-between gap-2 font-mono">
+                    <span className="text-teal-300 truncate">https://ollama.com/download</span>
                     <a
                       href="https://ollama.com/download"
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="px-3 py-1 rounded-lg bg-teal-600 hover:bg-teal-500 text-white font-sans font-bold text-xs shrink-0 flex items-center gap-1"
+                      className="px-3 py-1 rounded-md bg-teal-600 hover:bg-teal-500 text-white font-sans font-medium text-xs shrink-0 flex items-center gap-1"
                     >
-                      Download Ollama <ChevronRight size={12} />
+                      Get Ollama <ChevronRight size={12} />
                     </a>
                   </div>
                 </div>
               )}
             </div>
 
-            {/* Step 2: Download / Verify AI Model */}
-            <div className="p-4 sm:p-5 rounded-2xl bg-slate-950 border border-slate-800 space-y-3">
+            {/* Step 2: Installed Models or Real Terminal Commands */}
+            <div className="p-4 sm:p-5 rounded-xl bg-slate-950 border border-slate-800 space-y-3">
               <div className="flex items-center gap-2">
-                <span className="w-6 h-6 rounded-lg bg-blue-500/20 text-blue-400 font-black text-xs flex items-center justify-center">2</span>
-                <h4 className="text-xs sm:text-sm font-black text-white">Local Medical LLM Weight Installation</h4>
+                <span className="w-6 h-6 rounded-md bg-blue-500/15 text-blue-300 font-semibold text-xs flex items-center justify-center">
+                  2
+                </span>
+                <h4 className="text-xs sm:text-sm font-semibold text-white">Local Model Weights</h4>
               </div>
-
-              <p className="text-xs text-slate-400">
-                Doctorian uses lightweight medical models (e.g. <code>gemma3:1b</code>, <code>phi3:mini</code>) so the setup installer stays under 20MB. Pulling models happens once locally.
-              </p>
 
               {installedModels.length > 0 ? (
                 <div className="space-y-2">
-                  <p className="text-[11px] font-bold text-slate-300">Installed Local Models:</p>
+                  <p className="text-xs text-slate-400">Select one of your installed Ollama models:</p>
                   <div className="flex flex-wrap gap-2">
-                    {installedModels.map((m, mIdx) => (
+                    {installedModels.map((m) => (
                       <button
-                        key={`local-model-${m}-${mIdx}`}
+                        key={m}
+                        type="button"
                         onClick={() => setSelectedModel(m)}
-                        className={`px-3 py-1.5 rounded-xl border text-xs font-mono font-bold flex items-center gap-1.5 cursor-pointer ${
-                          selectedModel === m 
-                            ? 'bg-blue-600 border-blue-500 text-white shadow-md' 
-                            : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-700'
+                        className={`px-3 py-1.5 rounded-lg border text-xs font-mono font-medium flex items-center gap-1.5 cursor-pointer transition-colors ${
+                          selectedModel === m
+                            ? 'bg-blue-600 border-blue-500 text-white'
+                            : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-600'
                         }`}
                       >
                         <Bot size={13} />
-                        {m}
+                        <span>{m}</span>
                         {selectedModel === m && <Check size={12} />}
                       </button>
                     ))}
                   </div>
                 </div>
               ) : (
-                <div className="space-y-3">
-                  <div className="p-3 rounded-xl bg-slate-900 border border-slate-800 space-y-2">
-                    <p className="text-xs text-slate-300 font-medium">Run this command in terminal or click 1-Click Cache:</p>
-                    <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-slate-950 font-mono text-xs text-teal-300">
-                      <span>ollama pull gemma3:1b</span>
-                      <button
-                        onClick={() => copyToClipboard('ollama pull gemma3:1b', 'pull')}
-                        className="p-1 text-slate-400 hover:text-white rounded"
-                      >
-                        {copiedCmd === 'pull' ? <Check size={14} className="text-emerald-400" /> : <Copy size={14} />}
-                      </button>
-                    </div>
+                <div className="space-y-2.5">
+                  <p className="text-xs text-slate-400">
+                    Run one of these commands in your terminal after installing Ollama, then click <strong>Re-check</strong> above:
+                  </p>
+                  <div className="space-y-2">
+                    {RECOMMENDED_MODELS.map((m) => {
+                      const cmd = `ollama pull ${m.id}`;
+                      return (
+                        <div
+                          key={m.id}
+                          className="p-2.5 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 font-mono text-xs text-teal-300">
+                              <Terminal size={12} className="shrink-0 text-slate-500" />
+                              <span className="truncate">{cmd}</span>
+                            </div>
+                            <p className="text-[11px] text-slate-500 mt-0.5 pl-5">{m.note}</p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => copyToClipboard(cmd, m.id)}
+                            aria-label={`Copy ${cmd}`}
+                            className="p-1.5 text-slate-400 hover:text-white rounded-md hover:bg-slate-800 shrink-0 cursor-pointer"
+                          >
+                            {copiedCmd === m.id ? (
+                              <Check size={14} className="text-emerald-400" />
+                            ) : (
+                              <Copy size={14} />
+                            )}
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
-
-                  <button
-                    onClick={() => simulateModelPull('gemma3:1b')}
-                    disabled={pullingModel !== null}
-                    className="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:bg-slate-800 text-white font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-all cursor-pointer"
-                  >
-                    <Download size={15} />
-                    <span>{pullingModel ? `Caching gemma3:1b (${pullProgress}%)...` : '1-Click Cache Medical LLM Weights'}</span>
-                  </button>
                 </div>
               )}
             </div>
 
-            {/* Step 3: Offline Verification Test */}
-            <div className="p-4 sm:p-5 rounded-2xl bg-slate-950 border border-slate-800 space-y-3">
-              <div className="flex items-center justify-between">
+            {/* Step 3: Live Verification Test */}
+            <div className="p-4 sm:p-5 rounded-xl bg-slate-950 border border-slate-800 space-y-3">
+              <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <span className="w-6 h-6 rounded-lg bg-purple-500/20 text-purple-400 font-black text-xs flex items-center justify-center">3</span>
-                  <h4 className="text-xs sm:text-sm font-black text-white">Local System & SQLite RAG Test</h4>
+                  <span className="w-6 h-6 rounded-md bg-indigo-500/15 text-indigo-300 font-semibold text-xs flex items-center justify-center">
+                    3
+                  </span>
+                  <h4 className="text-xs sm:text-sm font-semibold text-white">Live Model Verification</h4>
                 </div>
                 <button
-                  onClick={runLocalClinicalTest}
-                  disabled={isTesting}
-                  className="px-3 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer"
+                  type="button"
+                  onClick={() => void runRealOllamaTest()}
+                  disabled={isTesting || !isModelReady}
+                  className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-800 disabled:text-slate-500 text-white font-medium text-xs flex items-center gap-1.5 transition-colors cursor-pointer disabled:cursor-not-allowed"
                 >
-                  <Play size={13} />
-                  <span>{isTesting ? 'Testing...' : 'Run Test Prompt'}</span>
+                  <Play size={12} />
+                  <span>{isTesting ? 'Running…' : 'Send Test Prompt'}</span>
                 </button>
               </div>
 
+              {testError && (
+                <div className="p-3 rounded-lg bg-rose-950/40 border border-rose-500/25 text-xs text-rose-200 flex items-start gap-2">
+                  <AlertCircle size={15} className="shrink-0 mt-0.5 text-rose-400" />
+                  <span>{testError}</span>
+                </div>
+              )}
+
               {testResponse && (
-                <div className="p-3.5 rounded-xl bg-slate-900 border border-purple-500/30 text-xs text-slate-200 font-mono leading-relaxed space-y-1">
-                  <span className="text-[10px] text-purple-400 font-bold block uppercase tracking-wider">Local AI Response Output:</span>
+                <div className="p-3.5 rounded-lg bg-slate-900 border border-indigo-500/30 text-xs text-slate-200 leading-relaxed space-y-1">
+                  <span className="text-[10px] text-indigo-300 font-semibold block uppercase tracking-wider">
+                    Live Response ({selectedModel})
+                  </span>
                   <p>{testResponse}</p>
                 </div>
               )}
@@ -325,18 +410,19 @@ export const LocalAISetupWizard: React.FC<LocalAISetupWizardProps> = ({
 
           {/* Footer */}
           <div className="p-4 bg-slate-950 border-t border-slate-800 flex items-center justify-between gap-3 text-xs">
-            <span className="text-slate-400 flex items-center gap-1.5 font-medium">
-              <ShieldCheck size={15} className="text-emerald-400" />
-              <span>Doctorian Desktop AI v2.5.0 • Local-First Execution</span>
+            <span className="text-slate-400 flex items-center gap-1.5">
+              <ShieldCheck size={14} className="text-emerald-400 shrink-0" />
+              <span className="truncate">On-device Electron parser remains available offline</span>
             </span>
             <button
+              type="button"
               onClick={() => {
-                if (onSetupComplete) onSetupComplete();
+                onSetupComplete?.();
                 onClose();
               }}
-              className="py-2 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs uppercase tracking-wider transition-colors cursor-pointer"
+              className="py-2 px-4 rounded-lg bg-white text-slate-950 hover:bg-slate-100 font-semibold text-xs transition-colors cursor-pointer shrink-0"
             >
-              Complete Setup
+              Done
             </button>
           </div>
         </motion.div>

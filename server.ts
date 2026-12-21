@@ -4745,6 +4745,7 @@ function buildFallbackAnimatedMedicalSvg(topicPrompt: string): string {
 const GOOGLE_SEARCH_CACHE_TTL_MS = 10 * 60 * 1000;
 const googleSearchCache = new Map<string, { expiresAt: number; data: any }>();
 const googleSearchInFlight = new Map<string, Promise<any>>();
+const searchSourcesCache = new Map<string, { expiresAt: number; data: any }>();
 
 const RESEARCH_DOSSIER_CACHE_TTL_MS = 15 * 60 * 1000;
 const researchDossierCache = new Map<string, { expiresAt: number; data: any }>();
@@ -4776,7 +4777,7 @@ async function fetchWikipediaResults(cleanQuery: string): Promise<MultiSourceWeb
     const url = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(cleanQuery)}&srlimit=4&utf8=&format=json`;
     const r = await fetch(url, {
       headers: { 'User-Agent': 'DoctorianResearchSearch/2.0', Accept: 'application/json' },
-      signal: AbortSignal.timeout(2800)
+      signal: AbortSignal.timeout(1300)
     });
     if (!r.ok) return [];
     const data = (await r.json()) as any;
@@ -4804,7 +4805,7 @@ async function fetchPubMedResults(cleanQuery: string): Promise<MultiSourceWebRes
     const esearchUrl = `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=pubmed&term=${encodeURIComponent(cleanQuery)}&retmax=4&retmode=json&sort=relevance`;
     const sRes = await fetch(esearchUrl, {
       headers: { 'User-Agent': 'DoctorianResearchSearch/2.0' },
-      signal: AbortSignal.timeout(2800)
+      signal: AbortSignal.timeout(1100)
     });
     if (!sRes.ok) return [];
     const sData = (await sRes.json()) as any;
@@ -4814,7 +4815,7 @@ async function fetchPubMedResults(cleanQuery: string): Promise<MultiSourceWebRes
     const sumUrl = `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=pubmed&id=${idList.join(',')}&retmode=json`;
     const sumRes = await fetch(sumUrl, {
       headers: { 'User-Agent': 'DoctorianResearchSearch/2.0' },
-      signal: AbortSignal.timeout(2800)
+      signal: AbortSignal.timeout(1100)
     });
     if (!sumRes.ok) return [];
     const sumData = (await sumRes.json()) as any;
@@ -4847,7 +4848,7 @@ async function fetchCrossrefResults(cleanQuery: string): Promise<MultiSourceWebR
     const crUrl = `https://api.crossref.org/works?query=${encodeURIComponent(cleanQuery)}&rows=3&select=DOI,title,container-title,published-print,published-online,author`;
     const r = await fetch(crUrl, {
       headers: { 'User-Agent': 'DoctorianResearchSearch/2.0 (mailto:research@doctorian.health)', Accept: 'application/json' },
-      signal: AbortSignal.timeout(2800)
+      signal: AbortSignal.timeout(1300)
     });
     if (!r.ok) return [];
     const data = (await r.json()) as any;
@@ -4880,224 +4881,675 @@ async function fetchCrossrefResults(cleanQuery: string): Promise<MultiSourceWebR
   }
 }
 
-app.post('/api/ai/google-search', async (req: AuthedRequest, res) => {
-  const { query, mode = 'digest', specialty, studyType } = req.body || {};
-  const cleanQuery = String(query || '').trim().slice(0, 600);
-  if (!cleanQuery) {
-    return res.status(400).json({ error: 'Search query is required.' });
-  }
+type SearchSourceTier = 'guideline' | 'who' | 'literature' | 'web' | 'reference';
 
-  const cacheKey = `v2::${cleanQuery.toLowerCase()}::${mode}::${String(specialty || '').toLowerCase()}::${String(studyType || '').toLowerCase()}`;
-  const cachedEntry = googleSearchCache.get(cacheKey);
-  if (cachedEntry && cachedEntry.expiresAt > Date.now()) {
-    return res.json({
-      ...cachedEntry.data,
-      cachedResult: true,
-      timestamp: new Date().toISOString()
+function classifySourceAuthority(url: string, provider = ''): { tier: SearchSourceTier; rank: number; label: string } {
+  const lowerUrl = String(url || '').toLowerCase();
+  const lowerProvider = String(provider || '').toLowerCase();
+  if (
+    lowerUrl.includes('health.go.ug') ||
+    lowerProvider.includes('uganda clinical guidelines') ||
+    lowerProvider.includes('ucg') ||
+    lowerProvider.includes('ministry of health')
+  ) {
+    return { tier: 'guideline', rank: 1, label: 'Uganda Clinical Guidelines / MOH' };
+  }
+  if (lowerUrl.includes('who.int') || lowerUrl.includes('iris.who.int') || lowerProvider.includes('who')) {
+    return { tier: 'who', rank: 2, label: 'World Health Organization' };
+  }
+  if (
+    lowerUrl.includes('pubmed.ncbi.nlm.nih.gov') ||
+    lowerUrl.includes('pmc.ncbi.nlm.nih.gov') ||
+    lowerUrl.includes('europepmc.org') ||
+    lowerUrl.includes('doi.org') ||
+    lowerUrl.includes('nejm.org') ||
+    lowerUrl.includes('thelancet.com') ||
+    lowerUrl.includes('bmj.com') ||
+    lowerUrl.includes('cochranelibrary.com') ||
+    lowerUrl.includes('cdc.gov') ||
+    lowerUrl.includes('nice.org.uk') ||
+    lowerUrl.includes('uptodate.com') ||
+    lowerProvider.includes('pubmed') ||
+    lowerProvider.includes('europe pmc') ||
+    lowerProvider.includes('crossref')
+  ) {
+    return { tier: 'literature', rank: 3, label: provider || 'Verified Medical Literature' };
+  }
+  if (lowerUrl.includes('wikipedia.org') || lowerProvider.includes('wikipedia')) {
+    return { tier: 'reference', rank: 5, label: 'Wikipedia' };
+  }
+  return { tier: 'web', rank: 4, label: provider || 'Live Web' };
+}
+
+async function fetchEuropePmcResults(cleanQuery: string): Promise<MultiSourceWebResult[]> {
+  try {
+    const apiUrl = `https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=${encodeURIComponent(cleanQuery)}&format=json&pageSize=4&sort=RELEVANCE`;
+    const r = await fetch(apiUrl, {
+      headers: { 'User-Agent': 'DoctorianSearch/3.0', Accept: 'application/json' },
+      signal: AbortSignal.timeout(1350)
     });
+    if (!r.ok) return [];
+    const data = (await r.json()) as any;
+    const rows: any[] = Array.isArray(data?.resultList?.result) ? data.resultList.result : [];
+    const out: MultiSourceWebResult[] = [];
+    for (const row of rows) {
+      const title = String(row?.title || '').replace(/\.$/, '').trim();
+      if (!title) continue;
+      const pmid = row?.pmid ? String(row.pmid).trim() : '';
+      const pmcid = row?.pmcid ? String(row.pmcid).trim() : '';
+      const doi = row?.doi ? String(row.doi).trim() : '';
+      const url = pmcid
+        ? `https://europepmc.org/article/PMC/${pmcid}`
+        : pmid
+          ? `https://pubmed.ncbi.nlm.nih.gov/${pmid}/`
+          : doi
+            ? `https://doi.org/${doi}`
+            : `https://europepmc.org/search?query=${encodeURIComponent(title)}`;
+      let domain = 'europepmc.org';
+      try {
+        domain = new URL(url).hostname;
+      } catch {}
+      const journal = String(row?.journalTitle || 'Peer-Reviewed Journal').trim();
+      const pubYear = String(row?.pubYear || 'Indexed').trim();
+      const authors = String(row?.authorString || '').trim();
+      const abs = String(row?.abstractText || '')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      out.push({
+        title,
+        url,
+        snippet: abs
+          ? `${abs.slice(0, 220)}${abs.length > 220 ? '…' : ''}`
+          : `${journal} (${pubYear})${authors ? ` · ${authors.slice(0, 90)}` : ''}.`,
+        domain,
+        sourceProvider: 'Europe PMC',
+        publicationDate: pubYear
+      });
+    }
+    return out;
+  } catch {
+    return [];
   }
+}
 
-  const existingPromise = googleSearchInFlight.get(cacheKey);
-  if (existingPromise) {
-    try {
-      const sharedResult = await existingPromise;
-      return res.json(sharedResult);
-    } catch {}
+async function fetchWikimediaImages(query: string): Promise<Array<{
+  title: string;
+  url: string;
+  imageUrl: string;
+  thumbnailUrl: string;
+  domain: string;
+  sourceProvider: string;
+  snippet: string;
+  width?: number;
+  height?: number;
+}>> {
+  try {
+    const apiUrl = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(query)}&gsrlimit=12&prop=imageinfo&iiprop=url|size|mime|extmetadata&iiurlwidth=640&format=json`;
+    const res = await fetch(apiUrl, {
+      headers: { 'User-Agent': 'DoctorianBrowser/3.0 (https://doctorian.ai)' },
+      signal: AbortSignal.timeout(2400),
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as any;
+    const pages = Object.values(data?.query?.pages || {}) as any[];
+    const items: Array<{
+      title: string;
+      url: string;
+      imageUrl: string;
+      thumbnailUrl: string;
+      domain: string;
+      sourceProvider: string;
+      snippet: string;
+      width?: number;
+      height?: number;
+    }> = [];
+    for (const p of pages) {
+      const info = p?.imageinfo?.[0];
+      if (!info || !info.url) continue;
+      const mime = String(info.mime || '');
+      if (!/^image\/(jpeg|png|webp|gif)$/i.test(mime)) continue;
+      const cleanTitle = String(p.title || 'Wikimedia image').replace(/^File:/i, '').replace(/\.[^.]+$/, '').replace(/_/g, ' ').trim();
+      const descRaw = String(info?.extmetadata?.ImageDescription?.value || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+      items.push({
+        title: cleanTitle,
+        url: String(info.descriptionurl || info.url),
+        imageUrl: String(info.url),
+        thumbnailUrl: String(info.thumburl || info.url),
+        domain: 'commons.wikimedia.org',
+        sourceProvider: 'Wikimedia Commons',
+        snippet: descRaw.slice(0, 180) || 'Open-licensed visual reference from Wikimedia Commons.',
+        width: Number(info.thumbwidth || info.width) || undefined,
+        height: Number(info.thumbheight || info.height) || undefined,
+      });
+    }
+    return items.slice(0, 12);
+  } catch {
+    return [];
+  }
+}
+
+async function executeUnifiedSearchPipeline(params: {
+  cleanQuery: string;
+  mode: string;
+  specialty?: string;
+  scopeFilter: string;
+  history: Array<{ role: 'user' | 'assistant'; text: string }>;
+  onStage?: (stage: {
+    phase: 'instant' | 'delta' | 'sources';
+    ucgItems?: any[];
+    draftAnswer?: string;
+    deltaText?: string;
+    searchResults?: any[];
+    imageResults?: any[];
+    sourceBreakdown?: string[];
+  }) => void;
+}) {
+  const startedAt = Date.now();
+  const { cleanQuery, mode, specialty, scopeFilter, history, onStage } = params;
+  const isFollowUp = history.length > 0;
+  const normalizedQuery = cleanQuery.trim().replace(/\s+/g, ' ').toLowerCase();
+  const cacheKey = `v5::${normalizedQuery}::${mode}::${String(specialty || '').toLowerCase()}::${scopeFilter}`;
+
+  if (!isFollowUp) {
+    const cachedEntry = googleSearchCache.get(cacheKey);
+    if (cachedEntry && cachedEntry.expiresAt > Date.now()) {
+      return {
+        ...cachedEntry.data,
+        cachedResult: true,
+        elapsedMs: Math.max(1, Date.now() - startedAt),
+        timestamp: new Date().toISOString()
+      };
+    }
+
+    if (!onStage) {
+      const existingPromise = googleSearchInFlight.get(cacheKey);
+      if (existingPromise) {
+        try {
+          return await existingPromise;
+        } catch {}
+      }
+    }
   }
 
   const runSearch = async () => {
-    const rag = retrieveClinicalEvidence(cleanQuery, 3);
+    const rag = retrieveClinicalEvidence(cleanQuery, 5);
     const encodedQ = encodeURIComponent(cleanQuery);
 
-    // Run independent live external multi-source searches in parallel!
-    const [wikiRes, pubmedRes, crossrefRes] = await Promise.allSettled([
-      fetchWikipediaResults(cleanQuery),
-      fetchPubMedResults(cleanQuery),
-      fetchCrossrefResults(cleanQuery)
-    ]);
+    // Build instant UCG authoritative source items synchronously (<2ms)
+    const ucgItems: MultiSourceWebResult[] = rag.entries.map((entry) => ({
+      title: `${entry.condition} — ${entry.section}`,
+      url: `https://health.go.ug/guidelines/${encodeURIComponent(entry.id)}`,
+      snippet: `${entry.summary}${entry.firstLineCare?.[0] ? ` First-line: ${entry.firstLineCare[0]}` : ''}`,
+      domain: 'health.go.ug',
+      sourceProvider: entry.source || 'Uganda Clinical Guidelines',
+      publicationDate: String(entry.year || 'UCG 2023')
+    }));
 
-    const wikiItems = wikiRes.status === 'fulfilled' ? wikiRes.value : [];
-    const pubmedItems = pubmedRes.status === 'fulfilled' ? pubmedRes.value : [];
-    const crossrefItems = crossrefRes.status === 'fulfilled' ? crossrefRes.value : [];
+    // Instant <5ms stage delivery if streaming
+    if (onStage) {
+      const instantDraft =
+        rag.entries.length > 0 && scopeFilter !== 'images'
+          ? `${rag.entries[0].summary}${rag.entries[0].firstLineCare?.[0] ? `\n\n**Uganda Clinical Guidelines First-Line:** ${rag.entries[0].firstLineCare[0]}` : ''}`
+          : '';
+      onStage({
+        phase: 'instant',
+        ucgItems: ucgItems.map((it) => ({ ...it, sourceType: 'guideline' })),
+        draftAnswer: instantDraft,
+        sourceBreakdown: ucgItems.length > 0 ? ['Uganda Clinical Guidelines'] : []
+      });
+    }
 
-    const sourceBreakdown = new Set<string>();
-    if (wikiItems.length > 0) sourceBreakdown.add('Wikipedia');
-    if (pubmedItems.length > 0) sourceBreakdown.add('PubMed');
-    if (crossrefItems.length > 0) sourceBreakdown.add('Crossref');
-    if (rag.entries.length > 0) sourceBreakdown.add('UCG Guidelines');
+    // Parallel retrieval: external APIs (cached by query+scope) + Gemini live web search run CONCURRENTLY
+    const shouldQueryBiomed =
+      scopeFilter !== 'images' &&
+      scopeFilter !== 'videos' &&
+      (scopeFilter === 'academic' ||
+        scopeFilter === 'literature' ||
+        scopeFilter === 'who' ||
+        scopeFilter === 'uganda' ||
+        rag.entries.length > 0 ||
+        /\b(disease|symptom|fever|pain|malaria|hiv|tb|diabetes|hypertension|drug|dose|mg|antibiotic|clinical|trial|study|treatment|therapy|diagnosis|cancer|virus|bacteria|infection|vaccine|health|medical|medicine|patient|pediatric|maternal|surgery|guideline|who|ucg|moh|pubmed|cell|gene|syndrome|asthma|pneumonia|sepsis)\b/i.test(
+          cleanQuery
+        ));
+    const sourceCacheKey = `${normalizedQuery}::${scopeFilter === 'images' ? 'images' : shouldQueryBiomed ? 'bio' : 'web'}`;
+    const cachedSources = searchSourcesCache.get(sourceCacheKey);
+    const emptySrcBundle = {
+      pubmedItems: [] as MultiSourceWebResult[],
+      europePmcItems: [] as MultiSourceWebResult[],
+      crossrefItems: [] as MultiSourceWebResult[],
+      wikiItems: [] as MultiSourceWebResult[],
+      imageItems: [] as any[]
+    };
+    const fetchSourcesPromise =
+      cachedSources && cachedSources.expiresAt > Date.now()
+        ? Promise.resolve(cachedSources.data)
+        : (async () => {
+            const isImagesOnly = scopeFilter === 'images';
+            const [pubmedRes, europePmcRes, crossrefRes, wikiRes, imageRes] = await Promise.allSettled([
+              !isImagesOnly && shouldQueryBiomed ? fetchPubMedResults(cleanQuery) : Promise.resolve([]),
+              !isImagesOnly && shouldQueryBiomed ? fetchEuropePmcResults(cleanQuery) : Promise.resolve([]),
+              !isImagesOnly && shouldQueryBiomed ? fetchCrossrefResults(cleanQuery) : Promise.resolve([]),
+              fetchWikipediaResults(cleanQuery),
+              isImagesOnly ? fetchWikimediaImages(cleanQuery) : Promise.resolve([])
+            ]);
+            const bundle = {
+              pubmedItems: pubmedRes.status === 'fulfilled' ? pubmedRes.value : [],
+              europePmcItems: europePmcRes.status === 'fulfilled' ? europePmcRes.value : [],
+              crossrefItems: crossrefRes.status === 'fulfilled' ? crossrefRes.value : [],
+              wikiItems: wikiRes.status === 'fulfilled' ? wikiRes.value : [],
+              imageItems: imageRes.status === 'fulfilled' ? imageRes.value : []
+            };
+            pruneTtlCache(searchSourcesCache, 180);
+            searchSourcesCache.set(sourceCacheKey, { expiresAt: Date.now() + 8 * 60 * 1000, data: bundle });
+            return bundle;
+          })();
 
-    let geminiText = '';
-    let geminiModelUsed = '';
-    const geminiGroundedLinks: MultiSourceWebResult[] = [];
-    let webSearchQueries: string[] = [cleanQuery];
-    let groundedChunksCount = 0;
+    const primaryCatalogLines: string[] = [];
+    if (rag.entries.length > 0 && scopeFilter !== 'images') {
+      primaryCatalogLines.push('LOCAL UGANDA CLINICAL GUIDELINES (PRIMARY REFERENCE):');
+      for (const e of rag.entries) {
+        primaryCatalogLines.push(
+          `- [${e.condition} (${e.source}, ${e.year})] Section: ${e.section}. Summary: ${e.summary} First-line: ${(e.firstLineCare || []).join(' ')} Investigations: ${(e.investigations || []).join('; ')}. Red flags: ${(e.redFlags || []).join('; ')}.`
+        );
+      }
+    }
 
+    const systemInstruction = [
+      `You are Doctorian Search — a sharp, calm, deeply knowledgeable clinical and general search synthesizer writing in Grok's direct, clean, conversational style.`,
+      `Rules for every answer:`,
+      `1. Lead immediately with the direct answer in 1–2 crisp sentences. Zero greetings ("Hello!"), zero robotic meta-phrases ("Based on the provided sources...", "Here is a summary...").`,
+      `2. Write natural, readable prose in short paragraphs. Use clean bullet points only when listing dosing regimens, step-by-step protocols, diagnostic workups, or red flags.`,
+      `3. Source hierarchy (always prioritize in this order when relevant): Uganda Clinical Guidelines (UCG) & Uganda Ministry of Health (MOH) first for local clinical relevance, then WHO protocols, then peer-reviewed literature (PubMed, Europe PMC, Crossref, NEJM, The Lancet, BMJ, Cochrane), then verified live web results.`,
+      `4. Cite exact verified URLs inline using clean markdown links like [UCG 2023](https://...), [WHO](https://...), or [PubMed](https://...) only when the URL actually comes from retrieved context or Google Search grounding. Never invent URLs, DOIs, or drug doses.`,
+      `5. For clinical topics, stay accurate, practical, and candid: highlight key first-line care and urgent red flags plainly without bloated disclaimers or filler.`,
+      `6. Keep responses focused and easy to read (typically 180–340 words unless the user asks for depth). No emojis. No horizontal rule clutter. No badge labels.`
+    ].join('\n');
+
+    const scopeDirective =
+      scopeFilter === 'uganda'
+        ? 'Focus primarily on Uganda Clinical Guidelines (UCG), Uganda Ministry of Health (MOH) documents, and East African relevance.'
+        : scopeFilter === 'who'
+          ? 'Focus primarily on World Health Organization (WHO) guidelines, IRIS publications, and Uganda Ministry of Health protocols.'
+          : scopeFilter === 'literature' || scopeFilter === 'academic'
+            ? 'Focus primarily on peer-reviewed medical and academic literature (PubMed, Europe PMC, Crossref, systematic reviews, and clinical trials).'
+            : scopeFilter === 'news'
+              ? 'Focus on recent verified news updates, public health advisories, outbreaks, and policy announcements with clear dates and direct source links.'
+              : scopeFilter === 'videos'
+                ? 'Highlight reputable educational lectures, clinical walkthroughs, and official explainer video pages (WHO, medical universities, YouTube official channels) with real links.'
+                : 'Synthesize across Uganda Clinical Guidelines, WHO protocols, Ministry of Health guidance, verified medical literature, and live web results as appropriate for the query.';
+
+    const shouldSynthesize = scopeFilter !== 'images';
     const client = getGeminiClient();
-    if (client) {
-      const candidates = getOrderedGeminiCandidates();
-      const filterContext = [
-        specialty && specialty !== 'all' ? `Category/Section focus: ${specialty}.` : '',
-        studyType && studyType !== 'all' ? `Source scope filter: ${studyType}.` : ''
-      ]
-        .filter(Boolean)
-        .join(' ');
 
-      const prompt = [
-        `Search and digest accurate, first-time verified information from diverse authoritative web sources for the search query: "${cleanQuery}".`,
-        filterContext,
-        `Return a crisp, objective **Multi-Source Search Digest** (3 short concise paragraphs or structured takeaway bullets — do NOT write a conversational chatbot greeting). Cover:`,
-        `- Direct answer / core definition & current verified facts`,
-        `- Key quantitative metrics, guidelines, mechanisms, or real-world context`,
-        `- Important nuances or practical takeaways.`,
-        rag.entries.length > 0 ? `Relevant local reference highlights:\n${rag.formattedContext}` : ''
-      ]
-        .filter(Boolean)
-        .join('\n\n');
-
-      for (const model of candidates) {
-        try {
-          const result = await client.models.generateContent({
-            model,
-            contents: prompt,
-            config: {
-              tools: [{ googleSearch: {} }]
-            }
-          });
-
-          const text = result.text?.trim();
-          if (text) {
-            geminiText = text;
-            geminiModelUsed = model;
-            sourceBreakdown.add('Google Search Grounded');
-            const gm: any = result.candidates?.[0]?.groundingMetadata;
-            const chunks: any[] = Array.isArray(gm?.groundingChunks) ? gm.groundingChunks : [];
-            const supports: any[] = Array.isArray(gm?.groundingSupports) ? gm.groundingSupports : [];
-            if (Array.isArray(gm?.webSearchQueries) && gm.webSearchQueries.length > 0) {
-              webSearchQueries = gm.webSearchQueries;
-            }
-            groundedChunksCount = chunks.length;
-
-            const chunkExcerpts = new Map<number, string[]>();
-            for (const sup of supports) {
-              const segText = String(sup?.segment?.text || '').trim();
-              const indices: number[] = Array.isArray(sup?.groundingChunkIndices) ? sup.groundingChunkIndices : [];
-              if (!segText) continue;
-              for (const idx of indices) {
-                const list = chunkExcerpts.get(idx) || [];
-                if (list.length < 2 && !list.includes(segText)) {
-                  list.push(segText);
-                  chunkExcerpts.set(idx, list);
+    const extractCitations = (interaction: any, target: MultiSourceWebResult[]) => {
+      for (const step of interaction?.steps ?? []) {
+        if (step?.type === 'model_output') {
+          for (const block of step?.content ?? []) {
+            if (block?.type === 'text') {
+              for (const ann of block?.annotations ?? []) {
+                if (ann?.type === 'url_citation' && ann?.url) {
+                  let domain = 'web.source';
+                  try {
+                    domain = new URL(ann.url).hostname.replace(/^www\./, '');
+                  } catch {}
+                  const auth = classifySourceAuthority(ann.url, '');
+                  target.push({
+                    title: String(ann.title || domain).trim(),
+                    url: String(ann.url),
+                    snippet: `Grounded live reference from ${domain} cited in this answer.`,
+                    domain,
+                    sourceProvider: auth.label,
+                    publicationDate: 'Live Web'
+                  });
                 }
               }
             }
-
-            chunks.forEach((chunk, idx) => {
-              const uri = chunk?.web?.uri;
-              if (!uri) return;
-              let domain = 'web.source';
-              try {
-                domain = new URL(uri).hostname;
-              } catch {}
-              const excerpts = chunkExcerpts.get(idx);
-              geminiGroundedLinks.push({
-                title: chunk?.web?.title || domain,
-                url: uri,
-                snippet:
-                  excerpts && excerpts.length > 0
-                    ? excerpts.join(' ')
-                    : `Live web reference from ${domain} for "${cleanQuery}". Click to digest and read inside the In-App Search Viewer.`,
-                domain,
-                sourceProvider: 'Google Live Web',
-                publicationDate: 'Live Web'
-              });
-            });
-            break;
           }
-        } catch (err) {
-          handleGeminiFailure(err, `/api/ai/google-search (${model})`);
+        }
+      }
+    };
+
+    const geminiPromise = (async () => {
+      let synthesizedAnswer = '';
+      let geminiModelUsed = '';
+      let synthesisError: string | null = null;
+      const geminiGroundedLinks: MultiSourceWebResult[] = [];
+      let groundedChunksCount = 0;
+
+      if (shouldSynthesize && client) {
+        // Prioritize ultra-fast gemini-helium for standard digest searches; reserve heavy reasoning model first for deep 'ai' mode
+        const rawOrder =
+          mode === 'ai'
+            ? [GEMINI_PRIMARY_MODEL, 'gemini-helium', GEMINI_FALLBACK_MODEL]
+            : ['gemini-helium', GEMINI_FALLBACK_MODEL, GEMINI_PRIMARY_MODEL];
+        const searchCandidates = rawOrder.filter(
+          (m, idx, arr) => arr.indexOf(m) === idx && (Date.now() >= geminiPrimaryCooldownUntil || m !== GEMINI_PRIMARY_MODEL)
+        );
+        const historyBlock = isFollowUp
+          ? `Previous conversation:\n${history.map((h) => `${h.role === 'user' ? 'User' : 'Answer'}: ${h.text}`).join('\n\n')}\n\nFollow-up query: ${cleanQuery}`
+          : `Query: ${cleanQuery}`;
+        const inputPrompt = [
+          historyBlock,
+          scopeDirective,
+          specialty && specialty !== 'all' ? `Clinical focus: ${specialty}.` : '',
+          primaryCatalogLines.length > 0 ? primaryCatalogLines.join('\n') : ''
+        ]
+          .filter(Boolean)
+          .join('\n\n');
+
+        for (const model of searchCandidates) {
+          try {
+            if (onStage) {
+              const streamResp: any = await client.interactions.create({
+                model,
+                system_instruction: systemInstruction,
+                input: inputPrompt,
+                tools: [{ type: 'google_search' }],
+                stream: true,
+                store: false
+              });
+              if (streamResp && typeof streamResp[Symbol.asyncIterator] === 'function') {
+                let streamedText = '';
+                let bufferedDelta = '';
+                let lastEmitAt = 0;
+                let finalInteraction: any = null;
+                for await (const ev of streamResp) {
+                  if (ev?.event_type === 'step.delta' && ev?.delta?.type === 'text' && ev?.delta?.text) {
+                    const chunk = String(ev.delta.text);
+                    streamedText += chunk;
+                    bufferedDelta += chunk;
+                    const now = Date.now();
+                    if (bufferedDelta.length >= 24 || now - lastEmitAt >= 48) {
+                      onStage({ phase: 'delta', deltaText: streamedText });
+                      bufferedDelta = '';
+                      lastEmitAt = now;
+                    }
+                  } else if (ev?.event_type === 'interaction.completed' && ev?.interaction) {
+                    finalInteraction = ev.interaction;
+                  }
+                }
+                const resolvedText = String(finalInteraction?.output_text || streamedText || '').trim();
+                if (resolvedText) {
+                  if (bufferedDelta) {
+                    onStage({ phase: 'delta', deltaText: resolvedText });
+                  }
+                  synthesizedAnswer = resolvedText;
+                  geminiModelUsed = model;
+                  extractCitations(finalInteraction, geminiGroundedLinks);
+                  groundedChunksCount = geminiGroundedLinks.length;
+                  break;
+                }
+              } else {
+                const text = String(streamResp?.output_text || '').trim();
+                if (text) {
+                  synthesizedAnswer = text;
+                  geminiModelUsed = model;
+                  extractCitations(streamResp, geminiGroundedLinks);
+                  groundedChunksCount = geminiGroundedLinks.length;
+                  break;
+                }
+              }
+            } else {
+              const interaction: any = await client.interactions.create({
+                model,
+                system_instruction: systemInstruction,
+                input: inputPrompt,
+                tools: [{ type: 'google_search' }],
+                store: false
+              });
+              const text = String(interaction?.output_text || '').trim();
+              if (text) {
+                synthesizedAnswer = text;
+                geminiModelUsed = model;
+                extractCitations(interaction, geminiGroundedLinks);
+                groundedChunksCount = geminiGroundedLinks.length;
+                break;
+              }
+            }
+          } catch (err: any) {
+            synthesisError = err?.message || 'Live synthesis request failed.';
+            handleGeminiFailure(err, `/api/ai/google-search interactions (${model})`);
+          }
+        }
+      } else if (shouldSynthesize && !client) {
+        synthesisError = 'Live AI synthesis is temporarily unavailable (check GEMINI_API_KEY configuration). Showing retrieved primary sources below.';
+      }
+      return { synthesizedAnswer, geminiModelUsed, synthesisError, geminiGroundedLinks, groundedChunksCount };
+    })();
+
+    // Stream intermediate live sources as soon as external APIs settle
+    if (onStage) {
+      fetchSourcesPromise
+        .then((src) => {
+          const quickMerged = [...ucgItems, ...src.pubmedItems, ...src.europePmcItems, ...src.crossrefItems, ...src.wikiItems.slice(0, 2)].slice(0, 10);
+          onStage({
+            phase: 'sources',
+            searchResults: quickMerged.map((item) => {
+              const auth = classifySourceAuthority(item.url, item.sourceProvider);
+              return { ...item, sourceType: auth.tier };
+            }),
+            imageResults: src.imageItems
+          });
+        })
+        .catch(() => {});
+    }
+
+    const gemBundle = await geminiPromise;
+    const srcBundle = await Promise.race([
+      fetchSourcesPromise,
+      new Promise<typeof emptySrcBundle>((resolve) =>
+        setTimeout(() => resolve(emptySrcBundle), scopeFilter === 'images' ? 2100 : 280)
+      )
+    ]);
+    const { pubmedItems, europePmcItems, crossrefItems, wikiItems, imageItems } = srcBundle;
+    const { synthesizedAnswer, geminiModelUsed, synthesisError, geminiGroundedLinks, groundedChunksCount } = gemBundle;
+
+    const sourceBreakdown = new Set<string>();
+    if (ucgItems.length > 0) sourceBreakdown.add('Uganda Clinical Guidelines');
+    if (pubmedItems.length > 0) sourceBreakdown.add('PubMed');
+    if (europePmcItems.length > 0) sourceBreakdown.add('Europe PMC');
+    if (crossrefItems.length > 0) sourceBreakdown.add('Crossref');
+    if (wikiItems.length > 0) sourceBreakdown.add('Wikipedia');
+    if (imageItems.length > 0) sourceBreakdown.add('Wikimedia Commons');
+    if (synthesizedAnswer) sourceBreakdown.add('Live Web');
+
+    const mergedMap = new Map<string, MultiSourceWebResult & { sourceType: SearchSourceTier; rank: number }>();
+    const addRanked = (item: MultiSourceWebResult) => {
+      if (!item.url) return;
+      const cleanUrl = item.url.replace(/\/+$/, '');
+      if (mergedMap.has(cleanUrl)) return;
+      let domain = item.domain;
+      try {
+        domain = new URL(item.url).hostname.replace(/^www\./, '');
+      } catch {}
+      const auth = classifySourceAuthority(item.url, item.sourceProvider);
+      if (auth.tier === 'who') sourceBreakdown.add('WHO');
+      if (auth.tier === 'guideline') sourceBreakdown.add('Uganda MOH / UCG');
+      mergedMap.set(cleanUrl, {
+        ...item,
+        domain,
+        sourceType: auth.tier,
+        rank: auth.rank
+      });
+    };
+
+    for (const it of ucgItems) addRanked(it);
+    for (const it of geminiGroundedLinks) addRanked(it);
+    for (const it of pubmedItems) addRanked(it);
+    for (const it of europePmcItems) addRanked(it);
+    for (const it of crossrefItems) addRanked(it);
+    for (const it of wikiItems.slice(0, 2)) addRanked(it);
+
+    let rankedResults = Array.from(mergedMap.values()).sort((a, b) => a.rank - b.rank);
+
+    if (scopeFilter === 'uganda') {
+      const narrowed = rankedResults.filter((r) => r.sourceType === 'guideline' || r.sourceType === 'who');
+      if (narrowed.length > 0) rankedResults = narrowed;
+    } else if (scopeFilter === 'who') {
+      const narrowed = rankedResults.filter((r) => r.sourceType === 'who' || r.sourceType === 'guideline');
+      if (narrowed.length > 0) rankedResults = narrowed;
+    } else if (scopeFilter === 'literature' || scopeFilter === 'academic') {
+      const narrowed = rankedResults.filter((r) => r.sourceType === 'literature');
+      if (narrowed.length > 0) rankedResults = narrowed;
+    } else if (scopeFilter === 'videos') {
+      const narrowed = rankedResults.filter((r) => /youtube|youtu\.be|vimeo|who\.int|cdc\.gov|khanacademy/i.test(r.domain));
+      if (narrowed.length > 0) rankedResults = narrowed;
+    }
+
+    if (rankedResults.length < 6 && scopeFilter !== 'images') {
+      const portals: MultiSourceWebResult[] =
+        scopeFilter === 'videos'
+          ? [
+              {
+                title: `YouTube Educational Search: ${cleanQuery}`,
+                url: `https://www.youtube.com/results?search_query=${encodedQ}`,
+                snippet: `Verified video walkthroughs, lectures, and medical explainers for "${cleanQuery}".`,
+                domain: 'youtube.com',
+                sourceProvider: 'YouTube',
+                publicationDate: 'Video Index'
+              },
+              {
+                title: `WHO Multimedia & Briefings: ${cleanQuery}`,
+                url: `https://www.who.int/search?indexCatalogue=genericsearchindex1&searchQuery=${encodedQ}`,
+                snippet: `Official WHO video briefings and public health resources matching "${cleanQuery}".`,
+                domain: 'who.int',
+                sourceProvider: 'World Health Organization',
+                publicationDate: 'Official Archive'
+              }
+            ]
+          : [
+              {
+                title: `WHO Global Health Search: ${cleanQuery}`,
+                url: `https://www.who.int/search?indexCatalogue=genericsearchindex1&searchQuery=${encodedQ}`,
+                snippet: `Official World Health Organization guidelines, fact sheets, and clinical protocols matching "${cleanQuery}".`,
+                domain: 'who.int',
+                sourceProvider: 'World Health Organization',
+                publicationDate: 'Official Archive'
+              },
+              {
+                title: `PubMed Literature Index: ${cleanQuery}`,
+                url: `https://pubmed.ncbi.nlm.nih.gov/?term=${encodedQ}`,
+                snippet: `Peer-reviewed biomedical research, systematic reviews, and clinical trials for "${cleanQuery}".`,
+                domain: 'pubmed.ncbi.nlm.nih.gov',
+                sourceProvider: 'PubMed / MEDLINE',
+                publicationDate: 'Live Index'
+              }
+            ];
+      for (const p of portals) {
+        const cleanUrl = p.url.replace(/\/+$/, '');
+        if (!mergedMap.has(cleanUrl)) {
+          const auth = classifySourceAuthority(p.url, p.sourceProvider);
+          rankedResults.push({ ...p, sourceType: auth.tier, rank: auth.rank });
         }
       }
     }
 
-    // Interleave & deduplicate real diverse sources (Google Grounded + Wikipedia + PubMed + Crossref) first
-    const mergedResults: MultiSourceWebResult[] = [];
-    const seenUrls = new Set<string>();
-    const addResult = (item: MultiSourceWebResult) => {
-      if (!item.url || seenUrls.has(item.url)) return;
-      seenUrls.add(item.url);
-      mergedResults.push(item);
-    };
-
-    const maxLen = Math.max(geminiGroundedLinks.length, wikiItems.length, pubmedItems.length, crossrefItems.length);
-    for (let i = 0; i < maxLen; i++) {
-      if (geminiGroundedLinks[i]) addResult(geminiGroundedLinks[i]);
-      if (wikiItems[i]) addResult(wikiItems[i]);
-      if (pubmedItems[i]) addResult(pubmedItems[i]);
-      if (crossrefItems[i]) addResult(crossrefItems[i]);
-    }
-
-    // Append reference portal links as secondary items
-    const portalFallbacks: MultiSourceWebResult[] = [
-      {
-        title: `Google Scholar Index: ${cleanQuery}`,
-        url: `https://scholar.google.com/scholar?q=${encodedQ}`,
-        snippet: `Peer-reviewed academic papers, meta-analyses, and citation graphs for "${cleanQuery}".`,
-        domain: 'scholar.google.com',
-        sourceProvider: 'Google Scholar Portal',
-        publicationDate: 'Live Index'
-      },
-      {
-        title: `WHO Global Guidelines & IRIS: ${cleanQuery}`,
-        url: `https://www.who.int/search?indexCatalogue=genericsearchindex1&searchQuery=${encodedQ}`,
-        snippet: `World Health Organization treatment algorithms and policy briefs matching "${cleanQuery}".`,
-        domain: 'www.who.int',
-        sourceProvider: 'WHO Portal',
-        publicationDate: 'Official Archive'
-      }
-    ];
-    for (const pf of portalFallbacks) addResult(pf);
-
-    // Build digest summary if Gemini wasn't configured or returned empty
-    let digestSummary = geminiText;
-    if (!digestSummary) {
-      const parts: string[] = [];
-      if (wikiItems[0]) parts.push(`Encyclopedia Summary (${wikiItems[0].title.replace(' — Encyclopedia Reference', '')}): ${wikiItems[0].snippet}`);
-      if (pubmedItems[0]) parts.push(`Peer-Reviewed Research: ${pubmedItems[0].title} — ${pubmedItems[0].snippet}`);
-      if (crossrefItems[0]) parts.push(`Academic Publication: ${crossrefItems[0].title} — ${crossrefItems[0].snippet}`);
-      if (rag.entries[0]) parts.push(`Clinical Guideline Highlight (${rag.entries[0].condition}): ${rag.entries[0].summary}`);
-      digestSummary =
-        parts.length > 0
-          ? parts.join('\n\n')
-          : `Multi-source search completed for "${cleanQuery}". Open any verified link below directly inside the In-App Search Viewer.`;
-    }
+    const finalResults = rankedResults.slice(0, 12).map(({ rank: _r, ...rest }) => rest);
 
     const responsePayload = {
       success: true,
       query: cleanQuery,
-      searchQueries: webSearchQueries,
-      searchResults: mergedResults.slice(0, 16),
-      aiAnalysis: digestSummary,
+      searchQueries: [cleanQuery],
+      searchResults: finalResults,
+      imageResults: imageItems,
+      aiAnalysis: synthesizedAnswer,
+      synthesisAvailable: Boolean(synthesizedAnswer),
+      synthesisError: synthesizedAnswer ? null : synthesisError,
       sourceBreakdown: Array.from(sourceBreakdown),
-      model: geminiModelUsed || 'multi-source-web-aggregator',
-      groundedCount: groundedChunksCount + wikiItems.length + pubmedItems.length + crossrefItems.length,
+      model: geminiModelUsed || 'none',
+      groundedCount: groundedChunksCount + ucgItems.length + pubmedItems.length + europePmcItems.length + crossrefItems.length + imageItems.length,
+      scope: scopeFilter,
+      elapsedMs: Math.max(1, Date.now() - startedAt),
+      cachedResult: false,
       timestamp: new Date().toISOString()
     };
 
-    pruneTtlCache(googleSearchCache, 150);
-    googleSearchCache.set(cacheKey, {
-      expiresAt: Date.now() + GOOGLE_SEARCH_CACHE_TTL_MS,
-      data: responsePayload
-    });
+    if (!isFollowUp && (synthesizedAnswer || imageItems.length > 0)) {
+      pruneTtlCache(googleSearchCache, 180);
+      googleSearchCache.set(cacheKey, {
+        expiresAt: Date.now() + GOOGLE_SEARCH_CACHE_TTL_MS,
+        data: responsePayload
+      });
+    }
     return responsePayload;
   };
+
+  if (onStage || isFollowUp) {
+    return runSearch();
+  }
 
   const promise = runSearch();
   googleSearchInFlight.set(cacheKey, promise);
   try {
-    const payload = await promise;
-    return res.json(payload);
+    return await promise;
   } finally {
     googleSearchInFlight.delete(cacheKey);
+  }
+}
+
+app.post('/api/ai/google-search', async (req: AuthedRequest, res) => {
+  const { query, mode = 'digest', specialty, studyType, conversationHistory } = req.body || {};
+  const cleanQuery = String(query || '').trim().slice(0, 600);
+  if (!cleanQuery) {
+    return res.status(400).json({ error: 'Search query is required.' });
+  }
+  const history: Array<{ role: 'user' | 'assistant'; text: string }> = Array.isArray(conversationHistory)
+    ? conversationHistory
+        .filter((m: any) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.text === 'string' && m.text.trim())
+        .slice(-6)
+        .map((m: any) => ({ role: m.role, text: String(m.text).trim().slice(0, 1200) }))
+    : [];
+  const scopeFilter = String(studyType || 'all').toLowerCase();
+  const payload = await executeUnifiedSearchPipeline({ cleanQuery, mode, specialty, scopeFilter, history });
+  return res.json(payload);
+});
+
+app.post('/api/ai/google-search-stream', async (req: AuthedRequest, res) => {
+  const { query, mode = 'digest', specialty, studyType, conversationHistory } = req.body || {};
+  const cleanQuery = String(query || '').trim().slice(0, 600);
+  if (!cleanQuery) {
+    return res.status(400).json({ error: 'Search query is required.' });
+  }
+  const history: Array<{ role: 'user' | 'assistant'; text: string }> = Array.isArray(conversationHistory)
+    ? conversationHistory
+        .filter((m: any) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.text === 'string' && m.text.trim())
+        .slice(-6)
+        .map((m: any) => ({ role: m.role, text: String(m.text).trim().slice(0, 1200) }))
+    : [];
+  const scopeFilter = String(studyType || 'all').toLowerCase();
+
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+
+  let closed = false;
+  req.on('close', () => {
+    closed = true;
+  });
+
+  const emitEvent = (event: string, data: any) => {
+    if (closed || res.writableEnded) return;
+    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  };
+
+  try {
+    const payload = await executeUnifiedSearchPipeline({
+      cleanQuery,
+      mode,
+      specialty,
+      scopeFilter,
+      history,
+      onStage: (stage) => emitEvent('stage', stage)
+    });
+    emitEvent('complete', payload);
+  } catch (err: any) {
+    emitEvent('error', { error: err?.message || 'Search stream failed' });
+  } finally {
+    if (!closed && !res.writableEnded) {
+      res.end();
+    }
   }
 });
 
@@ -5211,20 +5663,19 @@ app.post('/api/search/read-url', async (req: AuthedRequest, res) => {
       }
     }
 
-    // 4. Gemini URL Context / Grounded Digest if live HTML was JS-blocked or sparse
+    // 4. Gemini Interactions API grounded digest if live HTML was JS-blocked or sparse
     let keyTakeaways: string[] = [];
     if (paragraphs.length < 2) {
       const client = getGeminiClient();
       if (client) {
         try {
-          const result = await client.models.generateContent({
-            model: getCurrentActiveGeminiModel(),
-            contents: `Inspect and summarize this webpage URL accurately for our In-App Reader: ${cleanUrl}\nTitle context: ${resolvedTitle}\nSnippet: ${description}\n\nReturn strict JSON (no markdown fences): { "summaryParagraphs": ["3-4 concise informative paragraphs summarizing the verified page content"], "keyTakeaways": ["3-4 bullet takeaways"], "headings": ["2-3 topic headings"] }`,
-            config: {
-              tools: [{ urlContext: {} }, { googleSearch: {} }]
-            }
+          const interaction: any = await client.interactions.create({
+            model: GEMINI_PRIMARY_MODEL,
+            input: `Inspect and summarize this webpage URL accurately for our In-App Reader: ${cleanUrl}\nTitle context: ${resolvedTitle}\nSnippet: ${description}\n\nReturn strict JSON (no markdown fences): { "summaryParagraphs": ["3-4 concise informative paragraphs summarizing the verified page content"], "keyTakeaways": ["3-4 bullet takeaways"], "headings": ["2-3 topic headings"] }`,
+            tools: [{ type: 'url_context' }, { type: 'google_search' }],
+            store: false
           });
-          const rawTxt = (result.text || '').trim();
+          const rawTxt = String(interaction?.output_text || '').trim();
           const s = rawTxt.indexOf('{');
           const e = rawTxt.lastIndexOf('}');
           if (s !== -1 && e > s) {
@@ -5256,6 +5707,24 @@ app.post('/api/search/read-url', async (req: AuthedRequest, res) => {
     const totalWords = paragraphs.join(' ').split(/\s+/).filter(Boolean).length;
     const readMinutes = Math.max(1, Math.ceil(totalWords / 200));
 
+    // Server-side URL hygiene & risk summary for the Browser Security Shield
+    const isHttps = parsedUrl.protocol === 'https:';
+    const isPunycode = domain.includes('xn--');
+    const isIpHost = /^(?:\d{1,3}\.){3}\d{1,3}$/.test(domain);
+    const hasEmbeddedAuth = Boolean(parsedUrl.username || parsedUrl.password);
+    const strippedParams: string[] = [];
+    for (const k of Array.from(parsedUrl.searchParams.keys())) {
+      const lk = k.toLowerCase();
+      if (lk.startsWith('utm_') || ['fbclid', 'gclid', 'msclkid', 'mc_cid', 'mc_eid', 'igshid'].includes(lk)) {
+        strippedParams.push(k);
+      }
+    }
+    const secReasons: string[] = [];
+    if (!isHttps) secReasons.push('Page served over unencrypted HTTP.');
+    if (isPunycode) secReasons.push('Domain uses punycode encoding (possible lookalike).');
+    if (isIpHost) secReasons.push('Direct IP address used instead of domain name.');
+    if (hasEmbeddedAuth) secReasons.push('URL contains embedded credentials.');
+
     const payload = {
       success: true,
       url: cleanUrl,
@@ -5267,7 +5736,14 @@ app.post('/api/search/read-url', async (req: AuthedRequest, res) => {
       keyTakeaways,
       relatedLinks,
       readMinutes,
-      fetchMode
+      fetchMode,
+      securityReport: {
+        isHttps,
+        riskLevel: hasEmbeddedAuth || isPunycode ? 'warning' : !isHttps || isIpHost ? 'caution' : 'safe',
+        reasons: secReasons,
+        strippedParamsCount: strippedParams.length,
+        ssrfVerified: true
+      }
     };
 
     pruneTtlCache(inAppReaderCache, 120);
@@ -5280,6 +5756,169 @@ app.post('/api/search/read-url', async (req: AuthedRequest, res) => {
   } catch (err) {
     console.error('[In-App Reader Error]', err);
     return res.status(500).json({ error: 'Unable to load URL in app viewer.' });
+  }
+});
+
+// Safe Local Ollama Proxy — ONLY targets configured host OLLAMA_URL (never accepts user-provided URLs)
+function getConfiguredOllamaBaseUrl(): string | null {
+  const configured = String(process.env.OLLAMA_URL || '').trim();
+  if (configured) {
+    try {
+      const u = new URL(configured);
+      if (u.protocol === 'http:' || u.protocol === 'https:') {
+        return `${u.protocol}//${u.host}`;
+      }
+    } catch {}
+    return null;
+  }
+  if (process.env.ENABLE_LOCAL_OLLAMA === 'true') {
+    return 'http://127.0.0.1:11434';
+  }
+  return null;
+}
+
+app.get('/api/browser/ollama-status', async (_req: AuthedRequest, res) => {
+  const baseUrl = getConfiguredOllamaBaseUrl();
+  if (!baseUrl) {
+    return res.json({ connected: false, configured: false, models: [], reason: 'OLLAMA_URL is not configured on this server host.' });
+  }
+  try {
+    const r = await fetch(`${baseUrl}/api/tags`, { signal: AbortSignal.timeout(3000) });
+    if (!r.ok) {
+      return res.json({ connected: false, configured: true, models: [], reason: `Ollama returned HTTP ${r.status}.` });
+    }
+    const data = (await r.json()) as any;
+    const models = Array.isArray(data?.models) ? data.models.map((m: any) => String(m?.name || '')).filter(Boolean) : [];
+    return res.json({ connected: true, configured: true, models });
+  } catch {
+    return res.json({ connected: false, configured: true, models: [], reason: 'Configured Ollama host is not reachable.' });
+  }
+});
+
+app.post('/api/browser/ollama-generate', async (req: AuthedRequest, res) => {
+  const baseUrl = getConfiguredOllamaBaseUrl();
+  if (!baseUrl) {
+    return res.status(503).json({ error: 'Local Ollama proxy is disabled. Set ENABLE_LOCAL_OLLAMA=true or OLLAMA_URL on your local host.' });
+  }
+  const { model = '', prompt = '' } = req.body || {};
+  const cleanModel = String(model || '').trim().slice(0, 120);
+  const cleanPrompt = String(prompt || '').trim().slice(0, 12000);
+  if (!cleanModel || !cleanPrompt || !/^[a-zA-Z0-9._:/-]+$/.test(cleanModel)) {
+    return res.status(400).json({ error: 'Valid model name and prompt are required.' });
+  }
+  try {
+    const r = await fetch(`${baseUrl}/api/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: cleanModel, prompt: cleanPrompt, stream: false }),
+      signal: AbortSignal.timeout(30000)
+    });
+    if (!r.ok) {
+      return res.status(502).json({ error: `Ollama returned HTTP ${r.status}.` });
+    }
+    const data = (await r.json()) as any;
+    return res.json({ success: true, model: cleanModel, response: String(data?.response || '').trim() });
+  } catch {
+    return res.status(502).json({ error: 'Unable to reach configured local Ollama service.' });
+  }
+});
+
+// Autonomous Browsing Agent Planner — creates an inspectable step-by-step plan requiring explicit user approval
+app.post('/api/browser/agent-plan', async (req: AuthedRequest, res) => {
+  const { goal = '', openTabs = [], activePageTitle = '', activePageUrl = '', activePageExcerpt = '' } = req.body || {};
+  const cleanGoal = String(goal || '').trim().slice(0, 800);
+  if (!cleanGoal) {
+    return res.status(400).json({ error: 'Please describe a task for the browsing agent.' });
+  }
+
+  const safeTabs = Array.isArray(openTabs)
+    ? openTabs.slice(0, 16).map((t: any) => ({
+        title: String(t?.title || '').slice(0, 120),
+        url: String(t?.url || '').slice(0, 300),
+        group: String(t?.group || '').slice(0, 40)
+      }))
+    : [];
+
+  const client = getGeminiClient();
+  if (!client) {
+    return res.status(503).json({
+      error: 'AI agent planning is temporarily unavailable (missing GEMINI_API_KEY configuration).'
+    });
+  }
+
+  const planSchema = {
+    type: 'object',
+    properties: {
+      summary: { type: 'string' },
+      groupName: { type: 'string' },
+      steps: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            id: { type: 'string' },
+            action: {
+              type: 'string',
+              enum: ['search', 'open_url', 'summarize_active', 'compare_tabs', 'group_tabs', 'bookmark_active', 'save_offline']
+            },
+            label: { type: 'string' },
+            detail: { type: 'string' },
+            target: { type: 'string' },
+            scope: { type: 'string' },
+            risk: { type: 'string', enum: ['low', 'medium'] }
+          },
+          required: ['id', 'action', 'label', 'detail', 'risk']
+        }
+      }
+    },
+    required: ['summary', 'steps']
+  };
+
+  try {
+    const interaction: any = await client.interactions.create({
+      model: GEMINI_PRIMARY_MODEL,
+      system_instruction: [
+        'You are the Doctorian Autonomous Browser Agent Planner.',
+        'Generate a minimal, practical 2–5 step browsing plan that the user can inspect and approve one step at a time.',
+        'Allowed actions: search (target=query, scope=all|uganda|who|academic|news|images|videos), open_url (target=verified https url only when already provided in context), summarize_active, compare_tabs, group_tabs (target=group name), bookmark_active, save_offline.',
+        'Never invent URLs that were not provided in openTabs or activePageUrl. Use "search" instead to discover live pages.'
+      ].join('\n'),
+      input: [
+        `User Goal: ${cleanGoal}`,
+        activePageTitle ? `Active Page: ${activePageTitle} (${activePageUrl})` : 'No active webpage tab open.',
+        activePageExcerpt ? `Active Page Excerpt: ${String(activePageExcerpt).slice(0, 1200)}` : '',
+        safeTabs.length > 0 ? `Open Tabs:\n${safeTabs.map((t, i) => `${i + 1}. ${t.title} — ${t.url || 'Search Home'}`).join('\n')}` : 'No other tabs open.'
+      ].filter(Boolean).join('\n\n'),
+      response_format: planSchema,
+      store: false
+    });
+
+    const raw = String(interaction?.output_text || '').trim();
+    const parsed = JSON.parse(raw);
+    const allowedActions = new Set(['search', 'open_url', 'summarize_active', 'compare_tabs', 'group_tabs', 'bookmark_active', 'save_offline']);
+    const verifiedSteps = (Array.isArray(parsed?.steps) ? parsed.steps : [])
+      .filter((s: any) => s && allowedActions.has(String(s.action)))
+      .slice(0, 6)
+      .map((s: any, idx: number) => ({
+        id: String(s.id || `step-${idx + 1}`),
+        action: String(s.action),
+        label: String(s.label || s.action).slice(0, 120),
+        detail: String(s.detail || '').slice(0, 260),
+        target: s.target ? String(s.target).slice(0, 400) : undefined,
+        scope: s.scope ? String(s.scope).slice(0, 30) : undefined,
+        risk: s.risk === 'medium' ? 'medium' : 'low'
+      }));
+
+    return res.json({
+      success: true,
+      summary: String(parsed?.summary || `Plan ready for "${cleanGoal}".`),
+      groupName: parsed?.groupName ? String(parsed.groupName).slice(0, 40) : undefined,
+      steps: verifiedSteps,
+      model: GEMINI_PRIMARY_MODEL
+    });
+  } catch (err: any) {
+    handleGeminiFailure(err, '/api/browser/agent-plan');
+    return res.status(502).json({ error: err?.message || 'Unable to generate browsing plan right now.' });
   }
 });
 
@@ -5670,12 +6309,13 @@ app.post('/api/ai/analyze-document', async (req: AuthedRequest, res) => {
             `}`
           ].filter(Boolean).join('\n\n');
 
-          const result = await client.models.generateContent({
+          const interaction: any = await client.interactions.create({
             model,
-            contents: prompt
+            input: prompt,
+            store: false
           });
 
-          const rawText = (result.text || '').trim();
+          const rawText = String(interaction?.output_text || '').trim();
           const jsonStart = rawText.indexOf('{');
           const jsonEnd = rawText.lastIndexOf('}');
           if (jsonStart !== -1 && jsonEnd > jsonStart) {

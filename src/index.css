@@ -511,7 +511,7 @@
   width: max-content;
   white-space: nowrap;
   will-change: transform;
-  animation: doctorian-marquee-rtl 28s linear infinite;
+  animation: doctorian-marquee-rtl 64s linear infinite;
 }
 
 .doctorian-marquee-viewport:hover .doctorian-marquee-track {
@@ -818,10 +818,28 @@
   }
 }
 
+@keyframes doctorian-text-breathe {
+  0%, 100% {
+    transform: scale(0.99);
+    opacity: 0.9;
+    filter:
+      drop-shadow(0 2px 8px rgba(2, 6, 23, 0.78))
+      drop-shadow(0 0 10px rgba(56, 189, 248, 0.25));
+  }
+  50% {
+    transform: scale(1.022);
+    opacity: 1;
+    filter:
+      drop-shadow(0 3px 14px rgba(2, 6, 23, 0.88))
+      drop-shadow(0 0 22px rgba(103, 232, 249, 0.65));
+  }
+}
+
 .doctorian-greeting-cyber-inner {
   position: relative;
   z-index: 2;
   overflow: hidden;
+  background-color: #071426;
   clip-path: polygon(
     16.5px 0,
     calc(100% - 16.5px) 0,
@@ -832,66 +850,48 @@
     0 calc(100% - 16.5px),
     0 16.5px
   );
-  background-image:
-    radial-gradient(rgba(14, 165, 233, 0.08) 1px, transparent 1px),
-    linear-gradient(135deg, #f0f8ff 0%, #f8fbff 55%, #ffffff 100%);
-  background-size: 16px 16px, 100% 100%;
 }
 
-.dark .doctorian-greeting-cyber-inner {
-  background-image:
-    radial-gradient(rgba(56, 189, 248, 0.1) 1px, transparent 1px),
-    linear-gradient(135deg, #071226 0%, #0b1c3a 52%, #10254b 100%);
-  background-size: 16px 16px, 100% 100%;
-}
-
-/* Live Breathing Multi-Color Cyber Inner Background Glow */
+/* Delicate Breathing Cyber Ambient Glow Over Full-Bleed Photo (Never Obscures Subject) */
 .doctorian-greeting-cyber-inner::before {
   content: '';
   position: absolute;
-  inset: -18%;
+  inset: -14%;
   pointer-events: none;
-  z-index: 0;
+  z-index: 2;
+  mix-blend-mode: screen;
   background:
-    radial-gradient(circle at 22% 28%, rgba(34, 211, 238, 0.24), transparent 46%),
-    radial-gradient(circle at 76% 24%, rgba(139, 92, 246, 0.2), transparent 44%),
-    radial-gradient(circle at 60% 82%, rgba(16, 185, 129, 0.2), transparent 46%),
-    radial-gradient(circle at 90% 72%, rgba(236, 72, 153, 0.14), transparent 40%);
+    radial-gradient(circle at 14% 22%, rgba(34, 211, 238, 0.24), transparent 40%),
+    radial-gradient(circle at 86% 20%, rgba(139, 92, 246, 0.2), transparent 38%),
+    radial-gradient(circle at 80% 88%, rgba(16, 185, 129, 0.18), transparent 40%);
   animation: doctorian-inner-breath 6.2s ease-in-out infinite;
   will-change: transform, opacity;
 }
 
-.dark .doctorian-greeting-cyber-inner::before {
-  background:
-    radial-gradient(circle at 20% 30%, rgba(34, 211, 238, 0.32), transparent 46%),
-    radial-gradient(circle at 78% 22%, rgba(139, 92, 246, 0.28), transparent 44%),
-    radial-gradient(circle at 58% 84%, rgba(16, 185, 129, 0.24), transparent 46%),
-    radial-gradient(circle at 92% 72%, rgba(232, 121, 249, 0.2), transparent 40%);
+/* Live Breathing Smart Greeting Headline Text Over Natural Photo */
+.doctorian-greeting-phrase-breathe {
+  display: inline-block;
+  transform-origin: center center;
+  will-change: transform, opacity, filter;
+  animation: doctorian-text-breathe 4.4s ease-in-out infinite;
 }
 
-/* Smart Glowing Cyber Gradient Greeting Headline Text */
 .doctorian-cyber-breathing-text {
-  background-image: linear-gradient(95deg, #0284c7, #06b6d4, #10b981, #6366f1, #d946ef, #0284c7);
-  background-size: 260% 100%;
+  background-image: linear-gradient(100deg, #ffffff 0%, #bae6fd 28%, #67e8f9 54%, #a7f3d0 78%, #ffffff 100%);
+  background-size: 240% 100%;
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
   animation: doctorian-cyber-text-shift 7.5s ease-in-out infinite;
-  filter: drop-shadow(0 0 8px rgba(34, 211, 238, 0.25));
 }
 
-.dark .doctorian-cyber-breathing-text {
-  background-image: linear-gradient(95deg, #67e8f9, #38bdf8, #34d399, #a78bfa, #f0abfc, #67e8f9);
-  filter: drop-shadow(0 0 10px rgba(56, 189, 248, 0.38));
-}
-
-/* Dedicated Small Advice Card Slow Moving Text Marquee */
+/* Bold, Smart Cyber-Colored Slowly Moving Daily Advice Text */
 .doctorian-advice-marquee-viewport {
   position: relative;
   overflow: hidden;
   width: 100%;
-  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 5%, #000 95%, transparent 100%);
-  mask-image: linear-gradient(90deg, transparent 0%, #000 5%, #000 95%, transparent 100%);
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 3.5%, #000 96.5%, transparent 100%);
+  mask-image: linear-gradient(90deg, transparent 0%, #000 3.5%, #000 96.5%, transparent 100%);
 }
 
 .doctorian-advice-marquee-track {
@@ -900,12 +900,31 @@
   width: max-content;
   white-space: nowrap;
   will-change: transform;
-  animation: doctorian-advice-scroll 46s linear infinite;
+  animation: doctorian-advice-scroll 88s linear infinite;
 }
 
 .doctorian-advice-marquee-viewport:hover .doctorian-advice-marquee-track,
 .doctorian-advice-marquee-viewport:focus-within .doctorian-advice-marquee-track {
   animation-play-state: paused;
+}
+
+.doctorian-advice-cyber-text {
+  font-weight: 800;
+  background-image: linear-gradient(
+    95deg,
+    #67e8f9 0%,
+    #34d399 24%,
+    #e0f2fe 48%,
+    #38bdf8 72%,
+    #c084fc 88%,
+    #67e8f9 100%
+  );
+  background-size: 260% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: doctorian-cyber-text-shift 10s ease-in-out infinite;
+  filter: drop-shadow(0 0 8px rgba(34, 211, 238, 0.35));
 }
 
 .doctorian-cyber-notch {
@@ -928,18 +947,6 @@
   z-index: 6;
 }
 
-.doctorian-cyber-photo-frame {
-  position: relative;
-  overflow: hidden;
-  background-color: #081834;
-}
-
-@media (min-width: 1024px) {
-  .doctorian-cyber-photo-frame {
-    clip-path: polygon(0 0, 100% 0, 88% 100%, 0 100%);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .doctorian-greeting-wave,
   .doctorian-greeting-prism,
@@ -959,7 +966,9 @@
   .doctorian-greeting-cyber-beam,
   .doctorian-greeting-cyber-halo,
   .doctorian-greeting-cyber-inner::before,
+  .doctorian-greeting-phrase-breathe,
   .doctorian-cyber-breathing-text,
+  .doctorian-advice-cyber-text,
   .doctorian-advice-marquee-track {
     animation: none !important;
   }

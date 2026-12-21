@@ -1,3755 +1,2766 @@
-import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo, useDeferredValue, Suspense } from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import {
-  Search, Bookmark, BookmarkCheck, Volume2, VolumeX,
-  Download, Copy, Check, Sparkles, FileText, X,
-  BookOpen, Globe, Zap, Paperclip, Bell, ArrowRight,
-  CheckCircle2, AlertTriangle, HelpCircle, Settings,
-  Moon, Sun, Menu, ExternalLink, Printer, Upload,
-  Trash2, History, Layers, Home, Play, Pause, CloudSun,
-  Clock, Pill, FlaskConical, CornerDownLeft, ChevronDown, ChevronUp,
-  Share2, ShieldCheck, Microscope, HeartPulse, ChevronRight,
-  SlidersHorizontal, RotateCcw
+  ArrowUp,
+  ArrowLeft,
+  Search,
+  X,
+  Copy,
+  Check,
+  RotateCcw,
+  Mic,
+  MicOff,
+  Plus,
+  Columns2,
+  ShieldCheck,
+  Bookmark,
+  Sparkles,
+  Bot,
+  Moon,
+  ExternalLink,
+  Undo2,
+  Globe,
+  Image as ImageIcon,
+  Home,
+  Play,
+  Newspaper,
+  GraduationCap,
+  ChevronDown,
+  Settings,
+  User,
+  Maximize2,
+  Minimize2,
+  Zap,
+  CloudOff,
+  Cloud,
+  Palette,
+  Dices,
+  ArrowRight,
+  Flame,
+  Cpu
 } from 'lucide-react';
-import { motion, AnimatePresence } from 'motion/react';
-import { DoctorianLoader } from './DoctorianLoader';
-import { SearchHubAiAssistant, type MonitoredSearchRecord, type MonitoredPageRecord, type PendingAiExplainRequest } from './SearchHubAiAssistant';
-import { SearchVisualStage4K } from './SearchVisualStage4K';
-import {
-  InAppSearchViewerModal,
-  ComparisonStudioModal,
-  CitationWorkbenchModal,
-  type ViewerTargetArticle
-} from './InAppSearchViewer';
-import {
-  ScenicSunriseHorizon,
-  BottomWaveBackdrop,
-  MultiColorMicIcon,
-  MultiColorLensIcon,
-  IconTileWeb,
-  IconTileHealth,
-  IconTileEducation,
-  IconTileVideos,
-  IconTileImages,
-  IconTileNews,
-  IconTileMaps,
-  CardIllustrationHealth,
-  CardIllustrationRobot,
-  CardIllustrationBook,
-  CardIllustrationWeather,
-  CardIllustrationRocket
-} from './SearchHubVisuals';
-import {
-  LiveWeatherWorkspace,
-  MapsLocatorWorkspace,
-  HubNavigationDrawer,
-  HubSettingsModal
-} from './SearchHubOverlays';
-import { selectMedicalIllustrationAsset, CLINICAL_ATLAS_CATALOG } from '../utils/clinicalIllustrationAssets';
-import { speechEngine } from '../utils/speechEngine';
-import { getAppLanguage, getLanguageFontProfile } from '../utils/translations';
-import {
-  executeHybridWebSearch,
-  getInstantSearchSuggestions,
-  extractSearchFacets,
-  filterAndSortSearchItems,
-  extractResultDomain,
-  getDomainAuthorityScore,
-  HybridSearchResult,
-  type SearchEvidenceScope,
-  type SearchAutocompleteSuggestion,
-  type SearchSortMode
-} from '../utils/offlineWebSearchEngine';
-import { resolvePersistedSearchBg } from '../utils/searchThemePresets';
-import { cleanAiResponse } from '../utils/cleanAiResponse';
 import { api } from '../api';
+import { speechEngine } from '../utils/speechEngine';
+import { analyzeUrlSecurity, loadShieldStats, recordShieldEvent } from '../utils/browserSecurity';
+import { saveWebPageToArchive } from '../utils/webArchiveStorage';
+import { UNIFIED_MEDICAL_DATABASE } from '../data/medicalSearchCatalog';
+import {
+  createPageTab,
+  createSearchTab,
+  getGroupColorClasses,
+  loadWorkspaceState,
+  saveWorkspaceState,
+  type BookmarkEntry,
+  type BrowserPreferences,
+  type BrowserTab,
+  type BrowserTabGroup,
+  type BrowserWorkspaceState,
+  type DownloadEntry,
+  type SearchVertical,
+} from '../utils/browserWorkspaceStore';
+import type { WorkspaceDrawerSection } from './BrowserWorkspaceDrawer';
 
-// ======================================================================
-// UNIFIED MEDICAL & CLINICAL KNOWLEDGE DATABASE TYPES & CORE
-// ======================================================================
+const BrowserPagePane = React.lazy(() =>
+  import('./BrowserPagePane').then((m) => ({ default: m.BrowserPagePane }))
+);
+const BrowserWorkspaceDrawer = React.lazy(() =>
+  import('./BrowserWorkspaceDrawer').then((m) => ({ default: m.BrowserWorkspaceDrawer }))
+);
+const BrowserAgentPanel = React.lazy(() =>
+  import('./BrowserAgentPanel').then((m) => ({ default: m.BrowserAgentPanel }))
+);
+const LocalAISetupWizard = React.lazy(() =>
+  import('./LocalAISetupWizard').then((m) => ({ default: m.LocalAISetupWizard }))
+);
 
-export interface UnifiedMedicalItem {
+import searchHubBackdrop from '../assets/images/search_hub_calm_backdrop_1797873227429.jpg';
+import oceanHorizonBackdrop from '../assets/images/bg_ocean_horizon_1797278776324.jpg';
+import alpineSunriseBackdrop from '../assets/images/bg_alpine_sunrise_1797278774827.jpg';
+import forestLakeBackdrop from '../assets/images/bg_forest_lake_1797278775722.jpg';
+
+// Preserve shared exports for other modules importing from ResearchEngine
+export type { UnifiedMedicalItem } from '../data/medicalSearchCatalog';
+export { UNIFIED_MEDICAL_DATABASE } from '../data/medicalSearchCatalog';
+
+const BACKDROP_STORAGE_KEY = 'doctorian_search_backdrop_v2';
+const ADAPTIVE_BG_STORAGE_KEY = 'doctorian_search_adaptive_bg_v1';
+const CUSTOM_SITES_STORAGE_KEY = 'doctorian_search_quick_sites_v1';
+
+type BackdropPresetId = 'alpine' | 'ocean' | 'forest' | 'twilight' | 'minimal';
+
+interface QuickSiteEntry {
   id: string;
-  type: 'trial' | 'guideline' | 'pharma' | 'omics' | 'epidemic' | 'web';
-  title: string;
+  name: string;
   url: string;
-  displayUrl: string;
-  snippet: string;
-  journalOrSource: string;
-  publicationDate: string;
-  authorsOrOrganization: string;
-  specialty: string;
-  category: 'all' | 'trials' | 'guidelines' | 'pharma' | 'genomics' | 'epidemic' | 'general' | 'academic';
-  evidenceGrade?: string;
-  sampleSize?: string;
-  keyTakeaway?: string;
-  doctorActionStep?: string;
-  hazardRatioPValue?: string;
-  nntNNH?: string;
-  doi?: string;
-  pmid?: string;
-  pharmaDetails?: {
-    standardAdultDose: string;
-    renalDoseAdjustment: string;
-    hepaticAdjustment: string;
-    pediatricDosing: string;
-    tdmTarget: string;
-    contraindications: string;
-  };
-  omicsDetails?: {
-    geneSymbol: string;
-    chromosomeLocation: string;
-    expressionFoldChange: string;
-    targetedPharmacotherapy: string;
-    clinicalTrialStatus: string;
-  };
-  epidemicDetails?: {
-    classification: string;
-    surveillanceRegion: string;
-    mortalityRate: string;
-    firstLineTherapy: string;
-    isolationProtocol: string;
-  };
-  clinicalProtocol?: {
-    symptoms?: string[];
-    diagnostics?: string[];
-    firstLineTreatment?: string[];
-    supportiveCare?: string[];
-    redFlags?: string[];
-  };
+  brand: 'google' | 'youtube' | 'gmail' | 'maps' | 'wikipedia' | 'drive' | 'playstore' | 'bing' | 'custom';
+  custom?: boolean;
 }
 
-export const UNIFIED_MEDICAL_DATABASE: UnifiedMedicalItem[] = [
-  {
-    id: 'res-who-malaria-01',
-    type: 'guideline',
-    category: 'epidemic',
-    title: 'World Health Organization Guidelines for Malaria Prevention & Vector Control in Sub-Saharan Africa',
-    url: 'https://www.who.int/news-room/fact-sheets/detail/malaria',
-    displayUrl: 'who.int › publications › guidelines › malaria-prevention-2024',
-    snippet: 'Comprehensive WHO strategy detailing long-lasting insecticidal nets (ITNs), seasonal malaria chemoprevention (SMC), intermittent preventive treatment in pregnancy (IPTp), indoor residual spraying (IRS), and biological vector control strategies across endemic transmission zones in Uganda and East Africa.',
-    journalOrSource: 'World Health Organization (WHO)',
-    publicationDate: 'Dec 2024',
-    authorsOrOrganization: 'WHO Global Malaria Programme (GMP)',
-    specialty: 'Tropical Infectious Diseases & Public Health',
-    evidenceGrade: 'Grade A+ (Class I Normative Standard)',
-    sampleSize: 'Pan-African Multi-Country Surveillance',
-    keyTakeaway: 'Full population coverage of dual-active-ingredient ITNs combined with early diagnostic testing reduces infant mortality by up to 58%.',
-    doctorActionStep: 'Prescribe Artemisinin-based combination therapy (ACT) immediately following positive RDT or blood film microscopy.',
-    doi: '10.2471/BLT.24.108420',
-    pmid: '39210482'
-  },
-  {
-    id: 'res-moh-malaria-02',
-    type: 'guideline',
-    category: 'guidelines',
-    title: 'Uganda Ministry of Health National Malaria Control & Prevention Strategic Plan',
-    url: 'https://health.go.ug/programs/national-malaria-control-division-nmcd',
-    displayUrl: 'health.go.ug › programs › nmcd › guidelines-2024',
-    snippet: 'Official Ministry of Health clinical framework prioritizing universal distribution of pyrethroid-piperonyl butoxide (PBO) bed nets, community health worker village health teams (VHT) rapid fever triage, and integrated vector management across high-burden districts.',
-    journalOrSource: 'Ministry of Health Uganda',
-    publicationDate: 'Dec 2024',
-    authorsOrOrganization: 'National Malaria Control Division (NMCD), Ministry of Health Kampala',
-    specialty: 'National Public Health & Epidemiology',
-    evidenceGrade: 'National Standard (Statutory Protocol)',
-    sampleSize: 'National District Registry & Health Facilities',
-    keyTakeaway: 'Regular use of ITNs especially for children under five and pregnant mothers saves lives and arrests community transmission.',
-    doctorActionStep: 'Administer oral Artemether-Lumefantrine for uncomplicated cases, and parenteral Artesunate for severe complicated malaria.',
-    doi: '10.4314/mmj.v36i4.12'
-  },
-  {
-    id: 'res-ucg-malaria-03',
-    type: 'guideline',
-    category: 'guidelines',
-    title: 'Uganda Clinical Guidelines (UCG): Comprehensive Malaria Case Management & Dosing Formulary',
-    url: 'https://health.go.ug/guidelines/malaria-management-2024',
-    displayUrl: 'health.go.ug › clinical-guidelines › ucg-malaria',
-    snippet: 'Statutory first-line and second-line anti-malarial therapies, standard weight-based pediatric dosing charts, parenteral artesunate dilution instructions, and mandatory monitoring for hypoglycemia, pulmonary edema, and blackwater fever.',
-    journalOrSource: 'Uganda Clinical Guidelines (UCG)',
-    publicationDate: '2024',
-    authorsOrOrganization: 'National Guidelines Technical Advisory Committee, Ministry of Health',
-    specialty: 'Clinical Medicine & Therapeutics',
-    evidenceGrade: 'Grade A (National Formulary)',
-    sampleSize: 'Uganda National Health System',
-    keyTakeaway: 'Prompt diagnostic confirmation before ACT dispensing prevents parasite resistance and preserves antimalarial efficacy.',
-    doctorActionStep: 'Initiate IV/IM Artesunate 2.4 mg/kg at 0, 12, and 24 hours in all confirmed severe malaria admissions.',
-    doi: '10.1016/j.clin.ug.2024.08'
-  },
-  {
-    id: 'res-nejm-01',
-    type: 'trial',
-    category: 'trials',
-    title: 'Dual SGLT2 Inhibitor and GLP-1 Receptor Agonist Triple-Pathway Therapy in High-Risk Diabetic Cardiomyopathy',
-    url: 'https://pubmed.ncbi.nlm.nih.gov/38194021/',
-    displayUrl: 'pubmed.ncbi.nlm.nih.gov › 38194021 › NEJM',
-    snippet: 'In an international double-blind Phase 3 trial across 412 academic centers, concurrent administration of second-generation oral GLP-1 receptor agonist alongside empagliflozin resulted in a statistically significant 39% relative risk reduction in major adverse cardiovascular events (MACE-4).',
-    journalOrSource: 'New England Journal of Medicine (NEJM)',
-    publicationDate: 'July 2026',
-    authorsOrOrganization: 'Harrison EF, Thorne ML, Vane JS, et al.',
-    specialty: 'Cardiology',
-    evidenceGrade: 'Grade A+',
-    sampleSize: 'n = 18,420 randomized subjects',
-    keyTakeaway: 'Combination SGLT2i + GLP-1RA yields synergistic cardioprotection and renal hemodynamic stabilization beyond monotherapy.',
-    doctorActionStep: 'Initiate dual therapy in Type 2 Diabetes patients with eGFR > 25 mL/min/1.73m² and persistent CV risk.',
-    doi: '10.1056/NEJMoa230911',
-    pmid: '38194021'
-  },
-  {
-    id: 'res-lancet-02',
-    type: 'trial',
-    category: 'genomics',
-    title: 'CRISPR Base Editing of Hepatic PCSK9 and ANGPTL3 in Homozygous Familial Hypercholesterolemia: 3-Year Outcome Trial',
-    url: 'https://pubmed.ncbi.nlm.nih.gov/37920114/',
-    displayUrl: 'thelancet.com › journals › lancet › PIIS0140-6736',
-    snippet: 'Single-dose lipid nanoparticle (LNP) delivery of CRISPR Cas12a adenine base editor targeting liver-specific PCSK9 produced durable, permanent circulating LDL-C reduction from baseline (mean 210 mg/dL down to 66 mg/dL).',
-    journalOrSource: 'The Lancet',
-    publicationDate: 'June 2026',
-    authorsOrOrganization: 'Bhattacharya S, Al-Mansoori K, DuPont R, et al.',
-    specialty: 'Genomics & Precision Medicine',
-    evidenceGrade: 'Grade A+',
-    sampleSize: 'n = 1,240 patients',
-    keyTakeaway: 'One-time in vivo liver gene editing offers permanent therapeutic cure for refractory familial hypercholesterolemia.',
-    doctorActionStep: 'Screen refractory hypercholesterolemia patients for LNP-CRISPR genetic therapy trials if LDL-C remains > 100 mg/dL.',
-    doi: '10.1016/S0140-6736(23)01982-4',
-    pmid: '37920114'
-  }
+const DEFAULT_QUICK_SITES: QuickSiteEntry[] = [
+  { id: 'site-google', name: 'Google', url: 'https://www.google.com', brand: 'google' },
+  { id: 'site-youtube', name: 'YouTube', url: 'https://www.youtube.com', brand: 'youtube' },
+  { id: 'site-gmail', name: 'Gmail', url: 'https://mail.google.com', brand: 'gmail' },
+  { id: 'site-maps', name: 'Maps', url: 'https://maps.google.com', brand: 'maps' },
+  { id: 'site-wiki', name: 'Wikipedia', url: 'https://en.wikipedia.org', brand: 'wikipedia' },
+  { id: 'site-drive', name: 'Drive', url: 'https://drive.google.com', brand: 'drive' },
+  { id: 'site-play', name: 'Play Store', url: 'https://play.google.com', brand: 'playstore' },
+  { id: 'site-bing', name: 'Bing', url: 'https://www.bing.com', brand: 'bing' },
 ];
 
-type HubSectionMode = 'home' | 'web' | 'health' | 'education' | 'videos' | 'images' | 'news' | 'maps' | 'weather';
+const BACKDROP_PRESETS: Array<{
+  id: BackdropPresetId;
+  label: string;
+  image?: string;
+  isLightSurface: boolean;
+}> = [
+  { id: 'alpine', label: 'Alpine Sunrise Lake', image: alpineSunriseBackdrop, isLightSurface: false },
+  { id: 'ocean', label: 'Ocean Horizon', image: oceanHorizonBackdrop, isLightSurface: false },
+  { id: 'forest', label: 'Misty Forest Lake', image: forestLakeBackdrop, isLightSurface: false },
+  { id: 'twilight', label: 'Twilight Horizon', image: searchHubBackdrop, isLightSurface: false },
+  { id: 'minimal', label: 'Clean Minimal', isLightSurface: true },
+];
 
-interface HubNotification {
-  id: string;
+interface SourceItem {
   title: string;
-  detail: string;
-  time: string;
-  unread: boolean;
-  actionSection?: HubSectionMode;
-  actionQuery?: string;
+  url: string;
+  snippet: string;
+  domain: string;
+  sourceProvider?: string;
+  publicationDate?: string;
+  sourceType?: 'guideline' | 'who' | 'literature' | 'web' | 'reference';
 }
 
-interface CuratedVideoBriefing {
-  id: string;
+interface ImageResultItem {
   title: string;
-  channel: string;
-  duration: string;
-  categoryLabel: string;
-  summary: string;
-  narrationScript: string;
-  thumbnailSrc: string;
-  watchUrl: string;
+  url: string;
+  imageUrl: string;
+  thumbnailUrl: string;
+  domain: string;
+  sourceProvider: string;
+  snippet: string;
+  width?: number;
+  height?: number;
 }
 
-const SECTION_DEFAULT_TOPICS: Record<Exclude<HubSectionMode, 'home' | 'maps' | 'weather'>, { query: string; cat: string; label: string }> = {
-  web: {
-    query: 'Global medicine, science, technology & clinical knowledge',
-    cat: 'web',
-    label: 'Web Search'
-  },
-  health: {
-    query: 'Malaria prevention, hypertension & WHO clinical health guidelines',
-    cat: 'medical',
-    label: 'Health & Medicine'
-  },
-  education: {
-    query: 'Medical textbooks, clinical pathophysiology & pharmacology curriculum',
-    cat: 'academic',
-    label: 'Education & Study'
-  },
-  videos: {
-    query: 'Clinical examination, resuscitation & medical training video briefings',
-    cat: 'videos',
-    label: 'Videos & Briefings'
-  },
-  images: {
-    query: 'Clinical anatomy, pathology & diagnostic visual atlas',
-    cat: 'images',
-    label: 'Visual Atlas'
-  },
-  news: {
-    query: 'Latest WHO public health advisories, medical breakthroughs & trials',
-    cat: 'news',
-    label: 'Health & Science News'
-  }
-};
-
-function getDynamicGreeting(): string {
-  const hr = new Date().getHours();
-  if (hr < 12) return 'Good morning!';
-  if (hr < 18) return 'Good afternoon!';
-  return 'Good evening!';
+interface SearchTurn {
+  id: string;
+  query: string;
+  answer: string;
+  isDraftAnswer?: boolean;
+  sources: SourceItem[];
+  images: ImageResultItem[];
+  sourceBreakdown: string[];
+  synthesisError?: string | null;
+  error?: string | null;
+  scope: SearchVertical;
+  elapsedMs?: number;
+  cachedResult?: boolean;
+  timestamp: string;
 }
 
-function getUserInitialAndName(): { initial: string; name: string } {
+const TRENDING_SEARCHES = [
+  'Doctorian Medical AI',
+  'AI in Education',
+  'Best Browsers 2026',
+  'Healthy Living',
+  'Technology News',
+];
+
+const LUCKY_DISCOVERIES = [
+  'WHO essential medicines update and malaria treatment guidelines',
+  'How AI clinical assistants improve rural primary care triage',
+  'Evidence-based hypertension lifestyle & first-line management',
+  'Next-generation privacy-first web browsers 2026',
+];
+
+const TOP_NAV_ITEMS: Array<{
+  id: 'home' | 'assistant' | SearchVertical;
+  label: string;
+  icon: React.ComponentType<{ size?: number; className?: string }>;
+}> = [
+  { id: 'home', label: 'Home', icon: Home },
+  { id: 'assistant', label: 'AI Assistant', icon: Sparkles },
+  { id: 'all', label: 'Web', icon: Globe },
+  { id: 'videos', label: 'Videos', icon: Play },
+  { id: 'images', label: 'Images', icon: ImageIcon },
+  { id: 'news', label: 'News', icon: Newspaper },
+  { id: 'academic', label: 'Academic', icon: GraduationCap },
+];
+
+const EXTRA_SCOPES: Array<{ id: SearchVertical; label: string; desc: string }> = [
+  { id: 'uganda', label: 'Uganda Clinical Guidelines', desc: 'MOH & UCG 2023 protocols' },
+  { id: 'who', label: 'WHO & MOH Protocols', desc: 'Global & East African advisories' },
+];
+
+function safeExternalUrl(raw?: string): string | null {
+  if (!raw) return null;
   try {
-    const raw = localStorage.getItem('medical_user');
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      const name = (parsed?.name || parsed?.fullName || parsed?.username || '').trim();
-      if (name) {
-        return { initial: name.charAt(0).toUpperCase(), name };
-      }
+    const parsed = new URL(raw);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.href;
     }
-  } catch {}
-  return { initial: 'J', name: 'Doctorian Member' };
+  } catch {
+    return null;
+  }
+  return null;
 }
 
-export const ResearchEngine: React.FC = () => {
-  // Query & Unified Smart Hub Workspace States
-  const [searchQuery, setSearchQuery] = useState('');
-  const [activeSearchTopic, setActiveSearchTopic] = useState('');
-  const [activeHubSection, setActiveHubSection] = useState<HubSectionMode>('home');
-  const [activeCategory, setActiveCategory] = useState<string>('all');
-  const [activeViewTab, setActiveViewTab] = useState<'ai_answer' | 'findings' | 'sources' | 'questions' | 'images'>('ai_answer');
-  const [isSearchLoading, setIsSearchLoading] = useState(false);
-  const [searchStatsTime, setSearchStatsTime] = useState(0.04);
-  const [currentHybridResult, setCurrentHybridResult] = useState<HybridSearchResult | null>(null);
-  const [allDisplayedItems, setAllDisplayedItems] = useState<UnifiedMedicalItem[]>(UNIFIED_MEDICAL_DATABASE);
-  const [networkOnline, setNetworkOnline] = useState<boolean>(typeof navigator !== 'undefined' ? navigator.onLine : true);
-  const [activeLandingSlide, setActiveLandingSlide] = useState<0 | 1 | 2>(0);
-  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+function getSourceLabel(item: SourceItem): string {
+  if (item.sourceType === 'guideline') return 'Uganda Clinical Guidelines / MOH';
+  if (item.sourceType === 'who') return 'World Health Organization';
+  if (item.sourceProvider) return item.sourceProvider;
+  return item.domain;
+}
 
-  // Theme Toggle State
-  const [isDarkMode, setIsDarkMode] = useState<boolean>(() => {
-    try {
-      return document.documentElement.classList.contains('dark') || localStorage.getItem('theme') === 'dark';
-    } catch {
-      return false;
-    }
-  });
+function getResponsiveScopeGradient(scope: SearchVertical): string {
+  switch (scope) {
+    case 'uganda':
+    case 'who':
+      return 'from-emerald-50/90 via-white/90 to-cyan-50/90 dark:from-[#06181c]/92 dark:via-[#0b1526]/92 dark:to-[#071f24]/92';
+    case 'academic':
+      return 'from-indigo-50/90 via-white/90 to-slate-50/90 dark:from-[#0c1128]/92 dark:via-[#0b1424]/92 dark:to-[#101932]/92';
+    case 'news':
+      return 'from-amber-50/88 via-white/90 to-sky-50/88 dark:from-[#19130b]/92 dark:via-[#0c1424]/92 dark:to-[#0b1829]/92';
+    case 'images':
+    case 'videos':
+      return 'from-slate-100/90 via-white/92 to-sky-50/90 dark:from-[#070b14]/94 dark:via-[#0c1220]/94 dark:to-[#091629]/94';
+    default:
+      return 'from-sky-50/90 via-white/90 to-blue-50/90 dark:from-[#071324]/92 dark:via-[#0b1528]/92 dark:to-[#0c1a30]/92';
+  }
+}
 
-  // Modals, Drawers & Interactive Overlays
-  const [isMenuDrawerOpen, setIsMenuDrawerOpen] = useState(false);
-  const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
-  const [isProfilePopoverOpen, setIsProfilePopoverOpen] = useState(false);
-  const [notificationsOpen, setNotificationsOpen] = useState(false);
-  const [isMoreMenuOpen, setIsMoreMenuOpen] = useState(false);
-  const [aiAssistantOpenSignal, setAiAssistantOpenSignal] = useState(0);
+const DoctorianOrbitalLogo: React.FC<{ className?: string }> = ({ className = 'w-9 h-9' }) => (
+  <svg viewBox="0 0 64 64" fill="none" className={className} aria-hidden="true">
+    <defs>
+      <linearGradient id="drSearchDGrad" x1="12" y1="8" x2="52" y2="56" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="#38bdf8" />
+        <stop offset="50%" stopColor="#2563eb" />
+        <stop offset="100%" stopColor="#4f46e5" />
+      </linearGradient>
+      <linearGradient id="drSearchRingGrad" x1="6" y1="42" x2="58" y2="20" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="#f59e0b" />
+        <stop offset="55%" stopColor="#fb923c" />
+        <stop offset="100%" stopColor="#38bdf8" />
+      </linearGradient>
+    </defs>
+    <path
+      d="M16 12h16c13.2 0 22 8.4 22 20s-8.8 20-22 20H16a4 4 0 0 1-4-4V16a4 4 0 0 1 4-4Z"
+      fill="url(#drSearchDGrad)"
+    />
+    <path
+      d="M25 22v20h7c6.8 0 11.5-4 11.5-10S38.8 22 32 22h-7Z"
+      fill="#ffffff"
+      fillOpacity="0.92"
+    />
+    <path
+      d="M9 39.5c8.5 7.5 31 5 46-13.5"
+      stroke="url(#drSearchRingGrad)"
+      strokeWidth="4.5"
+      strokeLinecap="round"
+    />
+    <path d="M55 15l1.6 3.4L60 20l-3.4 1.6L55 25l-1.6-3.4L50 20l3.4-1.6L55 15Z" fill="#7dd3fc" />
+  </svg>
+);
 
-  // Search Engine Themes, 4K Backgrounds & Intelligence Systems State (Persisted)
-  const [searchTheme, setSearchTheme] = useState<string>(() => {
-    try {
-      return localStorage.getItem('doctorian_search_theme') || 'daylight';
-    } catch {
-      return 'daylight';
-    }
-  });
-  const [customBgUrl, setCustomBgUrl] = useState<string>(() => {
-    try {
-      return resolvePersistedSearchBg(localStorage.getItem('doctorian_search_bg_url'));
-    } catch {
-      return resolvePersistedSearchBg(null);
-    }
-  });
-  const [intelligenceSystem, setIntelligenceSystem] = useState<string>(() => {
-    try {
-      return localStorage.getItem('doctorian_intelligence_system') || 'multi_source';
-    } catch {
-      return 'multi_source';
-    }
-  });
-  const [showSuggestions, setShowSuggestions] = useState(false);
-  const [highlightedSuggestionIdx, setHighlightedSuggestionIdx] = useState(-1);
+const QuickSiteIcon: React.FC<{ brand: QuickSiteEntry['brand']; name: string }> = React.memo(({ brand, name }) => {
+  switch (brand) {
+    case 'google':
+      return (
+        <svg viewBox="0 0 24 24" className="w-7 h-7" aria-hidden="true">
+          <path fill="#4285F4" d="M23.5 12.27c0-.85-.08-1.67-.22-2.45H12v4.64h6.46c-.28 1.5-1.12 2.77-2.38 3.62v3h3.86c2.25-2.08 3.56-5.14 3.56-8.81Z" />
+          <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.94-2.91l-3.86-3c-1.08.72-2.45 1.16-4.08 1.16-3.13 0-5.78-2.11-6.73-4.96H1.3v3.09C3.28 21.31 7.31 24 12 24Z" />
+          <path fill="#FBBC05" d="M5.27 14.29c-.24-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.3A11.98 11.98 0 0 0 0 12c0 1.94.46 3.77 1.3 5.38l3.97-3.09Z" />
+          <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0 7.31 0 3.28 2.69 1.3 6.62l3.97 3.09C6.22 6.86 8.87 4.75 12 4.75Z" />
+        </svg>
+      );
+    case 'youtube':
+      return (
+        <svg viewBox="0 0 24 24" className="w-7 h-7" aria-hidden="true">
+          <rect x="2" y="5" width="20" height="14" rx="4.5" fill="#FF0000" />
+          <path d="M10 9l5.5 3L10 15V9Z" fill="#ffffff" />
+        </svg>
+      );
+    case 'gmail':
+      return (
+        <svg viewBox="0 0 24 24" className="w-7 h-7" aria-hidden="true">
+          <path fill="#4285F4" d="M3 7.5v9c0 .83.67 1.5 1.5 1.5H6V10l-3-2.5Z" />
+          <path fill="#34A853" d="M21 7.5v9c0 .83-.67 1.5-1.5 1.5H18V10l3-2.5Z" />
+          <path fill="#EA4335" d="M6 10l6 4.5L18 10V6.5l-6 4.5-6-4.5V10Z" />
+          <path fill="#FBBC05" d="M18 6.5V10l3-2.5c0-1.15-1.3-1.8-2.2-1.1L18 6.5Z" />
+          <path fill="#C5221F" d="M6 6.5V10L3 7.5c0-1.15 1.3-1.8 2.2-1.1L6 6.5Z" />
+        </svg>
+      );
+    case 'maps':
+      return (
+        <svg viewBox="0 0 24 24" className="w-7 h-7" aria-hidden="true">
+          <path fill="#EA4335" d="M12 2a7 7 0 0 0-7 7c0 5.25 7 13 7 13s7-7.75 7-13a7 7 0 0 0-7-7Z" />
+          <circle cx="12" cy="9" r="3" fill="#ffffff" />
+          <path fill="#34A853" d="M12 12a3 3 0 0 1-3-3H5c0 5.25 7 13 7 13V12Z" fillOpacity="0.65" />
+          <path fill="#FBBC05" d="M7.5 14.5L12 22V12a3 3 0 0 1-3-3H5.2c.3 2 1.2 3.9 2.3 5.5Z" fillOpacity="0.55" />
+        </svg>
+      );
+    case 'wikipedia':
+      return (
+        <span className="font-serif text-[26px] font-bold text-slate-900 leading-none select-none">W</span>
+      );
+    case 'drive':
+      return (
+        <svg viewBox="0 0 24 24" className="w-7 h-7" aria-hidden="true">
+          <path fill="#0066DA" d="M8.5 3.5 2 14.8l3.2 5.7 6.5-11.3L8.5 3.5Z" />
+          <path fill="#00AC47" d="M15.5 3.5H8.5l6.5 11.3H22L15.5 3.5Z" />
+          <path fill="#FFBA00" d="M5.2 20.5h13.6L22 14.8H8.4l-3.2 5.7Z" />
+        </svg>
+      );
+    case 'playstore':
+      return (
+        <svg viewBox="0 0 24 24" className="w-7 h-7" aria-hidden="true">
+          <path fill="#00D2FF" d="M4 3.5v17c0 .5.4.8.8.8.2 0 .3 0 .5-.1l10-9.2L5.3 2.8A.7.7 0 0 0 4 3.5Z" />
+          <path fill="#32FF7E" d="m15.3 12-10-9.2 12.1 6.7c.4.2.6.6.6 1s-.2.8-.6 1L15.3 12Z" />
+          <path fill="#FFBE0B" d="M15.3 12l2.1 1.2 2.4 1.3c.4.2.6.6.6 1s-.2.8-.6 1l-4.5-4.5Z" />
+          <path fill="#FF4D6D" d="m5.3 21.2 10-9.2 2.1 1.2-12.1 8Z" />
+        </svg>
+      );
+    case 'bing':
+      return (
+        <svg viewBox="0 0 24 24" className="w-7 h-7" aria-hidden="true">
+          <path fill="#008373" d="M5 3v14.8l4.5 2.7 8.5-4.8v-4.2l-6.2-2.2 1.8 4.4-4.1 2.3V5.6L5 3Z" />
+          <path fill="#00B294" d="M11.8 9.3 18 11.5v4.2l-8.5 4.8L5 17.8l4.5-2.6 4.1-2.3-1.8-3.6Z" />
+        </svg>
+      );
+    default:
+      return (
+        <span className="font-display text-lg font-bold text-blue-600 select-none">
+          {name.slice(0, 2).toUpperCase()}
+        </span>
+      );
+  }
+});
 
-  // In-App Search Viewer, Drawer Tools, Evidence Scope & Silent AI Monitor
-  const [evidenceScope, setEvidenceScope] = useState<SearchEvidenceScope>('all');
-  const [viewerArticle, setViewerArticle] = useState<ViewerTargetArticle | null>(null);
-  const [isViewerOpen, setIsViewerOpen] = useState(false);
-  const [isCompareStudioOpen, setIsCompareStudioOpen] = useState(false);
-  const [isCitationWorkbenchOpen, setIsCitationWorkbenchOpen] = useState(false);
-  const [silentMonitorEnabled, setSilentMonitorEnabled] = useState<boolean>(() => {
-    try {
-      const saved = localStorage.getItem('doctorian_silent_ai_enabled');
-      return saved === null ? true : saved === 'true';
-    } catch {
-      return true;
-    }
-  });
-  const [monitoredSearches, setMonitoredSearches] = useState<MonitoredSearchRecord[]>(() => {
-    try {
-      const raw = localStorage.getItem('doctorian_silent_monitored_searches');
-      return raw ? JSON.parse(raw) : [];
-    } catch {
-      return [];
-    }
-  });
-  const [monitoredPages, setMonitoredPages] = useState<MonitoredPageRecord[]>(() => {
-    try {
-      const raw = localStorage.getItem('doctorian_silent_monitored_pages');
-      return raw ? JSON.parse(raw) : [];
-    } catch {
-      return [];
-    }
-  });
-  const [pendingAiExplainRequest, setPendingAiExplainRequest] = useState<PendingAiExplainRequest | null>(null);
+QuickSiteIcon.displayName = 'QuickSiteIcon';
 
-  const [isDetailedAnalysisOpen, setIsDetailedAnalysisOpen] = useState(false);
-  const [selectedArticleDossier, setSelectedArticleDossier] = useState<any>(null);
-  const [isDeepResearchModalOpen, setIsDeepResearchModalOpen] = useState(false);
-  const [deepResearchReport, setDeepResearchReport] = useState<any>(null);
-  const [isDeepResearchRunning, setIsDeepResearchRunning] = useState(false);
-  const [isFactCheckingModalOpen, setIsFactCheckingModalOpen] = useState(false);
-  const [isMultilingualModalOpen, setIsMultilingualModalOpen] = useState(false);
-  const [isOfflineLibraryModalOpen, setIsOfflineLibraryModalOpen] = useState(false);
-  const [isAttachmentModalOpen, setIsAttachmentModalOpen] = useState(false);
-  const [expandedFaqIndex, setExpandedFaqIndex] = useState<number | null>(0);
+const REMARK_PLUGINS = [remarkGfm];
 
-  const [selectedLanguage, setSelectedLanguage] = useState<string>('English');
-  const [uploadedDocument, setUploadedDocument] = useState<{ filename: string; text: string; analysis?: any } | null>(null);
-  const [analyzingDoc, setAnalyzingDoc] = useState(false);
-  const [isVoiceListening, setIsVoiceListening] = useState(false);
-  const [speakingItemId, setSpeakingItemId] = useState<string | null>(null);
-  const [playingVideoId, setPlayingVideoId] = useState<string | null>(null);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [lightboxImage, setLightboxImage] = useState<{ src: string; title: string; caption: string } | null>(null);
-
-  // Persisted Bookmarks & Recent Searches
-  const [savedArticles, setSavedArticles] = useState<string[]>(() => {
-    try {
-      const raw = localStorage.getItem('doctorian_saved_articles');
-      return raw ? JSON.parse(raw) : [];
-    } catch {
-      return [];
-    }
-  });
-  const [recentSearches, setRecentSearches] = useState<string[]>(() => {
-    try {
-      const raw = localStorage.getItem('doctorian_recent_searches');
-      return raw ? JSON.parse(raw) : [];
-    } catch {
-      return [];
-    }
-  });
-
-  // Notifications state
-  const [notifications, setNotifications] = useState<HubNotification[]>([
-    {
-      id: 'notif-1',
-      title: 'WHO & UCG 2026 Clinical Index Ready',
-      detail: 'Tap to browse indexed WHO & Uganda Clinical Guidelines inside the Health tab.',
-      time: 'Ready',
-      unread: true,
-      actionSection: 'health',
-      actionQuery: 'Malaria prevention guidelines Uganda'
-    },
-    {
-      id: 'notif-2',
-      title: 'Live Weather & Facility Maps Active',
-      detail: 'Open Weather or Maps directly in the hub workspace.',
-      time: 'Active',
-      unread: true,
-      actionSection: 'weather'
-    }
-  ]);
-
-  const unreadCount = useMemo(() => notifications.filter((n) => n.unread).length, [notifications]);
-  const userProfile = useMemo(() => getUserInitialAndName(), []);
-  const greetingText = useMemo(() => getDynamicGreeting(), []);
-
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const searchBarContainerRef = useRef<HTMLDivElement | null>(null);
-  const voiceRecognitionRef = useRef<any>(null);
-  const searchRequestSeqRef = useRef<number>(0);
-
-  // Smart Data Sorter & Automatic Facet Filtering State
-  const [resultSortMode, setResultSortMode] = useState<SearchSortMode>('relevance');
-  const [filterResultType, setFilterResultType] = useState<string>('all');
-  const [filterSourceDomain, setFilterSourceDomain] = useState<string>('all');
-  const [filterYear, setFilterYear] = useState<string>('all');
-  const [refineInResultsQuery, setRefineInResultsQuery] = useState<string>('');
-
-  const instantSuggestions = useMemo<SearchAutocompleteSuggestion[]>(
-    () => getInstantSearchSuggestions(searchQuery, recentSearches, 6),
-    [searchQuery, recentSearches]
+const SearchAnswerMarkdown: React.FC<{
+  answer: string;
+  onOpenUrl: (url: string, title?: string) => void;
+}> = React.memo(({ answer, onOpenUrl }) => {
+  const mdComponents = useMemo(
+    () => ({
+      p: ({ children }: any) => <p className="leading-[1.74]">{children}</p>,
+      h1: ({ children }: any) => (
+        <h3 className="text-[18px] font-semibold text-slate-900 dark:text-white pt-3">{children}</h3>
+      ),
+      h2: ({ children }: any) => (
+        <h3 className="text-[17px] font-semibold text-slate-900 dark:text-white pt-3">{children}</h3>
+      ),
+      h3: ({ children }: any) => (
+        <h4 className="text-[15.5px] font-semibold text-slate-900 dark:text-white pt-2">{children}</h4>
+      ),
+      ul: ({ children }: any) => <ul className="list-disc pl-5 space-y-1.5">{children}</ul>,
+      ol: ({ children }: any) => <ol className="list-decimal pl-5 space-y-1.5">{children}</ol>,
+      li: ({ children }: any) => <li className="leading-[1.68]">{children}</li>,
+      strong: ({ children }: any) => (
+        <strong className="font-semibold text-slate-950 dark:text-white">{children}</strong>
+      ),
+      a: ({ href, children }: any) => {
+        const safe = safeExternalUrl(href);
+        if (!safe) return <span>{children}</span>;
+        return (
+          <button
+            type="button"
+            onClick={() => onOpenUrl(safe, String(children || safe))}
+            className="inline text-left text-[#1a0dab] dark:text-[#7ab7ff] underline decoration-[#1a0dab]/30 dark:decoration-[#7ab7ff]/35 underline-offset-2 hover:decoration-current transition-colors cursor-pointer"
+          >
+            {children}
+          </button>
+        );
+      },
+      code: ({ children }: any) => (
+        <code className="font-mono text-[13.5px] text-slate-900 dark:text-slate-100 bg-slate-100 dark:bg-slate-800/80 px-1.5 py-0.5 rounded">
+          {children}
+        </code>
+      ),
+    }),
+    [onOpenUrl]
   );
 
-  useEffect(() => {
-    setHighlightedSuggestionIdx(-1);
-  }, [searchQuery, showSuggestions]);
+  return (
+    <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={mdComponents}>
+      {answer}
+    </ReactMarkdown>
+  );
+});
 
-  useEffect(() => {
-    const handlePointerDown = (e: MouseEvent) => {
-      if (searchBarContainerRef.current && !searchBarContainerRef.current.contains(e.target as Node)) {
-        setShowSuggestions(false);
-      }
+SearchAnswerMarkdown.displayName = 'SearchAnswerMarkdown';
+
+function findInstantLocalMatches(rawQuery: string): { draft: string; sources: SourceItem[] } {
+  const tokens = rawQuery
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 3);
+  if (tokens.length === 0) return { draft: '', sources: [] };
+  const scored: Array<{ score: number; item: (typeof UNIFIED_MEDICAL_DATABASE)[number] }> = [];
+  for (const item of UNIFIED_MEDICAL_DATABASE) {
+    const hay = `${item.title} ${item.specialty} ${item.journalOrSource} ${item.snippet}`.toLowerCase();
+    let score = 0;
+    for (const tok of tokens) {
+      if (item.title.toLowerCase().includes(tok)) score += 3;
+      else if (hay.includes(tok)) score += 1;
+    }
+    if (score >= (tokens.length > 1 ? 2 : 1)) {
+      scored.push({ score, item });
+    }
+  }
+  if (scored.length === 0) return { draft: '', sources: [] };
+  scored.sort((a, b) => b.score - a.score);
+  const top = scored.slice(0, 3).map((s) => s.item);
+  const primary = top[0];
+  const draft = `${primary.snippet}${primary.keyTakeaway ? `\n\n**Clinical Highlight:** ${primary.keyTakeaway}` : ''}`;
+  const sources: SourceItem[] = top.map((it) => {
+    let domain = it.journalOrSource || 'Clinical Guidelines';
+    try {
+      domain = new URL(it.url).hostname.replace(/^www\./, '');
+    } catch {}
+    return {
+      title: it.title,
+      url: it.url,
+      snippet: it.snippet,
+      domain,
+      sourceProvider: it.journalOrSource || 'Clinical Reference',
+      publicationDate: it.publicationDate || 'Verified',
+      sourceType: it.type === 'guideline' ? 'guideline' : domain.includes('who.int') ? 'who' : 'literature',
     };
-    const handleGlobalKey = (e: KeyboardEvent) => {
-      if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return;
-      const target = e.target as HTMLElement | null;
-      const tag = target?.tagName?.toLowerCase();
-      if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) return;
-      e.preventDefault();
-      searchInputRef.current?.focus();
-      setShowSuggestions(true);
-    };
-    document.addEventListener('mousedown', handlePointerDown);
-    window.addEventListener('keydown', handleGlobalKey);
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
-      window.removeEventListener('keydown', handleGlobalKey);
-    };
-  }, []);
+  });
+  return { draft, sources };
+}
 
-  // Persist bookmarks & history
-  useEffect(() => {
+function getFollowUpSuggestions(query: string, scope: SearchVertical): string[] {
+  const q = query.trim();
+  if (!q) return [];
+  if (scope === 'uganda' || scope === 'who' || scope === 'academic' || /\b(malaria|fever|pain|hiv|tb|diabetes|hypertension|drug|dose|mg|treatment|guideline|symptom|asthma|pneumonia|sepsis)\b/i.test(q)) {
+    return [
+      `First-line dosing and duration for ${q}`,
+      `Red flags and urgent referral criteria for ${q}`,
+      `Latest clinical trials and guideline updates on ${q}`,
+    ];
+  }
+  return [
+    `Key facts and practical summary of ${q}`,
+    `Compare main options and trade-offs for ${q}`,
+    `Latest updates and primary sources on ${q}`,
+  ];
+}
+
+const SearchTurnArticle = React.memo<{
+  turn: SearchTurn;
+  isLast: boolean;
+  isSearching: boolean;
+  copiedTurnId: string | null;
+  latestTurnRef: React.RefObject<HTMLDivElement | null>;
+  onOpenUrl: (url: string, title?: string, snippet?: string, opts?: { inSplit?: boolean }) => void;
+  onRetry: (query: string, scope: SearchVertical) => void;
+  onCopy: (turn: SearchTurn) => void;
+  onAskAssistant: (query: string) => void;
+}>(({ turn, isLast, isSearching, copiedTurnId, latestTurnRef, onOpenUrl, onRetry, onCopy, onAskAssistant }) => {
+  const isTurnLoading = isLast && isSearching && !turn.answer && turn.images.length === 0 && !turn.error;
+  return (
+    <article
+      ref={isLast ? latestTurnRef : undefined}
+      className="rounded-3xl bg-white/90 dark:bg-[#0d182d]/90 backdrop-blur-md border border-slate-200/80 dark:border-white/[0.09] p-5 sm:p-7 shadow-[0_6px_28px_rgba(15,23,42,0.06)]"
+    >
+      <div className="flex flex-wrap items-baseline justify-between gap-2 mb-4">
+        <h2
+          className="font-display text-xl sm:text-2xl font-bold tracking-[-0.02em] text-slate-900 dark:text-white leading-snug"
+          style={{ textWrap: 'balance' }}
+        >
+          {turn.query}
+        </h2>
+        {turn.elapsedMs !== undefined && (
+          <span className="font-mono tabular-nums text-[11.5px] text-slate-500 dark:text-slate-400">
+            {turn.cachedResult ? `Cached (${turn.elapsedMs}ms)` : `${(turn.elapsedMs / 1000).toFixed(2)}s`}
+          </span>
+        )}
+      </div>
+
+      {isTurnLoading && (
+        <div className="space-y-3 py-2 max-w-[64ch]" role="status" aria-live="polite">
+          <p className="text-[13px] text-blue-600 dark:text-sky-400 font-medium">
+            Streaming authoritative guidelines, peer-reviewed literature &amp; live web...
+          </p>
+          <div className="h-3.5 w-[92%] rounded bg-slate-200/75 dark:bg-white/10 animate-pulse" />
+          <div className="h-3.5 w-[84%] rounded bg-slate-200/65 dark:bg-white/10 animate-pulse" />
+          <div className="h-3.5 w-[68%] rounded bg-slate-200/55 dark:bg-white/10 animate-pulse" />
+        </div>
+      )}
+
+      {turn.error && (
+        <div className="py-3 text-[14.5px] text-rose-700 dark:text-rose-300 flex items-center gap-3 flex-wrap">
+          <span>{turn.error}</span>
+          <button
+            type="button"
+            onClick={() => onRetry(turn.query, turn.scope)}
+            className="inline-flex items-center gap-1 text-slate-900 dark:text-white underline underline-offset-4 hover:opacity-80 cursor-pointer font-medium"
+          >
+            <RotateCcw size={13} />
+            <span>Retry</span>
+          </button>
+        </div>
+      )}
+
+      {turn.synthesisError && !turn.answer && !isTurnLoading && !turn.error && turn.scope !== 'images' && (
+        <p className="text-[14px] text-amber-700 dark:text-amber-300/90 mb-4 max-w-[68ch]">
+          {turn.synthesisError}
+        </p>
+      )}
+
+      {turn.scope === 'images' && turn.images.length > 0 && (
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 pt-1">
+          {turn.images.map((img, iIdx) => (
+            <figure key={`${img.url}-${iIdx}`} className="group space-y-1.5">
+              <button
+                type="button"
+                onClick={() => onOpenUrl(img.url, img.title, img.snippet)}
+                className="block w-full aspect-[4/3] overflow-hidden rounded-xl bg-slate-200/60 dark:bg-slate-800 cursor-pointer"
+              >
+                <img
+                  src={img.thumbnailUrl}
+                  alt={img.title}
+                  loading="lazy"
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-200"
+                />
+              </button>
+              <figcaption className="text-[12px] leading-snug text-slate-700 dark:text-slate-300 line-clamp-1">
+                {img.title}
+              </figcaption>
+              <p className="text-[11px] text-slate-500">{img.sourceProvider}</p>
+            </figure>
+          ))}
+        </div>
+      )}
+
+      {turn.scope === 'images' && !isTurnLoading && turn.images.length === 0 && !turn.error && (
+        <p className="text-sm text-slate-500">No open-licensed Wikimedia images matched this query.</p>
+      )}
+
+      {turn.answer && (
+        <div className="max-w-[68ch] text-[15.5px] leading-[1.74] text-slate-800 dark:text-slate-200 space-y-4">
+          {turn.isDraftAnswer && isSearching && (
+            <p className="text-xs font-medium text-blue-600 dark:text-sky-400">
+              Streaming live synthesis...
+            </p>
+          )}
+          <SearchAnswerMarkdown answer={turn.answer} onOpenUrl={onOpenUrl} />
+
+          <div className="pt-3 border-t border-slate-100 dark:border-white/[0.06] flex flex-wrap items-center justify-between gap-2 text-[12.5px] text-slate-600 dark:text-slate-300">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => onCopy(turn)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-white/[0.12] bg-white dark:bg-white/[0.05] hover:bg-slate-50 dark:hover:bg-white/[0.1] font-medium transition-colors cursor-pointer"
+              >
+                {copiedTurnId === turn.id ? <Check size={13} className="text-emerald-500" /> : <Copy size={13} />}
+                <span>{copiedTurnId === turn.id ? 'Copied' : 'Copy'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onAskAssistant(turn.query)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#1d6ef5]/25 bg-[#1d6ef5]/8 hover:bg-[#1d6ef5]/15 text-[#1d6ef5] dark:text-sky-300 font-medium transition-colors cursor-pointer"
+              >
+                <Sparkles size={13} />
+                <span>Ask assistant</span>
+              </button>
+            </div>
+            {turn.sourceBreakdown.length > 0 && (
+              <span className="text-[12px] text-slate-500 dark:text-slate-400">
+                {turn.sourceBreakdown.slice(0, 4).join(' · ')}
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+    </article>
+  );
+});
+
+SearchTurnArticle.displayName = 'SearchTurnArticle';
+
+const PrimarySourcesSection = React.memo<{
+  sources: SourceItem[];
+  showAllSources: boolean;
+  bookmarks: BookmarkEntry[];
+  onToggleShowAll: () => void;
+  onOpenUrl: (url: string, title?: string, snippet?: string, opts?: { inSplit?: boolean }) => void;
+  onToggleBookmark: (entry: { title: string; url: string; domain: string }) => void;
+}>(({ sources, showAllSources, bookmarks, onToggleShowAll, onOpenUrl, onToggleBookmark }) => {
+  const visibleSources = showAllSources ? sources : sources.slice(0, 6);
+  const bookmarkedSet = useMemo(() => new Set(bookmarks.map((b) => b.url)), [bookmarks]);
+  if (sources.length === 0) return null;
+  return (
+    <section className="mt-6 rounded-3xl bg-white/90 dark:bg-[#0d182d]/90 backdrop-blur-md border border-slate-200/80 dark:border-white/[0.09] p-5 sm:p-7 shadow-[0_6px_28px_rgba(15,23,42,0.05)]">
+      <div className="flex items-center justify-between gap-2 mb-5">
+        <h3 className="text-[13px] font-semibold text-slate-500 dark:text-slate-400">
+          Primary Sources &amp; Live Web Links
+        </h3>
+        <span className="font-mono tabular-nums text-[12px] text-slate-400">{sources.length} sources</span>
+      </div>
+      <ol className="space-y-5">
+        {visibleSources.map((src, idx) => {
+          const safeHref = safeExternalUrl(src.url);
+          const isBookmarked = bookmarkedSet.has(src.url);
+          return (
+            <li key={`${src.url}-${idx}`} className="group">
+              <div className="text-[12.5px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-1.5 mb-0.5">
+                <span>{getSourceLabel(src)}</span>
+                <span aria-hidden="true">·</span>
+                <span className="truncate max-w-[240px]">{src.domain}</span>
+                {src.publicationDate && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>{src.publicationDate}</span>
+                  </>
+                )}
+              </div>
+              <div className="flex items-start gap-2">
+                {safeHref ? (
+                  <button
+                    type="button"
+                    onClick={() => onOpenUrl(safeHref, src.title, src.snippet)}
+                    className="text-left text-[16.5px] leading-snug font-semibold text-[#0b5ed7] dark:text-[#7ab7ff] hover:underline cursor-pointer"
+                  >
+                    {src.title}
+                  </button>
+                ) : (
+                  <span className="text-[16.5px] leading-snug font-semibold text-slate-900 dark:text-slate-100">
+                    {src.title}
+                  </span>
+                )}
+                {safeHref && (
+                  <span className="inline-flex items-center gap-1 opacity-75 group-hover:opacity-100 transition-opacity pt-0.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onOpenUrl(safeHref, src.title, src.snippet, { inSplit: true })}
+                      title="Open in split screen"
+                      className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
+                    >
+                      <Columns2 size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onToggleBookmark({ title: src.title, url: safeHref, domain: src.domain })}
+                      title={isBookmarked ? 'Remove bookmark' : 'Bookmark'}
+                      className="p-1 rounded-md text-slate-400 hover:text-[#1d6ef5] hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
+                    >
+                      <Bookmark size={13} className={isBookmarked ? 'fill-current text-[#1d6ef5]' : ''} />
+                    </button>
+                    <a
+                      href={safeHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title="Open externally"
+                      className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10"
+                    >
+                      <ExternalLink size={12} />
+                    </a>
+                  </span>
+                )}
+              </div>
+              {src.snippet && (
+                <p className="text-[13.5px] leading-relaxed text-slate-600 dark:text-slate-400 mt-1 line-clamp-2">
+                  {src.snippet}
+                </p>
+              )}
+            </li>
+          );
+        })}
+      </ol>
+
+      {sources.length > 6 && (
+        <button
+          type="button"
+          onClick={onToggleShowAll}
+          className="mt-5 inline-flex items-center px-4 py-1.5 rounded-lg border border-slate-200 dark:border-white/[0.12] bg-white dark:bg-white/[0.05] hover:bg-slate-50 dark:hover:bg-white/[0.1] text-[12.5px] font-medium text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+        >
+          {showAllSources ? 'Show fewer sources' : `Show all ${sources.length} sources`}
+        </button>
+      )}
+    </section>
+  );
+});
+
+PrimarySourcesSection.displayName = 'PrimarySourcesSection';
+
+const GROUP_COLORS: BrowserTabGroup['color'][] = ['blue', 'emerald', 'amber', 'violet', 'rose', 'slate'];
+
+export interface ResearchEngineProps {
+  onNavigate?: (view: any) => void;
+  onOpenProfile?: () => void;
+}
+
+export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNavigate, onOpenProfile }) => {
+  const [workspace, setWorkspace] = useState<BrowserWorkspaceState>(() => loadWorkspaceState());
+  const [tabTurns, setTabTurns] = useState<Record<string, SearchTurn[]>>({});
+  const [queryInput, setQueryInput] = useState('');
+  const [followUpInput, setFollowUpInput] = useState('');
+  const [isSearching, setIsSearching] = useState(false);
+  const [copiedTurnId, setCopiedTurnId] = useState<string | null>(null);
+  const [showAllSources, setShowAllSources] = useState(false);
+
+  // Speed & Predictive Autocomplete
+  const deferredQueryInput = useDeferredValue(queryInput);
+  const [autocompleteOpen, setAutocompleteOpen] = useState(false);
+  const [selectedSuggestionIdx, setSelectedSuggestionIdx] = useState(-1);
+  const searchAbortRef = useRef<AbortController | null>(null);
+  const searchStartRef = useRef<number>(0);
+  const hoverPrefetchTimerRef = useRef<number | null>(null);
+  const [lastSearchMetric, setLastSearchMetric] = useState<{ ms: number; cached: boolean } | null>(null);
+
+  // Voice search state
+  const [isListening, setIsListening] = useState(false);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+
+  // Quick shortcuts & custom sites
+  const [quickSites, setQuickSites] = useState<QuickSiteEntry[]>(() => {
+    if (typeof localStorage === 'undefined') return DEFAULT_QUICK_SITES;
     try {
-      localStorage.setItem('doctorian_saved_articles', JSON.stringify(savedArticles));
-    } catch {}
-  }, [savedArticles]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('doctorian_recent_searches', JSON.stringify(recentSearches.slice(0, 15)));
-    } catch {}
-  }, [recentSearches]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('doctorian_silent_ai_enabled', String(silentMonitorEnabled));
-    } catch {}
-  }, [silentMonitorEnabled]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('doctorian_silent_monitored_searches', JSON.stringify(monitoredSearches.slice(0, 15)));
-    } catch {}
-  }, [monitoredSearches]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('doctorian_silent_monitored_pages', JSON.stringify(monitoredPages.slice(0, 12)));
-    } catch {}
-  }, [monitoredPages]);
-
-  const showNotice = useCallback((msg: string) => {
-    setStatusNotice(msg);
-    setTimeout(() => {
-      setStatusNotice((prev) => (prev === msg ? null : prev));
-    }, 4000);
-  }, []);
-
-  const openArticleInAppViewer = useCallback((art: ViewerTargetArticle) => {
-    if (!art?.url) {
-      setSelectedArticleDossier(art);
-      setIsDetailedAnalysisOpen(true);
-      return;
-    }
-    setViewerArticle(art);
-    setIsViewerOpen(true);
-  }, []);
-
-  const triggerDeepAiExplain = useCallback((prompt: string, displayLabel?: string) => {
-    setPendingAiExplainRequest({
-      id: Date.now() + Math.floor(Math.random() * 1000),
-      prompt,
-      displayLabel
-    });
-  }, []);
-
-  const handlePageLoadedForMonitor = useCallback((entry: { title: string; url: string; domain: string; excerpt: string }) => {
-    if (!silentMonitorEnabled) return;
-    setMonitoredPages((prev) => {
-      const nextItem: MonitoredPageRecord = {
-        ...entry,
-        timestamp: Date.now()
-      };
-      return [nextItem, ...prev.filter((p) => p.url !== entry.url)].slice(0, 12);
-    });
-  }, [silentMonitorEnabled]);
-
-  const handleClearSilentMonitor = useCallback(() => {
-    setMonitoredSearches([]);
-    setMonitoredPages([]);
-    try {
-      localStorage.removeItem('doctorian_silent_monitored_searches');
-      localStorage.removeItem('doctorian_silent_monitored_pages');
-    } catch {}
-    showNotice('Silent AI monitor context cleared.');
-  }, [showNotice]);
-
-  // Network listener
-  useEffect(() => {
-    const handleOnline = () => setNetworkOnline(true);
-    const handleOffline = () => setNetworkOnline(false);
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
-    return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
-    };
-  }, []);
-
-  // Sync theme
-  const toggleTheme = (targetDark: boolean) => {
-    setIsDarkMode(targetDark);
-    if (targetDark) {
-      document.documentElement.classList.add('dark');
-      try { localStorage.setItem('theme', 'dark'); } catch {}
-    } else {
-      document.documentElement.classList.remove('dark');
-      try { localStorage.setItem('theme', 'light'); } catch {}
-    }
-  };
-
-  // Deep Research investigation runner
-  const runDeepResearchInvestigation = async (query: string, category: string) => {
-    setIsDeepResearchRunning(true);
-    try {
-      const res = await api.ai.deepResearch(query || 'Global public health and clinical research', category, selectedLanguage);
-      if (res && res.report) {
-        setDeepResearchReport(res.report);
-      }
-    } catch (e) {
-      console.warn('[Deep Research Run Error]', e);
-    } finally {
-      setIsDeepResearchRunning(false);
-    }
-  };
-
-  // Core hybrid search execution updating the workspace directly below the smart bar
-  const executeSearch = useCallback(async (
-    queryToRun?: string,
-    categoryToRun?: string,
-    targetSection?: HubSectionMode,
-    preferredTab?: 'ai_answer' | 'findings' | 'sources' | 'questions' | 'images',
-    keepInputEmpty = false,
-    overrideScope?: SearchEvidenceScope
-  ) => {
-    const explicitQ = queryToRun !== undefined ? queryToRun.trim() : searchQuery.trim();
-    const resolvedSection: HubSectionMode = targetSection || (activeHubSection === 'home' ? 'web' : activeHubSection);
-    const activeScopeToUse = overrideScope || evidenceScope;
-
-    let effectiveQ = explicitQ;
-    if (!effectiveQ && resolvedSection !== 'home' && resolvedSection !== 'maps' && resolvedSection !== 'weather') {
-      effectiveQ = SECTION_DEFAULT_TOPICS[resolvedSection].query;
-    }
-
-    if (!effectiveQ && (resolvedSection === 'home' || resolvedSection === 'web')) {
-      searchInputRef.current?.focus();
-      showNotice('Enter a question or select Web, Health, Videos, Education, News, Images, or Maps.');
-      return;
-    }
-
-    if (!keepInputEmpty && queryToRun !== undefined) {
-      setSearchQuery(queryToRun);
-    }
-
-    const requestId = ++searchRequestSeqRef.current;
-
-    const effectiveCategory = categoryToRun || activeCategory || 'all';
-    setActiveHubSection(resolvedSection);
-    setActiveSearchTopic(effectiveQ);
-    setActiveCategory(effectiveCategory);
-    setActiveViewTab(preferredTab || 'ai_answer');
-    setIsSearchLoading(true);
-
-    // Reset in-results filters & sorter for each new search query
-    setResultSortMode('relevance');
-    setFilterResultType('all');
-    setFilterSourceDomain('all');
-    setFilterYear('all');
-    setRefineInResultsQuery('');
-
-    if (explicitQ) {
-      setRecentSearches((prev) => [explicitQ, ...prev.filter((item) => item.toLowerCase() !== explicitQ.toLowerCase())].slice(0, 12));
-    }
-    setShowSuggestions(false);
-
-    try {
-      const hybrid = await executeHybridWebSearch(
-        effectiveQ,
-        effectiveCategory,
-        !networkOnline,
-        (initialLocal) => {
-          if (searchRequestSeqRef.current !== requestId) return;
-          setCurrentHybridResult(initialLocal);
-          setSearchStatsTime(initialLocal.searchTimeSeconds);
-          setAllDisplayedItems(initialLocal.results);
-        },
-        activeScopeToUse,
-        intelligenceSystem
-      );
-
-      if (searchRequestSeqRef.current !== requestId) return;
-
-      setCurrentHybridResult(hybrid);
-      setSearchStatsTime(hybrid.searchTimeSeconds);
-      setAllDisplayedItems(hybrid.results);
-
-      // Silently record search + digest + top external/internal links for fast On-Demand Deep AI
-      if (silentMonitorEnabled && effectiveQ) {
-        const topMonitorSources = (hybrid.googleWebResults?.length
-          ? hybrid.googleWebResults.slice(0, 5).map((g) => ({
-              title: g.title,
-              url: g.url,
-              domain: g.domain || 'Web',
-              snippet: g.snippet
-            }))
-          : hybrid.results.slice(0, 5).map((r) => ({
-              title: r.title,
-              url: r.url,
-              domain: r.journalOrSource,
-              snippet: r.snippet
-            })));
-
-        const record: MonitoredSearchRecord = {
-          id: `mon-${Date.now()}`,
-          query: effectiveQ,
-          category: `${resolvedSection}/${activeScopeToUse}`,
-          timestamp: Date.now(),
-          digestSummary: cleanAiResponse(hybrid.aiOverview?.analysis || '').slice(0, 500),
-          topSources: topMonitorSources
-        };
-
-        setMonitoredSearches((prev) => [
-          record,
-          ...prev.filter((item) => item.query.toLowerCase() !== effectiveQ.toLowerCase())
-        ].slice(0, 15));
-      }
-    } catch (err) {
-      if (searchRequestSeqRef.current === requestId) {
-        console.warn('[Doctorian Search Error]', err);
-      }
-    } finally {
-      if (searchRequestSeqRef.current === requestId) {
-        setIsSearchLoading(false);
-      }
-    }
-  }, [searchQuery, activeCategory, activeHubSection, networkOnline, showNotice, evidenceScope, intelligenceSystem, silentMonitorEnabled]);
-
-  // Unified Section Switcher for Web, Health, Education, Videos, Images, News, Maps, Weather
-  const handleSelectSection = useCallback((section: HubSectionMode) => {
-    speechEngine.stopSpeaking();
-    setPlayingVideoId(null);
-    setSpeakingItemId(null);
-
-    if (section === 'home') {
-      setActiveHubSection('home');
-      setActiveSearchTopic('');
-      setActiveLandingSlide(0);
-      setActiveViewTab('ai_answer');
-      return;
-    }
-
-    if (section === 'maps') {
-      setActiveHubSection('maps');
-      setActiveSearchTopic(searchQuery.trim() || 'Health Facilities & Hospitals Map');
-      return;
-    }
-
-    if (section === 'weather') {
-      setActiveHubSection('weather');
-      setActiveSearchTopic(searchQuery.trim() || 'Live Weather & Climate Health');
-      return;
-    }
-
-    const meta = SECTION_DEFAULT_TOPICS[section];
-    const queryToUse = searchQuery.trim() || meta.query;
-    const preferredTab =
-      section === 'images'
-        ? 'images'
-        : section === 'education'
-        ? 'findings'
-        : 'ai_answer';
-
-    void executeSearch(queryToUse, meta.cat, section, preferredTab, !searchQuery.trim());
-  }, [searchQuery, executeSearch]);
-
-  // Voice Search Handler
-  const startVoiceSearch = () => {
-    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (!SpeechRecognition) {
-      showNotice('Voice search is not supported in this browser.');
-      return;
-    }
-    try {
-      if (voiceRecognitionRef.current) {
-        voiceRecognitionRef.current.stop();
-      }
-      const rec = new SpeechRecognition();
-      rec.continuous = false;
-      rec.interimResults = true;
-      rec.lang = getLanguageFontProfile(getAppLanguage()).bcp47 || 'en-US';
-      rec.onstart = () => setIsVoiceListening(true);
-      rec.onresult = (event: any) => {
-        let transcript = '';
-        for (let i = event.resultIndex; i < event.results.length; i++) {
-          transcript += event.results[i][0].transcript;
-        }
-        if (transcript.trim()) {
-          setSearchQuery(transcript.trim());
-          if (event.results[0].isFinal) {
-            setIsVoiceListening(false);
-            void executeSearch(transcript.trim(), activeCategory, activeHubSection === 'home' ? 'web' : activeHubSection);
-          }
-        }
-      };
-      rec.onerror = () => {
-        setIsVoiceListening(false);
-        showNotice('Voice capture paused. Check microphone permissions.');
-      };
-      rec.onend = () => setIsVoiceListening(false);
-      voiceRecognitionRef.current = rec;
-      rec.start();
+      const raw = localStorage.getItem(CUSTOM_SITES_STORAGE_KEY);
+      if (!raw) return DEFAULT_QUICK_SITES;
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) && parsed.length > 0 ? parsed : DEFAULT_QUICK_SITES;
     } catch {
-      setIsVoiceListening(false);
+      return DEFAULT_QUICK_SITES;
     }
-  };
+  });
+  const [showAddSiteModal, setShowAddSiteModal] = useState(false);
+  const [newSiteName, setNewSiteName] = useState('');
+  const [newSiteUrl, setNewSiteUrl] = useState('');
 
-  const stopVoiceSearch = () => {
-    if (voiceRecognitionRef.current) {
-      try { voiceRecognitionRef.current.stop(); } catch {}
-    }
-    setIsVoiceListening(false);
-  };
+  // Navigation popovers & overlays
+  const [showMoreMenu, setShowMoreMenu] = useState(false);
+  const [showCustomizeMenu, setShowCustomizeMenu] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerSection, setDrawerSection] = useState<WorkspaceDrawerSection>('bookmarks');
+  const [agentOpen, setAgentOpen] = useState(false);
+  const [agentMode, setAgentMode] = useState<'assistant' | 'agent'>('assistant');
+  const [agentInitialPrompt, setAgentInitialPrompt] = useState<string | null>(null);
+  const [ollamaOpen, setOllamaOpen] = useState(false);
+  const [shieldStatsVersion, setShieldStatsVersion] = useState(0);
 
-  // Document upload handler
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setAnalyzingDoc(true);
+  const [backdropId, setBackdropId] = useState<BackdropPresetId>(() => {
+    if (typeof localStorage === 'undefined') return 'alpine';
+    const saved = localStorage.getItem(BACKDROP_STORAGE_KEY) as BackdropPresetId | null;
+    return BACKDROP_PRESETS.some((b) => b.id === saved) && saved ? saved : 'alpine';
+  });
+  const [adaptiveResultsBg, setAdaptiveResultsBg] = useState<boolean>(() => {
+    if (typeof localStorage === 'undefined') return true;
+    return localStorage.getItem(ADAPTIVE_BG_STORAGE_KEY) !== 'false';
+  });
+
+  const selectBackdrop = (id: BackdropPresetId) => {
+    setBackdropId(id);
+    setShowCustomizeMenu(false);
     try {
-      const text = await file.text();
-      setUploadedDocument({ filename: file.name, text });
-      const res = await api.ai.analyzeDocument(text, file.name, file.type, activeSearchTopic || searchQuery || 'Clinical document review');
-      if (res && res.analysis) {
-        setUploadedDocument({ filename: file.name, text, analysis: res.analysis });
-      }
-    } catch (err: any) {
-      console.error(err);
-      showNotice('Document loaded locally for text review.');
-    } finally {
-      setAnalyzingDoc(false);
-    }
+      localStorage.setItem(BACKDROP_STORAGE_KEY, id);
+    } catch {}
   };
 
-  // Bookmark & TTS helpers
-  const toggleBookmark = (titleOrKey: string) => {
-    if (!titleOrKey) return;
-    setSavedArticles((prev) => {
-      const exists = prev.includes(titleOrKey);
-      const next = exists ? prev.filter((item) => item !== titleOrKey) : [titleOrKey, ...prev];
-      showNotice(exists ? 'Removed from Personal Library' : 'Saved to Personal Library');
+  const toggleAdaptiveResultsBg = () => {
+    setAdaptiveResultsBg((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(ADAPTIVE_BG_STORAGE_KEY, String(next));
+      } catch {}
       return next;
     });
   };
 
-  const toggleReadAloud = (id: string, text: string) => {
-    if (speakingItemId === id) {
-      speechEngine.stopSpeaking();
-      setSpeakingItemId(null);
-      return;
-    }
-    speechEngine.stopSpeaking();
-    setPlayingVideoId(null);
-    setSpeakingItemId(id);
-    speechEngine.speak(text, {
-      lang: getLanguageFontProfile(getAppLanguage()).bcp47 || 'en-US',
-      rate: 1.0,
-      onEnd: () => setSpeakingItemId(null),
-      onError: () => setSpeakingItemId(null)
-    });
-  };
+  const heroInputRef = useRef<HTMLInputElement>(null);
+  const topInputRef = useRef<HTMLInputElement>(null);
+  const latestTurnRef = useRef<HTMLDivElement>(null);
 
-  const togglePlayVideoBriefing = (video: CuratedVideoBriefing) => {
-    if (playingVideoId === video.id) {
-      speechEngine.stopSpeaking();
-      setPlayingVideoId(null);
-      return;
-    }
-    speechEngine.stopSpeaking();
-    setSpeakingItemId(null);
-    setPlayingVideoId(video.id);
-    speechEngine.speak(video.narrationScript, {
-      lang: getLanguageFontProfile(getAppLanguage()).bcp47 || 'en-US',
-      rate: 1.0,
-      onEnd: () => setPlayingVideoId(null),
-      onError: () => setPlayingVideoId(null)
-    });
-  };
+  const activeTab = workspace.tabs.find((t) => t.id === workspace.activeTabId) || workspace.tabs[0];
+  const secondaryTab = workspace.splitSecondaryTabId
+    ? workspace.tabs.find((t) => t.id === workspace.splitSecondaryTabId) || null
+    : null;
 
-  const copyText = async (id: string, text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedId(id);
-      setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
-    } catch {}
-  };
+  const activeScope: SearchVertical = activeTab?.scope || workspace.prefs.defaultScope || 'all';
+  const turns = activeTab ? tabTurns[activeTab.id] || [] : [];
+  const hasResults = turns.length > 0 || isSearching;
+  const latestTurn = turns.length > 0 ? turns[turns.length - 1] : null;
+  const visibleSources = latestTurn
+    ? showAllSources
+      ? latestTurn.sources
+      : latestTurn.sources.slice(0, 6)
+    : [];
 
-  const topicLabel = activeSearchTopic || searchQuery || 'Global clinical & web knowledge';
+  const shieldStats = useMemo(() => loadShieldStats(), [shieldStatsVersion]);
 
-  const illustration = useMemo(() => {
-    return selectMedicalIllustrationAsset(topicLabel, activeCategory as any, allDisplayedItems[0]);
-  }, [topicLabel, activeCategory, allDisplayedItems]);
-
-  const relatedQuestionsList = useMemo(() => {
-    const qLower = topicLabel.toLowerCase();
-    if (qLower.includes('malaria')) {
-      return [
-        'How to prevent malaria in Uganda?',
-        'Best insecticide-treated mosquito nets in East Africa?',
-        'Malaria first-line treatment and danger signs?',
-        'What is severe malaria IV Artesunate dosing in Uganda Clinical Guidelines?'
-      ];
-    }
-    if (qLower.includes('hypertension') || qLower.includes('blood pressure')) {
-      return [
-        'First-line antihypertensive guidelines in Africa?',
-        'How to manage resistant hypertension?',
-        'DASH diet and lifestyle changes for blood pressure?'
-      ];
-    }
-    return [
-      `Latest WHO clinical guidelines for ${topicLabel}`,
-      `Evidence-based prevention strategies for ${topicLabel}`,
-      `Key diagnostic criteria and red flags for ${topicLabel}`,
-      `Compare treatment options for ${topicLabel}`
-    ];
-  }, [topicLabel]);
-
-  const keyPointsList = useMemo(() => {
-    const qLower = topicLabel.toLowerCase();
-    if (qLower.includes('malaria')) {
-      return [
-        'Sleep under long-lasting insecticide-treated bed nets (ITNs) every night.',
-        'Eliminate stagnant water pools and breeding sites around homes.',
-        'Confirm fever quickly using malaria rapid diagnostic tests (RDT) before treatment.',
-        'Treat confirmed uncomplicated malaria with ACT and severe cases immediately with IV Artesunate.'
-      ];
-    }
-    const topTakeaways = allDisplayedItems
-      .map((it) => it.keyTakeaway)
-      .filter((t): t is string => Boolean(t))
-      .slice(0, 4);
-    if (topTakeaways.length >= 2) return topTakeaways;
-    return [
-      'Evidence-based clinical and scientific synthesis from indexed sources.',
-      'Cross-verified with WHO normative guidance and peer-reviewed trials.',
-      'Early diagnostic confirmation guides targeted, safer interventions.',
-      'Structured follow-up minimizes adverse complications.'
-    ];
-  }, [topicLabel, allDisplayedItems]);
-
-  const aiAnswerParagraphs = useMemo(() => {
-    if (currentHybridResult?.aiOverview?.analysis) {
-      const cleaned = cleanAiResponse(currentHybridResult.aiOverview.analysis);
-      const paragraphs = cleaned
-        .split(/\n{2,}|\n/)
-        .map((p) => p.trim())
-        .filter((p) => p.length > 0);
-      if (paragraphs.length > 0) return paragraphs.slice(0, 6);
-    }
-    const qLower = topicLabel.toLowerCase();
-    if (qLower.includes('malaria')) {
-      return [
-        'Malaria prevention combines nightly insecticide-treated bed nets (ITNs), indoor residual spraying, clearing standing water, intermittent preventive therapy in pregnancy, and prompt testing and treatment with Artemisinin-based combination therapy (ACT).',
-      ];
-    }
-    return [
-      `Overview for "${topicLabel}": Synthesizing WHO technical recommendations, indexed peer-reviewed literature, and live web intelligence supports early diagnosis, prevention, and standardized evidence-based management.`,
-    ];
-  }, [currentHybridResult, topicLabel]);
-
-  const aiAnswerParagraph = useMemo(() => aiAnswerParagraphs.join('\n\n'), [aiAnswerParagraphs]);
-
-  const combinedSourcesList = useMemo(() => {
-    const seenUrls = new Set(allDisplayedItems.map((it) => it.url).filter(Boolean));
-    const extraWebItems = (currentHybridResult?.googleWebResults || [])
-      .filter((w) => w.url && !seenUrls.has(w.url))
-      .map((w, idx) => ({
-        id: `web-${idx}-${w.url}`,
-        type: 'web' as const,
-        title: w.title,
-        url: w.url,
-        displayUrl: w.domain,
-        journalOrSource: w.sourceProvider ? `${w.sourceProvider} (${w.domain})` : w.domain,
-        publicationDate: w.publicationDate || 'Live Web',
-        snippet: w.snippet,
-        authorsOrOrganization: w.domain,
-        specialty: w.sourceProvider || 'Live Web Index',
-        category: 'general' as const,
-        keyTakeaway: w.snippet
-      }));
-    return [...allDisplayedItems, ...extraWebItems];
-  }, [currentHybridResult, allDisplayedItems]);
-
-  const searchFacets = useMemo(
-    () => extractSearchFacets(combinedSourcesList),
-    [combinedSourcesList]
+  const scheduleHoverPrefetch = useCallback(
+    (term: string) => {
+      if (hoverPrefetchTimerRef.current) window.clearTimeout(hoverPrefetchTimerRef.current);
+      hoverPrefetchTimerRef.current = window.setTimeout(() => {
+        api.ai.prefetchSearch(term, activeScope);
+      }, 260);
+    },
+    [activeScope]
   );
 
-  const processedSourcesList = useMemo(
-    () =>
-      filterAndSortSearchItems(combinedSourcesList, {
-        sortBy: resultSortMode,
-        resultType: filterResultType,
-        sourceDomain: filterSourceDomain,
-        year: filterYear,
-        refineQuery: refineInResultsQuery
-      }),
-    [combinedSourcesList, resultSortMode, filterResultType, filterSourceDomain, filterYear, refineInResultsQuery]
-  );
-
-  const hasActiveResultFilters =
-    resultSortMode !== 'relevance' ||
-    filterResultType !== 'all' ||
-    filterSourceDomain !== 'all' ||
-    filterYear !== 'all' ||
-    refineInResultsQuery.trim().length > 0;
-
-  const resetResultFilters = useCallback(() => {
-    setResultSortMode('relevance');
-    setFilterResultType('all');
-    setFilterSourceDomain('all');
-    setFilterYear('all');
-    setRefineInResultsQuery('');
+  const cancelHoverPrefetch = useCallback(() => {
+    if (hoverPrefetchTimerRef.current) {
+      window.clearTimeout(hoverPrefetchTimerRef.current);
+      hoverPrefetchTimerRef.current = null;
+    }
   }, []);
 
-  const renderSmartFilterBar = () => {
-    if (combinedSourcesList.length === 0) return null;
-    const pipelineMeta = currentHybridResult?.pipelineMeta;
-    return (
-      <div className={`p-3 rounded-2xl border space-y-2.5 ${
-        isDarkMode ? 'bg-slate-950/75 border-slate-800' : 'bg-slate-50/90 border-slate-200/80'
-      }`}>
-        <div className="flex flex-wrap items-center gap-2">
-          {/* In-results instant keyword filter */}
-          <div className="relative flex-1 min-w-[160px]">
-            <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-            <input
-              type="text"
-              value={refineInResultsQuery}
-              onChange={(e) => setRefineInResultsQuery(e.target.value)}
-              placeholder="Filter within results…"
-              aria-label="Filter within search results"
-              className={`w-full pl-8 pr-7 py-1.5 text-xs rounded-lg border focus:outline-none focus:ring-2 focus:ring-blue-500/40 ${
-                isDarkMode
-                  ? 'bg-slate-900 border-slate-700 text-white placeholder-slate-400'
-                  : 'bg-white border-slate-200 text-slate-900 placeholder-slate-400'
-              }`}
-            />
-            {refineInResultsQuery && (
-              <button
-                type="button"
-                onClick={() => setRefineInResultsQuery('')}
-                aria-label="Clear filter text"
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-white cursor-pointer"
-              >
-                <X size={12} />
-              </button>
-            )}
-          </div>
+  // Monitor online/offline & fullscreen state
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      document.removeEventListener('fullscreenchange', onFsChange);
+      searchAbortRef.current?.abort();
+      if (hoverPrefetchTimerRef.current) window.clearTimeout(hoverPrefetchTimerRef.current);
+    };
+  }, []);
 
-          {/* Sort Mode Selector */}
-          <div className="flex items-center gap-1.5 shrink-0">
-            <SlidersHorizontal size={13} className="text-slate-400 shrink-0" />
-            <select
-              value={resultSortMode}
-              onChange={(e) => setResultSortMode(e.target.value as SearchSortMode)}
-              aria-label="Sort search results"
-              className={`py-1.5 px-2 text-xs font-semibold rounded-lg border focus:outline-none focus:ring-2 focus:ring-blue-500/40 cursor-pointer ${
-                isDarkMode ? 'bg-slate-900 border-slate-700 text-slate-100' : 'bg-white border-slate-200 text-slate-800'
-              }`}
-            >
-              <option value="relevance">Sort: Relevance</option>
-              <option value="authority">Sort: Highest Authority</option>
-              <option value="clinical_grade">Sort: Evidence Grade</option>
-              <option value="newest">Sort: Newest First</option>
-              <option value="title_asc">Sort: Title A–Z</option>
-            </select>
-          </div>
+  // Non-blocking predictive autocomplete + recent queries on focus
+  const autocompleteSuggestions = useMemo(() => {
+    const q = deferredQueryInput.trim().toLowerCase();
+    const seen = new Set<string>();
+    const matches: Array<{ text: string; kind: 'history' | 'guideline' | 'trending' }> = [];
 
-          {/* Auto-extracted Source Domain Filter */}
-          {searchFacets.domains.length > 1 && (
-            <select
-              value={filterSourceDomain}
-              onChange={(e) => setFilterSourceDomain(e.target.value)}
-              aria-label="Filter by source domain"
-              className={`py-1.5 px-2 text-xs font-semibold rounded-lg border max-w-[180px] focus:outline-none focus:ring-2 focus:ring-blue-500/40 cursor-pointer ${
-                isDarkMode ? 'bg-slate-900 border-slate-700 text-slate-100' : 'bg-white border-slate-200 text-slate-800'
-              }`}
-            >
-              <option value="all">All Domains ({searchFacets.domains.length})</option>
-              {searchFacets.domains.map((dom) => (
-                <option key={dom.value} value={dom.value}>
-                  {dom.value} ({dom.count})
-                </option>
-              ))}
-            </select>
-          )}
+    if (!q || q.length < 2) {
+      for (const h of workspace.history) {
+        if (h.kind === 'search' && !seen.has(h.title.toLowerCase())) {
+          seen.add(h.title.toLowerCase());
+          matches.push({ text: h.title, kind: 'history' });
+          if (matches.length >= 4) break;
+        }
+      }
+      if (matches.length < 4) {
+        for (const t of TRENDING_SEARCHES) {
+          if (!seen.has(t.toLowerCase())) {
+            seen.add(t.toLowerCase());
+            matches.push({ text: t, kind: 'trending' });
+            if (matches.length >= 5) break;
+          }
+        }
+      }
+      return matches;
+    }
 
-          {/* Auto-extracted Publication Year Filter */}
-          {searchFacets.years.length > 1 && (
-            <select
-              value={filterYear}
-              onChange={(e) => setFilterYear(e.target.value)}
-              aria-label="Filter by year"
-              className={`py-1.5 px-2 text-xs font-semibold rounded-lg border focus:outline-none focus:ring-2 focus:ring-blue-500/40 cursor-pointer ${
-                isDarkMode ? 'bg-slate-900 border-slate-700 text-slate-100' : 'bg-white border-slate-200 text-slate-800'
-              }`}
-            >
-              <option value="all">Any Year</option>
-              {searchFacets.years.map((yr) => (
-                <option key={yr.value} value={yr.value}>
-                  {yr.value} ({yr.count})
-                </option>
-              ))}
-            </select>
-          )}
+    for (const h of workspace.history) {
+      if (h.kind === 'search' && h.title.toLowerCase().includes(q) && !seen.has(h.title.toLowerCase())) {
+        seen.add(h.title.toLowerCase());
+        matches.push({ text: h.title, kind: 'history' });
+        if (matches.length >= 2) break;
+      }
+    }
+    for (const item of UNIFIED_MEDICAL_DATABASE) {
+      if (
+        (item.title.toLowerCase().includes(q) || item.snippet.toLowerCase().includes(q)) &&
+        !seen.has(item.title.toLowerCase())
+      ) {
+        seen.add(item.title.toLowerCase());
+        matches.push({ text: item.title, kind: 'guideline' });
+        if (matches.length >= 5) break;
+      }
+    }
+    for (const t of TRENDING_SEARCHES) {
+      if (t.toLowerCase().includes(q) && !seen.has(t.toLowerCase())) {
+        seen.add(t.toLowerCase());
+        matches.push({ text: t, kind: 'trending' });
+      }
+    }
+    return matches.slice(0, 6);
+  }, [deferredQueryInput, workspace.history]);
 
-          {hasActiveResultFilters && (
-            <button
-              type="button"
-              onClick={resetResultFilters}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold text-rose-600 dark:text-rose-400 bg-rose-500/10 hover:bg-rose-500/20 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <RotateCcw size={12} />
-              <span>Reset</span>
-            </button>
-          )}
-        </div>
+  // Debounced workspace persistence so active search renders never stall on JSON serialization
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      saveWorkspaceState(workspace);
+    }, 280);
+    return () => window.clearTimeout(timer);
+  }, [workspace]);
 
-        {/* Auto-Extracted Type Facet Buttons + Real Index Status */}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setFilterResultType('all')}
-              className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                filterResultType === 'all'
-                  ? 'bg-blue-600 text-white shadow-xs'
-                  : isDarkMode
-                  ? 'bg-slate-900 text-slate-300 border border-slate-700 hover:bg-slate-800'
-                  : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
-              }`}
-            >
-              All ({combinedSourcesList.length})
-            </button>
-            {searchFacets.types.map((facet) => (
-              <button
-                key={facet.value}
-                type="button"
-                onClick={() => setFilterResultType(filterResultType === facet.value ? 'all' : facet.value)}
-                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  filterResultType === facet.value
-                    ? 'bg-blue-600 text-white shadow-xs'
-                    : isDarkMode
-                    ? 'bg-slate-900 text-slate-300 border border-slate-700 hover:bg-slate-800'
-                    : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
-                }`}
-              >
-                {facet.label} ({facet.count})
-              </button>
-            ))}
-          </div>
+  useEffect(() => {
+    const flush = () => saveWorkspaceState(workspace);
+    window.addEventListener('beforeunload', flush);
+    return () => window.removeEventListener('beforeunload', flush);
+  }, [workspace]);
 
-          {pipelineMeta && (
-            <span className="text-[10.5px] font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
-              {pipelineMeta.cacheHit
-                ? `Instant cache · ${pipelineMeta.indexDocCount} indexed`
-                : `${pipelineMeta.indexDocCount} docs indexed · ${pipelineMeta.localLookupMs}ms`}
-            </span>
-          )}
-        </div>
-      </div>
+  useEffect(() => {
+    try {
+      localStorage.setItem(CUSTOM_SITES_STORAGE_KEY, JSON.stringify(quickSites));
+    } catch {}
+  }, [quickSites]);
+
+  // Low-RAM automatic idle tab hibernation
+  useEffect(() => {
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      const cutoff = Date.now() - Math.max(2, workspace.prefs.autoSuspendMinutes) * 60_000;
+      setWorkspace((prev) => {
+        let changed = false;
+        const nextTabs = prev.tabs.map((t) => {
+          if (
+            t.kind === 'page' &&
+            !t.pinned &&
+            !t.suspended &&
+            t.id !== prev.activeTabId &&
+            t.id !== prev.splitSecondaryTabId &&
+            t.lastActiveAt < cutoff
+          ) {
+            changed = true;
+            return { ...t, suspended: true, excerpt: undefined };
+          }
+          return t;
+        });
+        return changed ? { ...prev, tabs: nextTabs } : prev;
+      });
+    }, 60_000);
+    return () => clearInterval(interval);
+  }, [workspace.prefs.autoSuspendMinutes]);
+
+  // Keep search input synced when switching search tabs
+  useEffect(() => {
+    if (activeTab?.kind === 'search') {
+      setQueryInput(activeTab.query || '');
+      if (!turns.length) {
+        setTimeout(() => heroInputRef.current?.focus(), 40);
+      }
+    }
+  }, [activeTab?.id, activeTab?.kind, activeTab?.query, turns.length]);
+
+  const updateTab = useCallback((tabId: string, patch: Partial<BrowserTab>) => {
+    setWorkspace((prev) => ({
+      ...prev,
+      tabs: prev.tabs.map((t) => (t.id === tabId ? { ...t, ...patch } : t)),
+    }));
+  }, []);
+
+  const recordHistory = useCallback((entry: { title: string; url: string; domain: string; kind: 'page' | 'search' }) => {
+    setWorkspace((prev) => {
+      if (!prev.prefs.saveHistory) return prev;
+      const item = {
+        id: `hist-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        ...entry,
+        visitedAt: new Date().toISOString(),
+      };
+      return { ...prev, history: [item, ...prev.history].slice(0, 250) };
+    });
+  }, []);
+
+  const openUrlInTab = useCallback(
+    (rawUrl: string, title?: string, snippet?: string, opts?: { inSplit?: boolean }) => {
+      const check = analyzeUrlSecurity(rawUrl, {
+        stripTrackers: workspace.prefs.stripTrackingParams,
+        blockTrackers: workspace.prefs.blockTrackers,
+        warnHttp: workspace.prefs.warnHttp,
+      });
+      if (check.protocol !== 'http:' && check.protocol !== 'https:') return;
+      recordShieldEvent(check);
+      setShieldStatsVersion((v) => v + 1);
+
+      const newTab = createPageTab({
+        title: title || check.hostname || 'Web page',
+        url: check.cleanedUrl,
+        domain: check.hostname,
+        snippet,
+      });
+
+      setWorkspace((prev) => ({
+        ...prev,
+        tabs: [...prev.tabs, newTab].slice(-20),
+        activeTabId: opts?.inSplit ? prev.activeTabId : newTab.id,
+        splitSecondaryTabId: opts?.inSplit ? newTab.id : prev.splitSecondaryTabId,
+      }));
+      recordHistory({
+        title: newTab.title,
+        url: newTab.url || check.cleanedUrl,
+        domain: newTab.domain || check.hostname,
+        kind: 'page',
+      });
+    },
+    [workspace.prefs.stripTrackingParams, workspace.prefs.blockTrackers, workspace.prefs.warnHttp, recordHistory]
+  );
+
+  const navigateInTab = useCallback(
+    (tabId: string, rawUrl: string, title?: string, snippet?: string) => {
+      const check = analyzeUrlSecurity(rawUrl, {
+        stripTrackers: workspace.prefs.stripTrackingParams,
+        blockTrackers: workspace.prefs.blockTrackers,
+        warnHttp: workspace.prefs.warnHttp,
+      });
+      if (check.protocol !== 'http:' && check.protocol !== 'https:') return;
+      recordShieldEvent(check);
+      setShieldStatsVersion((v) => v + 1);
+
+      updateTab(tabId, {
+        kind: 'page',
+        url: check.cleanedUrl,
+        domain: check.hostname,
+        title: (title || check.hostname).slice(0, 80),
+        snippet,
+        suspended: false,
+        lastActiveAt: Date.now(),
+      });
+      recordHistory({
+        title: title || check.hostname,
+        url: check.cleanedUrl,
+        domain: check.hostname,
+        kind: 'page',
+      });
+    },
+    [workspace.prefs.stripTrackingParams, workspace.prefs.blockTrackers, workspace.prefs.warnHttp, updateTab, recordHistory]
+  );
+
+  const createNewSearchTab = useCallback(
+    (initialQuery = '', scope?: SearchVertical) => {
+      const nt = createSearchTab(initialQuery, scope || workspace.prefs.defaultScope);
+      setWorkspace((prev) => ({
+        ...prev,
+        tabs: [...prev.tabs, nt].slice(-20),
+        activeTabId: nt.id,
+      }));
+      setQueryInput(initialQuery);
+      return nt.id;
+    },
+    [workspace.prefs.defaultScope]
+  );
+
+  const closeTab = useCallback((tabId: string) => {
+    setWorkspace((prev) => {
+      const target = prev.tabs.find((t) => t.id === tabId);
+      if (prev.tabs.length <= 1) {
+        const fresh = createSearchTab('', prev.prefs.defaultScope);
+        return {
+          ...prev,
+          tabs: [fresh],
+          activeTabId: fresh.id,
+          splitSecondaryTabId: null,
+          closedTabs: target ? [target, ...prev.closedTabs].slice(0, 10) : prev.closedTabs,
+        };
+      }
+      const nextTabs = prev.tabs.filter((t) => t.id !== tabId);
+      const nextActive = prev.activeTabId === tabId ? nextTabs[nextTabs.length - 1].id : prev.activeTabId;
+      const nextSplit =
+        prev.splitSecondaryTabId === tabId || prev.splitSecondaryTabId === nextActive
+          ? null
+          : prev.splitSecondaryTabId;
+      return {
+        ...prev,
+        tabs: nextTabs,
+        activeTabId: nextActive,
+        splitSecondaryTabId: nextSplit,
+        closedTabs: target ? [target, ...prev.closedTabs].slice(0, 10) : prev.closedTabs,
+      };
+    });
+    setTabTurns((prev) => {
+      const copy = { ...prev };
+      delete copy[tabId];
+      return copy;
+    });
+  }, []);
+
+  const reopenClosedTab = useCallback(() => {
+    setWorkspace((prev) => {
+      if (prev.closedTabs.length === 0) return prev;
+      const [restored, ...rest] = prev.closedTabs;
+      const cleanTab = { ...restored, lastActiveAt: Date.now() };
+      return {
+        ...prev,
+        tabs: [...prev.tabs, cleanTab].slice(-20),
+        activeTabId: cleanTab.id,
+        closedTabs: rest,
+      };
+    });
+  }, []);
+
+  const suspendInactiveTabs = useCallback(() => {
+    setWorkspace((prev) => ({
+      ...prev,
+      tabs: prev.tabs.map((t) =>
+        t.kind === 'page' && t.id !== prev.activeTabId && t.id !== prev.splitSecondaryTabId && !t.pinned
+          ? { ...t, suspended: true, excerpt: undefined }
+          : t
+      ),
+    }));
+  }, []);
+
+  const groupOpenTabs = useCallback((groupName: string) => {
+    const cleanName = groupName.trim().slice(0, 28) || 'Research';
+    setWorkspace((prev) => {
+      const existing = prev.groups.find((g) => g.name.toLowerCase() === cleanName.toLowerCase());
+      const group = existing || {
+        id: `grp-${Date.now()}`,
+        name: cleanName,
+        color: GROUP_COLORS[prev.groups.length % GROUP_COLORS.length],
+      };
+      return {
+        ...prev,
+        groups: existing ? prev.groups : [...prev.groups, group].slice(-8),
+        tabs: prev.tabs.map((t) => (t.groupId ? t : { ...t, groupId: group.id })),
+      };
+    });
+  }, []);
+
+  const toggleBookmark = useCallback((entry: { title: string; url: string; domain: string }) => {
+    if (!entry.url) return;
+    setWorkspace((prev) => {
+      const exists = prev.bookmarks.some((b) => b.url === entry.url);
+      if (exists) {
+        return { ...prev, bookmarks: prev.bookmarks.filter((b) => b.url !== entry.url) };
+      }
+      const next: BookmarkEntry = {
+        id: `bm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title: entry.title || entry.domain,
+        url: entry.url,
+        domain: entry.domain,
+        folder: 'General',
+        createdAt: new Date().toISOString(),
+      };
+      return { ...prev, bookmarks: [next, ...prev.bookmarks].slice(0, 300) };
+    });
+  }, []);
+
+  const recordDownload = useCallback((entry: DownloadEntry) => {
+    setWorkspace((prev) => ({
+      ...prev,
+      downloads: [entry, ...prev.downloads].slice(0, 100),
+    }));
+  }, []);
+
+  const updatePrefs = useCallback((patch: Partial<BrowserPreferences>) => {
+    setWorkspace((prev) => ({ ...prev, prefs: { ...prev.prefs, ...patch } }));
+  }, []);
+
+  const executeSearch = useCallback(
+    async (
+      rawQuery: string,
+      opts?: { targetScope?: SearchVertical; isFollowUp?: boolean; targetTabId?: string; mode?: 'digest' | 'ai' }
+    ) => {
+      const clean = rawQuery.trim();
+      if (!clean) return;
+
+      // Cancel any slower in-flight search immediately so rapid queries stay responsive
+      if (searchAbortRef.current) {
+        searchAbortRef.current.abort();
+      }
+      const controller = new AbortController();
+      searchAbortRef.current = controller;
+      setAutocompleteOpen(false);
+      setSelectedSuggestionIdx(-1);
+
+      // Smart URL omnibox detection
+      if (!opts?.isFollowUp && /^(https?:\/\/|[a-z0-9-]+\.[a-z]{2,}(\/|$))/i.test(clean) && !clean.includes(' ')) {
+        const targetUrl = /^https?:\/\//i.test(clean) ? clean : `https://${clean}`;
+        openUrlInTab(targetUrl, clean);
+        return;
+      }
+
+      const tabId =
+        opts?.targetTabId ||
+        (activeTab?.kind === 'search' ? activeTab.id : createNewSearchTab(clean, opts?.targetScope));
+      const scopeToUse = opts?.targetScope ?? activeScope;
+      const existingTurns = tabTurns[tabId] || [];
+      const isFollowUp = Boolean(opts?.isFollowUp && existingTurns.length > 0);
+      const historyPayload = isFollowUp
+        ? existingTurns.flatMap((t) => [
+            { role: 'user' as const, text: t.query },
+            ...(t.answer ? [{ role: 'assistant' as const, text: t.answer }] : []),
+          ])
+        : undefined;
+
+      const requestedMode = opts?.mode || 'digest';
+      const cachedHit = !isFollowUp ? api.ai.peekCachedSearch(clean, requestedMode, scopeToUse) : null;
+
+      if (cachedHit) {
+        const instantTurn: SearchTurn = {
+          id: `turn-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          query: clean,
+          answer: (cachedHit.aiAnalysis || '').trim(),
+          isDraftAnswer: false,
+          sources: Array.isArray(cachedHit.searchResults) ? cachedHit.searchResults : [],
+          images: Array.isArray(cachedHit.imageResults) ? cachedHit.imageResults : [],
+          sourceBreakdown: Array.isArray(cachedHit.sourceBreakdown) ? cachedHit.sourceBreakdown : [],
+          synthesisError: cachedHit.synthesisError || null,
+          error: null,
+          scope: scopeToUse,
+          elapsedMs: 1,
+          cachedResult: true,
+          timestamp: cachedHit.timestamp || new Date().toISOString(),
+        };
+        setIsSearching(false);
+        setShowAllSources(false);
+        setQueryInput(clean);
+        setLastSearchMetric({ ms: 1, cached: true });
+        updateTab(tabId, {
+          kind: 'search',
+          title: clean.slice(0, 32),
+          query: clean,
+          scope: scopeToUse,
+          lastActiveAt: Date.now(),
+        });
+        setTabTurns((prev) => ({
+          ...prev,
+          [tabId]: [instantTurn],
+        }));
+        recordHistory({
+          title: clean,
+          url: '',
+          domain: `search:${scopeToUse}`,
+          kind: 'search',
+        });
+        setTimeout(() => {
+          latestTurnRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 30);
+        return;
+      }
+
+      const localSeed =
+        !isFollowUp && scopeToUse !== 'images'
+          ? findInstantLocalMatches(clean)
+          : { draft: '', sources: [] };
+
+      const turnId = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const pendingTurn: SearchTurn = {
+        id: turnId,
+        query: clean,
+        answer: localSeed.draft,
+        isDraftAnswer: Boolean(localSeed.draft),
+        sources: localSeed.sources,
+        images: [],
+        sourceBreakdown: localSeed.sources.length > 0 ? ['Clinical Reference'] : [],
+        synthesisError: null,
+        error: null,
+        scope: scopeToUse,
+        timestamp: new Date().toISOString(),
+      };
+
+      searchStartRef.current = performance.now();
+      setIsSearching(true);
+      setShowAllSources(false);
+      setQueryInput(clean);
+      updateTab(tabId, {
+        kind: 'search',
+        title: clean.slice(0, 32),
+        query: clean,
+        scope: scopeToUse,
+        lastActiveAt: Date.now(),
+      });
+      setTabTurns((prev) => ({
+        ...prev,
+        [tabId]: isFollowUp ? [...(prev[tabId] || []), pendingTurn] : [pendingTurn],
+      }));
+      if (isFollowUp) setFollowUpInput('');
+
+      recordHistory({
+        title: clean,
+        url: '',
+        domain: `search:${scopeToUse}`,
+        kind: 'search',
+      });
+
+      setTimeout(() => {
+        latestTurnRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 40);
+
+      try {
+        const res = await api.ai.googleSearchStream(clean, {
+          mode: opts?.mode || 'digest',
+          studyType: scopeToUse,
+          conversationHistory: historyPayload,
+          signal: controller.signal,
+          onStage: (stage) => {
+            if (controller.signal.aborted) return;
+            setTabTurns((prev) => ({
+              ...prev,
+              [tabId]: (prev[tabId] || []).map((t) => {
+                if (t.id !== turnId) return t;
+                if (stage.phase === 'instant') {
+                  return {
+                    ...t,
+                    answer: !t.answer && stage.draftAnswer ? stage.draftAnswer : t.answer,
+                    isDraftAnswer: Boolean((!t.answer && stage.draftAnswer) || t.isDraftAnswer),
+                    sources: stage.ucgItems?.length ? stage.ucgItems : t.sources,
+                    sourceBreakdown: stage.sourceBreakdown?.length ? stage.sourceBreakdown : t.sourceBreakdown,
+                  };
+                }
+                if (stage.phase === 'delta' && stage.deltaText) {
+                  return {
+                    ...t,
+                    answer: stage.deltaText,
+                    isDraftAnswer: true,
+                  };
+                }
+                return {
+                  ...t,
+                  sources: stage.searchResults?.length ? stage.searchResults : t.sources,
+                  images: stage.imageResults?.length ? stage.imageResults : t.images,
+                };
+              }),
+            }));
+          },
+        });
+
+        if (controller.signal.aborted) return;
+        const clientElapsed = Math.max(1, Math.round(performance.now() - searchStartRef.current));
+        const finalMs = res.cachedResult ? clientElapsed : res.elapsedMs || clientElapsed;
+        setLastSearchMetric({ ms: finalMs, cached: Boolean(res.cachedResult) });
+
+        setTabTurns((prev) => ({
+          ...prev,
+          [tabId]: (prev[tabId] || []).map((t) =>
+            t.id === turnId
+              ? {
+                  ...t,
+                  answer: (res.aiAnalysis || t.answer || '').trim(),
+                  isDraftAnswer: false,
+                  sources: Array.isArray(res.searchResults) ? res.searchResults : t.sources,
+                  images: Array.isArray(res.imageResults) ? res.imageResults : t.images,
+                  sourceBreakdown: Array.isArray(res.sourceBreakdown) ? res.sourceBreakdown : t.sourceBreakdown,
+                  synthesisError: res.synthesisError || null,
+                  error: null,
+                  elapsedMs: finalMs,
+                  cachedResult: Boolean(res.cachedResult),
+                  timestamp: res.timestamp || new Date().toISOString(),
+                }
+              : t
+          ),
+        }));
+      } catch (err: any) {
+        if (err?.name === 'AbortError' || controller.signal.aborted) return;
+        setTabTurns((prev) => ({
+          ...prev,
+          [tabId]: (prev[tabId] || []).map((t) =>
+            t.id === turnId
+              ? { ...t, error: err?.message || 'Unable to reach primary sources right now.' }
+              : t
+          ),
+        }));
+      } finally {
+        if (!controller.signal.aborted) {
+          setIsSearching(false);
+        }
+      }
+    },
+    [activeTab, activeScope, tabTurns, updateTab, openUrlInTab, createNewSearchTab, recordHistory]
+  );
+
+  const toggleVoiceSearch = () => {
+    setVoiceError(null);
+    if (isListening) {
+      speechEngine.stopListening();
+      setIsListening(false);
+      return;
+    }
+    if (!speechEngine.isSTTSupported()) {
+      setVoiceError('Voice search is not supported in this browser.');
+      return;
+    }
+    setIsListening(true);
+    speechEngine.startListening(
+      {
+        onResult: (transcript, isFinal) => {
+          setQueryInput(transcript);
+          if (isFinal && transcript.trim()) {
+            setIsListening(false);
+            speechEngine.stopListening();
+            void executeSearch(transcript.trim(), { isFollowUp: false });
+          }
+        },
+        onError: (err) => {
+          setIsListening(false);
+          setVoiceError(typeof err === 'string' ? err : 'Voice recognition stopped.');
+        },
+        onEnd: () => setIsListening(false),
+      },
+      { continuous: false }
     );
   };
 
-  const exportResearchPackMd = useCallback(() => {
-    const lines = [
-      `# Research Digest: ${topicLabel}`,
-      `Scope: ${evidenceScope} | Generated: ${new Date().toLocaleString()}`,
-      '',
-      '## Search Overview Digest',
-      aiAnswerParagraph,
-      '',
-      '## Key Takeaways',
-      ...keyPointsList.map((k) => `- ${k}`),
-      '',
-      '## Verified Sources & External Links',
-      ...combinedSourcesList.slice(0, 15).map((s, idx) => `${idx + 1}. **${s.title}** (${s.journalOrSource}, ${s.publicationDate})\n   ${s.url}\n   ${s.snippet}`)
-    ];
-    try {
-      const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
-      const blobUrl = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = blobUrl;
-      a.download = `research-pack-${topicLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 32) || 'digest'}.md`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(blobUrl);
-      showNotice('Digested research pack exported (.md).');
-    } catch {
-      showNotice('Could not export file in this browser.');
+  const handleLuckySearch = () => {
+    if (queryInput.trim()) {
+      void executeSearch(queryInput.trim(), { targetScope: 'all', mode: 'ai', isFollowUp: false });
+      return;
     }
-  }, [topicLabel, evidenceScope, aiAnswerParagraph, keyPointsList, combinedSourcesList, showNotice]);
+    const pick = LUCKY_DISCOVERIES[Math.floor(Math.random() * LUCKY_DISCOVERIES.length)];
+    void executeSearch(pick, { targetScope: 'all', isFollowUp: false });
+  };
 
-  const atlasImages = useMemo(() => {
-    const entries = Object.values(CLINICAL_ATLAS_CATALOG);
-    return [illustration, ...entries.filter((e) => e.domain !== illustration.domain)];
-  }, [illustration]);
-
-  // Interactive Curated Video Briefings tailored to user topic or health/clinical categories
-  const videoBriefings: CuratedVideoBriefing[] = useMemo(() => {
-    const encodedTopic = encodeURIComponent(searchQuery.trim() || 'clinical medicine resuscitation malaria care');
-    const firstAtlas = Object.values(CLINICAL_ATLAS_CATALOG);
-    return [
-      {
-        id: 'vid-brief-1',
-        title: searchQuery.trim()
-          ? `Video Briefing: ${searchQuery.trim()} — Clinical Assessment & Evidence`
-          : 'Acute Malaria Triage & Severe Case Management Walkthrough',
-        channel: 'Doctorian Clinical Video Desk',
-        duration: '06:40 · Audio Briefing',
-        categoryLabel: 'Emergency & Infectious',
-        summary: 'Step-by-step bedside recognition of warning signs, rapid RDT interpretation, and parenteral artesunate initiation.',
-        narrationScript: `Clinical video briefing on ${searchQuery.trim() || 'acute malaria triage'}. Begin with rapid airway, breathing, and circulation assessment alongside blood glucose screening. Confirm malaria promptly using rapid diagnostic testing, dispense oral artemether-lumefantrine for uncomplicated disease, and administer intravenous artesunate immediately for severe manifestations.`,
-        thumbnailSrc: firstAtlas[5]?.src || firstAtlas[0].src,
-        watchUrl: `https://www.youtube.com/results?search_query=${encodedTopic}`
-      },
-      {
-        id: 'vid-brief-2',
-        title: 'Cardiovascular Examination, Blood Pressure Targets & ECG Review',
-        channel: 'Cardiology Grand Rounds',
-        duration: '08:15 · Audio Briefing',
-        categoryLabel: 'Cardiology',
-        summary: 'Visual inspection of dual SGLT2 inhibitor and antihypertensive regimens alongside bedside telemetry monitoring.',
-        narrationScript: 'Cardiovascular management focuses on accurate blood pressure measurement, ECG rhythm verification, lipid control, and cardioprotective dual therapy in diabetes and heart failure to cut major cardiovascular risk.',
-        thumbnailSrc: firstAtlas[1]?.src || firstAtlas[0].src,
-        watchUrl: `https://www.youtube.com/results?search_query=${encodeURIComponent('cardiology ECG physical examination medical lecture')}`
-      },
-      {
-        id: 'vid-brief-3',
-        title: 'Precision Pharmacology, Renal Dosing & Drug Safety Checks',
-        channel: 'Clinical Therapeutics Lab',
-        duration: '05:25 · Audio Briefing',
-        categoryLabel: 'Pharmacology',
-        summary: 'Practical guide to creatinine clearance dosing adjustments, nephrotoxin avoidance, and pediatric weight-based formulas.',
-        narrationScript: 'Before prescribing systemic antibiotics or antimalarials, calculate weight-based pediatric dosing accurately, check renal filtration clearance, and counsel patients on completing full therapy schedules.',
-        thumbnailSrc: firstAtlas[2]?.src || firstAtlas[0].src,
-        watchUrl: `https://www.youtube.com/results?search_query=${encodeURIComponent('clinical pharmacology renal dosing tutorial')}`
-      },
-      {
-        id: 'vid-brief-4',
-        title: 'Neurological Rapid Exam, Stroke Window & Red Flags',
-        channel: 'Neurosciences Visual Series',
-        duration: '07:10 · Audio Briefing',
-        categoryLabel: 'Neurology',
-        summary: 'Rapid cranial nerve screen, FAST stroke triage pathway, and seizure stabilization steps.',
-        narrationScript: 'In acute focal neurological deficits, note exact symptom onset time, stabilize blood sugar, obtain emergent neuroimaging before thrombolysis, and monitor Glasgow Coma Scale trends closely.',
-        thumbnailSrc: firstAtlas[4]?.src || firstAtlas[0].src,
-        watchUrl: `https://www.youtube.com/results?search_query=${encodeURIComponent('neurological examination stroke FAST protocol medical video')}`
+  const handleScopeChange = (nextScope: SearchVertical) => {
+    setShowMoreMenu(false);
+    if (activeTab) {
+      if (activeTab.kind === 'page') {
+        createNewSearchTab(queryInput, nextScope);
+      } else {
+        updateTab(activeTab.id, { scope: nextScope });
       }
-    ];
-  }, [searchQuery]);
+    }
+    if (latestTurn) {
+      void executeSearch(latestTurn.query, { targetScope: nextScope, isFollowUp: false });
+    } else if (queryInput.trim()) {
+      void executeSearch(queryInput.trim(), { targetScope: nextScope, isFollowUp: false });
+    }
+  };
 
-  // 7 Hub Category Buttons configuration (works identically from both Home grid & Docked Smart Bar!)
-  const hubCategoryButtons: Array<{
-    id: Exclude<HubSectionMode, 'home' | 'weather'>;
-    label: string;
-    icon: React.ReactNode;
-  }> = [
-    { id: 'web', label: 'Web', icon: <IconTileWeb /> },
-    { id: 'health', label: 'Health', icon: <IconTileHealth /> },
-    { id: 'education', label: 'Education', icon: <IconTileEducation /> },
-    { id: 'videos', label: 'Videos', icon: <IconTileVideos /> },
-    { id: 'images', label: 'Images', icon: <IconTileImages /> },
-    { id: 'news', label: 'News', icon: <IconTileNews /> },
-    { id: 'maps', label: 'Maps', icon: <IconTileMaps /> }
-  ];
+  const handleResetActiveSearch = () => {
+    searchAbortRef.current?.abort();
+    setIsSearching(false);
+    setShowMoreMenu(false);
+    if (!activeTab) return;
+    if (activeTab.kind === 'page') {
+      const firstSearch = workspace.tabs.find((t) => t.kind === 'search');
+      if (firstSearch) {
+        setWorkspace((prev) => ({ ...prev, activeTabId: firstSearch.id }));
+        setTabTurns((prev) => ({ ...prev, [firstSearch.id]: [] }));
+        updateTab(firstSearch.id, { query: undefined, title: 'New Tab' });
+      } else {
+        createNewSearchTab('', 'all');
+      }
+    } else {
+      setTabTurns((prev) => ({ ...prev, [activeTab.id]: [] }));
+      updateTab(activeTab.id, { query: undefined, title: 'New Tab' });
+    }
+    setQueryInput('');
+    setFollowUpInput('');
+    setShowAllSources(false);
+    setTimeout(() => heroInputRef.current?.focus(), 40);
+  };
 
-  const isHomeMode = activeHubSection === 'home';
+  const handleToggleFullscreen = async () => {
+    try {
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen();
+      } else {
+        await document.exitFullscreen();
+      }
+    } catch {
+      setIsFullscreen((v) => !v);
+    }
+  };
 
-  return (
-    <div
-      className={`relative min-h-[calc(100dvh-116px)] sm:min-h-[calc(100dvh-146px)] w-full max-w-full flex flex-col overflow-x-clip transition-colors duration-200 ${
-        searchTheme === 'night'
-          ? 'dark bg-[#0c1a36] text-slate-100'
-          : isDarkMode
-          ? 'dark bg-[#111e38] text-slate-100'
-          : searchTheme === 'emerald'
-          ? 'bg-[#f0fdf4] text-slate-900'
-          : searchTheme === 'cyber'
-          ? 'bg-[#f5f3ff] text-slate-900'
-          : searchTheme === 'indigo'
-          ? 'bg-[#eef2ff] text-slate-900'
-          : 'bg-[#f4f8ff] text-slate-900'
-      }`}
-    >
-      {/* Top Scenic Panorama fitted smoothly to workspace state */}
-      <ScenicSunriseHorizon
-        isDarkMode={isDarkMode}
-        bgImageUrl={customBgUrl}
-        theme={searchTheme}
-        compact={!isHomeMode}
-      />
+  const handleAddQuickSite = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = newSiteName.trim();
+    let cleanUrl = newSiteUrl.trim();
+    if (!cleanName || !cleanUrl) return;
+    if (!/^https?:\/\//i.test(cleanUrl)) cleanUrl = `https://${cleanUrl}`;
+    const valid = safeExternalUrl(cleanUrl);
+    if (!valid) return;
+    const entry: QuickSiteEntry = {
+      id: `site-custom-${Date.now()}`,
+      name: cleanName.slice(0, 18),
+      url: valid,
+      brand: 'custom',
+      custom: true,
+    };
+    setQuickSites((prev) => [...prev, entry]);
+    setNewSiteName('');
+    setNewSiteUrl('');
+    setShowAddSiteModal(false);
+  };
 
-      {/* Inline Status Notice Toast */}
-      <AnimatePresence>
-        {statusNotice && (
-          <motion.div
-            initial={{ opacity: 0, y: -12 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -12 }}
-            className="fixed top-4 left-1/2 -translate-x-1/2 z-[80] px-4 py-2.5 rounded-full bg-slate-900/95 dark:bg-white/95 text-white dark:text-slate-900 text-xs font-semibold shadow-xl flex items-center gap-2"
-          >
-            <CheckCircle2 size={14} className="text-sky-400 dark:text-blue-600 shrink-0" />
-            <span>{statusNotice}</span>
-          </motion.div>
-        )}
-      </AnimatePresence>
+  const handleRemoveQuickSite = (id: string) => {
+    setQuickSites((prev) => prev.filter((s) => s.id !== id));
+  };
 
-      {/* ====================================================================== */}
-      {/* 1. UPPER BAR OF SEARCH ENGINE PAGE (ALWAYS PRESENT AT TOP)            */}
-      {/* ====================================================================== */}
-      <div className={`relative z-30 w-full mx-auto pt-2.5 sm:pt-3.5 flex items-center justify-between gap-2 transition-all ${
-        isHomeMode ? 'max-w-7xl px-3 sm:px-6' : 'max-w-[1640px] px-2.5 sm:px-5'
-      }`}>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setIsMenuDrawerOpen(true)}
-            aria-label="Open smart search engine menu"
-            className="relative w-11 h-11 rounded-full flex items-center justify-center bg-slate-900/25 dark:bg-white/15 hover:bg-slate-900/40 dark:hover:bg-white/25 text-white backdrop-blur-md shadow-sm transition-all cursor-pointer"
-          >
-            <Menu size={24} strokeWidth={2.25} />
-            {(evidenceScope !== 'all' || silentMonitorEnabled) && (
-              <span
-                title={evidenceScope !== 'all' ? `Active scope: ${evidenceScope}` : 'Silent AI monitor active'}
-                className={`absolute top-1.5 right-1.5 w-2.5 h-2.5 rounded-full ring-2 ring-white/90 ${
-                  evidenceScope !== 'all' ? 'bg-amber-400' : 'bg-emerald-400'
-                }`}
-              />
-            )}
-          </button>
+  const handleToggleSplit = () => {
+    setWorkspace((prev) => {
+      if (prev.splitSecondaryTabId) {
+        return { ...prev, splitSecondaryTabId: null };
+      }
+      const other = prev.tabs.find((t) => t.id !== prev.activeTabId);
+      if (other) {
+        return { ...prev, splitSecondaryTabId: other.id };
+      }
+      const fresh = createSearchTab('', prev.prefs.defaultScope);
+      return { ...prev, tabs: [...prev.tabs, fresh], splitSecondaryTabId: fresh.id };
+    });
+  };
 
-          {!isHomeMode && (
+  const handleSaveActiveOffline = async () => {
+    if (!activeTab?.url) return;
+    await saveWebPageToArchive({
+      id: `offline-${Date.now()}`,
+      query: activeTab.title,
+      title: activeTab.title,
+      url: activeTab.url,
+      domain: activeTab.domain || 'web.reference',
+      snippet: activeTab.excerpt || activeTab.snippet || '',
+      source: activeTab.domain?.includes('who.int') ? 'who' : 'google',
+      category: 'general',
+      timestamp: Date.now(),
+    });
+  };
+
+  const handleCopy = async (turn: SearchTurn) => {
+    if (!turn.answer) return;
+    try {
+      await navigator.clipboard.writeText(turn.answer);
+      setCopiedTurnId(turn.id);
+      setTimeout(() => setCopiedTurnId((curr) => (curr === turn.id ? null : curr)), 1800);
+    } catch {}
+  };
+
+  const activeBackdrop = BACKDROP_PRESETS.find((b) => b.id === backdropId) || BACKDROP_PRESETS[0];
+
+  const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (!autocompleteOpen || autocompleteSuggestions.length === 0) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setSelectedSuggestionIdx((i) => (i + 1) % autocompleteSuggestions.length);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setSelectedSuggestionIdx((i) => (i <= 0 ? autocompleteSuggestions.length - 1 : i - 1));
+    } else if (e.key === 'Enter' && selectedSuggestionIdx >= 0) {
+      e.preventDefault();
+      const picked = autocompleteSuggestions[selectedSuggestionIdx];
+      if (picked) void executeSearch(picked.text, { isFollowUp: false });
+    } else if (e.key === 'Escape') {
+      setAutocompleteOpen(false);
+    }
+  };
+
+  const renderTopNavHeader = () => (
+    <header className="sticky top-0 z-30 h-13 px-3 sm:px-5 bg-white/95 dark:bg-[#0d1526]/95 backdrop-blur-md border-b border-slate-200/85 dark:border-white/[0.08] flex items-center justify-between gap-4 shrink-0">
+      {/* Zone 1: Brand Lockup */}
+      <button
+        type="button"
+        onClick={handleResetActiveSearch}
+        className="flex items-center gap-2 shrink-0 cursor-pointer group whitespace-nowrap"
+      >
+        <DoctorianOrbitalLogo className="w-7 h-7 transition-transform duration-150 group-hover:scale-105" />
+        <span className="font-display text-[15.5px] font-bold tracking-tight whitespace-nowrap">
+          <span className="text-[#1d6ef5] dark:text-sky-400">Doctorian</span>{' '}
+          <span className="text-slate-900 dark:text-white">Search</span>
+        </span>
+      </button>
+
+      {/* Zone 2: Horizontal Navigation Bar matching mockup */}
+      <nav aria-label="Search navigation" className="flex items-center gap-1 sm:gap-2 overflow-x-auto no-scrollbar py-1">
+        {TOP_NAV_ITEMS.map((item) => {
+          const Icon = item.icon;
+          const isHomeActive = item.id === 'home' && activeTab?.kind === 'search' && !hasResults;
+          const isAssistantActive = item.id === 'assistant' && agentOpen && agentMode === 'assistant';
+          const isScopeActive =
+            item.id !== 'home' &&
+            item.id !== 'assistant' &&
+            activeTab?.kind === 'search' &&
+            (hasResults || activeScope !== 'all') &&
+            activeScope === item.id;
+          const active = isHomeActive || isAssistantActive || isScopeActive;
+
+          return (
             <button
-              type="button"
-              onClick={() => handleSelectSection('home')}
-              className="px-3.5 py-2 rounded-full bg-white/85 dark:bg-slate-900/80 hover:bg-white text-slate-800 dark:text-white text-xs font-bold shadow-sm backdrop-blur-md flex items-center gap-1.5 cursor-pointer"
-            >
-              <Home size={14} />
-              <span>Hub Home</span>
-            </button>
-          )}
-        </div>
-
-        {/* Right: Settings, Theme Toggle, Bell with Dot, User Initial */}
-        <div className="relative flex items-center gap-2.5 sm:gap-3">
-          <button
-            type="button"
-            onClick={() => setIsSettingsModalOpen(true)}
-            aria-label="Open settings"
-            className="w-10 h-10 rounded-full bg-white/85 dark:bg-slate-900/75 hover:bg-white dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 shadow-sm backdrop-blur-md flex items-center justify-center transition-all cursor-pointer"
-          >
-            <Settings size={18} />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => toggleTheme(!isDarkMode)}
-            aria-label={isDarkMode ? 'Switch to light mode' : 'Switch to dark mode'}
-            className="w-10 h-10 rounded-full bg-white/85 dark:bg-slate-900/75 hover:bg-white dark:hover:bg-slate-800 text-slate-800 dark:text-amber-300 shadow-sm backdrop-blur-md flex items-center justify-center transition-all cursor-pointer"
-          >
-            {isDarkMode ? <Sun size={18} /> : <Moon size={18} />}
-          </button>
-
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => {
-                setNotificationsOpen((prev) => !prev);
-                setIsProfilePopoverOpen(false);
-              }}
-              aria-label="Notifications"
-              className="w-10 h-10 rounded-full bg-white/85 dark:bg-slate-900/75 hover:bg-white dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 shadow-sm backdrop-blur-md flex items-center justify-center transition-all cursor-pointer"
-            >
-              <Bell size={18} />
-              {unreadCount > 0 && (
-                <span className="absolute top-1.5 right-1.5 w-2.5 h-2.5 rounded-full bg-rose-500 ring-2 ring-white dark:ring-slate-900" />
-              )}
-            </button>
-
-            <AnimatePresence>
-              {notificationsOpen && (
-                <motion.div
-                  initial={{ opacity: 0, y: 8, scale: 0.96 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, y: 8, scale: 0.96 }}
-                  className={`absolute right-0 mt-2 w-80 max-w-[calc(100vw-1.5rem)] rounded-2xl border p-4 shadow-2xl z-50 space-y-3 ${
-                    isDarkMode ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-200 text-slate-900'
-                  }`}
-                >
-                  <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-slate-800">
-                    <span className="text-xs font-bold">Notifications</span>
-                    <button
-                      type="button"
-                      onClick={() => setNotifications((prev) => prev.map((n) => ({ ...n, unread: false })))}
-                      className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
-                    >
-                      Mark all read
-                    </button>
-                  </div>
-                  <div className="space-y-2">
-                    {notifications.map((n) => (
-                      <div
-                        key={n.id}
-                        onClick={() => {
-                          setNotifications((prev) => prev.map((x) => (x.id === n.id ? { ...x, unread: false } : x)));
-                          setNotificationsOpen(false);
-                          if (n.actionSection) {
-                            handleSelectSection(n.actionSection);
-                          } else if (n.actionQuery) {
-                            void executeSearch(n.actionQuery, 'all', 'web');
-                          }
-                        }}
-                        className={`p-3 rounded-xl border text-left cursor-pointer transition-colors ${
-                          n.unread
-                            ? isDarkMode ? 'bg-blue-950/30 border-blue-900/50' : 'bg-blue-50/70 border-blue-200'
-                            : isDarkMode ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-200'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-bold">{n.title}</span>
-                          <span className="text-[10px] text-slate-400">{n.time}</span>
-                        </div>
-                        <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-1 leading-snug">{n.detail}</p>
-                      </div>
-                    ))}
-                  </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </div>
-
-          <div className="relative">
-            <button
+              key={item.id}
               type="button"
               onClick={() => {
-                setIsProfilePopoverOpen((prev) => !prev);
-                setNotificationsOpen(false);
+                if (item.id === 'home') {
+                  handleResetActiveSearch();
+                } else if (item.id === 'assistant') {
+                  if (queryInput.trim() && !hasResults) {
+                    void executeSearch(queryInput.trim(), { targetScope: 'all', mode: 'ai', isFollowUp: false });
+                  } else {
+                    setAgentMode('assistant');
+                    setAgentOpen(true);
+                  }
+                } else {
+                  handleScopeChange(item.id);
+                }
               }}
-              aria-label="Open personal profile and library"
-              className="w-10 h-10 rounded-full bg-[#1543a5] hover:bg-[#1e54c7] text-white font-bold text-base shadow-md flex items-center justify-center transition-colors cursor-pointer"
-            >
-              {userProfile.initial}
-            </button>
-
-            <AnimatePresence>
-              {isProfilePopoverOpen && (
-                <motion.div
-                  initial={{ opacity: 0, y: 8, scale: 0.96 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, y: 8, scale: 0.96 }}
-                  className={`absolute right-0 mt-2 w-72 max-w-[calc(100vw-1.5rem)] rounded-2xl border p-4 shadow-2xl z-50 space-y-3 ${
-                    isDarkMode ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-200 text-slate-900'
-                  }`}
-                >
-                  <div className="flex items-center gap-3 pb-2.5 border-b border-slate-200 dark:border-slate-800">
-                    <div className="w-10 h-10 rounded-full bg-[#1543a5] text-white font-bold flex items-center justify-center shrink-0">
-                      {userProfile.initial}
-                    </div>
-                    <div className="min-w-0">
-                      <div className="text-sm font-bold truncate">{userProfile.name}</div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                        {savedArticles.length} saved · {recentSearches.length} searches
-                      </div>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsProfilePopoverOpen(false);
-                      setActiveHubSection('home');
-                      setActiveLandingSlide(2);
-                    }}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-blue-50 dark:hover:bg-slate-700 text-xs font-bold flex items-center justify-between cursor-pointer"
-                  >
-                    <span>View Saved Library & History</span>
-                    <ArrowRight size={13} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsProfilePopoverOpen(false);
-                      setIsOfflineLibraryModalOpen(true);
-                    }}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-blue-50 dark:hover:bg-slate-700 text-xs font-bold flex items-center justify-between cursor-pointer"
-                  >
-                    <span>Offline Knowledge Pack</span>
-                    <Download size={13} />
-                  </button>
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </div>
-        </div>
-      </div>
-
-      {/* ====================================================================== */}
-      {/* 2. UNIFIED SMART BAR & WORKSPACE CONTAINER                             */}
-      {/*    - Home mode: Hero greeting + Search bar + 7 tiles + 4 cards         */}
-      {/*    - Active Category/Search mode: Smart Bar docks right below upper   */}
-      {/*      bar, and the space where cards were loads live category data!    */}
-      {/* ====================================================================== */}
-      <div className={`relative z-20 flex-1 w-full min-w-0 mx-auto flex flex-col items-center transition-all ${
-        isHomeMode ? 'max-w-6xl px-3 sm:px-6 pt-3 sm:pt-6 pb-8' : 'max-w-[1640px] px-2 sm:px-4 lg:px-5 pt-2.5 pb-16 sm:pb-12'
-      }`}>
-        {/* Greeting shown only on clean Home state */}
-        {isHomeMode && (
-          <div className="text-center space-y-1.5 mb-4 sm:mb-6">
-            <h1 className="text-[1.95rem] sm:text-[2.75rem] font-extrabold tracking-tight leading-tight text-white drop-shadow-[0_2px_14px_rgba(8,19,38,0.55)] break-words [text-wrap:balance]">
-              {greetingText}
-            </h1>
-            <p className="text-sm sm:text-base font-semibold text-white/95 drop-shadow-[0_1px_10px_rgba(8,19,38,0.5)]">
-              Search smarter. Live healthier. Explore more.
-            </p>
-          </div>
-        )}
-
-        {/* THE SMART BAR (Search Pill Bar + Category Switcher Strip) — docks directly under Upper Bar when searching/viewing */}
-        <section ref={searchBarContainerRef} className={`relative z-30 w-full min-w-0 ${isHomeMode ? 'max-w-5xl mb-4 sm:mb-5' : 'max-w-full mb-4 space-y-2.5'}`}>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (showSuggestions && highlightedSuggestionIdx >= 0 && instantSuggestions[highlightedSuggestionIdx]) {
-                const picked = instantSuggestions[highlightedSuggestionIdx].text;
-                setShowSuggestions(false);
-                void executeSearch(picked, activeCategory, isHomeMode ? 'web' : activeHubSection);
-                return;
-              }
-              setShowSuggestions(false);
-              void executeSearch(undefined, activeCategory, isHomeMode ? 'web' : activeHubSection);
-            }}
-            className="w-full min-w-0 relative"
-          >
-            <div
-              className={`w-full min-w-0 rounded-full pl-3.5 sm:pl-5 pr-1.5 py-1.5 flex items-center gap-2 sm:gap-3 transition-shadow focus-within:ring-4 focus-within:ring-blue-500/25 ${
-                isDarkMode
-                  ? 'bg-[#192c4e]/95 border border-sky-300/25 shadow-[0_14px_34px_-8px_rgba(7,15,32,0.55)] backdrop-blur-md'
-                  : 'bg-white/98 border border-white shadow-[0_14px_36px_-6px_rgba(14,45,98,0.22)] backdrop-blur-md'
+              className={`relative inline-flex items-center gap-1.5 px-2.5 py-2 text-[13px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                active
+                  ? 'text-[#1d6ef5] dark:text-sky-400 font-semibold'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
               }`}
             >
-              <Search size={20} className="text-slate-900 dark:text-sky-300 shrink-0" strokeWidth={2.2} />
-
-              <input
-                ref={searchInputRef}
-                type="text"
-                value={searchQuery}
-                onFocus={() => setShowSuggestions(true)}
-                onChange={(e) => {
-                  setSearchQuery(e.target.value);
-                  setShowSuggestions(true);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape') {
-                    setShowSuggestions(false);
-                    return;
-                  }
-                  if (!instantSuggestions.length) return;
-                  if (e.key === 'ArrowDown') {
-                    e.preventDefault();
-                    setShowSuggestions(true);
-                    setHighlightedSuggestionIdx((prev) => (prev + 1) % instantSuggestions.length);
-                  } else if (e.key === 'ArrowUp') {
-                    e.preventDefault();
-                    setShowSuggestions(true);
-                    setHighlightedSuggestionIdx((prev) => (prev <= 0 ? instantSuggestions.length - 1 : prev - 1));
-                  }
-                }}
-                placeholder={
-                  isHomeMode
-                    ? 'Search anything... (web, guidelines, drugs, or press /)'
-                    : `Search inside ${activeHubSection === 'maps' ? 'Maps & Facilities' : activeHubSection === 'weather' ? 'Weather' : SECTION_DEFAULT_TOPICS[activeHubSection].label}...`
-                }
-                aria-label="Search query"
-                aria-expanded={showSuggestions && instantSuggestions.length > 0}
-                aria-autocomplete="list"
-                className="flex-1 min-w-0 bg-transparent text-sm sm:text-base font-medium text-slate-900 dark:text-white placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:outline-none py-1.5"
-              />
-
-              {searchQuery ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearchQuery('');
-                    searchInputRef.current?.focus();
-                  }}
-                  aria-label="Clear search query"
-                  className="p-1.5 rounded-full text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
-                >
-                  <X size={16} />
-                </button>
-              ) : (
-                <kbd className="hidden md:inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold text-slate-400 dark:text-slate-400 border border-slate-200 dark:border-slate-700/80 select-none">
-                  /
-                </kbd>
+              <Icon size={14} className={active ? 'text-[#1d6ef5] dark:text-sky-400' : 'text-slate-500 dark:text-slate-400'} />
+              <span>{item.label}</span>
+              {active && (
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-x-2 bottom-0 h-[2.5px] rounded-full bg-[#1d6ef5] dark:bg-sky-400"
+                />
               )}
+            </button>
+          );
+        })}
 
-              <div className="flex items-center gap-0.5 sm:gap-1.5 shrink-0">
+        {/* More Dropdown */}
+        <div className="relative shrink-0">
+          <button
+            type="button"
+            onClick={() => setShowMoreMenu((v) => !v)}
+            className="inline-flex items-center gap-1 px-2.5 py-2 text-[13px] font-medium text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+          >
+            <span>More</span>
+            <ChevronDown size={13} />
+          </button>
+
+          {showMoreMenu && (
+            <div className="absolute right-0 sm:left-0 top-10 w-60 p-1.5 rounded-2xl bg-white dark:bg-[#111c33] border border-slate-200 dark:border-white/[0.12] shadow-xl z-50 text-left">
+              {EXTRA_SCOPES.map((sc) => (
                 <button
+                  key={sc.id}
                   type="button"
-                  onClick={isVoiceListening ? stopVoiceSearch : startVoiceSearch}
-                  title={isVoiceListening ? 'Stop voice listening' : 'Search by voice'}
-                  className={`w-9 h-9 rounded-full flex items-center justify-center transition-all cursor-pointer ${
-                    isVoiceListening
-                      ? 'bg-rose-500/15 ring-2 ring-rose-500 animate-pulse'
-                      : 'hover:bg-slate-100 dark:hover:bg-slate-800'
+                  onClick={() => handleScopeChange(sc.id)}
+                  className={`w-full px-3 py-2 rounded-xl text-left transition-colors cursor-pointer ${
+                    activeScope === sc.id
+                      ? 'bg-blue-50 dark:bg-sky-500/15 text-blue-700 dark:text-sky-300'
+                      : 'hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200'
                   }`}
                 >
-                  <MultiColorMicIcon active={isVoiceListening} />
+                  <p className="text-xs font-semibold">{sc.label}</p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">{sc.desc}</p>
                 </button>
+              ))}
+              <div className="my-1 border-t border-slate-100 dark:border-white/[0.08]" />
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMoreMenu(false);
+                  setAgentMode('agent');
+                  setAgentOpen(true);
+                }}
+                className="w-full px-3 py-2 rounded-xl hover:bg-slate-100 dark:hover:bg-white/[0.06] flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+              >
+                <Bot size={14} className="text-blue-600 dark:text-sky-400" />
+                <span>Autonomous Browsing Agent</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMoreMenu(false);
+                  setDrawerSection('bookmarks');
+                  setDrawerOpen(true);
+                }}
+                className="w-full px-3 py-2 rounded-xl hover:bg-slate-100 dark:hover:bg-white/[0.06] flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+              >
+                <Bookmark size={14} className="text-blue-600 dark:text-sky-400" />
+                <span>Bookmarks &amp; History</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMoreMenu(false);
+                  setOllamaOpen(true);
+                }}
+                className="w-full px-3 py-2 rounded-xl hover:bg-slate-100 dark:hover:bg-white/[0.06] flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+              >
+                <Cpu size={14} className="text-emerald-600 dark:text-emerald-400" />
+                <span>Local Offline AI Setup</span>
+              </button>
+            </div>
+          )}
+        </div>
+      </nav>
 
-                <button
-                  type="button"
-                  onClick={() => setIsAttachmentModalOpen(true)}
-                  title="Scan or upload document or medical photo"
-                  className="w-9 h-9 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center transition-colors cursor-pointer"
-                >
-                  <MultiColorLensIcon />
-                </button>
+      {/* Zone 3: Right Circular Utility Controls */}
+      <div className="flex items-center gap-1.5 shrink-0">
+        <button
+          type="button"
+          onClick={() => {
+            setDrawerSection('settings');
+            setDrawerOpen(true);
+          }}
+          title="Search & browser preferences"
+          aria-label="Search settings"
+          className="w-8 h-8 rounded-full bg-slate-100/90 dark:bg-white/[0.08] hover:bg-slate-200 dark:hover:bg-white/[0.15] text-slate-700 dark:text-slate-200 flex items-center justify-center transition-colors cursor-pointer"
+        >
+          <Settings size={15} />
+        </button>
 
-                <button
-                  type="submit"
-                  aria-label="Search"
-                  className="w-10 h-10 rounded-full bg-[#0d6efd] hover:bg-[#0b5ed7] text-white flex items-center justify-center shadow-md shadow-blue-600/30 transition-all cursor-pointer active:scale-95 shrink-0"
+        <button
+          type="button"
+          onClick={() => {
+            setDrawerSection('privacy');
+            setDrawerOpen(true);
+          }}
+          title="Security & Privacy Shield"
+          aria-label="Security shield"
+          className="w-8 h-8 rounded-full bg-slate-100/90 dark:bg-white/[0.08] hover:bg-slate-200 dark:hover:bg-white/[0.15] text-slate-700 dark:text-slate-200 flex items-center justify-center transition-colors cursor-pointer"
+        >
+          <ShieldCheck size={15} />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            if (onOpenProfile) onOpenProfile();
+            else if (onNavigate) onNavigate('profile');
+            else {
+              setDrawerSection('bookmarks');
+              setDrawerOpen(true);
+            }
+          }}
+          title="Account & Medical ID"
+          aria-label="Open account"
+          className="w-8 h-8 rounded-full bg-slate-100/90 dark:bg-white/[0.08] hover:bg-slate-200 dark:hover:bg-white/[0.15] text-slate-700 dark:text-slate-200 flex items-center justify-center transition-colors cursor-pointer"
+        >
+          <User size={15} />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => void handleToggleFullscreen()}
+          title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen mode'}
+          aria-label="Toggle fullscreen"
+          className="hidden sm:flex w-8 h-8 rounded-full bg-slate-100/90 dark:bg-white/[0.08] hover:bg-slate-200 dark:hover:bg-white/[0.15] text-slate-700 dark:text-slate-200 items-center justify-center transition-colors cursor-pointer"
+        >
+          {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+        </button>
+      </div>
+    </header>
+  );
+
+  const renderSearchView = () => {
+    if (!hasResults) {
+      const isMinimalSurface = activeBackdrop.isLightSurface;
+      return (
+        <section
+          className={`relative w-full flex-1 min-h-[calc(100dvh-116px)] flex flex-col items-center justify-between overflow-x-hidden px-4 sm:px-8 pt-8 sm:pt-12 pb-6 transition-colors duration-300 ${
+            isMinimalSurface
+              ? 'bg-gradient-to-br from-[#eef4fc] via-[#ffffff] to-[#e6f0fc] dark:from-[#091120] dark:via-[#0e172a] dark:to-[#07101f] text-slate-900 dark:text-white'
+              : 'bg-slate-950 text-white'
+          }`}
+        >
+          {/* Full-Bleed Scenic Background matching mockup */}
+          {activeBackdrop.image ? (
+            <>
+              <img
+                src={activeBackdrop.image}
+                alt={activeBackdrop.label}
+                referrerPolicy="no-referrer"
+                className="absolute inset-0 w-full h-full object-cover object-center select-none pointer-events-none"
+              />
+              <div
+                aria-hidden="true"
+                className="absolute inset-0 bg-gradient-to-b from-blue-950/28 via-slate-950/15 to-slate-950/55"
+              />
+            </>
+          ) : (
+            <div
+              aria-hidden="true"
+              className="absolute inset-0 pointer-events-none bg-[radial-gradient(ellipse_at_top,rgba(29,110,245,0.12),transparent_60%)]"
+            />
+          )}
+
+          {/* Main Centered Hero Stack */}
+          <div className="relative z-10 w-full max-w-5xl flex flex-col items-center text-center my-auto py-4">
+            {/* Hero Brand Lockup matching picture */}
+            <div className="mb-6 flex flex-col sm:flex-row items-center gap-3 sm:gap-4 select-none">
+              <DoctorianOrbitalLogo className="w-14 h-14 sm:w-16 sm:h-16 drop-shadow-[0_10px_22px_rgba(0,0,0,0.28)] shrink-0" />
+              <div className="text-center sm:text-left">
+                <h1
+                  className="font-display text-3xl sm:text-[42px] font-bold tracking-[-0.025em] leading-none"
+                  style={{ textWrap: 'balance' }}
                 >
-                  <Search size={18} strokeWidth={2.4} />
-                </button>
+                  <span className={isMinimalSurface ? 'text-[#1d6ef5]' : 'text-[#6fd0ff] drop-shadow-sm'}>
+                    Doctorian
+                  </span>{' '}
+                  <span className={isMinimalSurface ? 'text-slate-900 dark:text-white' : 'text-white drop-shadow-sm'}>
+                    Search
+                  </span>
+                </h1>
+                <p
+                  className={`mt-1.5 text-sm sm:text-[15.5px] font-medium ${
+                    isMinimalSurface ? 'text-slate-600 dark:text-slate-300' : 'text-white/95 drop-shadow'
+                  }`}
+                >
+                  Search Smarter. Explore More.
+                </p>
               </div>
             </div>
 
-            {/* Instant Browser-Speed Typeahead Autocomplete Popover */}
-            <AnimatePresence>
-              {showSuggestions && instantSuggestions.length > 0 && (
-                <motion.div
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: 4 }}
-                  transition={{ duration: 0.14 }}
-                  role="listbox"
-                  aria-label="Instant search suggestions"
-                  className={`absolute left-0 right-0 mt-2 rounded-2xl border overflow-hidden shadow-2xl z-50 backdrop-blur-xl ${
-                    isDarkMode
-                      ? 'bg-[#192b4d]/98 border-sky-300/20 text-slate-100'
-                      : 'bg-white/98 border-slate-200/90 text-slate-900'
-                  }`}
-                >
-                  <div className="divide-y divide-slate-100 dark:divide-slate-800/70">
-                    {instantSuggestions.map((sug, idx) => {
-                      const isActive = idx === highlightedSuggestionIdx;
-                      const SugIcon =
-                        sug.kind === 'recent'
-                          ? Clock
-                          : sug.kind === 'drug'
-                          ? Pill
-                          : sug.kind === 'trial'
-                          ? FlaskConical
-                          : sug.kind === 'guideline'
-                          ? BookOpen
-                          : Globe;
-                      return (
-                        <button
-                          key={`${sug.kind}-${sug.text}`}
-                          type="button"
-                          role="option"
-                          aria-selected={isActive}
-                          onMouseEnter={() => setHighlightedSuggestionIdx(idx)}
-                          onMouseDown={(e) => {
-                            e.preventDefault();
-                            setShowSuggestions(false);
-                            void executeSearch(sug.text, activeCategory, isHomeMode ? 'web' : activeHubSection);
-                          }}
-                          className={`w-full px-4 py-2.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
-                            isActive
-                              ? isDarkMode
-                                ? 'bg-sky-500/20'
-                                : 'bg-blue-50'
-                              : isDarkMode
-                              ? 'hover:bg-slate-800/60'
-                              : 'hover:bg-slate-50'
-                          }`}
-                        >
-                          <div className="flex items-center gap-3 min-w-0 flex-1">
-                            <span
-                              className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
-                                sug.kind === 'recent'
-                                  ? 'bg-slate-500/10 text-slate-500 dark:text-slate-300'
-                                  : sug.kind === 'drug'
-                                  ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                                  : sug.kind === 'trial'
-                                  ? 'bg-violet-500/10 text-violet-600 dark:text-violet-400'
-                                  : 'bg-blue-500/10 text-blue-600 dark:text-sky-400'
-                              }`}
-                            >
-                              <SugIcon size={14} />
-                            </span>
-                            <div className="min-w-0 flex-1">
-                              <div className="text-xs sm:text-sm font-semibold truncate">{sug.text}</div>
-                              <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">{sug.subtitle}</div>
-                            </div>
-                          </div>
-                          <CornerDownLeft size={13} className="text-slate-400 shrink-0" />
-                        </button>
-                      );
-                    })}
-                  </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </form>
-
-          {/* Compact Docked Category Smart Bar (Visible below Search Bar when a section/search is open) */}
-          {!isHomeMode && (
-            <div
-              className={`p-1.5 rounded-2xl border backdrop-blur-md flex items-center gap-1.5 overflow-x-auto no-scrollbar shadow-sm ${
-                isDarkMode
-                  ? 'bg-slate-900/90 border-slate-800'
-                  : 'bg-white/92 border-white/90'
-              }`}
-              role="navigation"
-              aria-label="Smart Search Categories"
-            >
-              <button
-                type="button"
-                onClick={() => handleSelectSection('home')}
-                className="px-3.5 py-2 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            {/* Signature Rounded White Pill Search Bar + Predictive Autocomplete */}
+            <div className="relative w-full max-w-[46rem]">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void executeSearch(queryInput, { isFollowUp: false });
+                }}
+                className="w-full"
               >
-                <Home size={14} />
-                <span>Home</span>
-              </button>
-
-              {hubCategoryButtons.map((btn) => {
-                const isActive = activeHubSection === btn.id;
-                return (
+                <div className="group flex items-center w-full h-14 sm:h-[58px] rounded-full bg-white/98 dark:bg-[#101c31]/96 border border-white/90 dark:border-white/15 focus-within:ring-4 focus-within:ring-sky-400/35 transition-all duration-150 pl-5 pr-2 shadow-[0_16px_42px_rgba(8,22,48,0.24)]">
+                  <Search size={19} className="text-slate-500 dark:text-sky-400 shrink-0 mr-3" aria-hidden="true" />
+                  <input
+                    ref={heroInputRef}
+                    type="text"
+                    value={queryInput}
+                    onFocus={() => setAutocompleteOpen(true)}
+                    onBlur={() => setTimeout(() => setAutocompleteOpen(false), 160)}
+                    onKeyDown={handleSearchKeyDown}
+                    onChange={(e) => {
+                      setQueryInput(e.target.value);
+                      setAutocompleteOpen(true);
+                      setSelectedSuggestionIdx(-1);
+                    }}
+                    placeholder="Search the web, ask anything or get AI answers..."
+                    aria-label="Search the web, ask anything or get AI answers"
+                    className="w-full bg-transparent text-[15px] sm:text-[16px] text-slate-900 dark:text-white placeholder-slate-500 dark:placeholder-slate-400 focus:outline-none"
+                    autoComplete="off"
+                  />
+                  {queryInput && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQueryInput('');
+                        setAutocompleteOpen(false);
+                        heroInputRef.current?.focus();
+                      }}
+                      aria-label="Clear search"
+                      className="w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10 transition-colors cursor-pointer shrink-0 mr-1"
+                    >
+                      <X size={16} />
+                    </button>
+                  )}
                   <button
-                    key={btn.id}
                     type="button"
-                    onClick={() => handleSelectSection(btn.id)}
-                    className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
-                      isActive
-                        ? 'bg-[#0d6efd] text-white shadow-sm'
-                        : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    onClick={toggleVoiceSearch}
+                    aria-label={isListening ? 'Stop voice search' : 'Voice search'}
+                    title="Voice search"
+                    className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors cursor-pointer shrink-0 mr-1 ${
+                      isListening
+                        ? 'bg-rose-500 text-white'
+                        : 'text-violet-600 dark:text-violet-400 hover:bg-violet-50 dark:hover:bg-violet-500/15'
                     }`}
                   >
-                    <span className="w-4 h-4 flex items-center justify-center [&>svg]:w-4 [&>svg]:h-4 shrink-0">
-                      {btn.icon}
-                    </span>
-                    <span>{btn.label}</span>
+                    {isListening ? <MicOff size={17} /> : <Mic size={17} />}
                   </button>
-                );
-              })}
+                  <button
+                    type="submit"
+                    disabled={!queryInput.trim()}
+                    aria-label="Search"
+                    className="h-10 sm:h-11 px-5 sm:px-6 rounded-full bg-gradient-to-r from-[#2563eb] to-[#1d8cf8] hover:from-[#1d4ed8] hover:to-[#0ea5e9] disabled:opacity-65 text-white text-[14px] font-semibold shadow-[0_6px_16px_rgba(37,99,235,0.35)] flex items-center justify-center transition-all shrink-0 cursor-pointer disabled:cursor-default whitespace-nowrap"
+                  >
+                    Search
+                  </button>
+                </div>
+              </form>
 
+              {/* Predictive Instant Suggestions & Recent History Popover */}
+              {autocompleteOpen && autocompleteSuggestions.length > 0 && (
+                <div className="absolute left-2 right-2 top-[64px] rounded-2xl bg-white/98 dark:bg-[#0f1b33]/98 backdrop-blur-xl border border-slate-200/90 dark:border-white/[0.12] shadow-2xl overflow-hidden z-40 text-left py-1.5">
+                  {autocompleteSuggestions.map((item, idx) => (
+                    <button
+                      key={`${item.text}-${idx}`}
+                      type="button"
+                      onMouseEnter={() => scheduleHoverPrefetch(item.text)}
+                      onMouseLeave={cancelHoverPrefetch}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        void executeSearch(item.text, { isFollowUp: false });
+                      }}
+                      className={`w-full px-4 py-2.5 flex items-center justify-between gap-3 text-sm transition-colors cursor-pointer ${
+                        selectedSuggestionIdx === idx
+                          ? 'bg-blue-50 dark:bg-sky-500/15 text-blue-700 dark:text-sky-300'
+                          : 'text-slate-800 dark:text-slate-100 hover:bg-slate-100/80 dark:hover:bg-white/[0.06]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0 truncate">
+                        <Search size={14} className="text-slate-400 shrink-0" />
+                        <span className="truncate">{item.text}</span>
+                      </span>
+                      <span className="text-[11px] text-slate-400 capitalize shrink-0">{item.kind}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {voiceError && (
+              <p className="mt-2.5 text-xs font-medium text-rose-200 bg-rose-950/60 px-3 py-1 rounded-lg">
+                {voiceError}
+              </p>
+            )}
+
+            {/* 3 Focused Search Modes Below Search Bar (No Redundant Duplicates) */}
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
               <button
                 type="button"
-                onClick={() => handleSelectSection('weather')}
-                className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
-                  activeHubSection === 'weather'
-                    ? 'bg-[#0d6efd] text-white shadow-sm'
-                    : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-                }`}
+                onClick={() => {
+                  if (queryInput.trim()) {
+                    void executeSearch(queryInput.trim(), { targetScope: 'all', mode: 'ai', isFollowUp: false });
+                  } else {
+                    setAgentMode('assistant');
+                    setAgentOpen(true);
+                  }
+                }}
+                className="h-10 px-4 rounded-xl bg-white/24 hover:bg-white/34 dark:bg-white/15 dark:hover:bg-white/25 backdrop-blur-md border border-white/45 text-white text-[13px] font-medium inline-flex items-center gap-2 shadow-sm transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
-                <CloudSun size={15} className={activeHubSection === 'weather' ? 'text-white' : 'text-amber-500'} />
-                <span>Weather</span>
+                <Sparkles size={14} className="text-sky-200" />
+                <span>AI Deep Search</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => {
-                  setIsDeepResearchModalOpen(true);
-                  void runDeepResearchInvestigation(topicLabel, activeCategory);
+                  if (queryInput.trim()) {
+                    void executeSearch(queryInput.trim(), { targetScope: 'uganda', isFollowUp: false });
+                  } else {
+                    void executeSearch('Uganda Clinical Guidelines first-line protocols', {
+                      targetScope: 'uganda',
+                      isFollowUp: false,
+                    });
+                  }
                 }}
-                className="ml-auto px-3.5 py-2 rounded-xl bg-indigo-600/10 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-600/20 text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                className="h-10 px-4 rounded-xl bg-white/24 hover:bg-white/34 dark:bg-white/15 dark:hover:bg-white/25 backdrop-blur-md border border-white/45 text-white text-[13px] font-medium inline-flex items-center gap-2 shadow-sm transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
-                <Zap size={14} />
-                <span>Deep Research</span>
+                <ShieldCheck size={14} className="text-emerald-200" />
+                <span>Clinical Guidelines</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleLuckySearch}
+                className="h-10 px-4 rounded-xl bg-white/24 hover:bg-white/34 dark:bg-white/15 dark:hover:bg-white/25 backdrop-blur-md border border-white/45 text-white text-[13px] font-medium inline-flex items-center gap-2 shadow-sm transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Dices size={14} className="text-white" />
+                <span>I&apos;m Feeling Lucky</span>
               </button>
             </div>
-          )}
-        </section>
 
-        {/* ====================================================================== */}
-        {/* 3. WORKSPACE SPACE BELOW SMART BAR                                     */}
-        {/*    - Home Mode: Photo-exact 7 tiles + 4 cards + Discover More         */}
-        {/*    - Active Mode: Live Category Data rendered directly in same space!  */}
-        {/* ====================================================================== */}
-        {isHomeMode ? (
-          <div className="w-full max-w-5xl min-w-0 space-y-4">
-            {activeLandingSlide === 0 && (
-              <>
-                {/* 7 Floating Rounded-Square Category Buttons */}
-                <section aria-label="Search Categories" className="grid grid-cols-4 sm:grid-cols-7 gap-2.5 sm:gap-3.5 w-full min-w-0">
-                  {hubCategoryButtons.map((tile) => (
-                    <button
-                      key={tile.id}
-                      type="button"
-                      onClick={() => handleSelectSection(tile.id)}
-                      className={`py-3 sm:py-3.5 px-2 rounded-[22px] border flex flex-col items-center justify-center gap-1.5 transition-all cursor-pointer group hover:-translate-y-0.5 active:scale-95 min-w-0 backdrop-blur-xl ${
-                        isDarkMode
-                          ? 'bg-slate-900/90 border-cyan-400/20 hover:border-cyan-400/60 shadow-[0_12px_28px_-8px_rgba(6,182,212,0.22)]'
-                          : 'bg-white/95 border-white shadow-[0_10px_28px_-8px_rgba(15,35,75,0.16)] hover:shadow-[0_16px_32px_-8px_rgba(14,116,244,0.25)]'
-                      }`}
-                    >
-                      <div className="flex items-center justify-center transition-transform duration-200 group-hover:scale-110">
-                        {tile.icon}
-                      </div>
-                      <span className="text-[11px] sm:text-xs font-bold text-slate-800 dark:text-slate-100 whitespace-nowrap truncate max-w-full">
-                        {tile.label}
-                      </span>
-                    </button>
-                  ))}
-                </section>
-
-                {/* 4 High-Clarity 4K Feature Cards */}
-                <section className="grid grid-cols-1 md:grid-cols-2 gap-4 w-full min-w-0">
+            {/* Quick Site Shortcuts Row */}
+            <div className="mt-6 w-full max-w-4xl flex flex-wrap items-start justify-center gap-3.5 sm:gap-5">
+              {quickSites.map((site) => (
+                <div key={site.id} className="relative group flex flex-col items-center w-[62px] sm:w-[68px]">
                   <button
                     type="button"
-                    onClick={() => handleSelectSection('health')}
-                    className={`relative overflow-hidden text-left p-4.5 sm:p-5 rounded-[24px] sm:rounded-[28px] border transition-all cursor-pointer flex items-center justify-between gap-3.5 group hover:-translate-y-0.5 min-w-0 backdrop-blur-xl ${
-                      isDarkMode
-                        ? 'bg-gradient-to-br from-[#0d2446]/95 via-[#0f2c58]/95 to-[#091b38]/95 border-cyan-400/30 shadow-[0_18px_40px_-14px_rgba(14,165,233,0.3)]'
-                        : 'bg-gradient-to-br from-[#e7f2ff] via-[#f4f9ff] to-[#cde4ff] border-white shadow-[0_16px_36px_-10px_rgba(29,78,216,0.2)]'
-                    }`}
+                    onClick={() => openUrlInTab(site.url, site.name, `${site.name} web portal`)}
+                    className="w-14 h-14 sm:w-[58px] sm:h-[58px] rounded-2xl bg-white/95 hover:bg-white shadow-[0_10px_24px_rgba(15,23,42,0.18)] flex items-center justify-center transition-transform duration-150 group-hover:-translate-y-0.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300"
+                    title={`Open ${site.name}`}
                   >
-                    <div aria-hidden="true" className="pointer-events-none absolute -right-10 -bottom-10 w-48 h-48 rounded-full bg-sky-400/25 dark:bg-cyan-400/15 blur-2xl" />
-                    <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-cyan-300/70 to-transparent" />
-                    <div className="relative flex items-center gap-3.5 min-w-0">
-                      <div className="shrink-0 group-hover:scale-105 transition-transform">
-                        <CardIllustrationHealth />
-                      </div>
-                      <div className="min-w-0">
-                        <h3 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white leading-tight truncate">Health Assistant</h3>
-                        <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-200 mt-0.5 truncate">Clinical guidance & evidence protocols</p>
-                      </div>
-                    </div>
-                    <span className="relative w-9 h-9 rounded-full border border-slate-300/80 dark:border-cyan-400/40 bg-white/85 dark:bg-slate-800/90 text-slate-700 dark:text-white flex items-center justify-center shrink-0 group-hover:translate-x-0.5 transition-transform">
-                      <ArrowRight size={17} />
-                    </span>
+                    <QuickSiteIcon brand={site.brand} name={site.name} />
                   </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setAiAssistantOpenSignal((s) => s + 1)}
-                    className={`relative overflow-hidden text-left p-4.5 sm:p-5 rounded-[24px] sm:rounded-[28px] border transition-all cursor-pointer flex items-center justify-between gap-3.5 group hover:-translate-y-0.5 min-w-0 backdrop-blur-xl ${
-                      isDarkMode
-                        ? 'bg-gradient-to-br from-[#23194a]/95 via-[#1c1a47]/95 to-[#121638]/95 border-indigo-400/30 shadow-[0_18px_40px_-14px_rgba(99,102,241,0.3)]'
-                        : 'bg-gradient-to-br from-[#f2e9ff] via-[#f7f2ff] to-[#e0d2fc] border-white shadow-[0_16px_36px_-10px_rgba(109,40,217,0.2)]'
-                    }`}
-                  >
-                    <div aria-hidden="true" className="pointer-events-none absolute -right-10 -bottom-10 w-48 h-48 rounded-full bg-purple-400/30 dark:bg-indigo-500/15 blur-2xl" />
-                    <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-indigo-300/70 to-transparent" />
-                    <div className="relative flex items-center gap-3.5 min-w-0">
-                      <div className="shrink-0 group-hover:scale-105 transition-transform">
-                        <CardIllustrationRobot />
-                      </div>
-                      <div className="min-w-0">
-                        <h3 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white leading-tight truncate">AI Assistant</h3>
-                        <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-200 mt-0.5 truncate">Ask anything with smart synthesis</p>
-                      </div>
-                    </div>
-                    <span className="relative w-9 h-9 rounded-full border border-slate-300/80 dark:border-indigo-400/40 bg-white/85 dark:bg-slate-800/90 text-slate-700 dark:text-white flex items-center justify-center shrink-0 group-hover:translate-x-0.5 transition-transform">
-                      <ArrowRight size={17} />
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => handleSelectSection('education')}
-                    className={`relative overflow-hidden text-left p-4.5 sm:p-5 rounded-[24px] sm:rounded-[28px] border transition-all cursor-pointer flex items-center justify-between gap-3.5 group hover:-translate-y-0.5 min-w-0 backdrop-blur-xl ${
-                      isDarkMode
-                        ? 'bg-gradient-to-br from-[#23194a]/95 via-[#1b1a42]/95 to-[#121433]/95 border-violet-400/30 shadow-[0_18px_40px_-14px_rgba(139,92,246,0.28)]'
-                        : 'bg-gradient-to-br from-[#f1ebff] via-[#f7f4ff] to-[#ddd4fc] border-white shadow-[0_16px_36px_-10px_rgba(91,33,182,0.2)]'
-                    }`}
-                  >
-                    <div aria-hidden="true" className="pointer-events-none absolute -right-10 -bottom-10 w-48 h-48 rounded-full bg-indigo-400/25 dark:bg-violet-500/15 blur-2xl" />
-                    <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-violet-300/70 to-transparent" />
-                    <div className="relative flex items-center gap-3.5 min-w-0">
-                      <div className="shrink-0 group-hover:scale-105 transition-transform">
-                        <CardIllustrationBook />
-                      </div>
-                      <div className="min-w-0">
-                        <h3 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white leading-tight truncate">Study & Learn</h3>
-                        <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-200 mt-0.5 truncate">Explore journals, trials & genomics</p>
-                      </div>
-                    </div>
-                    <span className="relative w-9 h-9 rounded-full border border-slate-300/80 dark:border-violet-400/40 bg-white/85 dark:bg-slate-800/90 text-slate-700 dark:text-white flex items-center justify-center shrink-0 group-hover:translate-x-0.5 transition-transform">
-                      <ArrowRight size={17} />
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => handleSelectSection('weather')}
-                    className={`relative overflow-hidden text-left p-4.5 sm:p-5 rounded-[24px] sm:rounded-[28px] border transition-all cursor-pointer flex items-center justify-between gap-3.5 group hover:-translate-y-0.5 min-w-0 backdrop-blur-xl ${
-                      isDarkMode
-                        ? 'bg-gradient-to-br from-[#0e2647]/95 via-[#0f2c52]/95 to-[#091c38]/95 border-sky-400/30 shadow-[0_18px_40px_-14px_rgba(14,165,233,0.3)]'
-                        : 'bg-gradient-to-br from-[#eaf3ff] via-[#f2f8ff] to-[#c7e1ff] border-white shadow-[0_16px_36px_-10px_rgba(14,165,233,0.22)]'
-                    }`}
-                  >
-                    <div aria-hidden="true" className="pointer-events-none absolute -right-10 -bottom-10 w-48 h-48 rounded-full bg-sky-400/30 dark:bg-sky-400/15 blur-2xl" />
-                    <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-sky-300/70 to-transparent" />
-                    <div className="relative flex items-center gap-3.5 min-w-0">
-                      <div className="shrink-0 group-hover:scale-105 transition-transform">
-                        <CardIllustrationWeather />
-                      </div>
-                      <div className="min-w-0">
-                        <h3 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white leading-tight truncate">Weather</h3>
-                        <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-200 mt-0.5 truncate">Live country forecasts & charts</p>
-                      </div>
-                    </div>
-                    <span className="relative w-9 h-9 rounded-full border border-slate-300/80 dark:border-sky-400/40 bg-white/85 dark:bg-slate-800/90 text-slate-700 dark:text-white flex items-center justify-center shrink-0 group-hover:translate-x-0.5 transition-transform">
-                      <ArrowRight size={17} />
-                    </span>
-                  </button>
-                </section>
-
-                {/* Full-Width Discover More Banner */}
-                <section className="w-full min-w-0">
-                  <div
-                    onClick={() => setActiveLandingSlide(1)}
-                    className={`relative overflow-hidden p-4 sm:px-6 sm:py-4.5 rounded-[24px] sm:rounded-[28px] border transition-all cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-3.5 group backdrop-blur-xl ${
-                      isDarkMode
-                        ? 'bg-gradient-to-r from-[#0e2242]/95 via-[#122a54]/95 to-[#153166]/95 border-cyan-500/25 shadow-xl'
-                        : 'bg-gradient-to-r from-[#f0f6ff] via-[#f8fbff] to-[#dbeafe] border-white shadow-[0_14px_34px_-10px_rgba(29,78,216,0.18)]'
-                    }`}
-                  >
-                    <div aria-hidden="true" className="pointer-events-none absolute right-20 -bottom-12 w-72 h-32 rounded-full bg-sky-300/35 dark:bg-blue-500/15 blur-2xl" />
-                    <div className="relative flex items-center gap-3.5 min-w-0">
-                      <div className="shrink-0 group-hover:-translate-y-0.5 group-hover:translate-x-0.5 transition-transform">
-                        <CardIllustrationRocket />
-                      </div>
-                      <div className="min-w-0">
-                        <h3 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white leading-tight truncate">Discover More</h3>
-                        <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-200 mt-0.5 truncate">Deep Research Studio, 4K Atlas & Offline Vault</p>
-                      </div>
-                    </div>
+                  {site.custom && (
                     <button
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        setActiveLandingSlide(1);
+                        handleRemoveQuickSite(site.id);
                       }}
-                      className="relative px-5 py-2.5 rounded-full bg-[#0d6efd] hover:bg-[#0b5ed7] text-white font-semibold text-sm flex items-center justify-center gap-2 shadow-md shadow-blue-600/25 transition-all cursor-pointer whitespace-nowrap shrink-0"
+                      aria-label={`Remove ${site.name}`}
+                      className="absolute -top-1.5 -right-0.5 w-5 h-5 rounded-full bg-slate-900/85 text-white opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity cursor-pointer"
                     >
-                      <span>Explore Now</span>
-                      <ArrowRight size={16} />
+                      <X size={11} />
                     </button>
-                  </div>
-                </section>
-              </>
-            )}
-
-            {/* SLIDE 1: RESEARCH INTELLIGENCE TOOLS */}
-            {activeLandingSlide === 1 && (
-              <div className="space-y-4">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h2 className="text-lg font-bold">Research Intelligence Tools</h2>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">Deep synthesis, evidence checks, 10+ languages, and offline index</p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setActiveLandingSlide(0)}
-                    className="px-4 py-2 rounded-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold cursor-pointer"
+                  )}
+                  <span
+                    className={`mt-1.5 text-[12px] font-medium truncate max-w-full ${
+                      isMinimalSurface ? 'text-slate-700 dark:text-slate-200' : 'text-white drop-shadow'
+                    }`}
                   >
-                    Back
-                  </button>
+                    {site.name}
+                  </span>
                 </div>
+              ))}
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsDeepResearchModalOpen(true);
-                      void runDeepResearchInvestigation(searchQuery || 'Comprehensive global clinical & malaria research', activeCategory);
-                    }}
-                    className="p-5 rounded-[24px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-blue-500 text-left flex items-center justify-between gap-4 shadow-sm cursor-pointer"
-                  >
-                    <div className="flex items-center gap-3.5">
-                      <div className="w-12 h-12 rounded-2xl bg-amber-500/10 text-amber-500 flex items-center justify-center shrink-0">
-                        <Zap size={24} />
-                      </div>
-                      <div>
-                        <h3 className="text-base font-bold">Deep Research Studio</h3>
-                        <p className="text-xs text-slate-500 dark:text-slate-400">Multi-source synthesis & contradiction audit</p>
-                      </div>
-                    </div>
-                    <ArrowRight size={17} className="text-slate-400 shrink-0" />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setIsFactCheckingModalOpen(true)}
-                    className="p-5 rounded-[24px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-500 text-left flex items-center justify-between gap-4 shadow-sm cursor-pointer"
-                  >
-                    <div className="flex items-center gap-3.5">
-                      <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 text-emerald-500 flex items-center justify-center shrink-0">
-                        <CheckCircle2 size={24} />
-                      </div>
-                      <div>
-                        <h3 className="text-base font-bold">Fact-Checking Standards</h3>
-                        <p className="text-xs text-slate-500 dark:text-slate-400">WHO, Ministry of Health & PubMed rigor</p>
-                      </div>
-                    </div>
-                    <ArrowRight size={17} className="text-slate-400 shrink-0" />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setIsMultilingualModalOpen(true)}
-                    className="p-5 rounded-[24px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-blue-500 text-left flex items-center justify-between gap-4 shadow-sm cursor-pointer"
-                  >
-                    <div className="flex items-center gap-3.5">
-                      <div className="w-12 h-12 rounded-2xl bg-blue-500/10 text-blue-500 flex items-center justify-center shrink-0">
-                        <Globe size={24} />
-                      </div>
-                      <div>
-                        <h3 className="text-base font-bold">Multilingual Search ({selectedLanguage})</h3>
-                        <p className="text-xs text-slate-500 dark:text-slate-400">Luganda, Swahili, Ateso, Acholi, French & more</p>
-                      </div>
-                    </div>
-                    <ArrowRight size={17} className="text-slate-400 shrink-0" />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setIsOfflineLibraryModalOpen(true)}
-                    className="p-5 rounded-[24px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-cyan-500 text-left flex items-center justify-between gap-4 shadow-sm cursor-pointer"
-                  >
-                    <div className="flex items-center gap-3.5">
-                      <div className="w-12 h-12 rounded-2xl bg-cyan-500/10 text-cyan-500 flex items-center justify-center shrink-0">
-                        <Download size={24} />
-                      </div>
-                      <div>
-                        <h3 className="text-base font-bold">Offline Knowledge Vault</h3>
-                        <p className="text-xs text-slate-500 dark:text-slate-400">140+ pre-indexed medical guides ready anytime</p>
-                      </div>
-                    </div>
-                    <ArrowRight size={17} className="text-slate-400 shrink-0" />
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* SLIDE 2: PERSONAL LIBRARY & HISTORY */}
-            {activeLandingSlide === 2 && (
-              <div className="space-y-4">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h2 className="text-lg font-bold">Personal Library & Recent Searches</h2>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">Reopen saved briefs and previous searches</p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setActiveLandingSlide(0)}
-                    className="px-4 py-2 rounded-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold cursor-pointer"
-                  >
-                    Back
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div className="p-5 rounded-[24px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
-                    <div className="text-sm font-bold flex items-center gap-2">
-                      <BookmarkCheck size={16} className="text-blue-500" />
-                      <span>Saved Briefs ({savedArticles.length})</span>
-                    </div>
-                    {savedArticles.length === 0 ? (
-                      <p className="text-xs text-slate-500 dark:text-slate-400">Bookmark any result to keep it pinned here.</p>
-                    ) : (
-                      <div className="space-y-2 max-h-56 overflow-y-auto">
-                        {savedArticles.map((title) => (
-                          <div key={title} className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800">
-                            <button
-                              type="button"
-                              onClick={() => void executeSearch(title, 'all', 'web')}
-                              className="text-xs font-semibold text-left truncate hover:text-blue-600 cursor-pointer flex-1"
-                            >
-                              {title}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => toggleBookmark(title)}
-                              className="p-1 text-slate-400 hover:text-rose-500 cursor-pointer"
-                              aria-label="Remove saved item"
-                            >
-                              <Trash2 size={13} />
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="p-5 rounded-[24px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm font-bold flex items-center gap-2">
-                        <History size={16} className="text-indigo-500" />
-                        <span>Recent Searches ({recentSearches.length})</span>
-                      </span>
-                      {recentSearches.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => setRecentSearches([])}
-                          className="text-[11px] font-semibold text-rose-500 hover:underline cursor-pointer"
-                        >
-                          Clear all
-                        </button>
-                      )}
-                    </div>
-                    {recentSearches.length === 0 ? (
-                      <p className="text-xs text-slate-500 dark:text-slate-400">Your search history will appear here.</p>
-                    ) : (
-                      <div className="space-y-2 max-h-56 overflow-y-auto">
-                        {recentSearches.map((q) => (
-                          <button
-                            key={q}
-                            type="button"
-                            onClick={() => void executeSearch(q, 'all', 'web')}
-                            className="w-full p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 hover:border-blue-400 text-xs font-medium text-left flex items-center justify-between gap-2 cursor-pointer"
-                          >
-                            <span className="truncate">{q}</span>
-                            <Search size={13} className="text-slate-400 shrink-0" />
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* 3 Pagination Dots */}
-            <div className="flex items-center justify-center gap-2.5 pt-3" role="tablist" aria-label="Hub slides">
-              {[0, 1, 2].map((idx) => (
+              {/* + Add Site Tile */}
+              <div className="flex flex-col items-center w-[62px] sm:w-[68px]">
                 <button
-                  key={idx}
                   type="button"
-                  role="tab"
-                  aria-selected={activeLandingSlide === idx}
-                  aria-label={idx === 0 ? 'Search Hub' : idx === 1 ? 'Intelligence Tools' : 'Saved Library'}
-                  onClick={() => setActiveLandingSlide(idx as 0 | 1 | 2)}
-                  className={`rounded-full transition-all cursor-pointer ${
-                    activeLandingSlide === idx
-                      ? 'w-3 h-3 bg-[#0d6efd]'
-                      : 'w-2.5 h-2.5 bg-slate-300 hover:bg-slate-400 dark:bg-slate-700'
+                  onClick={() => setShowAddSiteModal(true)}
+                  className="w-14 h-14 sm:w-[58px] sm:h-[58px] rounded-2xl bg-white/92 hover:bg-white shadow-[0_10px_24px_rgba(15,23,42,0.18)] text-slate-700 flex items-center justify-center transition-transform duration-150 hover:-translate-y-0.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300"
+                  title="Add custom site shortcut"
+                >
+                  <Plus size={22} />
+                </button>
+                <span
+                  className={`mt-1.5 text-[12px] font-medium ${
+                    isMinimalSurface ? 'text-slate-700 dark:text-slate-200' : 'text-white drop-shadow'
                   }`}
-                />
+                >
+                  Add Site
+                </span>
+              </div>
+            </div>
+
+            {/* Clean Un-Nested Trending Discovery Strip */}
+            <div className="mt-6 w-full max-w-4xl px-4 py-2 rounded-2xl bg-white/75 dark:bg-[#0d192f]/80 backdrop-blur-md border border-white/65 dark:border-white/[0.12] shadow-md flex items-center justify-start sm:justify-center gap-x-4 gap-y-1.5 overflow-x-auto no-scrollbar">
+              <span className="inline-flex items-center gap-1.5 text-[12px] font-bold text-slate-900 dark:text-white whitespace-nowrap shrink-0">
+                <Flame size={13} className="text-orange-500 fill-current" />
+                <span>Trending:</span>
+              </span>
+              {TRENDING_SEARCHES.map((term, tIdx) => (
+                <React.Fragment key={term}>
+                  {tIdx > 0 && (
+                    <span aria-hidden="true" className="hidden sm:inline text-slate-300 dark:text-slate-600 select-none">
+                      ·
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onMouseEnter={() => scheduleHoverPrefetch(term)}
+                    onMouseLeave={cancelHoverPrefetch}
+                    onClick={() => void executeSearch(term, { isFollowUp: false })}
+                    className="text-[12.5px] font-medium text-slate-800 dark:text-slate-200 hover:text-[#1d6ef5] dark:hover:text-sky-300 hover:underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                  >
+                    {term}
+                  </button>
+                </React.Fragment>
               ))}
             </div>
+
+            {/* 4 Core Browser Capability Cards (Spacious Anchor Deck) */}
+            <div className="mt-5 w-full grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 text-left">
+              <button
+                type="button"
+                onClick={() => {
+                  updatePrefs({ performanceProfile: 'performance' });
+                  setDrawerSection('settings');
+                  setDrawerOpen(true);
+                }}
+                className="group p-4 rounded-2xl bg-white/85 hover:bg-white/95 dark:bg-[#0e1b33]/85 dark:hover:bg-[#132442]/94 backdrop-blur-md border border-white/75 dark:border-white/[0.12] shadow-[0_10px_28px_rgba(15,23,42,0.12)] transition-all cursor-pointer flex items-start gap-3"
+              >
+                <div className="w-9 h-9 rounded-xl bg-amber-400/20 text-amber-500 flex items-center justify-center shrink-0 mt-0.5">
+                  <Zap size={19} className="fill-current" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <h2 className="font-display text-[15px] font-bold text-slate-900 dark:text-white leading-tight">
+                    Ultra Fast
+                  </h2>
+                  <p className="text-[12px] text-slate-600 dark:text-slate-300 mt-1 leading-snug">
+                    {lastSearchMetric
+                      ? `${lastSearchMetric.cached ? 'Instant cache' : 'Streamed search'}: ${lastSearchMetric.ms}ms`
+                      : 'Real-time streaming and instant search caching.'}
+                  </p>
+                  <span className="mt-2 inline-flex items-center gap-1 text-[12px] font-semibold text-blue-600 dark:text-sky-400 group-hover:underline">
+                    <span>Preferences</span>
+                    <ArrowRight size={12} />
+                  </span>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setDrawerSection('privacy');
+                  setDrawerOpen(true);
+                }}
+                className="group p-4 rounded-2xl bg-white/85 hover:bg-white/95 dark:bg-[#0e1b33]/85 dark:hover:bg-[#132442]/94 backdrop-blur-md border border-white/75 dark:border-white/[0.12] shadow-[0_10px_28px_rgba(15,23,42,0.12)] transition-all cursor-pointer flex items-start gap-3"
+              >
+                <div className="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0 mt-0.5">
+                  <ShieldCheck size={19} />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <h2 className="font-display text-[15px] font-bold text-slate-900 dark:text-white leading-tight">
+                    Maximum Security
+                  </h2>
+                  <p className="text-[12px] text-slate-600 dark:text-slate-300 mt-1 leading-snug">
+                    {shieldStats.paramsStripped > 0 || shieldStats.trackersBlocked > 0
+                      ? `${shieldStats.paramsStripped} trackers stripped across ${shieldStats.pagesScanned} pages.`
+                      : 'Private browsing and tracker protection active.'}
+                  </p>
+                  <span className="mt-2 inline-flex items-center gap-1 text-[12px] font-semibold text-blue-600 dark:text-sky-400 group-hover:underline">
+                    <span>Privacy Shield</span>
+                    <ArrowRight size={12} />
+                  </span>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setAgentMode('assistant');
+                  setAgentOpen(true);
+                }}
+                className="group p-4 rounded-2xl bg-white/85 hover:bg-white/95 dark:bg-[#0e1b33]/85 dark:hover:bg-[#132442]/94 backdrop-blur-md border border-white/75 dark:border-white/[0.12] shadow-[0_10px_28px_rgba(15,23,42,0.12)] transition-all cursor-pointer flex items-start gap-3"
+              >
+                <div className="w-9 h-9 rounded-xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0 mt-0.5">
+                  <Bot size={19} />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <h2 className="font-display text-[15px] font-bold text-slate-900 dark:text-white leading-tight">
+                    Built-in AI Assistant
+                  </h2>
+                  <p className="text-[12px] text-slate-600 dark:text-slate-300 mt-1 leading-snug">
+                    Summarize webpages, synthesize research, and automate tasks.
+                  </p>
+                  <span className="mt-2 inline-flex items-center gap-1 text-[12px] font-semibold text-blue-600 dark:text-sky-400 group-hover:underline">
+                    <span>Open Assistant</span>
+                    <ArrowRight size={12} />
+                  </span>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setDrawerSection('offline');
+                  setDrawerOpen(true);
+                }}
+                className="group p-4 rounded-2xl bg-white/85 hover:bg-white/95 dark:bg-[#0e1b33]/85 dark:hover:bg-[#132442]/94 backdrop-blur-md border border-white/75 dark:border-white/[0.12] shadow-[0_10px_28px_rgba(15,23,42,0.12)] transition-all cursor-pointer flex items-start gap-3"
+              >
+                <div className="w-9 h-9 rounded-xl bg-sky-500/15 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0 mt-0.5">
+                  {isOnline ? <Cloud size={19} /> : <CloudOff size={19} />}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <h2 className="font-display text-[15px] font-bold text-slate-900 dark:text-white leading-tight">
+                    Works Offline
+                  </h2>
+                  <p className="text-[12px] text-slate-600 dark:text-slate-300 mt-1 leading-snug">
+                    {isOnline
+                      ? 'Saved pages, local clinical guidelines, and Ollama support.'
+                      : 'Offline archive and local clinical index active.'}
+                  </p>
+                  <span className="mt-2 inline-flex items-center gap-1 text-[12px] font-semibold text-blue-600 dark:text-sky-400 group-hover:underline">
+                    <span>Offline Archive</span>
+                    <ArrowRight size={12} />
+                  </span>
+                </div>
+              </button>
+            </div>
           </div>
-        ) : (
-          /* ====================================================================== */
-          /* 4. ACTIVE DATA WORKSPACE (IN THE EXACT SPACE WHERE CARDS WERE)         */
-          /* ====================================================================== */
-          <div className="w-full max-w-none min-w-0 space-y-5 animate-fadeIn">
-            {/* Sub-header context & view switcher inside workspace */}
-            {activeHubSection !== 'maps' && activeHubSection !== 'weather' && (
-              <div className="flex flex-wrap items-center justify-between gap-2.5 min-w-0">
-                <div className="flex items-center gap-2 overflow-x-auto no-scrollbar max-w-full">
-                  {[
-                    { id: 'ai_answer' as const, label: 'Search Digest', icon: Globe },
-                    { id: 'findings' as const, label: 'Key Findings', icon: FileText },
-                    { id: 'sources' as const, label: `Sources (${combinedSourcesList.length})`, icon: BookOpen },
-                    { id: 'questions' as const, label: 'Questions', icon: HelpCircle },
-                    { id: 'images' as const, label: 'Visuals', icon: Layers }
-                  ].map((tab) => (
+
+          {/* Clean Bottom-Right Customize Dock */}
+          <div className="relative z-20 mt-4 w-full max-w-5xl flex items-center justify-end">
+            <div className="relative shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowCustomizeMenu((v) => !v)}
+                className="h-10 px-4 rounded-xl bg-white/90 dark:bg-[#0d192f]/90 hover:bg-white dark:hover:bg-[#13223d] backdrop-blur-md border border-white/80 dark:border-white/[0.14] text-slate-800 dark:text-white text-[13px] font-semibold shadow-md inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Palette size={14} className="text-blue-600 dark:text-sky-400" />
+                <span>Customize</span>
+              </button>
+
+              {showCustomizeMenu && (
+                <div className="absolute right-0 bottom-12 w-60 p-2 rounded-2xl bg-white dark:bg-[#101c33] border border-slate-200 dark:border-white/[0.12] shadow-2xl text-left z-40 space-y-1">
+                  <p className="px-2.5 pt-1 pb-1 text-[11px] font-semibold text-slate-400 uppercase tracking-wide">
+                    Search Backdrop
+                  </p>
+                  {BACKDROP_PRESETS.map((preset) => (
                     <button
-                      key={tab.id}
+                      key={preset.id}
                       type="button"
-                      onClick={() => setActiveViewTab(tab.id)}
-                      className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-                        activeViewTab === tab.id
-                          ? 'bg-[#0d6efd] text-white shadow-sm'
-                          : 'bg-white/90 dark:bg-slate-900/90 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:border-blue-400'
+                      onClick={() => selectBackdrop(preset.id)}
+                      className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-xl text-[12.5px] cursor-pointer transition-colors ${
+                        backdropId === preset.id
+                          ? 'bg-blue-50 dark:bg-sky-500/15 text-blue-700 dark:text-sky-300 font-semibold'
+                          : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.06]'
                       }`}
                     >
-                      <tab.icon size={13} />
-                      <span>{tab.label}</span>
+                      <span>{preset.label}</span>
+                      {backdropId === preset.id && <Check size={13} />}
                     </button>
                   ))}
-
-                  <div className="relative">
+                  <div className="pt-1.5 mt-1.5 border-t border-slate-100 dark:border-white/[0.08]">
                     <button
                       type="button"
-                      onClick={() => setIsMoreMenuOpen((prev) => !prev)}
-                      className="px-3 py-1.5 rounded-full text-xs font-bold bg-white/90 dark:bg-slate-900/90 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:border-blue-400 cursor-pointer whitespace-nowrap"
+                      onClick={toggleAdaptiveResultsBg}
+                      className="w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-[12px] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.06] cursor-pointer"
                     >
-                      More ▾
+                      <span>Responsive Results Backdrop</span>
+                      <span className={`font-semibold ${adaptiveResultsBg ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'}`}>
+                        {adaptiveResultsBg ? 'On' : 'Off'}
+                      </span>
                     </button>
-                    <AnimatePresence>
-                      {isMoreMenuOpen && (
-                        <motion.div
-                          initial={{ opacity: 0, y: 6 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          exit={{ opacity: 0, y: 6 }}
-                          className={`absolute left-0 mt-2 w-52 max-w-[calc(100vw-1.5rem)] rounded-2xl border p-2 shadow-xl z-40 space-y-1 ${
-                            isDarkMode ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-200 text-slate-900'
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setIsMoreMenuOpen(false);
-                              setIsFactCheckingModalOpen(true);
-                            }}
-                            className="w-full px-3 py-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-left cursor-pointer"
-                          >
-                            Fact-Checking Audit
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setIsMoreMenuOpen(false);
-                              setIsMultilingualModalOpen(true);
-                            }}
-                            className="w-full px-3 py-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-left cursor-pointer"
-                          >
-                            Translate / Languages
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setIsMoreMenuOpen(false);
-                              toggleBookmark(topicLabel);
-                            }}
-                            className="w-full px-3 py-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-left cursor-pointer"
-                          >
-                            Save Topic to Library
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setIsMoreMenuOpen(false);
-                              exportResearchPackMd();
-                            }}
-                            className="w-full px-3 py-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-left cursor-pointer"
-                          >
-                            Export Research Pack (.md)
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setIsMoreMenuOpen(false);
-                              window.print();
-                            }}
-                            className="w-full px-3 py-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-left cursor-pointer"
-                          >
-                            Print View
-                          </button>
-                        </motion.div>
-                      )}
-                    </AnimatePresence>
                   </div>
                 </div>
+              )}
+            </div>
+          </div>
 
-                <div className="flex items-center gap-2 flex-wrap">
+          {/* Add Custom Quick Site Modal */}
+          {showAddSiteModal && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-sm">
+              <div className="fixed inset-0" onClick={() => setShowAddSiteModal(false)} />
+              <form
+                onSubmit={handleAddQuickSite}
+                className="relative z-10 w-full max-w-sm rounded-2xl bg-white dark:bg-[#0d182d] border border-slate-200 dark:border-white/[0.1] p-5 shadow-2xl text-left space-y-4"
+              >
+                <div className="flex items-center justify-between">
+                  <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">Add Quick Shortcut</h3>
                   <button
                     type="button"
-                    onClick={() => triggerDeepAiExplain(
-                      `Provide a deep, rigorous, and well-structured professional explanation of "${topicLabel}". Synthesize the multi-source findings, mechanisms, evidence quality, and practical conclusions.`,
-                      `Deep Professional Explanation: ${topicLabel}`
-                    )}
-                    className="px-3 py-1 rounded-full bg-gradient-to-r from-[#0d6efd] to-indigo-600 hover:brightness-110 text-white text-xs font-bold shadow-sm flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    onClick={() => setShowAddSiteModal(false)}
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
                   >
-                    <Sparkles size={12} />
-                    <span>Explain Deeply (AI)</span>
+                    <X size={16} />
                   </button>
-
-                  <div className="text-xs text-slate-600 dark:text-slate-300 font-mono tabular-nums bg-white/75 dark:bg-slate-900/75 px-3 py-1 rounded-full border border-white/80 dark:border-slate-800">
-                    {isSearchLoading
-                      ? 'Searching multi-source web...'
-                      : `${searchStatsTime}s · ${currentHybridResult?.sourceBreakdown?.length ? currentHybridResult.sourceBreakdown.slice(0, 3).join(' · ') : (networkOnline ? 'Multi-Source Live' : 'Offline Vault')}`}
-                  </div>
                 </div>
-              </div>
-            )}
-
-            {/* INLINE MAPS WORKSPACE (When Maps button clicked) */}
-            {activeHubSection === 'maps' && (
-              <MapsLocatorWorkspace
-                isDarkMode={isDarkMode}
-                initialQuery={searchQuery}
-                onSearchRegionHealth={(q) => void executeSearch(q, 'medical', 'health', 'ai_answer')}
-              />
-            )}
-
-            {/* INLINE LIVE WEATHER WORKSPACE (When Weather card or bar button clicked) */}
-            {activeHubSection === 'weather' && (
-              <LiveWeatherWorkspace
-                isDarkMode={isDarkMode}
-                onRunHealthWeatherSearch={(q) => void executeSearch(q, 'medical', 'health', 'ai_answer')}
-              />
-            )}
-
-            {/* VIDEOS BRIEFINGS & EDUCATIONAL VIDEO WORKSPACE (When Videos button clicked & viewing Overview/Findings) */}
-            {activeHubSection === 'videos' && activeViewTab === 'ai_answer' && (
-              <div className={`p-4 sm:p-5 rounded-3xl border shadow-sm space-y-4 min-w-0 max-w-full ${
-                isDarkMode ? 'bg-slate-900/95 border-slate-800' : 'bg-white border-slate-200/80'
-              }`}>
-                <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
-                  <div className="min-w-0">
-                    <h2 className="text-base sm:text-lg font-bold break-words">Videos & Narrated Clinical Briefings</h2>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 break-words">
-                      Topic: <span className="font-semibold text-blue-600 dark:text-blue-400">{topicLabel}</span>
-                    </p>
-                  </div>
-                  <a
-                    href={`https://www.youtube.com/results?search_query=${encodeURIComponent(topicLabel)}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-4 py-2 rounded-full bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">Site Name</label>
+                  <input
+                    type="text"
+                    required
+                    value={newSiteName}
+                    onChange={(e) => setNewSiteName(e.target.value)}
+                    placeholder="e.g. PubMed"
+                    className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-white/[0.05] border border-slate-200 dark:border-white/[0.12] text-sm text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">Website URL</label>
+                  <input
+                    type="text"
+                    required
+                    value={newSiteUrl}
+                    onChange={(e) => setNewSiteUrl(e.target.value)}
+                    placeholder="https://pubmed.ncbi.nlm.nih.gov"
+                    className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-white/[0.05] border border-slate-200 dark:border-white/[0.12] text-sm text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
+                  />
+                </div>
+                <div className="flex justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowAddSiteModal(false)}
+                    className="h-9 px-3.5 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/[0.06] cursor-pointer"
                   >
-                    <Play size={13} fill="currentColor" />
-                    <span>Open on YouTube</span>
-                  </a>
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="h-9 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    Add Site
+                  </button>
                 </div>
+              </form>
+            </div>
+          )}
+        </section>
+      );
+    }
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 min-w-0">
-                  {videoBriefings.map((vid) => {
-                    const isPlaying = playingVideoId === vid.id;
-                    return (
-                      <div
-                        key={vid.id}
-                        className={`rounded-2xl border overflow-hidden flex flex-col justify-between transition-all min-w-0 ${
-                          isPlaying
-                            ? 'border-blue-500 ring-2 ring-blue-500/20'
-                            : isDarkMode ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-200'
-                        }`}
-                      >
-                        <div className="relative h-36 sm:h-40 overflow-hidden bg-slate-900">
-                          <img
-                            src={vid.thumbnailSrc}
-                            alt={vid.title}
-                            referrerPolicy="no-referrer"
-                            className="w-full h-full object-cover opacity-90"
-                          />
-                          <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/25 to-transparent" />
-                          <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between gap-2 text-white">
-                            <span className="text-[11px] font-semibold truncate">{vid.channel}</span>
-                            <span className="text-[11px] font-mono bg-black/60 px-2 py-0.5 rounded-md shrink-0">{vid.duration}</span>
-                          </div>
-                        </div>
+    // RESULTS STATE: Responsive Translucent Web Canvas Reacting to Search Vertical & Scenic Backdrop
+    const responsiveWash = getResponsiveScopeGradient(activeScope);
 
-                        <div className="p-4 space-y-3 flex-1 flex flex-col justify-between min-w-0">
-                          <div className="min-w-0">
-                            <div className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 truncate">{vid.categoryLabel}</div>
-                            <h3 className="text-sm font-bold leading-snug mt-0.5 break-words [overflow-wrap:anywhere]">{vid.title}</h3>
-                            <p className="text-xs text-slate-600 dark:text-slate-300 mt-1.5 leading-relaxed break-words [overflow-wrap:anywhere]">{vid.summary}</p>
-                          </div>
+    return (
+      <div className="relative flex-1 min-h-0 overflow-y-auto text-slate-900 dark:text-slate-100">
+        {/* Responding Ambient Web Backdrop Layer */}
+        {adaptiveResultsBg && activeBackdrop.image ? (
+          <>
+            <img
+              src={activeBackdrop.image}
+              alt=""
+              aria-hidden="true"
+              className="fixed inset-0 w-full h-full object-cover object-center blur-sm opacity-22 dark:opacity-16 transform-gpu pointer-events-none select-none"
+            />
+            <div
+              aria-hidden="true"
+              className={`fixed inset-0 bg-gradient-to-br ${responsiveWash} pointer-events-none`}
+            />
+          </>
+        ) : (
+          <div
+            aria-hidden="true"
+            className="fixed inset-0 bg-[#f8fafd] dark:bg-[#0a101d] pointer-events-none"
+          />
+        )}
 
-                          <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200/70 dark:border-slate-800 flex-wrap">
-                            <button
-                              type="button"
-                              onClick={() => togglePlayVideoBriefing(vid)}
-                              className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
-                                isPlaying
-                                  ? 'bg-rose-600 text-white'
-                                  : 'bg-[#0d6efd] hover:bg-[#0b5ed7] text-white'
-                              }`}
-                            >
-                              {isPlaying ? <Pause size={13} /> : <Play size={13} fill="currentColor" />}
-                              <span>{isPlaying ? 'Stop Audio Briefing' : 'Play Briefing'}</span>
-                            </button>
+        {/* Sticky Streamlined Results Command Bar with Integrated Vertical Tabs */}
+        <div className="sticky top-0 z-20 bg-white/90 dark:bg-[#0b1322]/90 backdrop-blur-xl border-b border-slate-200/80 dark:border-white/[0.08]">
+          <div className="max-w-6xl mx-auto px-4 sm:px-8 pt-2.5 pb-2 space-y-2">
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={handleResetActiveSearch}
+                title="Back to Search Home"
+                aria-label="Back to Search Home"
+                className="w-9 h-9 rounded-lg border border-slate-200 dark:border-white/[0.12] bg-white dark:bg-white/[0.05] hover:bg-slate-50 dark:hover:bg-white/[0.1] text-slate-700 dark:text-slate-200 flex items-center justify-center transition-colors shrink-0 cursor-pointer"
+              >
+                <ArrowLeft size={15} />
+              </button>
 
-                            <a
-                              href={vid.watchUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold hover:border-blue-500 flex items-center gap-1"
-                            >
-                              <span>Watch Video</span>
-                              <ExternalLink size={12} />
-                            </a>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {/* IMAGES WORKSPACE (When Images button or Visuals tab clicked) */}
-            {(activeHubSection === 'images' || activeViewTab === 'images') && (
-              <div className={`p-4 sm:p-6 rounded-3xl border shadow-xl space-y-5 min-w-0 max-w-full ${
-                isDarkMode ? 'bg-slate-900/95 border-cyan-500/20' : 'bg-white/98 border-slate-200/80'
-              }`}>
-                <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
-                  <div className="min-w-0">
-                    <h2 className="text-lg sm:text-xl font-extrabold tracking-tight break-words">4K Clinical Visual Atlas & High-Resolution Gallery</h2>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 break-words">Ultra-sharp visual plates for &ldquo;{topicLabel}&rdquo; — click any card for 4K zoom inspection</p>
-                  </div>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5 min-w-0">
-                  {atlasImages.map((img) => (
-                    <div
-                      key={img.domain}
-                      onClick={() => setLightboxImage(img)}
-                      className={`overflow-hidden rounded-3xl border cursor-pointer group min-w-0 transition-all hover:-translate-y-1 shadow-md hover:shadow-xl ${
-                        isDarkMode ? 'bg-slate-950/90 border-cyan-500/20 hover:border-cyan-400/50' : 'bg-slate-50 border-slate-200 hover:border-blue-400'
-                      }`}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void executeSearch(queryInput, { isFollowUp: false });
+                }}
+                className="flex-1 min-w-0 max-w-3xl"
+              >
+                <div className="flex items-center h-10 rounded-xl bg-white dark:bg-[#0f1c33] border border-slate-200 dark:border-white/[0.14] focus-within:border-[#1d6ef5] focus-within:ring-2 focus-within:ring-[#1d6ef5]/20 pl-3.5 pr-1.5 shadow-2xs transition-all">
+                  <Search size={15} className="text-[#1d6ef5] dark:text-sky-400 shrink-0 mr-2.5" aria-hidden="true" />
+                  <input
+                    ref={topInputRef}
+                    type="text"
+                    value={queryInput}
+                    onChange={(e) => setQueryInput(e.target.value)}
+                    placeholder="Search guidelines, web, or enter a URL..."
+                    aria-label="Search query"
+                    className="w-full bg-transparent text-[14.5px] text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none"
+                    autoComplete="off"
+                  />
+                  {queryInput && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQueryInput('');
+                        topInputRef.current?.focus();
+                      }}
+                      aria-label="Clear search"
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer shrink-0"
                     >
-                      <div className="relative h-52 overflow-hidden bg-slate-950">
-                        <img
-                          src={img.src}
-                          alt={img.title}
-                          referrerPolicy="no-referrer"
-                          style={{ filter: 'contrast(1.1) saturate(1.16)' }}
-                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                        />
-                        <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-slate-950/80 via-transparent to-transparent" />
-                        <span className="absolute top-3 left-3 px-2.5 py-1 rounded-lg bg-slate-950/75 border border-cyan-400/35 text-[10px] font-mono font-bold text-cyan-300 uppercase">
-                          4K UHD · {img.domain}
-                        </span>
-                      </div>
-                      <div className="p-4 space-y-1.5 min-w-0">
-                        <div className="text-sm sm:text-base font-bold break-words">{img.title}</div>
-                        <p className="text-xs text-slate-600 dark:text-slate-300 break-words leading-relaxed">{img.caption}</p>
-                      </div>
-                    </div>
-                  ))}
+                      <X size={14} />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={toggleVoiceSearch}
+                    aria-label={isListening ? 'Stop voice search' : 'Voice search'}
+                    className={`p-1.5 rounded-lg mx-1 cursor-pointer shrink-0 transition-colors ${
+                      isListening
+                        ? 'bg-rose-500 text-white'
+                        : 'text-violet-600 dark:text-violet-400 hover:bg-violet-50 dark:hover:bg-violet-500/15'
+                    }`}
+                  >
+                    {isListening ? <MicOff size={15} /> : <Mic size={15} />}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={!queryInput.trim()}
+                    className="h-7 px-3.5 rounded-lg bg-gradient-to-r from-[#2563eb] to-[#1d8cf8] hover:from-[#1d4ed8] hover:to-[#0ea5e9] disabled:opacity-45 text-white text-[12px] font-semibold transition-all cursor-pointer shrink-0 whitespace-nowrap"
+                  >
+                    Search
+                  </button>
                 </div>
+              </form>
+            </div>
+
+            {/* Inline Vertical Scope Filters */}
+            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar text-[12.5px]">
+              {(
+                [
+                  { id: 'all' as SearchVertical, label: 'All Web' },
+                  { id: 'uganda' as SearchVertical, label: 'Clinical Guidelines' },
+                  { id: 'academic' as SearchVertical, label: 'Academic' },
+                  { id: 'news' as SearchVertical, label: 'News' },
+                  { id: 'images' as SearchVertical, label: 'Images' },
+                  { id: 'videos' as SearchVertical, label: 'Videos' },
+                ] as const
+              ).map((tabItem) => {
+                const selected = activeScope === tabItem.id;
+                return (
+                  <button
+                    key={tabItem.id}
+                    type="button"
+                    onClick={() => handleScopeChange(tabItem.id)}
+                    className={`px-3 py-1 rounded-lg font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                      selected
+                        ? 'bg-[#1d6ef5]/10 text-[#1d6ef5] dark:bg-sky-500/20 dark:text-sky-300 font-semibold'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100/80 dark:hover:bg-white/[0.06]'
+                    }`}
+                  >
+                    {tabItem.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        {/* Balanced 2-Column Desktop Results Layout */}
+        <main className="relative z-10 max-w-6xl mx-auto px-4 sm:px-8 pt-6 pb-24">
+          <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_310px] gap-6 items-start">
+            {/* Primary Answer & Sources Column */}
+            <div className="min-w-0">
+              <div className="space-y-6">
+                {turns.map((turn, idx) => (
+                  <SearchTurnArticle
+                    key={turn.id}
+                    turn={turn}
+                    isLast={idx === turns.length - 1}
+                    isSearching={isSearching}
+                    copiedTurnId={copiedTurnId}
+                    latestTurnRef={latestTurnRef}
+                    onOpenUrl={openUrlInTab}
+                    onRetry={(q, sc) => void executeSearch(q, { targetScope: sc, isFollowUp: false })}
+                    onCopy={(t) => void handleCopy(t)}
+                    onAskAssistant={(q) => {
+                      setAgentMode('assistant');
+                      setAgentInitialPrompt(`Expand on "${q}" with practical next steps.`);
+                      setAgentOpen(true);
+                    }}
+                  />
+                ))}
               </div>
-            )}
 
-            {/* MULTI-SOURCE SEARCH DIGEST (FULL-WIDTH EDGE-TO-EDGE) + NEXT-GEN 4K VISUAL STAGE + RESULTS WORKSPACE */}
-            {activeHubSection !== 'maps' && activeHubSection !== 'weather' && activeViewTab === 'ai_answer' && activeHubSection !== 'images' && (
-              <div className="space-y-5 min-w-0 w-full">
-                {/* 1. ENLARGED FULL-WIDTH SEARCH DIGEST CARD (SPANS TO PAGE BORDER) */}
-                <div className={`w-full p-5 sm:p-7 rounded-[28px] border shadow-xl space-y-5 min-w-0 overflow-hidden backdrop-blur-xl ${
-                  isDarkMode
-                    ? 'bg-slate-900/95 border-cyan-500/25 shadow-[0_22px_50px_-15px_rgba(14,165,233,0.18)]'
-                    : 'bg-white/98 border-slate-200/90 shadow-[0_20px_50px_-15px_rgba(15,35,75,0.14)]'
-                }`}>
-                  <div className="flex flex-wrap items-center justify-between gap-3 min-w-0">
-                    <div className="flex items-center gap-2.5 text-lg sm:text-xl font-extrabold tracking-tight min-w-0">
-                      <div className="w-9 h-9 rounded-xl bg-blue-600/12 text-blue-600 dark:text-cyan-400 flex items-center justify-center shrink-0">
-                        <Globe size={20} />
-                      </div>
-                      <span className="truncate">{SECTION_DEFAULT_TOPICS[activeHubSection]?.label || 'Search'} Intelligence Digest: &ldquo;{topicLabel}&rdquo;</span>
-                      {evidenceScope !== 'all' && (
-                        <span className="px-2.5 py-0.5 rounded-lg bg-blue-500/10 text-blue-600 dark:text-blue-400 text-[11px] font-bold uppercase shrink-0">
-                          {evidenceScope}
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => triggerDeepAiExplain(
-                          `Provide a deep, authoritative professional explanation for "${topicLabel}" drawing on the multi-source findings, key clinical/scientific concepts, and practical takeaways.`,
-                          `Deep Explanation: ${topicLabel}`
-                        )}
-                        className="px-3.5 py-2 rounded-full bg-gradient-to-r from-indigo-600 to-blue-600 hover:brightness-110 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-sm whitespace-nowrap shrink-0"
-                      >
-                        <Sparkles size={13} />
-                        <span>Explain Deeply</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => toggleReadAloud('overview', aiAnswerParagraph)}
-                        className="px-3.5 py-2 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-                      >
-                        {speakingItemId === 'overview' ? <VolumeX size={13} className="text-rose-500" /> : <Volume2 size={13} />}
-                        <span>{speakingItemId === 'overview' ? 'Stop' : 'Listen'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void copyText('overview', aiAnswerParagraph)}
-                        className="px-3.5 py-2 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-                      >
-                        {copiedId === 'overview' ? <Check size={13} className="text-emerald-500" /> : <Copy size={13} />}
-                        <span>{copiedId === 'overview' ? 'Copied' : 'Copy'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => toggleBookmark(topicLabel)}
-                        className="px-3.5 py-2 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-                      >
-                        {savedArticles.includes(topicLabel) ? <BookmarkCheck size={13} className="text-blue-500" /> : <Bookmark size={13} />}
-                        <span>Save</span>
-                      </button>
-                    </div>
+              {/* Inline Follow-Up Bar */}
+              {!isSearching && latestTurn && latestTurn.scope !== 'images' && (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void executeSearch(followUpInput, { isFollowUp: true });
+                  }}
+                  className="mt-5"
+                >
+                  <div className="flex items-center h-12 rounded-2xl bg-white/95 dark:bg-[#0d182d]/95 backdrop-blur-md border border-slate-200 dark:border-white/[0.12] focus-within:border-[#1d6ef5] focus-within:ring-2 focus-within:ring-[#1d6ef5]/20 pl-4 pr-2 shadow-sm transition-all">
+                    <input
+                      type="text"
+                      value={followUpInput}
+                      onChange={(e) => setFollowUpInput(e.target.value)}
+                      placeholder="Ask a follow-up question..."
+                      aria-label="Ask a follow-up question"
+                      className="w-full bg-transparent text-[14.5px] text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none"
+                      autoComplete="off"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!followUpInput.trim()}
+                      className="h-8 px-4 rounded-xl bg-gradient-to-r from-[#2563eb] to-[#1d8cf8] hover:from-[#1d4ed8] hover:to-[#0ea5e9] disabled:opacity-45 text-white text-xs font-semibold flex items-center gap-1 transition-all shrink-0 ml-2 cursor-pointer disabled:cursor-default"
+                    >
+                      <span>Ask</span>
+                      <ArrowUp size={13} strokeWidth={2.25} />
+                    </button>
                   </div>
+                </form>
+              )}
 
-                  {currentHybridResult?.sourceBreakdown && currentHybridResult.sourceBreakdown.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                      <span className="text-slate-500 dark:text-slate-400 font-semibold">Live verified streams:</span>
-                      {currentHybridResult.sourceBreakdown.map((provider) => (
-                        <span
-                          key={provider}
-                          className="px-2.5 py-0.5 rounded-lg bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 font-semibold"
-                        >
-                          {provider}
-                        </span>
+              {/* Authoritative Primary Sources List */}
+              {latestTurn && latestTurn.scope !== 'images' && (
+                <PrimarySourcesSection
+                  sources={latestTurn.sources}
+                  showAllSources={showAllSources}
+                  bookmarks={workspace.bookmarks}
+                  onToggleShowAll={() => setShowAllSources((prev) => !prev)}
+                  onOpenUrl={openUrlInTab}
+                  onToggleBookmark={toggleBookmark}
+                />
+              )}
+            </div>
+
+            {/* Contextual Intelligence Rail (Source Breakdown, Related Deep-Dives, Quick Workspace Actions) */}
+            {latestTurn && (
+              <aside className="lg:sticky lg:top-28 space-y-4">
+                {latestTurn.sourceBreakdown.length > 0 && (
+                  <div className="rounded-2xl bg-white/88 dark:bg-[#0d182d]/88 backdrop-blur-md border border-slate-200/80 dark:border-white/[0.09] p-4 shadow-[0_6px_24px_rgba(15,23,42,0.05)]">
+                    <h3 className="text-[12.5px] font-semibold text-slate-900 dark:text-white mb-2.5">
+                      Source Coverage
+                    </h3>
+                    <div className="text-[12.5px] text-slate-600 dark:text-slate-300 space-y-1.5">
+                      {latestTurn.sourceBreakdown.map((srcName) => (
+                        <div key={srcName} className="flex items-center justify-between py-0.5">
+                          <span>{srcName}</span>
+                          <Check size={13} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+                        </div>
                       ))}
                     </div>
-                  )}
-
-                  {/* Quick Topic Chips */}
-                  <div className="flex flex-wrap gap-1.5">
-                    {(activeHubSection === 'health'
-                      ? ['Malaria prevention Uganda', 'Hypertension treatment guidelines', 'Diabetes cardiomyopathy SGLT2i', 'Cholera rehydration WHO']
-                      : activeHubSection === 'education'
-                      ? ['Pharmacology renal dosing', 'CRISPR PCSK9 gene therapy', 'NSTEMI acute cardiology trial', 'WHO TB BPaLM regimen']
-                      : activeHubSection === 'news'
-                      ? ['WHO Global Malaria Report 2026', 'ESC Atrial Fibrillation 2026 guidelines', 'AHA Blood Pressure 2026 update']
-                      : ['Malaria prevention in Uganda', 'Hypertension WHO protocol', 'Atrial fibrillation DOAC therapy']
-                    ).map((chip) => (
-                      <button
-                        key={chip}
-                        type="button"
-                        onClick={() => void executeSearch(chip, SECTION_DEFAULT_TOPICS[activeHubSection].cat, activeHubSection, 'ai_answer')}
-                        className={`px-3 py-1 rounded-full text-xs font-medium border cursor-pointer transition-colors ${
-                          isDarkMode
-                            ? 'bg-slate-950/70 border-slate-700 hover:border-cyan-400 text-slate-300'
-                            : 'bg-slate-50 border-slate-200 hover:border-blue-400 text-slate-700'
-                        }`}
-                      >
-                        {chip}
-                      </button>
-                    ))}
                   </div>
+                )}
 
-                  {isSearchLoading && !currentHybridResult ? (
-                    <div className="py-12 flex justify-center">
-                      <DoctorianLoader size={26} label="Synthesizing wide multi-source knowledge" />
-                    </div>
-                  ) : (
-                    <>
-                      {/* WIDE SEARCH-GENERATED ANSWER CONTENT (GOOGLE AI OVERVIEW STRUCTURE) */}
-                      <div className={`p-4 sm:p-6 rounded-2xl border space-y-4 min-w-0 ${
-                        isDarkMode ? 'bg-slate-950/65 border-slate-800/90' : 'bg-slate-50/85 border-slate-200/80'
-                      }`}>
-                        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200/60 dark:border-slate-800/60">
-                          <div className="flex items-center gap-2">
-                            <span className="w-2.5 h-2.5 rounded-full bg-blue-600 dark:bg-cyan-400 animate-pulse" />
-                            <span className="text-xs font-bold uppercase tracking-wider text-blue-600 dark:text-cyan-400">
-                              Google-Structured Clinical AI Overview &amp; Verified Synthesis
-                            </span>
-                          </div>
-                          <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                            {searchStatsTime}s · Wide Edge-to-Edge Coverage ({combinedSourcesList.length} sources)
-                          </span>
-                        </div>
-
-                        {/* Text Paragraphs */}
-                        <div className="space-y-3 text-sm sm:text-[15.5px] leading-relaxed text-slate-800 dark:text-slate-100">
-                          {aiAnswerParagraphs.map((paragraph, pIdx) => (
-                            <p key={pIdx} className="break-words [overflow-wrap:anywhere]">
-                              {paragraph}
-                            </p>
-                          ))}
-                        </div>
-
-                        {/* INLINE MULTI-IMAGE STRIP ALONGSIDE EXPLANATIONS (SAMPLE IMAGES AS REQUESTED) */}
-                        <div className="pt-2 space-y-2">
-                          <div className="flex items-center justify-between text-xs font-bold text-slate-700 dark:text-slate-300">
-                            <span className="flex items-center gap-1.5">
-                              <Microscope size={14} className="text-blue-500" />
-                              <span>Sample Anatomical &amp; Diagnostic Illustrations for &ldquo;{topicLabel}&rdquo;</span>
-                            </span>
-                            <span className="text-[10px] text-slate-400 font-mono">Click image to inspect in 4K UHD</span>
-                          </div>
-
-                          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5">
-                            {[
-                              {
-                                img: CLINICAL_ATLAS_CATALOG.cardiology.src,
-                                label: 'Microvascular Perfusion',
-                                sub: 'Coronary hemodynamics'
-                              },
-                              {
-                                img: CLINICAL_ATLAS_CATALOG.infectious.src,
-                                label: 'Cellular Host Defense',
-                                sub: 'Pathogen phagocytosis'
-                              },
-                              {
-                                img: CLINICAL_ATLAS_CATALOG.pharmacology.src,
-                                label: 'Receptor Dynamics',
-                                sub: 'Nephron transport sites'
-                              },
-                              {
-                                img: CLINICAL_ATLAS_CATALOG.genomics.src,
-                                label: 'CRISPR Target Helix',
-                                sub: 'Molecular transcription'
-                              },
-                              {
-                                img: CLINICAL_ATLAS_CATALOG.neurology.src,
-                                label: 'Synaptic Signal Mesh',
-                                sub: 'Neurotransmitter pathways'
-                              }
-                            ].map((sample, sIdx) => (
-                              <button
-                                key={sIdx}
-                                type="button"
-                                onClick={() =>
-                                  setLightboxImage({
-                                    src: sample.img,
-                                    title: `${sample.label} · ${topicLabel}`,
-                                    caption: `${sample.sub} related to "${topicLabel}". Multi-source diagnostic reference diagram.`
-                                  })
-                                }
-                                className="group relative rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 text-left transition-all hover:scale-[1.03] cursor-pointer shadow-xs"
-                              >
-                                <div className="h-20 w-full overflow-hidden bg-slate-900">
-                                  <img
-                                    src={sample.img}
-                                    alt={sample.label}
-                                    className="w-full h-full object-cover group-hover:brightness-110 transition-all"
-                                  />
-                                </div>
-                                <div className="p-1.5 bg-white dark:bg-slate-900">
-                                  <div className="text-[10.5px] font-bold text-slate-800 dark:text-slate-100 truncate">
-                                    {sample.label}
-                                  </div>
-                                  <div className="text-[9px] text-slate-400 truncate">{sample.sub}</div>
-                                </div>
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-
-                        {/* STRUCTURED PROTOCOL & REAL-WORLD DOSING EXAMPLES TABLE */}
-                        <div className="pt-2 space-y-2">
-                          <div className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                            <ShieldCheck size={14} className="text-emerald-500" />
-                            <span>Structured Clinical Protocols &amp; Evidence Examples</span>
-                          </div>
-
-                          <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
-                            <table className="w-full text-left text-xs border-collapse">
-                              <thead className="bg-slate-100 dark:bg-slate-900 text-slate-700 dark:text-slate-300 font-bold border-b border-slate-200 dark:border-slate-800">
-                                <tr>
-                                  <th className="p-2.5">Severity / Clinical Stage</th>
-                                  <th className="p-2.5">Presentation &amp; Markers</th>
-                                  <th className="p-2.5">Standard Treatment &amp; Dosage Protocol</th>
-                                  <th className="p-2.5 text-center">Evidence Level</th>
-                                </tr>
-                              </thead>
-                              <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-200">
-                                <tr className="hover:bg-slate-50 dark:hover:bg-slate-900/50">
-                                  <td className="p-2.5 font-bold text-blue-600 dark:text-blue-400">Mild / Early Onset</td>
-                                  <td className="p-2.5">Alert, normal vitals, localized symptoms</td>
-                                  <td className="p-2.5 font-mono text-[11px]">First-line oral outpatient monotherapy; lifestyle counseling &amp; hydration</td>
-                                  <td className="p-2.5 text-center font-bold text-emerald-600 dark:text-emerald-400 font-mono">Class I (A)</td>
-                                </tr>
-                                <tr className="hover:bg-slate-50 dark:hover:bg-slate-900/50">
-                                  <td className="p-2.5 font-bold text-amber-600 dark:text-amber-400">Moderate / High Risk</td>
-                                  <td className="p-2.5">Elevated vitals, biomarkers positive, NEWS2: 2–4</td>
-                                  <td className="p-2.5 font-mono text-[11px]">Dual combination oral/parenteral regimen; 24-hr clinical telemetry observation</td>
-                                  <td className="p-2.5 text-center font-bold text-emerald-600 dark:text-emerald-400 font-mono">Class I (A)</td>
-                                </tr>
-                                <tr className="hover:bg-slate-50 dark:hover:bg-slate-900/50">
-                                  <td className="p-2.5 font-bold text-rose-600 dark:text-rose-400">Severe / Emergency</td>
-                                  <td className="p-2.5">Hypoxia SpO2 &lt;92%, hypotension, altered sensorium</td>
-                                  <td className="p-2.5 font-mono text-[11px]">Emergency resuscitation bundle, IV parenteral pharmacotherapy, ICU admission</td>
-                                  <td className="p-2.5 text-center font-bold text-emerald-600 dark:text-emerald-400 font-mono">Class I (A)</td>
-                                </tr>
-                              </tbody>
-                            </table>
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* KEY TAKEAWAYS & PRIORITY SOURCES CARDS */}
-                      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-4 min-w-0">
-                        <div className={`lg:col-span-7 p-4 sm:p-5 rounded-2xl border space-y-2.5 min-w-0 ${
-                          isDarkMode ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-200'
-                        }`}>
-                          <div className="text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-white">Key Clinical Takeaways &amp; Next Steps</div>
-                          <ul className="space-y-2 text-xs sm:text-sm text-slate-700 dark:text-slate-300">
-                            {keyPointsList.map((kp, idx) => (
-                              <li key={idx} className="flex items-start gap-2.5 min-w-0">
-                                <CheckCircle2 size={15} className="text-emerald-500 shrink-0 mt-0.5" />
-                                <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">{kp}</span>
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-
-                        <div className={`lg:col-span-5 p-4 sm:p-5 rounded-2xl border space-y-2.5 min-w-0 ${
-                          isDarkMode ? 'bg-blue-950/30 border-blue-900/50' : 'bg-blue-50/70 border-blue-100'
-                        }`}>
-                          <div className="text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-white">Priority Authority Sources (Opens In-App)</div>
-                          <div className="space-y-2 text-xs sm:text-sm font-semibold text-blue-600 dark:text-blue-400">
-                            {combinedSourcesList.slice(0, 4).map((src) => (
-                              <button
-                                key={src.id}
-                                type="button"
-                                onClick={() => openArticleInAppViewer(src)}
-                                className="w-full text-left flex items-center gap-2 hover:underline cursor-pointer truncate min-w-0"
-                              >
-                                <ArrowRight size={13} className="shrink-0" />
-                                <span className="truncate">{src.title}</span>
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      </div>
-                    </>
-                  )}
-                </div>
-
-                {/* 2. NEXT-GEN 4K CLINICAL VISUAL STAGE (RE-ENGINEERED OPTICAL VIEWPORT) */}
-                <SearchVisualStage4K
-                  primaryIllustration={illustration}
-                  topicLabel={topicLabel}
-                  isDarkMode={isDarkMode}
-                  onOpenLightbox={(img) => setLightboxImage(img)}
-                  onAskAiVisual={(img) =>
-                    triggerDeepAiExplain(
-                      `Provide a high-clarity 4K clinical anatomy and physiological breakdown for "${img.title}" related to "${topicLabel}". Explain mechanisms, structures, and bedside relevance.`,
-                      `4K Visual Analysis: ${img.title}`
-                    )
-                  }
-                  onOpenFullAtlas={() => setActiveViewTab('images')}
-                />
-
-                {/* 3. GOOGLE-STRUCTURED ORGANIC RESULTS & GOOGLE KNOWLEDGE PANEL */}
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start min-w-0">
-                  {/* LEFT COLUMN: GOOGLE-STYLE ORGANIC RESULTS (8 Cols) */}
-                  <div className="lg:col-span-8 min-w-0 space-y-4">
-                    <div className={`p-5 sm:p-6 rounded-3xl border shadow-sm space-y-5 min-w-0 max-w-full overflow-hidden ${
-                      isDarkMode ? 'bg-slate-900/95 border-slate-800' : 'bg-white border-slate-200/80'
-                    }`}>
-                      <div className="flex flex-wrap items-center justify-between gap-2 min-w-0 pb-3 border-b border-slate-100 dark:border-slate-800">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <Globe size={18} className="text-blue-600 dark:text-sky-400 shrink-0" />
-                          <h3 className="text-base sm:text-lg font-bold truncate">Indexed Web &amp; Medical Results</h3>
-                        </div>
-                        <span className="text-xs text-slate-500 font-mono tabular-nums shrink-0">
-                          Showing {processedSourcesList.length} of {combinedSourcesList.length} results ({searchStatsTime}s)
-                        </span>
-                      </div>
-
-                      {renderSmartFilterBar()}
-
-                      {/* List of Organic Results */}
-                      <div className="space-y-6 divide-y divide-slate-100 dark:divide-slate-800 min-w-0">
-                        {processedSourcesList.length === 0 ? (
-                          <div className="py-8 text-center space-y-2.5">
-                            <p className="text-sm font-semibold text-slate-600 dark:text-slate-300">
-                              No results match your current filter settings.
-                            </p>
-                            {hasActiveResultFilters && (
-                              <button
-                                type="button"
-                                onClick={resetResultFilters}
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold cursor-pointer"
-                              >
-                                <RotateCcw size={13} />
-                                <span>Reset Filters</span>
-                              </button>
-                            )}
-                          </div>
-                        ) : (
-                        processedSourcesList.map((item, idx) => {
-                          const cleanHost = extractResultDomain(item);
-                          const authScore = getDomainAuthorityScore(item);
-
-                          return (
-                            <div key={item.id} className={`${idx > 0 ? 'pt-6' : ''} space-y-2 min-w-0`}>
-                              {/* Breadcrumb Line */}
-                              <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400 min-w-0">
-                                <div className="flex items-center gap-2 min-w-0">
-                                  <div className="w-5 h-5 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0 border border-slate-200 dark:border-slate-700">
-                                    <Globe size={11} className="text-blue-500" />
-                                  </div>
-                                  <div className="min-w-0 flex items-center gap-1 truncate text-[11.5px]">
-                                    <span className="font-semibold text-slate-900 dark:text-white truncate">
-                                      {item.journalOrSource}
-                                    </span>
-                                    <span className="text-slate-400">›</span>
-                                    <span className="font-mono text-slate-500 dark:text-slate-400 truncate">
-                                      {cleanHost}
-                                    </span>
-                                  </div>
-                                </div>
-                                <span className={`font-mono tabular-nums text-[10.5px] font-bold shrink-0 ${
-                                  authScore >= 90 ? 'text-emerald-600 dark:text-emerald-400' : authScore >= 72 ? 'text-blue-600 dark:text-sky-400' : 'text-slate-500 dark:text-slate-400'
-                                }`}>
-                                  Trust {authScore}
-                                </span>
-                              </div>
-
-                              {/* Google Clickable Title Link */}
-                              <div className="flex items-start justify-between gap-3 min-w-0">
-                                <button
-                                  type="button"
-                                  onClick={() => openArticleInAppViewer(item)}
-                                  className="text-base sm:text-lg font-medium text-blue-700 dark:text-sky-400 hover:underline text-left cursor-pointer leading-snug min-w-0 flex-1 break-words [overflow-wrap:anywhere]"
-                                >
-                                  {item.title}
-                                </button>
-                                <div className="flex items-center gap-1 shrink-0">
-                                  <button
-                                    type="button"
-                                    onClick={() => openArticleInAppViewer(item)}
-                                    className="px-2.5 py-1 rounded-lg bg-blue-500/10 hover:bg-blue-500/20 text-blue-600 dark:text-sky-400 text-[11px] font-bold cursor-pointer whitespace-nowrap"
-                                  >
-                                    Read in App
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => toggleBookmark(item.title)}
-                                    aria-label="Bookmark result"
-                                    className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400 hover:text-blue-500 cursor-pointer"
-                                  >
-                                    {savedArticles.includes(item.title) ? (
-                                      <BookmarkCheck size={15} className="text-blue-500" />
-                                    ) : (
-                                      <Bookmark size={15} />
-                                    )}
-                                  </button>
-                                  <a
-                                    href={item.url}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    title="Open original website"
-                                    className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400 hover:text-blue-500"
-                                  >
-                                    <ExternalLink size={14} />
-                                  </a>
-                                </div>
-                              </div>
-
-                              {/* Google Snippet with Publication Date */}
-                              <p className="text-xs sm:text-[13.5px] text-slate-600 dark:text-slate-300 leading-relaxed break-words [overflow-wrap:anywhere]">
-                                <span className="text-slate-400 font-semibold mr-1.5">{item.publicationDate} —</span>
-                                {item.snippet}
-                              </p>
-
-                              {/* Google Sitelinks Grid Under Result */}
-                              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-1 text-[11px]">
-                                {[
-                                  'Diagnostic Protocols',
-                                  'Dosage & Guidelines',
-                                  'Clinical Contraindications',
-                                  'Monograph Reference'
-                                ].map((sitelink, slIdx) => (
-                                  <button
-                                    key={slIdx}
-                                    type="button"
-                                    onClick={() => openArticleInAppViewer(item)}
-                                    className="px-2 py-1 rounded-lg bg-slate-50 dark:bg-slate-950/60 hover:bg-blue-50 dark:hover:bg-slate-800 text-left text-blue-600 dark:text-sky-300 truncate cursor-pointer transition-colors"
-                                  >
-                                    {sitelink}
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
-                          );
-                        })
-                        )}
-                      </div>
+                {latestTurn.scope !== 'images' && !isSearching && (
+                  <div className="rounded-2xl bg-white/88 dark:bg-[#0d182d]/88 backdrop-blur-md border border-slate-200/80 dark:border-white/[0.09] p-4 shadow-[0_6px_24px_rgba(15,23,42,0.05)]">
+                    <h3 className="text-[12.5px] font-semibold text-slate-900 dark:text-white mb-2.5">
+                      Explore Deeper
+                    </h3>
+                    <div className="space-y-1.5">
+                      {getFollowUpSuggestions(latestTurn.query, latestTurn.scope).map((suggestion) => (
+                        <button
+                          key={suggestion}
+                          type="button"
+                          onClick={() => void executeSearch(suggestion, { isFollowUp: true })}
+                          className="w-full text-left px-3 py-2 rounded-xl hover:bg-slate-100/80 dark:hover:bg-white/[0.06] text-[12.5px] text-slate-700 dark:text-slate-200 flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                        >
+                          <span className="line-clamp-2">{suggestion}</span>
+                          <ArrowRight size={13} className="text-slate-400 shrink-0" />
+                        </button>
+                      ))}
                     </div>
                   </div>
+                )}
 
-                  {/* RIGHT COLUMN: GOOGLE KNOWLEDGE PANEL + PEOPLE ALSO ASK (4 Cols) */}
-                  <div className="lg:col-span-4 space-y-4 sm:space-y-5 min-w-0">
-                    {/* Google Knowledge Panel Card */}
-                    <div className={`rounded-3xl border shadow-sm overflow-hidden min-w-0 ${
-                      isDarkMode ? 'bg-slate-900/95 border-slate-800 text-white' : 'bg-white border-slate-200/80 text-slate-900'
-                    }`}>
-                      {/* Hero Image in Knowledge Panel */}
-                      <div className="relative h-44 w-full bg-slate-950 overflow-hidden">
-                        <img
-                          src={illustration.src}
-                          alt={illustration.title}
-                          className="w-full h-full object-cover transition-transform duration-500 hover:scale-105"
-                        />
-                        <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/30 to-transparent" />
-                        <div className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-md bg-black/70 backdrop-blur-xs text-[10px] font-mono font-bold text-cyan-300 border border-cyan-400/30">
-                          Google Knowledge Graph
-                        </div>
-                        <div className="absolute bottom-2 left-3 right-3">
-                          <h4 className="text-base font-bold text-white truncate drop-shadow-sm">{topicLabel}</h4>
-                          <p className="text-[11px] text-slate-300 truncate font-mono">ICD-11 / MeSH Medical Dossier</p>
-                        </div>
-                      </div>
-
-                      {/* Knowledge Panel Facts Table */}
-                      <div className="p-4 sm:p-5 space-y-3 text-xs">
-                        <div className="space-y-2 divide-y divide-slate-100 dark:divide-slate-800">
-                          <div className="pb-2">
-                            <span className="font-bold text-slate-500 dark:text-slate-400 block text-[10px] uppercase font-mono">
-                              Clinical Overview
-                            </span>
-                            <p className="text-slate-800 dark:text-slate-200 mt-0.5 leading-snug">
-                              Evidence-synthesized medical profile incorporating WHO normative guidelines, clinical trials, and verified health registries.
-                            </p>
-                          </div>
-
-                          <div className="py-2 flex items-center justify-between">
-                            <span className="font-bold text-slate-500 dark:text-slate-400">Primary Domain:</span>
-                            <span className="font-semibold text-blue-600 dark:text-sky-300">
-                              {illustration.domain.toUpperCase()} MEDICINE
-                            </span>
-                          </div>
-
-                          <div className="py-2 flex items-center justify-between">
-                            <span className="font-bold text-slate-500 dark:text-slate-400">Diagnosis Standard:</span>
-                            <span className="font-semibold">Lab PCR &amp; Clinical Vitals</span>
-                          </div>
-
-                          <div className="py-2 flex items-center justify-between">
-                            <span className="font-bold text-slate-500 dark:text-slate-400">1st-Line Intervention:</span>
-                            <span className="font-semibold text-emerald-600 dark:text-emerald-400">Protocol Dosing</span>
-                          </div>
-
-                          <div className="py-2 flex items-center justify-between">
-                            <span className="font-bold text-slate-500 dark:text-slate-400">Evidence Grade:</span>
-                            <span className="font-mono font-bold text-cyan-600 dark:text-cyan-300">Level 1A RCT</span>
-                          </div>
-                        </div>
-
-                        <div className="pt-2 flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (combinedSourcesList[0]) openArticleInAppViewer(combinedSourcesList[0]);
-                            }}
-                            className="flex-1 py-2 px-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold text-center cursor-pointer shadow-sm"
-                          >
-                            Read Full Monograph
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              triggerDeepAiExplain(
-                                `Provide a comprehensive clinical dossier for "${topicLabel}" covering etiology, pathophysiology, diagnostics, and management protocols.`,
-                                `Knowledge Dossier: ${topicLabel}`
-                              )
-                            }
-                            className="p-2 rounded-xl border border-slate-300 dark:border-slate-700 hover:border-blue-500 text-blue-600 dark:text-sky-400 cursor-pointer"
-                            title="Ask AI deep synthesis"
-                          >
-                            <Sparkles size={15} />
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Google "People Also Ask" Interactive Accordion FAQs */}
-                    <div className={`p-4 sm:p-5 rounded-3xl border shadow-sm space-y-3 min-w-0 ${
-                      isDarkMode ? 'bg-slate-900/95 border-slate-800' : 'bg-white border-slate-200/80'
-                    }`}>
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <HelpCircle size={17} className="text-blue-500" />
-                          <h3 className="text-base font-bold">People Also Ask</h3>
-                        </div>
-                        <span className="text-[10px] font-mono font-bold text-slate-400">Google FAQs</span>
-                      </div>
-
-                      <div className="space-y-2 min-w-0">
-                        {relatedQuestionsList.map((q, qIdx) => {
-                          const isExpanded = expandedFaqIndex === qIdx;
-
-                          return (
-                            <div
-                              key={q}
-                              className={`rounded-2xl border transition-all overflow-hidden ${
-                                isExpanded
-                                  ? 'border-blue-500/60 bg-blue-50/50 dark:bg-blue-950/20 shadow-xs'
-                                  : isDarkMode
-                                  ? 'border-slate-800 bg-slate-950/50 hover:border-slate-700'
-                                  : 'border-slate-200 bg-slate-50 hover:border-slate-300'
-                              }`}
-                            >
-                              <button
-                                type="button"
-                                onClick={() => setExpandedFaqIndex(isExpanded ? null : qIdx)}
-                                className="w-full p-3 text-left flex items-center justify-between gap-2 cursor-pointer"
-                              >
-                                <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 min-w-0 flex-1 break-words">
-                                  {q}
-                                </span>
-                                {isExpanded ? (
-                                  <ChevronUp size={15} className="text-blue-500 shrink-0" />
-                                ) : (
-                                  <ChevronDown size={15} className="text-slate-400 shrink-0" />
-                                )}
-                              </button>
-
-                              <AnimatePresence>
-                                {isExpanded && (
-                                  <motion.div
-                                    initial={{ height: 0, opacity: 0 }}
-                                    animate={{ height: 'auto', opacity: 1 }}
-                                    exit={{ height: 0, opacity: 0 }}
-                                    className="px-3 pb-3 pt-1 border-t border-blue-200/60 dark:border-blue-900/40 space-y-2 text-xs text-slate-700 dark:text-slate-300 leading-relaxed"
-                                  >
-                                    <p>
-                                      Based on WHO normative clinical consensus and peer-reviewed trials, addressing &ldquo;{q}&rdquo; requires early biomarker verification, standardized stage-specific dosing, and continuous physiological monitoring.
-                                    </p>
-                                    <div className="flex items-center justify-between pt-1 text-[11px]">
-                                      <span className="text-slate-400 font-mono">Source: WHO / UpToDate Clinical Index</span>
-                                      <button
-                                        type="button"
-                                        onClick={() => void executeSearch(q, activeCategory, activeHubSection, 'ai_answer')}
-                                        className="text-blue-600 dark:text-sky-400 font-bold hover:underline cursor-pointer"
-                                      >
-                                        Search Query →
-                                      </button>
-                                    </div>
-                                  </motion.div>
-                                )}
-                              </AnimatePresence>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* KEY FINDINGS SUB-VIEW */}
-            {activeHubSection !== 'maps' && activeHubSection !== 'weather' && activeViewTab === 'findings' && (
-              <div className={`p-4 sm:p-6 rounded-3xl border shadow-sm space-y-5 min-w-0 max-w-full ${
-                isDarkMode ? 'bg-slate-900/95 border-slate-800' : 'bg-white border-slate-200/80'
-              }`}>
-                <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
-                  <h2 className="text-base sm:text-lg font-bold break-words [overflow-wrap:anywhere]">Key Findings & Study Notes: “{topicLabel}”</h2>
+                <div className="rounded-2xl bg-white/88 dark:bg-[#0d182d]/88 backdrop-blur-md border border-slate-200/80 dark:border-white/[0.09] p-4 shadow-[0_6px_24px_rgba(15,23,42,0.05)] space-y-2">
+                  <h3 className="text-[12.5px] font-semibold text-slate-900 dark:text-white mb-1">
+                    Browser Workspace
+                  </h3>
                   <button
                     type="button"
                     onClick={() => {
-                      setIsDeepResearchModalOpen(true);
-                      void runDeepResearchInvestigation(topicLabel, activeCategory);
+                      setAgentMode('assistant');
+                      setAgentInitialPrompt(`Summarize and analyze "${latestTurn.query}" with actionable takeaways.`);
+                      setAgentOpen(true);
                     }}
-                    className="px-4 py-2 rounded-full bg-blue-600 text-white text-xs font-bold cursor-pointer shrink-0"
+                    className="w-full px-3 py-2 rounded-xl hover:bg-slate-100/80 dark:hover:bg-white/[0.06] text-[12.5px] font-medium text-slate-700 dark:text-slate-200 flex items-center gap-2 transition-colors cursor-pointer"
                   >
-                    Generate Deep Research Report
+                    <Bot size={14} className="text-blue-600 dark:text-sky-400" />
+                    <span>Analyze with AI Assistant</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDrawerSection('privacy');
+                      setDrawerOpen(true);
+                    }}
+                    className="w-full px-3 py-2 rounded-xl hover:bg-slate-100/80 dark:hover:bg-white/[0.06] text-[12.5px] font-medium text-slate-700 dark:text-slate-200 flex items-center gap-2 transition-colors cursor-pointer"
+                  >
+                    <ShieldCheck size={14} className="text-emerald-600 dark:text-emerald-400" />
+                    <span>Privacy Shield ({shieldStats.paramsStripped} stripped)</span>
                   </button>
                 </div>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 min-w-0">
-                  {keyPointsList.map((kp, i) => (
-                    <div key={i} className={`p-4 rounded-2xl border flex items-start gap-3 min-w-0 ${
-                      isDarkMode ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-200'
-                    }`}>
-                      <CheckCircle2 size={18} className="text-emerald-500 shrink-0 mt-0.5" />
-                      <div className="text-sm font-medium min-w-0 flex-1 break-words [overflow-wrap:anywhere]">{kp}</div>
-                    </div>
-                  ))}
-                </div>
-                {allDisplayedItems.filter((it) => it.doctorActionStep).length > 0 && (
-                  <div className="space-y-3 pt-2 min-w-0">
-                    <h3 className="text-sm font-bold text-slate-700 dark:text-slate-300">Study & Action Highlights</h3>
-                    {allDisplayedItems.filter((it) => it.doctorActionStep).slice(0, 5).map((it) => (
-                      <div
-                        key={it.id}
-                        onClick={() => openArticleInAppViewer(it)}
-                        className={`p-4 rounded-2xl border space-y-1 cursor-pointer transition-colors min-w-0 ${
-                          isDarkMode ? 'bg-blue-950/20 border-blue-900/40 hover:border-blue-500' : 'bg-blue-50/70 border-blue-200 hover:border-blue-400'
-                        }`}
-                      >
-                        <div className="text-xs font-bold text-blue-600 dark:text-blue-400 break-words [overflow-wrap:anywhere]">{it.title}</div>
-                        <div className="text-xs text-slate-700 dark:text-slate-300 break-words [overflow-wrap:anywhere]">{it.doctorActionStep}</div>
-                      </div>
-                    ))}
-                  </div>
+              </aside>
+            )}
+          </div>
+        </main>
+      </div>
+    );
+  };
+
+  const renderTabPane = (tab: BrowserTab, isSplitSecondary = false) => {
+    if (tab.kind === 'page' && tab.url) {
+      const isBm = workspace.bookmarks.some((b) => b.url === tab.url);
+      return (
+        <Suspense fallback={null}>
+          <BrowserPagePane
+            tab={tab}
+            prefs={workspace.prefs}
+            isBookmarked={isBm}
+            isSplitSecondary={isSplitSecondary}
+            isSplitActive={Boolean(secondaryTab)}
+            onUpdateTab={updateTab}
+            onNavigateInTab={navigateInTab}
+            onToggleBookmark={toggleBookmark}
+            onRecordDownload={recordDownload}
+            onAskAiAboutPage={(ctx) => {
+              setAgentMode('assistant');
+              setAgentInitialPrompt(
+                `Summarize and analyze "${ctx.title}" (${ctx.url}). Focus on key clinical or factual takeaways.\n\nExcerpt:\n${ctx.excerpt.slice(0, 1000)}`
+              );
+              setAgentOpen(true);
+            }}
+            onToggleSplit={handleToggleSplit}
+            onClosePane={
+              isSplitSecondary
+                ? () => setWorkspace((prev) => ({ ...prev, splitSecondaryTabId: null }))
+                : undefined
+            }
+            onShieldUpdated={() => setShieldStatsVersion((v) => v + 1)}
+          />
+        </Suspense>
+      );
+    }
+    return renderSearchView();
+  };
+
+  return (
+    <div className="w-full min-h-[calc(100dvh-68px)] flex flex-col bg-[#eef3f8] dark:bg-[#0a101d] text-slate-900 dark:text-slate-100">
+      {/* Compact Browser Tab & Split-Workspace Bar */}
+      <div className="h-9 px-2.5 sm:px-3.5 bg-[#e6edf6] dark:bg-[#080e19] border-b border-slate-200/80 dark:border-white/[0.07] flex items-center justify-between gap-2 shrink-0 select-none">
+        <div className="flex items-end gap-1 overflow-x-auto no-scrollbar min-w-0 flex-1 h-full pt-1">
+          {workspace.tabs.map((tab) => {
+            const isActive = tab.id === activeTab?.id;
+            const grp = tab.groupId ? workspace.groups.find((g) => g.id === tab.groupId) : undefined;
+            const grpClasses = grp ? getGroupColorClasses(grp.color) : null;
+            return (
+              <div
+                key={tab.id}
+                onClick={() =>
+                  setWorkspace((prev) => ({
+                    ...prev,
+                    activeTabId: tab.id,
+                    tabs: prev.tabs.map((t) =>
+                      t.id === tab.id ? { ...t, lastActiveAt: Date.now() } : t
+                    ),
+                  }))
+                }
+                className={`group flex items-center gap-1.5 px-2.5 text-[11.5px] max-w-[180px] shrink-0 cursor-pointer transition-all ${
+                  isActive
+                    ? 'h-8 rounded-t-lg bg-white dark:bg-[#0d1526] text-slate-900 dark:text-white font-medium border-x border-t border-slate-200/90 dark:border-white/[0.1]'
+                    : 'h-6.5 mb-0.5 rounded-lg text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-white/60 dark:hover:bg-white/[0.07]'
+                }`}
+                title={tab.url || tab.title}
+              >
+                {grpClasses && <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${grpClasses.dot}`} />}
+                {tab.suspended ? (
+                  <Moon size={11} className="shrink-0 text-amber-500 dark:text-amber-300/80" />
+                ) : tab.kind === 'page' ? (
+                  <Globe size={11} className="shrink-0 text-[#1d6ef5] dark:text-sky-400" />
+                ) : (
+                  <Search size={11} className="shrink-0 opacity-70" />
+                )}
+                <span className="truncate">{tab.title}</span>
+                {workspace.tabs.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      closeTab(tab.id);
+                    }}
+                    aria-label={`Close ${tab.title}`}
+                    className="opacity-55 hover:opacity-100 p-0.5 rounded-full hover:bg-slate-200/70 dark:hover:bg-white/15 shrink-0 cursor-pointer"
+                  >
+                    <X size={10} />
+                  </button>
                 )}
               </div>
-            )}
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => createNewSearchTab()}
+            title="New tab"
+            aria-label="New tab"
+            className="w-6.5 h-6.5 mb-0.5 rounded-full text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-white/70 dark:hover:bg-white/10 flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+          >
+            <Plus size={13} />
+          </button>
+          {workspace.closedTabs.length > 0 && (
+            <button
+              type="button"
+              onClick={reopenClosedTab}
+              title="Reopen closed tab"
+              aria-label="Reopen closed tab"
+              className="w-6.5 h-6.5 mb-0.5 rounded-full text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-white/70 dark:hover:bg-white/10 flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+            >
+              <Undo2 size={12} />
+            </button>
+          )}
+        </div>
 
-            {/* SOURCES SUB-VIEW */}
-            {activeHubSection !== 'maps' && activeHubSection !== 'weather' && activeViewTab === 'sources' && (
-              <div className={`p-4 sm:p-6 rounded-3xl border shadow-sm space-y-4 min-w-0 max-w-full ${
-                isDarkMode ? 'bg-slate-900/95 border-slate-800' : 'bg-white border-slate-200/80'
-              }`}>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="text-base sm:text-lg font-bold">
-                    All Verified Sources ({processedSourcesList.length} of {combinedSourcesList.length})
-                  </h2>
-                </div>
-                {renderSmartFilterBar()}
-                <div className="space-y-3 min-w-0">
-                  {processedSourcesList.length === 0 ? (
-                    <div className="py-8 text-center space-y-2.5">
-                      <p className="text-sm font-semibold text-slate-600 dark:text-slate-300">
-                        No verified sources match your active filters.
-                      </p>
-                      {hasActiveResultFilters && (
-                        <button
-                          type="button"
-                          onClick={resetResultFilters}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold cursor-pointer"
-                        >
-                          <RotateCcw size={13} />
-                          <span>Reset Filters</span>
-                        </button>
-                      )}
-                    </div>
-                  ) : (
-                  processedSourcesList.map((item) => (
-                    <div key={item.id} className={`p-4 rounded-2xl border space-y-1.5 min-w-0 ${
-                      isDarkMode ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-200'
-                    }`}>
-                      <div className="flex items-center justify-between gap-2 text-xs text-slate-500 min-w-0">
-                        <span className="font-bold text-slate-800 dark:text-slate-200 truncate">{item.journalOrSource}</span>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <span className="font-mono tabular-nums text-[10.5px] font-bold text-emerald-600 dark:text-emerald-400">
-                            Trust {getDomainAuthorityScore(item)}
-                          </span>
-                          <span>{item.publicationDate}</span>
-                        </div>
-                      </div>
-                      <div className="flex items-start justify-between gap-2 min-w-0">
-                        <button
-                          type="button"
-                          onClick={() => openArticleInAppViewer(item)}
-                          className="text-sm font-bold text-blue-600 dark:text-blue-400 hover:underline text-left cursor-pointer min-w-0 flex-1 break-words [overflow-wrap:anywhere]"
-                        >
-                          {item.title}
-                        </button>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => openArticleInAppViewer(item)}
-                            className="px-2.5 py-1 rounded-lg bg-blue-500/10 hover:bg-blue-500/20 text-blue-600 dark:text-blue-400 text-[11px] font-bold cursor-pointer"
-                          >
-                            Read in App
-                          </button>
-                          <a
-                            href={item.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            title="Open outside app"
-                            className="text-xs font-semibold text-slate-400 hover:text-blue-600 flex items-center gap-1 p-1"
-                          >
-                            <ExternalLink size={12} />
-                          </a>
-                        </div>
-                      </div>
-                      <p className="text-xs text-slate-600 dark:text-slate-300 break-words [overflow-wrap:anywhere]">{item.snippet}</p>
-                    </div>
-                  ))
-                  )}
-                </div>
-              </div>
-            )}
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={handleToggleSplit}
+            title={secondaryTab ? 'Exit split screen' : 'Split screen'}
+            aria-label="Toggle split screen"
+            className={`hidden md:inline-flex w-6.5 h-6.5 items-center justify-center rounded-md cursor-pointer transition-colors ${
+              secondaryTab
+                ? 'bg-[#1d6ef5] text-white'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-white/75 dark:hover:bg-white/10'
+            }`}
+          >
+            <Columns2 size={13} />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setDrawerSection('bookmarks');
+              setDrawerOpen(true);
+            }}
+            title="Bookmarks & History"
+            aria-label="Open browser workspace"
+            className="w-6.5 h-6.5 inline-flex items-center justify-center rounded-md text-slate-600 dark:text-slate-300 hover:bg-white/75 dark:hover:bg-white/10 cursor-pointer transition-colors"
+          >
+            <Bookmark size={13} />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAgentMode('agent');
+              setAgentOpen(true);
+            }}
+            title="Autonomous Browsing Agent"
+            aria-label="Open autonomous agent"
+            className="w-6.5 h-6.5 inline-flex items-center justify-center rounded-md text-slate-600 dark:text-slate-300 hover:bg-white/75 dark:hover:bg-white/10 cursor-pointer transition-colors"
+          >
+            <Bot size={13} />
+          </button>
+        </div>
+      </div>
 
-            {/* RELATED QUESTIONS SUB-VIEW */}
-            {activeHubSection !== 'maps' && activeHubSection !== 'weather' && activeViewTab === 'questions' && (
-              <div className={`p-4 sm:p-6 rounded-3xl border shadow-sm space-y-4 min-w-0 max-w-full ${
-                isDarkMode ? 'bg-slate-900/95 border-slate-800' : 'bg-white border-slate-200/80'
-              }`}>
-                <h2 className="text-base sm:text-lg font-bold break-words [overflow-wrap:anywhere]">Related Questions for “{topicLabel}”</h2>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 min-w-0">
-                  {relatedQuestionsList.map((q) => (
-                    <button
-                      key={q}
-                      type="button"
-                      onClick={() => void executeSearch(q, activeCategory, activeHubSection, 'ai_answer')}
-                      className={`p-4 rounded-2xl border text-left flex items-center justify-between gap-3 cursor-pointer transition-colors min-w-0 ${
-                        isDarkMode ? 'bg-slate-950/60 border-slate-800 hover:border-blue-500' : 'bg-slate-50 border-slate-200 hover:border-blue-400'
-                      }`}
-                    >
-                      <span className="text-sm font-semibold min-w-0 flex-1 break-words [overflow-wrap:anywhere]">{q}</span>
-                      <ArrowRight size={15} className="text-blue-500 shrink-0" />
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
+      {/* Signature Doctorian Search Top Navigation Bar matching mockup */}
+      {renderTopNavHeader()}
+
+      {/* Main Browser Content Viewport */}
+      <div
+        className={`flex-1 flex flex-col min-h-0 ${
+          secondaryTab ? 'md:grid md:grid-cols-2 md:divide-x md:divide-slate-200 dark:md:divide-slate-800' : ''
+        }`}
+      >
+        <div className="flex flex-col flex-1 min-h-0 min-w-0">
+          {activeTab && renderTabPane(activeTab, false)}
+        </div>
+        {secondaryTab && (
+          <div className="hidden md:flex flex-col min-h-0 min-w-0">
+            {renderTabPane(secondaryTab, true)}
           </div>
         )}
       </div>
 
-      {/* Bottom Wave Accent */}
-      <BottomWaveBackdrop isDarkMode={isDarkMode} />
+      {/* Workspace Drawer (Lazy-loaded on demand) */}
+      {drawerOpen && (
+        <Suspense fallback={null}>
+          <BrowserWorkspaceDrawer
+            isOpen={drawerOpen}
+            initialSection={drawerSection}
+            bookmarks={workspace.bookmarks}
+            history={workspace.history}
+            downloads={workspace.downloads}
+            prefs={workspace.prefs}
+            shieldStatsVersion={shieldStatsVersion}
+            onClose={() => setDrawerOpen(false)}
+            onOpenUrlInTab={(url, title) => openUrlInTab(url, title)}
+            onAddBookmark={(entry) =>
+              setWorkspace((prev) => ({ ...prev, bookmarks: [entry, ...prev.bookmarks].slice(0, 300) }))
+            }
+            onImportBookmarks={(entries) =>
+              setWorkspace((prev) => ({
+                ...prev,
+                bookmarks: [
+                  ...entries.filter((e) => !prev.bookmarks.some((b) => b.url === e.url)),
+                  ...prev.bookmarks,
+                ].slice(0, 300),
+              }))
+            }
+            onRemoveBookmark={(id) =>
+              setWorkspace((prev) => ({ ...prev, bookmarks: prev.bookmarks.filter((b) => b.id !== id) }))
+            }
+            onClearHistory={() => setWorkspace((prev) => ({ ...prev, history: [] }))}
+            onClearAiMemory={() => {
+              try {
+                localStorage.removeItem('doctorian_browser_ai_memory_v1');
+              } catch {}
+            }}
+            onUpdatePrefs={updatePrefs}
+            onRecordDownload={recordDownload}
+            onOpenOllamaSetup={() => setOllamaOpen(true)}
+            onSuspendInactiveTabs={suspendInactiveTabs}
+          />
+        </Suspense>
+      )}
 
-      {/* ====================================================================== */}
-      {/* INTERACTIVE OVERLAYS, MODALS & DRAWERS                                 */}
-      {/* ====================================================================== */}
-      <HubNavigationDrawer
-        isOpen={isMenuDrawerOpen}
-        isDarkMode={isDarkMode}
-        activeScope={evidenceScope}
-        silentMonitorEnabled={silentMonitorEnabled}
-        monitoredSearchCount={monitoredSearches.length}
-        monitoredPageCount={monitoredPages.length}
-        onClose={() => setIsMenuDrawerOpen(false)}
-        onChangeScope={(sc) => {
-          setEvidenceScope(sc);
-          showNotice(`Source scope switched to ${sc.toUpperCase()}`);
-          if (!isHomeMode || searchQuery.trim()) {
-            void executeSearch(searchQuery.trim() || topicLabel, activeCategory, isHomeMode ? 'web' : activeHubSection, activeViewTab, false, sc);
-          }
-        }}
-        onOpenUrlInViewer={(url) => openArticleInAppViewer({
-          title: url,
-          url,
-          snippet: 'Loading external webpage directly inside the Doctorian In-App Search Viewer...'
-        })}
-        onOpenCompareStudio={() => setIsCompareStudioOpen(true)}
-        onOpenCitationWorkbench={() => setIsCitationWorkbenchOpen(true)}
-        onToggleSilentMonitor={(enabled) => {
-          setSilentMonitorEnabled(enabled);
-          showNotice(enabled ? 'Silent Search Monitor resumed.' : 'Silent Search Monitor paused.');
-        }}
-        onClearSilentMonitor={handleClearSilentMonitor}
-        onExportResearchPack={exportResearchPackMd}
-        onOpenAiWithMonitoredContext={() => setAiAssistantOpenSignal((s) => s + 1)}
-        currentTheme={searchTheme}
-        onSelectTheme={(th) => {
-          setSearchTheme(th);
-          try { localStorage.setItem('doctorian_search_theme', th); } catch {}
-          if (th === 'night') {
-            toggleTheme(true);
-          } else if (th === 'daylight') {
-            toggleTheme(false);
-          }
-          showNotice(`Search theme switched to ${th}`);
-        }}
-        currentBgUrl={customBgUrl}
-        onSelectBgUrl={(url) => {
-          setCustomBgUrl(url);
-          try { localStorage.setItem('doctorian_search_bg_url', url); } catch {}
-          showNotice('4K Background updated and saved');
-        }}
-        intelligenceSystem={intelligenceSystem}
-        onSelectIntelligenceSystem={(sys) => {
-          setIntelligenceSystem(sys);
-          try { localStorage.setItem('doctorian_intelligence_system', sys); } catch {}
-          const mappedScope: SearchEvidenceScope =
-            sys === 'who_guidelines' || sys === 'pharmacopeia'
-              ? 'guidelines'
-              : sys === 'pubmed_trials'
-              ? 'academic'
-              : 'all';
-          const mappedCategory =
-            sys === 'pharmacopeia'
-              ? 'pharma'
-              : sys === 'who_guidelines'
-              ? 'clinical'
-              : sys === 'pubmed_trials'
-              ? 'research'
-              : 'all';
-          setEvidenceScope(mappedScope);
-          setActiveCategory(mappedCategory);
-          showNotice(`Intelligence system switched (${mappedScope.toUpperCase()} focus)`);
-          if (activeHubSection !== 'home' && activeSearchTopic.trim()) {
-            void executeSearch(activeSearchTopic, mappedCategory, activeHubSection, undefined, false, mappedScope);
-          }
-        }}
-      />
+      {/* AI Assistant & Autonomous Agent (Lazy-loaded on demand) */}
+      {agentOpen && (
+        <Suspense fallback={null}>
+          <BrowserAgentPanel
+            isOpen={agentOpen}
+            initialMode={agentMode}
+            initialPrompt={agentInitialPrompt}
+            activeTab={activeTab || null}
+            tabs={workspace.tabs}
+            preferredModelId={workspace.prefs.preferredModelId}
+            saveAiMemory={workspace.prefs.saveAiMemory}
+            onClose={() => setAgentOpen(false)}
+            onChangeModel={(modelId) => updatePrefs({ preferredModelId: modelId })}
+            onExecuteSearch={(q, sc) => void executeSearch(q, { targetScope: sc || 'all', isFollowUp: false })}
+            onOpenUrlInTab={(url, title) => openUrlInTab(url, title)}
+            onGroupTabs={groupOpenTabs}
+            onBookmarkActive={() => {
+              if (activeTab?.url) {
+                toggleBookmark({
+                  title: activeTab.title,
+                  url: activeTab.url,
+                  domain: activeTab.domain || 'web.reference',
+                });
+              }
+            }}
+            onSaveActiveOffline={handleSaveActiveOffline}
+            onConsumeInitialPrompt={() => setAgentInitialPrompt(null)}
+          />
+        </Suspense>
+      )}
 
-      <InAppSearchViewerModal
-        isOpen={isViewerOpen}
-        article={viewerArticle}
-        isDarkMode={isDarkMode}
-        savedArticles={savedArticles}
-        onClose={() => setIsViewerOpen(false)}
-        onToggleBookmark={toggleBookmark}
-        onPageLoadedForMonitor={handlePageLoadedForMonitor}
-        onAskAiAboutPage={({ title, url, excerpt }) => {
-          setIsViewerOpen(false);
-          triggerDeepAiExplain(
-            `Analyze and explain this page I opened in detail and professionally:\nTitle: ${title}\nURL: ${url}\nExcerpt: ${excerpt}`,
-            `Explain Page: ${title.slice(0, 48)}`
-          );
-        }}
-      />
-
-      <ComparisonStudioModal
-        isOpen={isCompareStudioOpen}
-        isDarkMode={isDarkMode}
-        items={combinedSourcesList}
-        onClose={() => setIsCompareStudioOpen(false)}
-        onAskAiCompare={(a, b) => {
-          triggerDeepAiExplain(
-            `Compare these two sources deeply and professionally, contrasting evidence quality, protocols, and conclusions:\n1) ${a.title} (${a.journalOrSource}): ${a.snippet}\n2) ${b.title} (${b.journalOrSource}): ${b.snippet}`,
-            `Compare: ${a.journalOrSource} vs ${b.journalOrSource}`
-          );
-        }}
-      />
-
-      <CitationWorkbenchModal
-        isOpen={isCitationWorkbenchOpen}
-        isDarkMode={isDarkMode}
-        items={combinedSourcesList}
-        onClose={() => setIsCitationWorkbenchOpen(false)}
-      />
-
-      <HubSettingsModal
-        isOpen={isSettingsModalOpen}
-        isDarkMode={isDarkMode}
-        onToggleTheme={toggleTheme}
-        onClose={() => setIsSettingsModalOpen(false)}
-        onArchiveUpdated={(msg) => showNotice(msg)}
-      />
-
-      {/* Image Lightbox Modal */}
-      <AnimatePresence>
-        {lightboxImage && (
-          <div
-            onClick={() => setLightboxImage(null)}
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-md cursor-pointer"
-          >
-            <div
-              onClick={(e) => e.stopPropagation()}
-              className={`max-w-2xl w-full rounded-3xl overflow-hidden border shadow-2xl cursor-default ${
-                isDarkMode ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-200 text-slate-900'
-              }`}
-            >
-              <img src={lightboxImage.src} alt={lightboxImage.title} className="w-full max-h-[65vh] object-cover" />
-              <div className="p-5 flex items-start justify-between gap-4">
-                <div>
-                  <h3 className="text-base font-bold">{lightboxImage.title}</h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">{lightboxImage.caption}</p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setLightboxImage(null)}
-                  className="p-2 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                  aria-label="Close image preview"
-                >
-                  <X size={18} />
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-      </AnimatePresence>
-
-      {/* Deep Research Studio Modal */}
-      <AnimatePresence>
-        {isDeepResearchModalOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.96 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.96 }}
-              className={`w-full max-w-4xl max-h-[85dvh] overflow-y-auto rounded-3xl border p-4 sm:p-6 space-y-5 shadow-2xl min-w-0 ${
-                isDarkMode ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-200 text-slate-900'
-              }`}
-            >
-              <div className="flex items-center justify-between pb-4 border-b border-slate-200 dark:border-slate-800">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-10 h-10 rounded-2xl bg-blue-500/10 text-blue-500 flex items-center justify-center">
-                    <Sparkles size={20} />
-                  </div>
-                  <div>
-                    <h3 className="text-lg font-bold tracking-tight">Deep Research Report</h3>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">Multi-source synthesis & evidence review</p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setIsDeepResearchModalOpen(false)}
-                  className="p-2 rounded-full text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                  aria-label="Close Deep Research"
-                >
-                  <X size={18} />
-                </button>
-              </div>
-
-              {isDeepResearchRunning ? (
-                <div className="py-16 flex flex-col items-center justify-center space-y-4">
-                  <DoctorianLoader size={28} label="Conducting Multi-Perspective Deep Research" />
-                  <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm text-center">
-                    Cross-checking independent clinical sources and building structured findings...
-                  </p>
-                </div>
-              ) : deepResearchReport ? (
-                <div className="space-y-6 text-xs sm:text-sm min-w-0">
-                  <div className="p-4 sm:p-5 rounded-2xl bg-blue-500/5 border border-blue-500/20 space-y-2 min-w-0">
-                    <h4 className="font-bold text-sm text-blue-600 dark:text-blue-400">Executive Summary</h4>
-                    <p className="leading-relaxed text-slate-700 dark:text-slate-300 break-words [overflow-wrap:anywhere]">
-                      {cleanAiResponse(deepResearchReport.executiveSummary || '')}
-                    </p>
-                  </div>
-
-                  <div className="space-y-3 min-w-0">
-                    <h4 className="font-bold text-sm">Key Findings</h4>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
-                      {deepResearchReport.keyFindings?.map((kf: string, i: number) => (
-                        <div key={i} className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 flex items-start gap-2.5 min-w-0">
-                          <CheckCircle2 size={16} className="text-emerald-500 shrink-0 mt-0.5" />
-                          <span className="text-slate-700 dark:text-slate-300 min-w-0 flex-1 break-words [overflow-wrap:anywhere]">{cleanAiResponse(kf)}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  {deepResearchReport.contradictions?.length > 0 && (
-                    <div className="p-4 rounded-2xl bg-rose-500/5 border border-rose-500/20 space-y-2 min-w-0">
-                      <div className="flex items-center gap-2 text-rose-600 dark:text-rose-400 font-bold text-xs">
-                        <AlertTriangle size={15} />
-                        <span>Contradictions & Guideline Updates</span>
-                      </div>
-                      <div className="space-y-2">
-                        {deepResearchReport.contradictions.map((c: any, i: number) => (
-                          <div key={i} className="text-xs break-words [overflow-wrap:anywhere]">
-                            <span className="font-bold text-rose-500">{c.claim}:</span>{' '}
-                            <span className="text-slate-700 dark:text-slate-300">{c.explanation}</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="flex items-center justify-between pt-4 border-t border-slate-200 dark:border-slate-800 gap-3 flex-wrap">
-                    <button
-                      type="button"
-                      onClick={() => window.print()}
-                      className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs flex items-center gap-2 cursor-pointer"
-                    >
-                      <Printer size={15} />
-                      <span>Export PDF</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => toggleBookmark(topicLabel || 'Deep Research Report')}
-                      className="px-5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs flex items-center gap-2 cursor-pointer"
-                    >
-                      <Bookmark size={15} />
-                      <span>Save to Library</span>
-                    </button>
-                  </div>
-                </div>
-              ) : null}
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-
-      {/* Detailed Article Dossier Modal */}
-      <AnimatePresence>
-        {isDetailedAnalysisOpen && selectedArticleDossier && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.96 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.96 }}
-              className={`w-full max-w-3xl max-h-[85dvh] overflow-y-auto rounded-3xl border p-4 sm:p-6 space-y-5 shadow-2xl min-w-0 ${
-                isDarkMode ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-200 text-slate-900'
-              }`}
-            >
-              <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800 min-w-0">
-                <div className="min-w-0 flex-1">
-                  <span className="text-xs font-semibold text-blue-600 dark:text-blue-400 break-words">
-                    {selectedArticleDossier.journalOrSource} · {selectedArticleDossier.publicationDate}
-                  </span>
-                  <h3 className="text-lg font-bold tracking-tight mt-1 break-words [overflow-wrap:anywhere]">{selectedArticleDossier.title}</h3>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setIsDetailedAnalysisOpen(false)}
-                  className="p-2 rounded-full text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
-                  aria-label="Close dossier"
-                >
-                  <X size={18} />
-                </button>
-              </div>
-
-              <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-300 break-words [overflow-wrap:anywhere]">
-                {selectedArticleDossier.snippet}
-              </p>
-
-              {selectedArticleDossier.keyTakeaway && (
-                <div className="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 space-y-1 min-w-0">
-                  <div className="text-xs font-bold text-emerald-600 dark:text-emerald-400">Key Takeaway</div>
-                  <p className="text-xs text-slate-800 dark:text-slate-200 break-words [overflow-wrap:anywhere]">{selectedArticleDossier.keyTakeaway}</p>
-                </div>
-              )}
-
-              {selectedArticleDossier.doctorActionStep && (
-                <div className="p-4 rounded-2xl bg-blue-500/10 border border-blue-500/20 space-y-1 min-w-0">
-                  <div className="text-xs font-bold text-blue-600 dark:text-blue-400">Clinical Action Step</div>
-                  <p className="text-xs text-slate-800 dark:text-slate-200 break-words [overflow-wrap:anywhere]">{selectedArticleDossier.doctorActionStep}</p>
-                </div>
-              )}
-
-              <div className="pt-2 flex flex-wrap items-center justify-between gap-2">
-                {selectedArticleDossier.url && (
-                  <a
-                    href={selectedArticleDossier.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold flex items-center gap-1.5"
-                  >
-                    <span>Open Original Reference</span>
-                    <ExternalLink size={13} />
-                  </a>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setIsDetailedAnalysisOpen(false)}
-                  className="px-5 py-2.5 rounded-xl bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-white text-xs font-bold cursor-pointer"
-                >
-                  Close
-                </button>
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-
-      {/* Fact-Checking Modal */}
-      <AnimatePresence>
-        {isFactCheckingModalOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.96 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.96 }}
-              className={`w-full max-w-2xl border rounded-3xl p-6 sm:p-7 shadow-2xl space-y-4 ${
-                isDarkMode ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-200 text-slate-900'
-              }`}
-            >
-              <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
-                <div className="flex items-center gap-2">
-                  <CheckCircle2 size={18} className="text-emerald-500" />
-                  <h3 className="text-base font-bold">Evidence Credibility & Fact Verification</h3>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setIsFactCheckingModalOpen(false)}
-                  className="text-slate-400 hover:text-slate-700 dark:hover:text-white p-1.5 cursor-pointer"
-                >
-                  <X size={16} />
-                </button>
-              </div>
-
-              <div className="space-y-3 text-xs">
-                <div className={`p-3.5 rounded-xl border space-y-1 ${isDarkMode ? 'bg-slate-950/70 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
-                  <div className="font-bold text-emerald-600 dark:text-emerald-400">Statutory Normative Authority</div>
-                  <p className="text-slate-600 dark:text-slate-300">WHO Technical Guidelines and Ministry of Health frameworks hold primary authority classification.</p>
-                </div>
-                <div className={`p-3.5 rounded-xl border space-y-1 ${isDarkMode ? 'bg-slate-950/70 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
-                  <div className="font-bold text-blue-600 dark:text-blue-400">Independent Corroboration</div>
-                  <p className="text-slate-600 dark:text-slate-300">Clinical claims are cross-checked against PubMed, NEJM, and Lancet citations before display.</p>
-                </div>
-                <div className={`p-3.5 rounded-xl border space-y-1 ${isDarkMode ? 'bg-slate-950/70 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
-                  <div className="font-bold text-amber-600 dark:text-amber-400">Date Freshness Audit</div>
-                  <p className="text-slate-600 dark:text-slate-300">Epidemiological guidance and formularies are checked against current 2024–2026 editions.</p>
-                </div>
-              </div>
-
-              <div className="pt-2 flex justify-end">
-                <button
-                  type="button"
-                  onClick={() => setIsFactCheckingModalOpen(false)}
-                  className="px-4 py-2 bg-blue-600 text-white rounded-xl font-bold text-xs cursor-pointer"
-                >
-                  Done
-                </button>
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-
-      {/* Multilingual Modal */}
-      <AnimatePresence>
-        {isMultilingualModalOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.96 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.96 }}
-              className={`w-full max-w-md border rounded-3xl p-6 shadow-2xl space-y-4 ${
-                isDarkMode ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-200 text-slate-900'
-              }`}
-            >
-              <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
-                <div className="flex items-center gap-2">
-                  <Globe size={18} className="text-blue-500" />
-                  <h3 className="text-base font-bold">Multilingual Search Language</h3>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setIsMultilingualModalOpen(false)}
-                  className="text-slate-400 hover:text-slate-700 dark:hover:text-white p-1.5 cursor-pointer"
-                >
-                  <X size={16} />
-                </button>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2 text-xs">
-                {['English', 'Luganda (Oluganda)', 'Swahili (Kiswahili)', 'Ateso', 'Acholi', 'Lango', 'Runyankole', 'Lusoga', 'Arabic', 'French'].map((lang) => (
-                  <button
-                    key={lang}
-                    type="button"
-                    onClick={() => {
-                      setSelectedLanguage(lang);
-                      setIsMultilingualModalOpen(false);
-                      const baseQ = searchQuery.trim() || 'Malaria prevention and treatment guidelines';
-                      void executeSearch(`${baseQ} in ${lang}`, 'all', activeHubSection === 'home' ? 'web' : activeHubSection);
-                    }}
-                    className={`p-3 rounded-xl border text-left font-bold transition-all cursor-pointer ${
-                      selectedLanguage === lang
-                        ? 'bg-blue-600 text-white border-blue-500'
-                        : isDarkMode ? 'bg-slate-800/80 border-slate-700 text-slate-300 hover:bg-slate-800' : 'bg-slate-50 border-slate-200 text-slate-800 hover:border-blue-400'
-                    }`}
-                  >
-                    {lang}
-                  </button>
-                ))}
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-
-      {/* Offline Personal Library Modal */}
-      <AnimatePresence>
-        {isOfflineLibraryModalOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.96 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.96 }}
-              className={`w-full max-w-xl border rounded-3xl p-6 shadow-2xl space-y-4 ${
-                isDarkMode ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-200 text-slate-900'
-              }`}
-            >
-              <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
-                <div className="flex items-center gap-2">
-                  <Download size={18} className="text-cyan-500" />
-                  <h3 className="text-base font-bold">Personal Knowledge Library (Offline)</h3>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setIsOfflineLibraryModalOpen(false)}
-                  className="text-slate-400 hover:text-slate-700 dark:hover:text-white p-1.5 cursor-pointer"
-                >
-                  <X size={16} />
-                </button>
-              </div>
-
-              <div className="space-y-2 text-xs">
-                <div className={`p-3 rounded-xl border flex items-center justify-between ${isDarkMode ? 'bg-slate-950/80 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
-                  <span>Pre-Indexed Clinical Guidelines (WHO & UCG)</span>
-                  <span className="font-mono text-emerald-500 font-bold">140+ Topics Ready</span>
-                </div>
-                <div className={`p-3 rounded-xl border flex items-center justify-between ${isDarkMode ? 'bg-slate-950/80 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
-                  <span>Saved Searches & Dossiers</span>
-                  <span className="font-mono text-cyan-500 font-bold">{savedArticles.length} Saved</span>
-                </div>
-              </div>
-
-              <div className="pt-2 flex justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsOfflineLibraryModalOpen(false);
-                    setIsSettingsModalOpen(true);
-                  }}
-                  className="px-4 py-2 bg-slate-200 dark:bg-slate-800 rounded-xl font-bold text-xs cursor-pointer"
-                >
-                  Manage Offline Sync
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIsOfflineLibraryModalOpen(false)}
-                  className="px-4 py-2 bg-blue-600 text-white rounded-xl font-bold text-xs cursor-pointer"
-                >
-                  Done
-                </button>
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-
-      {/* Attachment / Lens Scan Upload Modal */}
-      <AnimatePresence>
-        {isAttachmentModalOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.96 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.96 }}
-              className={`w-full max-w-lg border rounded-3xl p-6 shadow-2xl space-y-4 ${
-                isDarkMode ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-200 text-slate-900'
-              }`}
-            >
-              <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
-                <div className="flex items-center gap-2">
-                  <Paperclip size={18} className="text-blue-500" />
-                  <h3 className="text-base font-bold">Visual Lens & Document Analyzer</h3>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setIsAttachmentModalOpen(false)}
-                  className="text-slate-400 hover:text-slate-700 dark:hover:text-white p-1.5 cursor-pointer"
-                >
-                  <X size={16} />
-                </button>
-              </div>
-
-              <div className={`p-6 border-2 border-dashed rounded-2xl text-center space-y-3 ${
-                isDarkMode ? 'border-slate-700 bg-slate-950/40' : 'border-slate-300 bg-slate-50'
-              }`}>
-                <Upload size={30} className="mx-auto text-blue-500" />
-                <p className="text-xs text-slate-600 dark:text-slate-300 font-medium">
-                  Upload a lab report, text note, PDF, or medical image for automated synthesis
-                </p>
-                <input
-                  type="file"
-                  accept=".pdf,.txt,.docx,image/*"
-                  onChange={handleFileUpload}
-                  className="text-xs text-slate-500 file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-blue-600 file:text-white hover:file:bg-blue-500 cursor-pointer"
-                />
-              </div>
-
-              {analyzingDoc && (
-                <div className="py-4 flex items-center justify-center gap-2 text-xs text-slate-500">
-                  <DoctorianLoader size={18} />
-                  <span>Analyzing document contents...</span>
-                </div>
-              )}
-
-              {uploadedDocument?.analysis && (
-                <div className={`p-4 rounded-xl border text-xs space-y-2 ${
-                  isDarkMode ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'
-                }`}>
-                  <div className="font-bold text-blue-500">Analysis: {uploadedDocument.filename}</div>
-                  <p className="text-slate-700 dark:text-slate-300">{uploadedDocument.analysis.summary}</p>
-                </div>
-              )}
-
-              <div className="pt-2 flex justify-end">
-                <button
-                  type="button"
-                  onClick={() => setIsAttachmentModalOpen(false)}
-                  className="px-4 py-2 bg-blue-600 text-white rounded-xl font-bold text-xs cursor-pointer"
-                >
-                  Close
-                </button>
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-
-      {/* Floating On-Demand Deep AI Assistant (Silently Monitors Searches & In-App Reader) */}
-      <SearchHubAiAssistant
-        currentQuery={topicLabel}
-        isOnline={networkOnline}
-        topResults={allDisplayedItems}
-        aiOverviewSummary={aiAnswerParagraph}
-        monitoredSearches={monitoredSearches}
-        monitoredPages={monitoredPages}
-        silentMonitorEnabled={silentMonitorEnabled}
-        pendingExplainRequest={pendingAiExplainRequest}
-        externalOpenSignal={aiAssistantOpenSignal}
-        onRunSearch={(q) => void executeSearch(q, 'all', 'web')}
-        onOpenArticle={(art) => openArticleInAppViewer(art)}
-        onGenerateIllustration={(topic) => {
-          void executeSearch(topic || topicLabel, 'all', 'images', 'images');
-        }}
-      />
+      {/* Local Ollama Setup Wizard (Lazy-loaded on demand) */}
+      {ollamaOpen && (
+        <Suspense fallback={null}>
+          <LocalAISetupWizard isOpen={ollamaOpen} onClose={() => setOllamaOpen(false)} />
+        </Suspense>
+      )}
     </div>
   );
-};
+});
+
+ResearchEngine.displayName = 'ResearchEngine';
 
 export default ResearchEngine;

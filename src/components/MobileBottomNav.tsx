@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, Suspense } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Home,
@@ -32,10 +32,13 @@ import {
   Compass,
   Languages
 } from 'lucide-react';
-import { AndroidAppButtons, CLINICAL_MODULES_REGISTRY } from './AndroidAppButtons';
 import { useAppLanguage, SUPPORTED_LANGUAGES, normalizeLanguageCode, setAppLanguage } from '../utils/translations';
 import { getInstalledPackageSummary } from '../utils/offlinePackageBuilder';
 import type { User } from '../api';
+
+const LazyAndroidAppButtons = React.lazy(() =>
+  import('./AndroidAppButtons').then((m) => ({ default: m.AndroidAppButtons }))
+);
 
 interface MobileBottomNavProps {
   currentView: string;
@@ -214,7 +217,7 @@ export function isAndroidOrTabletDevice(): boolean {
   return typeof window !== 'undefined';
 }
 
-export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
+export const MobileBottomNav: React.FC<MobileBottomNavProps> = React.memo(({
   currentView,
   onNavigate,
   user,
@@ -238,17 +241,10 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
 }) => {
   const [, , t] = useAppLanguage();
   const [isSwitcherOpen, setIsSwitcherOpen] = useState(false);
-  const [appCardMode, setAppCardMode] = useState<'grid' | 'detailed'>('grid');
-  const [drawerCategory, setDrawerCategory] = useState<'all' | 'triage' | 'telemetry' | 'diagnostics' | 'records'>('all');
-  const [searchQuery, setSearchQuery] = useState('');
   const installedSummary = useMemo(() => getInstalledPackageSummary(), [isSwitcherOpen]);
 
   useEffect(() => {
-    const openAppsCard = (e: Event) => {
-      const detail = (e as CustomEvent)?.detail;
-      if (detail?.mode === 'detailed' || detail?.mode === 'grid') {
-        setAppCardMode(detail.mode);
-      }
+    const openAppsCard = () => {
       setIsSwitcherOpen(true);
     };
     const closeAppsCard = () => setIsSwitcherOpen(false);
@@ -271,25 +267,12 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
 
   const closeSheetAndRun = (fn?: () => void) => {
     setIsSwitcherOpen(false);
-    setSearchQuery('');
     fn?.();
   };
 
-  const filteredModules = CLINICAL_MODULES_REGISTRY.filter((btn) => {
-    if (drawerCategory !== 'all' && btn.category !== drawerCategory) return false;
-    if (!searchQuery.trim()) return true;
-    const q = searchQuery.toLowerCase().trim();
-    return (
-      btn.label.toLowerCase().includes(q) ||
-      t(btn.label).toLowerCase().includes(q) ||
-      btn.subtitle.toLowerCase().includes(q) ||
-      btn.categoryLabel.toLowerCase().includes(q)
-    );
-  });
-
   return (
     <>
-      {/* Expandable Modern App Menu Sheet */}
+      {/* Expandable Modern Detailed App Menu Sheet */}
       <AnimatePresence>
         {isSwitcherOpen && (
           <motion.div
@@ -297,23 +280,20 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            onClick={() => {
-              setIsSwitcherOpen(false);
-              setSearchQuery('');
-            }}
-            className="fixed inset-0 z-[135] bg-slate-900/55 backdrop-blur-xs cursor-pointer"
+            onClick={() => setIsSwitcherOpen(false)}
+            className="fixed inset-0 z-[135] bg-slate-900/55 backdrop-blur-[2px] cursor-pointer"
           />
         )}
         {isSwitcherOpen && (
           <motion.div
             key="switcher-bottom-card"
-            initial={{ opacity: 0, y: 24, scale: 0.98 }}
+            initial={{ opacity: 0, y: 20, scale: 0.985 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 20, scale: 0.98, transition: { duration: 0.16 } }}
-            transition={{ type: 'spring', damping: 28, stiffness: 320 }}
+            exit={{ opacity: 0, y: 16, scale: 0.985, transition: { duration: 0.14 } }}
+            transition={{ type: 'spring', damping: 30, stiffness: 360 }}
             className="fixed inset-x-0 bottom-[calc(62px+env(safe-area-inset-bottom,0px))] sm:bottom-[84px] z-[138] pointer-events-none flex flex-col items-center justify-end px-2 sm:px-6"
           >
-            <div className="pointer-events-auto w-full max-w-4xl mx-auto rounded-3xl bg-gradient-to-b from-white/98 via-slate-50/98 to-white/98 dark:from-[#162746]/98 dark:via-[#111e38]/98 dark:to-[#0c162b]/98 border border-slate-200/90 dark:border-cyan-400/30 p-4 sm:p-5 shadow-[0_20px_60px_rgba(15,23,42,0.22)] dark:shadow-[0_28px_80px_rgba(0,0,0,0.65),0_0_35px_-5px_rgba(6,182,212,0.2)] max-h-[80dvh] flex flex-col overflow-hidden text-slate-900 dark:text-slate-100 backdrop-blur-2xl">
+            <div className="pointer-events-auto w-full max-w-4xl mx-auto rounded-3xl bg-gradient-to-b from-white/98 via-slate-50/98 to-white/98 dark:from-[#162746]/98 dark:via-[#111e38]/98 dark:to-[#0c162b]/98 border border-slate-200/90 dark:border-cyan-400/30 p-4 sm:p-5 shadow-[0_20px_60px_rgba(15,23,42,0.22)] dark:shadow-[0_28px_80px_rgba(0,0,0,0.65),0_0_35px_-5px_rgba(6,182,212,0.2)] max-h-[82dvh] flex flex-col overflow-hidden text-slate-900 dark:text-slate-100 backdrop-blur-md">
               {/* Drag Affordance */}
               <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-cyan-500/40 mx-auto mb-3 shrink-0" />
 
@@ -372,10 +352,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
                   )}
                   <button
                     type="button"
-                    onClick={() => {
-                      setIsSwitcherOpen(false);
-                      setSearchQuery('');
-                    }}
+                    onClick={() => setIsSwitcherOpen(false)}
                     className="min-h-[38px] min-w-[38px] rounded-xl bg-slate-100 dark:bg-[#223456] hover:bg-slate-200 dark:hover:bg-[#2b4068] border border-slate-200 dark:border-slate-600/70 text-slate-700 dark:text-slate-100 flex items-center justify-center cursor-pointer transition-colors"
                     aria-label={t('Close')}
                   >
@@ -483,30 +460,10 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
                   </div>
 
                   <div className="flex items-center gap-2">
-                    <div className="inline-flex items-center p-0.5 rounded-xl bg-slate-200/70 dark:bg-[#162238] border border-slate-200 dark:border-slate-700/60">
-                      <button
-                        type="button"
-                        onClick={() => setAppCardMode('grid')}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                          appCardMode === 'grid'
-                            ? 'bg-white dark:bg-[#23365a] text-slate-900 dark:text-white shadow-xs'
-                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                        }`}
-                      >
-                        {t('Grid')}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setAppCardMode('detailed')}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                          appCardMode === 'detailed'
-                            ? 'bg-white dark:bg-[#23365a] text-slate-900 dark:text-white shadow-xs'
-                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                        }`}
-                      >
-                        {t('Detailed')}
-                      </button>
-                    </div>
+                    <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-cyan-500/10 border border-cyan-500/25 text-[11px] font-semibold text-cyan-700 dark:text-cyan-300">
+                      <Layers size={12} />
+                      <span>{t('Detailed Menu')}</span>
+                    </span>
 
                     {user && user.role !== 'guest' && onLogout ? (
                       <button
@@ -531,115 +488,26 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
                 </div>
               </div>
 
-              {/* Tier 3: Search & Category Filters (Grid View) */}
-              {appCardMode === 'grid' && (
-                <div className="space-y-2.5 mb-3 shrink-0">
-                  <div className="relative">
-                    <Search size={14} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-                    <input
-                      type="text"
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder={t(`Filter all ${CLINICAL_MODULES_REGISTRY.length} clinical apps & tools...`)}
-                      className="w-full pl-9 pr-9 py-2 rounded-xl bg-slate-100/90 dark:bg-[#1e2e4e] border border-slate-200 dark:border-slate-600/70 text-xs font-medium text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-blue-500"
-                    />
-                    {searchQuery && (
-                      <button
-                        type="button"
-                        onClick={() => setSearchQuery('')}
-                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
-                        aria-label="Clear search"
-                      >
-                        <X size={14} />
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-                    {([
-                      { id: 'all', label: `All (${CLINICAL_MODULES_REGISTRY.length})` },
-                      { id: 'triage', label: 'Triage & Chat' },
-                      { id: 'telemetry', label: 'Telemetry' },
-                      { id: 'diagnostics', label: 'Diagnostics' },
-                      { id: 'records', label: 'Records & Tools' }
-                    ] as const).map((cat) => (
-                      <button
-                        key={cat.id}
-                        type="button"
-                        onClick={() => setDrawerCategory(cat.id)}
-                        className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                          drawerCategory === cat.id
-                            ? 'bg-blue-600 text-white shadow-xs'
-                            : 'bg-slate-100 dark:bg-[#1e2e4e] text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                        }`}
-                      >
-                        {t(cat.label)}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* App Directory Content */}
+              {/* Detailed Clinical Menu Directory */}
               <div className="flex-1 overflow-y-auto custom-scrollbar pr-0.5">
-                {appCardMode === 'detailed' ? (
-                  <AndroidAppButtons
+                <Suspense
+                  fallback={
+                    <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5 py-2">
+                      {Array.from({ length: 8 }).map((_, idx) => (
+                        <div
+                          key={idx}
+                          className="h-[108px] rounded-2xl bg-slate-100 dark:bg-[#192848] animate-pulse border border-slate-200/70 dark:border-slate-700/60"
+                        />
+                      ))}
+                    </div>
+                  }
+                >
+                  <LazyAndroidAppButtons
                     currentView={currentView}
                     onNavigate={(viewId) => onNavigate(viewId)}
-                    onItemClick={() => {
-                      setIsSwitcherOpen(false);
-                      setSearchQuery('');
-                    }}
+                    onItemClick={() => setIsSwitcherOpen(false)}
                   />
-                ) : filteredModules.length === 0 ? (
-                  <div className="py-10 text-center space-y-2">
-                    <p className="text-sm font-semibold text-slate-600 dark:text-slate-300">
-                      No matching modules for &ldquo;{searchQuery}&rdquo;
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSearchQuery('');
-                        setDrawerCategory('all');
-                      }}
-                      className="px-3.5 py-1.5 rounded-xl bg-blue-600 text-white text-xs font-semibold cursor-pointer"
-                    >
-                      Reset Filters
-                    </button>
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-3 min-[430px]:grid-cols-4 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-7 gap-2 py-0.5">
-                    {filteredModules.map((btn) => {
-                      const isActive = currentView === btn.id;
-                      const IconComp = btn.icon;
-                      return (
-                        <button
-                          key={`bottom-app-${btn.id}`}
-                          type="button"
-                          onClick={() => {
-                            onNavigate(btn.id);
-                            setIsSwitcherOpen(false);
-                            setSearchQuery('');
-                          }}
-                          className={`flex flex-col items-center justify-center p-2.5 rounded-2xl border transition-all cursor-pointer select-none min-h-[82px] ${
-                            isActive
-                              ? 'bg-blue-500/12 border-blue-500 text-blue-700 dark:text-cyan-300'
-                              : 'bg-slate-50/90 dark:bg-[#1e2e4e]/85 hover:bg-slate-100 dark:hover:bg-[#25385e] border-slate-200/80 dark:border-slate-700/70 text-slate-700 dark:text-slate-200'
-                          }`}
-                        >
-                          <div
-                            className={`w-10 h-10 rounded-xl bg-gradient-to-tr ${btn.theme.iconGradient} text-white flex items-center justify-center shadow-xs mb-1.5 shrink-0`}
-                          >
-                            <IconComp size={18} />
-                          </div>
-                          <span className="text-[11px] font-semibold text-center leading-tight line-clamp-2 w-full">
-                            {t(btn.label)}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
+                </Suspense>
               </div>
             </div>
           </motion.div>
@@ -823,4 +691,4 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
       </nav>
     </>
   );
-};
+});

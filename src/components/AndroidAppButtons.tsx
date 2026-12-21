@@ -987,12 +987,36 @@ interface AndroidAppButtonsProps {
   onItemClick?: () => void;
 }
 
+const CLINICAL_CATEGORY_OPTIONS: { id: ClinicalCategory; label: string; count: number }[] = [
+  { id: 'all', label: 'All Modules', count: CLINICAL_MODULES_REGISTRY.length },
+  {
+    id: 'triage',
+    label: 'Triage & Care',
+    count: CLINICAL_MODULES_REGISTRY.filter((m) => m.category === 'triage').length,
+  },
+  {
+    id: 'telemetry',
+    label: 'Bio-Telemetry',
+    count: CLINICAL_MODULES_REGISTRY.filter((m) => m.category === 'telemetry').length,
+  },
+  {
+    id: 'diagnostics',
+    label: 'Diagnostics & Lab',
+    count: CLINICAL_MODULES_REGISTRY.filter((m) => m.category === 'diagnostics').length,
+  },
+  {
+    id: 'records',
+    label: 'Vault & Records',
+    count: CLINICAL_MODULES_REGISTRY.filter((m) => m.category === 'records').length,
+  },
+];
+
 /**
  * AndroidAppButtons:
- * Renders clinical modules with ultra-modern transparent button backgrounds,
- * vibrant squircle icons, real-time intelligence telemetry tags, and responsive two-column grid.
+ * Renders clinical modules in the Detailed Menu View with vibrant squircle icons,
+ * real-time intelligence telemetry tags, and responsive multi-column layout.
  */
-export const AndroidAppButtons: React.FC<AndroidAppButtonsProps> = ({
+export const AndroidAppButtons: React.FC<AndroidAppButtonsProps> = React.memo(({
   currentView,
   onNavigate,
   onItemClick,
@@ -1077,29 +1101,7 @@ export const AndroidAppButtons: React.FC<AndroidAppButtonsProps> = ({
     }
   }, [currentView]);
 
-  const categories: { id: ClinicalCategory; label: string; count: number }[] = [
-    { id: 'all', label: 'All Modules', count: CLINICAL_MODULES_REGISTRY.length },
-    {
-      id: 'triage',
-      label: 'Triage & Care',
-      count: CLINICAL_MODULES_REGISTRY.filter((m) => m.category === 'triage').length,
-    },
-    {
-      id: 'telemetry',
-      label: 'Bio-Telemetry',
-      count: CLINICAL_MODULES_REGISTRY.filter((m) => m.category === 'telemetry').length,
-    },
-    {
-      id: 'diagnostics',
-      label: 'Diagnostics & Lab',
-      count: CLINICAL_MODULES_REGISTRY.filter((m) => m.category === 'diagnostics').length,
-    },
-    {
-      id: 'records',
-      label: 'Vault & Records',
-      count: CLINICAL_MODULES_REGISTRY.filter((m) => m.category === 'records').length,
-    },
-  ];
+  const categories = CLINICAL_CATEGORY_OPTIONS;
 
   return (
     <div className="w-full space-y-3.5 select-none pb-3">
@@ -1276,20 +1278,12 @@ export const AndroidAppButtons: React.FC<AndroidAppButtonsProps> = ({
                       handleSelect(btn.id);
                     }
                   }}
-                  className={`w-full min-h-[104px] sm:min-h-[112px] p-2.5 sm:p-3 rounded-2xl text-left transition-all duration-200 active:scale-[0.96] flex flex-col justify-between relative overflow-hidden group cursor-pointer border-2 border-b-[3px] select-none ${
+                  className={`w-full min-h-[104px] sm:min-h-[112px] p-2.5 sm:p-3 rounded-2xl text-left transition-all duration-150 active:scale-[0.97] flex flex-col justify-between relative overflow-hidden group cursor-pointer border-2 border-b-[3px] select-none ${
                     isActive
                       ? 'bg-cyan-500/20 border-cyan-500 dark:border-cyan-400 shadow-[0_6px_16px_rgba(0,210,255,0.25)]'
                       : 'bg-white/95 dark:bg-[#0a1a3a]/90 hover:bg-slate-50 dark:hover:bg-[#0f244e] border-slate-200 dark:border-blue-800/70 hover:border-cyan-500/70 dark:hover:border-cyan-400/70 shadow-sm dark:shadow-md'
                   }`}
                 >
-                  {/* Ambient Subtle Radial Highlight on Hover */}
-                  <div
-                    className={`absolute -right-6 -bottom-6 w-20 h-20 rounded-full blur-2xl pointer-events-none transition-opacity duration-300 ${
-                      isActive
-                        ? 'opacity-40 bg-blue-500 dark:bg-blue-400'
-                        : 'opacity-0 group-hover:opacity-25 bg-current text-' + btn.theme.accentColor + '-500'
-                    }`}
-                  />
 
                   {/* Top Row: Squircle Icon & Badge / Active Status */}
                   <div className="flex items-start justify-between gap-1.5 w-full relative z-10">
@@ -1504,4 +1498,4 @@ export const AndroidAppButtons: React.FC<AndroidAppButtonsProps> = ({
       </AnimatePresence>
     </div>
   );
-};
+});

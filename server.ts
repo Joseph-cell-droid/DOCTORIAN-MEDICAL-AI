@@ -4751,7 +4751,7 @@ const RESEARCH_DOSSIER_CACHE_TTL_MS = 15 * 60 * 1000;
 const researchDossierCache = new Map<string, { expiresAt: number; data: any }>();
 const researchDossierInFlight = new Map<string, Promise<any>>();
 
-function pruneTtlCache(cache: Map<string, { expiresAt: number; data: any }>, maxSize: number) {
+function pruneTtlCache<T extends { expiresAt: number }>(cache: Map<string, T>, maxSize: number) {
   const now = Date.now();
   for (const [k, v] of cache.entries()) {
     if (v.expiresAt <= now) cache.delete(k);
@@ -4763,21 +4763,178 @@ function pruneTtlCache(cache: Map<string, { expiresAt: number; data: any }>, max
   }
 }
 
+type SearchSourceCategory = 'web' | 'news' | 'academic' | 'books_archive' | 'tech' | 'reference' | 'clinical';
+
 type MultiSourceWebResult = {
   title: string;
   url: string;
   snippet: string;
   domain: string;
   sourceProvider: string;
+  sourceCategory?: SearchSourceCategory;
   publicationDate?: string;
+  thumbnailUrl?: string;
+  videoDuration?: string;
+  citationsCount?: number;
+  starsCount?: number;
+  openAccess?: boolean;
+  isLiveFeed?: boolean;
 };
 
-async function fetchWikipediaResults(cleanQuery: string): Promise<MultiSourceWebResult[]> {
+const searchPoolCache = new Map<
+  string,
+  {
+    expiresAt: number;
+    query: string;
+    scopeFilter: string;
+    results: Array<MultiSourceWebResult & { sourceType: SearchSourceTier }>;
+    images: any[];
+    sourceBreakdown: string[];
+    categoryCounts: Record<string, number>;
+  }
+>();
+
+function stripXmlTagsAndCdata(raw: string): string {
+  return decodeHtmlEntities(
+    String(raw || '')
+      .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+  );
+}
+
+function formatRelativeOrShortDate(dateInput?: string | number): string {
+  if (!dateInput) return 'Live';
+  const ms = typeof dateInput === 'number' ? dateInput * 1000 : Date.parse(String(dateInput));
+  if (!Number.isFinite(ms)) return String(dateInput).slice(0, 16);
+  const diffMin = Math.round((Date.now() - ms) / 60000);
+  if (diffMin >= 0 && diffMin < 60) return `${Math.max(1, diffMin)}m ago`;
+  const diffHr = Math.round(diffMin / 60);
+  if (diffHr >= 1 && diffHr < 48) return `${diffHr}h ago`;
+  const diffDays = Math.round(diffHr / 24);
+  if (diffDays >= 2 && diffDays <= 30) return `${diffDays}d ago`;
+  return new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+function tryComputeInstantAnswer(cleanQuery: string): string | null {
+  const q = cleanQuery.trim();
+  if (/^[\d\s+\-*/().%]+$/.test(q) && /[+\-*/]/.test(q) && q.length <= 48) {
+    try {
+      const sanitized = q.replace(/[^0-9+\-*/().% ]/g, '');
+      const val = Function(`"use strict"; return (${sanitized});`)();
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        const formatted = Number.isInteger(val) ? String(val) : Number(val.toFixed(4)).toString();
+        return `**Instant Calculation:** \`${q}\` = **${formatted}**`;
+      }
+    } catch {}
+  }
+
+  const tempMatch = q.match(/^(-?\d+(?:\.\d+)?)\s*(?:deg|°)?\s*(c|celsius|f|fahrenheit)\s*(?:to|in)\s*(c|celsius|f|fahrenheit)$/i);
+  if (tempMatch) {
+    const val = parseFloat(tempMatch[1]);
+    const fromC = tempMatch[2].toLowerCase().startsWith('c');
+    const toC = tempMatch[3].toLowerCase().startsWith('c');
+    if (fromC && !toC) {
+      return `**Instant Conversion:** **${val} °C** = **${((val * 9) / 5 + 32).toFixed(1)} °F**`;
+    }
+    if (!fromC && toC) {
+      return `**Instant Conversion:** **${val} °F** = **${(((val - 32) * 5) / 9).toFixed(1)} °C**`;
+    }
+  }
+
+  const weightMatch = q.match(/^(\d+(?:\.\d+)?)\s*(kg|kgs|kilograms?|lbs?|pounds?)\s*(?:to|in)\s*(kg|kgs|kilograms?|lbs?|pounds?)$/i);
+  if (weightMatch) {
+    const val = parseFloat(weightMatch[1]);
+    const fromKg = weightMatch[2].toLowerCase().startsWith('k');
+    const toKg = weightMatch[3].toLowerCase().startsWith('k');
+    if (fromKg && !toKg) return `**Instant Conversion:** **${val} kg** = **${(val * 2.20462).toFixed(2)} lbs**.`;
+    if (!fromKg && toKg) return `**Instant Conversion:** **${val} lbs** = **${(val / 2.20462).toFixed(2)} kg**.`;
+  }
+
+  const distMatch = q.match(/^(\d+(?:\.\d+)?)\s*(km|kilometers?|mi|miles?)\s*(?:to|in)\s*(km|kilometers?|mi|miles?)$/i);
+  if (distMatch) {
+    const val = parseFloat(distMatch[1]);
+    const fromKm = distMatch[2].toLowerCase().startsWith('k');
+    const toKm = distMatch[3].toLowerCase().startsWith('k');
+    if (fromKm && !toKm) return `**Instant Conversion:** **${val} km** = **${(val * 0.621371).toFixed(2)} miles**.`;
+    if (!fromKm && toKm) return `**Instant Conversion:** **${val} miles** = **${(val / 0.621371).toFixed(2)} km**.`;
+  }
+
+  const bmiMatch = q.match(/\bbmi\b.*?(\d+(?:\.\d+)?)\s*kg.*?(\d+(?:\.\d+)?)\s*(cm|m)\b/i);
+  if (bmiMatch) {
+    const kg = parseFloat(bmiMatch[1]);
+    const hRaw = parseFloat(bmiMatch[2]);
+    const m = bmiMatch[3].toLowerCase() === 'cm' ? hRaw / 100 : hRaw;
+    if (m > 0.4 && m < 2.6 && kg > 5 && kg < 400) {
+      const bmi = kg / (m * m);
+      const cat = bmi < 18.5 ? 'Underweight' : bmi < 25 ? 'Normal range' : bmi < 30 ? 'Overweight' : 'Obesity';
+      return `**Instant BMI Calculation:** **${bmi.toFixed(1)} kg/m²** (**${cat}**) for ${kg} kg at ${m.toFixed(2)} m.`;
+    }
+  }
+  return null;
+}
+
+async function fetchDuckDuckGoInstant(cleanQuery: string): Promise<MultiSourceWebResult[]> {
   try {
-    const url = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(cleanQuery)}&srlimit=4&utf8=&format=json`;
+    const url = `https://api.duckduckgo.com/?q=${encodeURIComponent(cleanQuery)}&format=json&no_html=1&skip_disambig=1`;
     const r = await fetch(url, {
-      headers: { 'User-Agent': 'DoctorianResearchSearch/2.0', Accept: 'application/json' },
-      signal: AbortSignal.timeout(1300)
+      headers: { 'User-Agent': 'DoctorianWorldSearch/4.0', Accept: 'application/json' },
+      signal: AbortSignal.timeout(1050)
+    });
+    if (!r.ok) return [];
+    const data = (await r.json()) as any;
+    const out: MultiSourceWebResult[] = [];
+    if (data?.AbstractURL && (data?.Heading || data?.AbstractText)) {
+      let domain = 'duckduckgo.com';
+      try {
+        domain = new URL(data.AbstractURL).hostname.replace(/^www\./, '');
+      } catch {}
+      out.push({
+        title: String(data.Heading || cleanQuery).trim(),
+        url: String(data.AbstractURL),
+        snippet: String(data.AbstractText || `Global web overview via ${data.AbstractSource || domain}.`).slice(0, 240),
+        domain,
+        sourceProvider: String(data.AbstractSource || 'Web Knowledge'),
+        sourceCategory: 'web',
+        publicationDate: 'Live Web',
+        isLiveFeed: true
+      });
+    }
+    const topics: any[] = Array.isArray(data?.RelatedTopics) ? data.RelatedTopics : [];
+    for (const tp of topics) {
+      if (out.length >= 5) break;
+      const firstUrl = tp?.FirstURL;
+      const text = tp?.Text;
+      if (firstUrl && text && /^https?:\/\//i.test(firstUrl)) {
+        let domain = 'duckduckgo.com';
+        try {
+          domain = new URL(firstUrl).hostname.replace(/^www\./, '');
+        } catch {}
+        out.push({
+          title: String(text).split(' - ')[0].slice(0, 110).trim(),
+          url: String(firstUrl),
+          snippet: String(text).slice(0, 220),
+          domain,
+          sourceProvider: 'DuckDuckGo Web Index',
+          sourceCategory: 'web',
+          publicationDate: 'Live Web',
+          isLiveFeed: true
+        });
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+async function fetchWikipediaResults(cleanQuery: string, limit = 5): Promise<MultiSourceWebResult[]> {
+  try {
+    const url = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(cleanQuery)}&srlimit=${limit}&utf8=&format=json`;
+    const r = await fetch(url, {
+      headers: { 'User-Agent': 'DoctorianWorldSearch/4.0', Accept: 'application/json' },
+      signal: AbortSignal.timeout(1200)
     });
     if (!r.ok) return [];
     const data = (await r.json()) as any;
@@ -4787,12 +4944,14 @@ async function fetchWikipediaResults(cleanQuery: string): Promise<MultiSourceWeb
       const rawSnippet = String(row?.snippet || '').replace(/<[^>]+>/g, ' ');
       const cleanSnippet = decodeHtmlEntities(rawSnippet);
       return {
-        title: `${cleanTitle} — Encyclopedia Reference`,
+        title: cleanTitle,
         url: `https://en.wikipedia.org/wiki/${encodeURIComponent(cleanTitle.replace(/\s+/g, '_'))}`,
-        snippet: cleanSnippet ? `${cleanSnippet}...` : `Encyclopedic entry covering ${cleanTitle}.`,
+        snippet: cleanSnippet ? `${cleanSnippet}...` : `World encyclopedia overview covering ${cleanTitle}.`,
         domain: 'en.wikipedia.org',
         sourceProvider: 'Wikipedia',
-        publicationDate: 'Live Encyclopedia'
+        sourceCategory: 'reference',
+        publicationDate: formatRelativeOrShortDate(row?.timestamp),
+        isLiveFeed: true
       };
     });
   } catch {
@@ -4800,21 +4959,488 @@ async function fetchWikipediaResults(cleanQuery: string): Promise<MultiSourceWeb
   }
 }
 
+async function fetchWikidataEntities(cleanQuery: string, limit = 4): Promise<MultiSourceWebResult[]> {
+  try {
+    const url = `https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${encodeURIComponent(cleanQuery)}&language=en&format=json&limit=${limit}`;
+    const r = await fetch(url, {
+      headers: { 'User-Agent': 'DoctorianWorldSearch/4.0', Accept: 'application/json' },
+      signal: AbortSignal.timeout(1100)
+    });
+    if (!r.ok) return [];
+    const data = (await r.json()) as any;
+    const rows: any[] = Array.isArray(data?.search) ? data.search : [];
+    return rows
+      .filter((row) => row?.concepturi || row?.url)
+      .map((row) => {
+        const entityUrl = String(row?.concepturi || `https://www.wikidata.org/wiki/${row?.id}`).replace(/^http:/, 'https:');
+        return {
+          title: `${String(row?.label || cleanQuery).trim()} — Structured Entity`,
+          url: entityUrl,
+          snippet: String(row?.description || 'Structured global knowledge graph entity on Wikidata.').trim(),
+          domain: 'wikidata.org',
+          sourceProvider: 'Wikidata Graph',
+          sourceCategory: 'reference',
+          publicationDate: 'Knowledge Graph',
+          isLiveFeed: true
+        };
+      });
+  } catch {
+    return [];
+  }
+}
+
+async function fetchGoogleNewsRss(cleanQuery: string, limit = 8): Promise<MultiSourceWebResult[]> {
+  try {
+    const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(cleanQuery)}&hl=en-US&gl=US&ceid=US:en`;
+    const r = await fetch(rssUrl, {
+      headers: {
+        'User-Agent': 'DoctorianWorldSearch/4.0 (+https://doctorian.ai)',
+        Accept: 'application/rss+xml, application/xml, text/xml'
+      },
+      signal: AbortSignal.timeout(1350)
+    });
+    if (!r.ok) return [];
+    const xml = await r.text();
+    const items: MultiSourceWebResult[] = [];
+    const itemRegex = /<item>([\s\S]*?)<\/item>/gi;
+    let match: RegExpExecArray | null;
+    while ((match = itemRegex.exec(xml)) !== null && items.length < limit) {
+      const block = match[1];
+      const rawTitle = block.match(/<title>([\s\S]*?)<\/title>/i)?.[1] || '';
+      const rawLink = block.match(/<link>([\s\S]*?)<\/link>/i)?.[1] || '';
+      const rawPubDate = block.match(/<pubDate>([\s\S]*?)<\/pubDate>/i)?.[1] || '';
+      const sourceMatch = block.match(/<source(?:\s+url="([^"]*)")?>([\s\S]*?)<\/source>/i);
+      const sourceUrl = sourceMatch?.[1] || '';
+      const sourceName = stripXmlTagsAndCdata(sourceMatch?.[2] || '') || 'World News';
+
+      let title = stripXmlTagsAndCdata(rawTitle);
+      if (sourceName && title.endsWith(` - ${sourceName}`)) {
+        title = title.slice(0, -(` - ${sourceName}`.length)).trim();
+      }
+      const link = stripXmlTagsAndCdata(rawLink);
+      if (!title || !link || !/^https?:\/\//i.test(link)) continue;
+
+      let publisherDomain = 'news.google.com';
+      try {
+        publisherDomain = new URL(sourceUrl || link).hostname.replace(/^www\./, '');
+      } catch {}
+
+      items.push({
+        title,
+        url: link,
+        snippet: `Live news from ${sourceName} (${publisherDomain}).`,
+        domain: publisherDomain,
+        sourceProvider: sourceName,
+        sourceCategory: 'news',
+        publicationDate: formatRelativeOrShortDate(stripXmlTagsAndCdata(rawPubDate)),
+        isLiveFeed: true
+      });
+    }
+    return items;
+  } catch {
+    return [];
+  }
+}
+
+async function fetchOpenAlexResults(cleanQuery: string, limit = 7, page = 1): Promise<MultiSourceWebResult[]> {
+  try {
+    const url = `https://api.openalex.org/works?search=${encodeURIComponent(cleanQuery)}&page=${page}&per-page=${limit}&sort=relevance_score:desc&select=id,title,doi,publication_year,cited_by_count,primary_location,authorships,open_access`;
+    const r = await fetch(url, {
+      headers: {
+        'User-Agent': 'DoctorianWorldSearch/4.0 (mailto:research@doctorian.health)',
+        Accept: 'application/json'
+      },
+      signal: AbortSignal.timeout(1350)
+    });
+    if (!r.ok) return [];
+    const data = (await r.json()) as any;
+    const rows: any[] = Array.isArray(data?.results) ? data.results : [];
+    const out: MultiSourceWebResult[] = [];
+    for (const row of rows) {
+      const title = String(row?.title || '').trim();
+      const targetUrl =
+        String(row?.open_access?.oa_url || '').trim() ||
+        String(row?.primary_location?.landing_page_url || '').trim() ||
+        String(row?.doi || '').trim() ||
+        String(row?.id || '').trim();
+      if (!title || !targetUrl || !/^https?:\/\//i.test(targetUrl)) continue;
+      let domain = 'openalex.org';
+      try {
+        domain = new URL(targetUrl).hostname.replace(/^www\./, '');
+      } catch {}
+      const venue = String(row?.primary_location?.source?.display_name || 'OpenAlex Global Index').trim();
+      const year = row?.publication_year ? String(row.publication_year) : 'Academic';
+      const cited = Number(row?.cited_by_count || 0);
+      const authors = Array.isArray(row?.authorships)
+        ? row.authorships.slice(0, 2).map((a: any) => a?.author?.display_name).filter(Boolean).join(', ')
+        : '';
+      out.push({
+        title,
+        url: targetUrl,
+        snippet: `${venue} (${year})${authors ? ` · ${authors}` : ''}${cited > 0 ? ` · ${cited} citations` : ''}.`,
+        domain,
+        sourceProvider: venue.length > 34 ? 'OpenAlex Global Research' : venue,
+        sourceCategory: 'academic',
+        publicationDate: year,
+        citationsCount: cited,
+        openAccess: Boolean(row?.open_access?.is_oa),
+        isLiveFeed: true
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+async function fetchSemanticScholar(cleanQuery: string, limit = 5): Promise<MultiSourceWebResult[]> {
+  try {
+    const url = `https://api.semanticscholar.org/graph/v1/paper/search?query=${encodeURIComponent(cleanQuery)}&limit=${limit}&fields=title,url,year,citationCount,authors,venue,abstract,isOpenAccess`;
+    const r = await fetch(url, {
+      headers: { 'User-Agent': 'DoctorianWorldSearch/4.0', Accept: 'application/json' },
+      signal: AbortSignal.timeout(1300)
+    });
+    if (!r.ok) return [];
+    const data = (await r.json()) as any;
+    const rows: any[] = Array.isArray(data?.data) ? data.data : [];
+    const out: MultiSourceWebResult[] = [];
+    for (const row of rows) {
+      const title = String(row?.title || '').trim();
+      const paperUrl = String(row?.url || '').trim();
+      if (!title || !paperUrl || !/^https?:\/\//i.test(paperUrl)) continue;
+      const venue = String(row?.venue || 'Semantic Scholar').trim();
+      const year = row?.year ? String(row.year) : 'Academic';
+      const cited = Number(row?.citationCount || 0);
+      const authors = Array.isArray(row?.authors)
+        ? row.authors.slice(0, 2).map((a: any) => a?.name).filter(Boolean).join(', ')
+        : '';
+      const abs = String(row?.abstract || '').trim();
+      out.push({
+        title,
+        url: paperUrl,
+        snippet: abs
+          ? `${abs.slice(0, 200)}${abs.length > 200 ? '…' : ''}`
+          : `${venue} (${year})${authors ? ` · ${authors}` : ''}.`,
+        domain: 'semanticscholar.org',
+        sourceProvider: 'Semantic Scholar',
+        sourceCategory: 'academic',
+        publicationDate: year,
+        citationsCount: cited,
+        openAccess: Boolean(row?.isOpenAccess),
+        isLiveFeed: true
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+async function fetchArxivResults(cleanQuery: string, limit = 5, start = 0): Promise<MultiSourceWebResult[]> {
+  try {
+    const url = `https://export.arxiv.org/api/query?search_query=all:${encodeURIComponent(cleanQuery)}&start=${start}&max_results=${limit}`;
+    const r = await fetch(url, {
+      headers: { 'User-Agent': 'DoctorianWorldSearch/4.0', Accept: 'application/atom+xml, text/xml' },
+      signal: AbortSignal.timeout(1350)
+    });
+    if (!r.ok) return [];
+    const xml = await r.text();
+    const out: MultiSourceWebResult[] = [];
+    const entryRegex = /<entry>([\s\S]*?)<\/entry>/gi;
+    let match: RegExpExecArray | null;
+    while ((match = entryRegex.exec(xml)) !== null && out.length < limit) {
+      const block = match[1];
+      const title = stripXmlTagsAndCdata(block.match(/<title>([\s\S]*?)<\/title>/i)?.[1] || '');
+      const summary = stripXmlTagsAndCdata(block.match(/<summary>([\s\S]*?)<\/summary>/i)?.[1] || '');
+      const idUrl = stripXmlTagsAndCdata(block.match(/<id>([\s\S]*?)<\/id>/i)?.[1] || '');
+      const published = stripXmlTagsAndCdata(block.match(/<published>([\s\S]*?)<\/published>/i)?.[1] || '');
+      if (!title || !idUrl || !/^https?:\/\//i.test(idUrl)) continue;
+      out.push({
+        title,
+        url: idUrl,
+        snippet: summary ? `${summary.slice(0, 210)}${summary.length > 210 ? '…' : ''}` : 'Open-access scientific preprint on arXiv.',
+        domain: 'arxiv.org',
+        sourceProvider: 'arXiv Preprints',
+        sourceCategory: 'academic',
+        publicationDate: formatRelativeOrShortDate(published),
+        openAccess: true,
+        isLiveFeed: true
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+async function fetchOpenLibraryBooks(cleanQuery: string, limit = 5, page = 1): Promise<MultiSourceWebResult[]> {
+  try {
+    const url = `https://openlibrary.org/search.json?q=${encodeURIComponent(cleanQuery)}&limit=${limit}&page=${page}&fields=title,author_name,first_publish_year,key,edition_count,subject`;
+    const r = await fetch(url, {
+      headers: { 'User-Agent': 'DoctorianWorldSearch/4.0', Accept: 'application/json' },
+      signal: AbortSignal.timeout(1300)
+    });
+    if (!r.ok) return [];
+    const data = (await r.json()) as any;
+    const docs: any[] = Array.isArray(data?.docs) ? data.docs : [];
+    const out: MultiSourceWebResult[] = [];
+    for (const d of docs) {
+      const title = String(d?.title || '').trim();
+      const key = String(d?.key || '').trim();
+      if (!title || !key) continue;
+      const authors = Array.isArray(d?.author_name) ? d.author_name.slice(0, 2).join(', ') : '';
+      const yr = d?.first_publish_year ? String(d.first_publish_year) : 'Book';
+      const editions = Number(d?.edition_count || 0);
+      out.push({
+        title: `${title} — Book & Literature`,
+        url: `https://openlibrary.org${key}`,
+        snippet: `${authors ? `By ${authors} · ` : ''}Published ${yr}${editions > 1 ? ` · ${editions} editions` : ''}. Digital library index on Open Library.`,
+        domain: 'openlibrary.org',
+        sourceProvider: 'Open Library Books',
+        sourceCategory: 'books_archive',
+        publicationDate: yr,
+        openAccess: true,
+        isLiveFeed: true
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+async function fetchInternetArchive(cleanQuery: string, limit = 5, page = 1, mediaFilter = ''): Promise<MultiSourceWebResult[]> {
+  try {
+    const qExpr = mediaFilter ? `(${cleanQuery}) AND mediatype:(${mediaFilter})` : cleanQuery;
+    const url = `https://archive.org/advancedsearch.php?q=${encodeURIComponent(qExpr)}&fl[]=identifier,title,description,creator,year,mediatype&rows=${limit}&page=${page}&output=json`;
+    const r = await fetch(url, {
+      headers: { 'User-Agent': 'DoctorianWorldSearch/4.0', Accept: 'application/json' },
+      signal: AbortSignal.timeout(1400)
+    });
+    if (!r.ok) return [];
+    const data = (await r.json()) as any;
+    const docs: any[] = Array.isArray(data?.response?.docs) ? data.response.docs : [];
+    const out: MultiSourceWebResult[] = [];
+    for (const d of docs) {
+      const id = String(d?.identifier || '').trim();
+      const title = String(d?.title || id).trim();
+      if (!id || !title) continue;
+      const descRaw = Array.isArray(d?.description) ? d.description[0] : d?.description;
+      const desc = stripXmlTagsAndCdata(String(descRaw || '')).slice(0, 210);
+      const creator = Array.isArray(d?.creator) ? d.creator[0] : d?.creator;
+      const mediaType = String(d?.mediatype || 'archive').trim();
+      out.push({
+        title,
+        url: `https://archive.org/details/${encodeURIComponent(id)}`,
+        snippet: desc || `Internet Archive ${mediaType} resource${creator ? ` by ${creator}` : ''}.`,
+        domain: 'archive.org',
+        sourceProvider: `Internet Archive · ${mediaType}`,
+        sourceCategory: 'books_archive',
+        publicationDate: d?.year ? String(d.year) : 'World Archive',
+        openAccess: true,
+        isLiveFeed: true
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+async function fetchGitHubRepos(cleanQuery: string, limit = 5): Promise<MultiSourceWebResult[]> {
+  try {
+    const url = `https://api.github.com/search/repositories?q=${encodeURIComponent(cleanQuery)}&sort=stars&order=desc&per_page=${limit}`;
+    const r = await fetch(url, {
+      headers: {
+        'User-Agent': 'DoctorianWorldSearch/4.0',
+        Accept: 'application/vnd.github+json'
+      },
+      signal: AbortSignal.timeout(1250)
+    });
+    if (!r.ok) return [];
+    const data = (await r.json()) as any;
+    const items: any[] = Array.isArray(data?.items) ? data.items : [];
+    return items
+      .filter((repo) => repo?.html_url && repo?.full_name)
+      .map((repo) => {
+        const stars = Number(repo?.stargazers_count || 0);
+        const lang = repo?.language ? String(repo.language) : '';
+        return {
+          title: `${repo.full_name}${lang ? ` (${lang})` : ''}`,
+          url: String(repo.html_url),
+          snippet: String(repo.description || `Open-source repository on GitHub with ${stars.toLocaleString()} stars.`).slice(0, 220),
+          domain: 'github.com',
+          sourceProvider: 'GitHub Code',
+          sourceCategory: 'tech',
+          publicationDate: formatRelativeOrShortDate(repo?.updated_at),
+          starsCount: stars,
+          openAccess: true,
+          isLiveFeed: true
+        };
+      });
+  } catch {
+    return [];
+  }
+}
+
+async function fetchStackOverflowResults(cleanQuery: string, limit = 4): Promise<MultiSourceWebResult[]> {
+  try {
+    const url = `https://api.stackexchange.com/2.3/search/advanced?order=desc&sort=relevance&q=${encodeURIComponent(cleanQuery)}&site=stackoverflow&pagesize=${limit}`;
+    const r = await fetch(url, {
+      headers: { 'User-Agent': 'DoctorianWorldSearch/4.0', Accept: 'application/json' },
+      signal: AbortSignal.timeout(1200)
+    });
+    if (!r.ok) return [];
+    const data = (await r.json()) as any;
+    const items: any[] = Array.isArray(data?.items) ? data.items : [];
+    return items
+      .filter((it) => it?.link && it?.title)
+      .map((it) => {
+        const tags = Array.isArray(it?.tags) ? it.tags.slice(0, 3).join(', ') : '';
+        return {
+          title: decodeHtmlEntities(String(it.title)),
+          url: String(it.link),
+          snippet: `Stack Overflow Q&A · ${Number(it.answer_count || 0)} answers · Score ${Number(it.score || 0)}${tags ? ` · Tags: ${tags}` : ''}.`,
+          domain: 'stackoverflow.com',
+          sourceProvider: 'Stack Overflow',
+          sourceCategory: 'tech',
+          publicationDate: formatRelativeOrShortDate(it?.last_activity_date),
+          isLiveFeed: true
+        };
+      });
+  } catch {
+    return [];
+  }
+}
+
+async function fetchHackerNewsResults(cleanQuery: string, limit = 5): Promise<MultiSourceWebResult[]> {
+  try {
+    const url = `https://hn.algolia.com/api/v1/search?query=${encodeURIComponent(cleanQuery)}&tags=story&hitsPerPage=${limit}`;
+    const r = await fetch(url, {
+      headers: { 'User-Agent': 'DoctorianWorldSearch/4.0', Accept: 'application/json' },
+      signal: AbortSignal.timeout(1050)
+    });
+    if (!r.ok) return [];
+    const data = (await r.json()) as any;
+    const hits: any[] = Array.isArray(data?.hits) ? data.hits : [];
+    const out: MultiSourceWebResult[] = [];
+    for (const h of hits) {
+      const title = String(h?.title || '').trim();
+      const targetUrl = String(h?.url || `https://news.ycombinator.com/item?id=${h?.objectID || ''}`).trim();
+      if (!title || !/^https?:\/\//i.test(targetUrl)) continue;
+      let domain = 'news.ycombinator.com';
+      try {
+        domain = new URL(targetUrl).hostname.replace(/^www\./, '');
+      } catch {}
+      const pts = Number(h?.points || 0);
+      const comments = Number(h?.num_comments || 0);
+      out.push({
+        title,
+        url: targetUrl,
+        snippet: `Web discussion on ${domain}${pts > 0 ? ` · ${pts} points` : ''}${comments > 0 ? ` · ${comments} comments` : ''}.`,
+        domain,
+        sourceProvider: 'Tech Web Index',
+        sourceCategory: 'tech',
+        publicationDate: formatRelativeOrShortDate(h?.created_at),
+        isLiveFeed: true
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+async function fetchRedditWorld(cleanQuery: string, limit = 5): Promise<MultiSourceWebResult[]> {
+  try {
+    const url = `https://www.reddit.com/search.json?q=${encodeURIComponent(cleanQuery)}&limit=${limit}&sort=relevance&type=link`;
+    const r = await fetch(url, {
+      headers: { 'User-Agent': 'DoctorianWorldSearch/4.0 (by /u/doctorian_app)', Accept: 'application/json' },
+      signal: AbortSignal.timeout(1250)
+    });
+    if (!r.ok) return [];
+    const data = (await r.json()) as any;
+    const children: any[] = Array.isArray(data?.data?.children) ? data.data.children : [];
+    const out: MultiSourceWebResult[] = [];
+    for (const c of children) {
+      const d = c?.data;
+      if (!d?.title || !d?.permalink || d?.over_18) continue;
+      const postUrl = `https://www.reddit.com${d.permalink}`;
+      const sub = String(d.subreddit_name_prefixed || 'r/world');
+      const selftext = String(d.selftext || '').replace(/\s+/g, ' ').trim();
+      out.push({
+        title: String(d.title).trim(),
+        url: postUrl,
+        snippet: selftext
+          ? `${sub} · ${selftext.slice(0, 180)}${selftext.length > 180 ? '…' : ''}`
+          : `Live community thread in ${sub} · ${Number(d.score || 0).toLocaleString()} upvotes · ${Number(d.num_comments || 0)} comments.`,
+        domain: 'reddit.com',
+        sourceProvider: `Reddit · ${sub}`,
+        sourceCategory: 'web',
+        publicationDate: formatRelativeOrShortDate(d.created_utc),
+        isLiveFeed: true
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+async function fetchDailymotionVideos(cleanQuery: string, limit = 8, page = 1): Promise<MultiSourceWebResult[]> {
+  try {
+    const url = `https://api.dailymotion.com/videos?search=${encodeURIComponent(cleanQuery)}&fields=id,title,url,thumbnail_480_url,duration,owner.screenname,created_time,views_total&limit=${limit}&page=${page}`;
+    const r = await fetch(url, {
+      headers: { 'User-Agent': 'DoctorianWorldSearch/4.0', Accept: 'application/json' },
+      signal: AbortSignal.timeout(1400)
+    });
+    if (!r.ok) return [];
+    const data = (await r.json()) as any;
+    const list: any[] = Array.isArray(data?.list) ? data.list : [];
+    const out: MultiSourceWebResult[] = [];
+    for (const v of list) {
+      const title = String(v?.title || '').trim();
+      const watchUrl = String(v?.url || '').trim();
+      if (!title || !watchUrl) continue;
+      const secs = Number(v?.duration || 0);
+      const mins = Math.floor(secs / 60);
+      const rem = String(secs % 60).padStart(2, '0');
+      const durLabel = secs > 0 ? `${mins}:${rem}` : undefined;
+      const creator = String(v?.['owner.screenname'] || 'Dailymotion').trim();
+      out.push({
+        title,
+        url: watchUrl,
+        snippet: `Video by ${creator}${durLabel ? ` · Duration ${durLabel}` : ''}${v?.views_total ? ` · ${Number(v.views_total).toLocaleString()} views` : ''}.`,
+        domain: 'dailymotion.com',
+        sourceProvider: `Video · ${creator}`,
+        sourceCategory: 'web',
+        publicationDate: formatRelativeOrShortDate(v?.created_time),
+        thumbnailUrl: typeof v?.thumbnail_480_url === 'string' ? v.thumbnail_480_url : undefined,
+        videoDuration: durLabel,
+        isLiveFeed: true
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 async function fetchPubMedResults(cleanQuery: string): Promise<MultiSourceWebResult[]> {
   try {
-    const esearchUrl = `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=pubmed&term=${encodeURIComponent(cleanQuery)}&retmax=4&retmode=json&sort=relevance`;
+    const esearchUrl = `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=pubmed&term=${encodeURIComponent(cleanQuery)}&retmax=5&retmode=json&sort=relevance`;
     const sRes = await fetch(esearchUrl, {
-      headers: { 'User-Agent': 'DoctorianResearchSearch/2.0' },
+      headers: { 'User-Agent': 'DoctorianWorldSearch/4.0' },
       signal: AbortSignal.timeout(1100)
     });
     if (!sRes.ok) return [];
     const sData = (await sRes.json()) as any;
-    const idList: string[] = Array.isArray(sData?.esearchresult?.idlist) ? sData.esearchresult.idlist.slice(0, 4) : [];
+    const idList: string[] = Array.isArray(sData?.esearchresult?.idlist) ? sData.esearchresult.idlist.slice(0, 5) : [];
     if (idList.length === 0) return [];
 
     const sumUrl = `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=pubmed&id=${idList.join(',')}&retmode=json`;
     const sumRes = await fetch(sumUrl, {
-      headers: { 'User-Agent': 'DoctorianResearchSearch/2.0' },
+      headers: { 'User-Agent': 'DoctorianWorldSearch/4.0' },
       signal: AbortSignal.timeout(1100)
     });
     if (!sumRes.ok) return [];
@@ -4831,10 +5457,12 @@ async function fetchPubMedResults(cleanQuery: string): Promise<MultiSourceWebRes
       out.push({
         title: String(rec.title).replace(/\.$/, ''),
         url: `https://pubmed.ncbi.nlm.nih.gov/${pmid}/`,
-        snippet: `${journal} (${pubDate})${authors ? ` · Authors: ${authors}` : ''}. Open inside the In-App Search Viewer to read the full abstract and clinical indexing metadata.`,
+        snippet: `${journal} (${pubDate})${authors ? ` · Authors: ${authors}` : ''}.`,
         domain: 'pubmed.ncbi.nlm.nih.gov',
         sourceProvider: 'PubMed',
-        publicationDate: pubDate
+        sourceCategory: 'clinical',
+        publicationDate: pubDate,
+        isLiveFeed: true
       });
     }
     return out;
@@ -4845,10 +5473,10 @@ async function fetchPubMedResults(cleanQuery: string): Promise<MultiSourceWebRes
 
 async function fetchCrossrefResults(cleanQuery: string): Promise<MultiSourceWebResult[]> {
   try {
-    const crUrl = `https://api.crossref.org/works?query=${encodeURIComponent(cleanQuery)}&rows=3&select=DOI,title,container-title,published-print,published-online,author`;
+    const crUrl = `https://api.crossref.org/works?query=${encodeURIComponent(cleanQuery)}&rows=5&select=DOI,title,container-title,published-print,published-online,author,is-referenced-by-count`;
     const r = await fetch(crUrl, {
-      headers: { 'User-Agent': 'DoctorianResearchSearch/2.0 (mailto:research@doctorian.health)', Accept: 'application/json' },
-      signal: AbortSignal.timeout(1300)
+      headers: { 'User-Agent': 'DoctorianWorldSearch/4.0 (mailto:research@doctorian.health)', Accept: 'application/json' },
+      signal: AbortSignal.timeout(1250)
     });
     if (!r.ok) return [];
     const data = (await r.json()) as any;
@@ -4863,16 +5491,20 @@ async function fetchCrossrefResults(cleanQuery: string): Promise<MultiSourceWebR
         it?.['published-online']?.['date-parts']?.[0]?.[0] ||
         it?.['published-print']?.['date-parts']?.[0]?.[0] ||
         'Peer-Reviewed';
+      const cited = Number(it?.['is-referenced-by-count'] || 0);
       const authors = Array.isArray(it?.author)
         ? it.author.slice(0, 2).map((a: any) => [a.given, a.family].filter(Boolean).join(' ')).filter(Boolean).join(', ')
         : '';
       results.push({
         title,
         url: `https://doi.org/${doi}`,
-        snippet: `Published in ${journal} (${yr})${authors ? ` by ${authors}` : ''}. DOI: ${doi}. Open in-app to inspect structured citation and research digest.`,
+        snippet: `Published in ${journal} (${yr})${authors ? ` by ${authors}` : ''}. DOI: ${doi}.`,
         domain: 'doi.org',
         sourceProvider: 'Crossref Academic',
-        publicationDate: String(yr)
+        sourceCategory: 'academic',
+        publicationDate: String(yr),
+        citationsCount: cited > 0 ? cited : undefined,
+        isLiveFeed: true
       });
     }
     return results;
@@ -4901,6 +5533,9 @@ function classifySourceAuthority(url: string, provider = ''): { tier: SearchSour
     lowerUrl.includes('pubmed.ncbi.nlm.nih.gov') ||
     lowerUrl.includes('pmc.ncbi.nlm.nih.gov') ||
     lowerUrl.includes('europepmc.org') ||
+    lowerUrl.includes('openalex.org') ||
+    lowerUrl.includes('semanticscholar.org') ||
+    lowerUrl.includes('arxiv.org') ||
     lowerUrl.includes('doi.org') ||
     lowerUrl.includes('nejm.org') ||
     lowerUrl.includes('thelancet.com') ||
@@ -4911,22 +5546,25 @@ function classifySourceAuthority(url: string, provider = ''): { tier: SearchSour
     lowerUrl.includes('uptodate.com') ||
     lowerProvider.includes('pubmed') ||
     lowerProvider.includes('europe pmc') ||
+    lowerProvider.includes('openalex') ||
+    lowerProvider.includes('semantic scholar') ||
+    lowerProvider.includes('arxiv') ||
     lowerProvider.includes('crossref')
   ) {
-    return { tier: 'literature', rank: 3, label: provider || 'Verified Medical Literature' };
+    return { tier: 'literature', rank: 3, label: provider || 'Verified Literature' };
   }
-  if (lowerUrl.includes('wikipedia.org') || lowerProvider.includes('wikipedia')) {
-    return { tier: 'reference', rank: 5, label: 'Wikipedia' };
+  if (lowerUrl.includes('wikipedia.org') || lowerUrl.includes('wikidata.org') || lowerProvider.includes('wikipedia') || lowerProvider.includes('wikidata')) {
+    return { tier: 'reference', rank: 5, label: provider || 'World Reference' };
   }
   return { tier: 'web', rank: 4, label: provider || 'Live Web' };
 }
 
 async function fetchEuropePmcResults(cleanQuery: string): Promise<MultiSourceWebResult[]> {
   try {
-    const apiUrl = `https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=${encodeURIComponent(cleanQuery)}&format=json&pageSize=4&sort=RELEVANCE`;
+    const apiUrl = `https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=${encodeURIComponent(cleanQuery)}&format=json&pageSize=5&sort=RELEVANCE`;
     const r = await fetch(apiUrl, {
-      headers: { 'User-Agent': 'DoctorianSearch/3.0', Accept: 'application/json' },
-      signal: AbortSignal.timeout(1350)
+      headers: { 'User-Agent': 'DoctorianWorldSearch/4.0', Accept: 'application/json' },
+      signal: AbortSignal.timeout(1300)
     });
     if (!r.ok) return [];
     const data = (await r.json()) as any;
@@ -4964,7 +5602,10 @@ async function fetchEuropePmcResults(cleanQuery: string): Promise<MultiSourceWeb
           : `${journal} (${pubYear})${authors ? ` · ${authors.slice(0, 90)}` : ''}.`,
         domain,
         sourceProvider: 'Europe PMC',
-        publicationDate: pubYear
+        sourceCategory: 'clinical',
+        publicationDate: pubYear,
+        openAccess: Boolean(pmcid || row?.isOpenAccess === 'Y'),
+        isLiveFeed: true
       });
     }
     return out;
@@ -4973,7 +5614,7 @@ async function fetchEuropePmcResults(cleanQuery: string): Promise<MultiSourceWeb
   }
 }
 
-async function fetchWikimediaImages(query: string): Promise<Array<{
+async function fetchWikimediaImages(query: string, offset = 0): Promise<Array<{
   title: string;
   url: string;
   imageUrl: string;
@@ -4985,10 +5626,10 @@ async function fetchWikimediaImages(query: string): Promise<Array<{
   height?: number;
 }>> {
   try {
-    const apiUrl = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(query)}&gsrlimit=12&prop=imageinfo&iiprop=url|size|mime|extmetadata&iiurlwidth=640&format=json`;
+    const apiUrl = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(query)}&gsrlimit=14&gsroffset=${offset}&prop=imageinfo&iiprop=url|size|mime|extmetadata&iiurlwidth=640&format=json`;
     const res = await fetch(apiUrl, {
-      headers: { 'User-Agent': 'DoctorianBrowser/3.0 (https://doctorian.ai)' },
-      signal: AbortSignal.timeout(2400),
+      headers: { 'User-Agent': 'DoctorianBrowser/4.0 (https://doctorian.ai)' },
+      signal: AbortSignal.timeout(2000),
     });
     if (!res.ok) return [];
     const data = (await res.json()) as any;
@@ -5023,10 +5664,130 @@ async function fetchWikimediaImages(query: string): Promise<Array<{
         height: Number(info.thumbheight || info.height) || undefined,
       });
     }
-    return items.slice(0, 12);
+    return items.slice(0, 14);
   } catch {
     return [];
   }
+}
+
+async function fetchOpenverseImages(query: string, page = 1): Promise<Array<{
+  title: string;
+  url: string;
+  imageUrl: string;
+  thumbnailUrl: string;
+  domain: string;
+  sourceProvider: string;
+  snippet: string;
+  width?: number;
+  height?: number;
+}>> {
+  try {
+    const apiUrl = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(query)}&page=${page}&page_size=14`;
+    const res = await fetch(apiUrl, {
+      headers: { 'User-Agent': 'DoctorianBrowser/4.0', Accept: 'application/json' },
+      signal: AbortSignal.timeout(1850),
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as any;
+    const rows: any[] = Array.isArray(data?.results) ? data.results : [];
+    const items: Array<{
+      title: string;
+      url: string;
+      imageUrl: string;
+      thumbnailUrl: string;
+      domain: string;
+      sourceProvider: string;
+      snippet: string;
+      width?: number;
+      height?: number;
+    }> = [];
+    for (const r of rows) {
+      const thumb = String(r?.thumbnail || r?.url || '').trim();
+      const fullUrl = String(r?.url || thumb).trim();
+      const pageUrl = String(r?.foreign_landing_url || fullUrl).trim();
+      if (!thumb || !fullUrl) continue;
+      let domain = 'openverse.org';
+      try {
+        domain = new URL(pageUrl).hostname.replace(/^www\./, '');
+      } catch {}
+      items.push({
+        title: String(r?.title || 'Openverse Image').trim(),
+        url: pageUrl,
+        imageUrl: fullUrl,
+        thumbnailUrl: thumb,
+        domain,
+        sourceProvider: `Openverse · ${String(r?.source || 'CC Image').trim()}`,
+        snippet: r?.creator ? `By ${r.creator} (${r.license || 'Open License'})` : 'Live indexed image via Openverse.',
+        width: Number(r?.width) || undefined,
+        height: Number(r?.height) || undefined,
+      });
+    }
+    return items;
+  } catch {
+    return [];
+  }
+}
+
+type QueryIntentProfile = {
+  isImages: boolean;
+  isVideos: boolean;
+  isNews: boolean;
+  isAcademic: boolean;
+  isClinical: boolean;
+  isTech: boolean;
+  intentKey: string;
+};
+
+function classifySearchIntent(cleanQuery: string, scopeFilter: string, hasUcgMatches: boolean): QueryIntentProfile {
+  const isImages = scopeFilter === 'images';
+  const isVideos = scopeFilter === 'videos';
+  const isNews =
+    scopeFilter === 'news' ||
+    /\b(news|latest|today|breaking|2025|2026|update|updates|trend|trends|outbreak|announcement|headline|current|world|economy|election|market|weather|sport)\b/i.test(cleanQuery);
+  const isAcademic =
+    scopeFilter === 'academic' ||
+    scopeFilter === 'literature' ||
+    /\b(research|study|studies|paper|papers|journal|trial|trials|review|meta-analysis|evidence|education|university|science|theory|algorithm|book|books|history|physics|math|economics|law|philosophy)\b/i.test(cleanQuery);
+  const isClinical =
+    hasUcgMatches ||
+    scopeFilter === 'uganda' ||
+    scopeFilter === 'who' ||
+    /\b(disease|symptom|symptoms|fever|pain|malaria|hiv|tb|tuberculosis|diabetes|hypertension|drug|dose|dosing|mg|antibiotic|clinical|treatment|therapy|diagnosis|cancer|virus|bacteria|infection|vaccine|health|medical|medicine|patient|pediatric|maternal|surgery|guideline|who|ucg|moh|pubmed|cell|gene|syndrome|asthma|pneumonia|sepsis)\b/i.test(cleanQuery);
+  const isTech = /\b(ai|artificial intelligence|browser|browsers|chrome|edge|firefox|brave|software|app|tech|technology|code|coding|programming|python|javascript|typescript|react|rust|model|llm|ollama|windows|android|linux|web|cloud|github|api|database|server|open source)\b/i.test(cleanQuery);
+  const intentKey = [
+    scopeFilter,
+    isNews ? 'n' : '',
+    isAcademic ? 'a' : '',
+    isClinical ? 'c' : '',
+    isTech ? 't' : ''
+  ].join('');
+  return { isImages, isVideos, isNews, isAcademic, isClinical, isTech, intentKey };
+}
+
+function inferSourceCategory(item: MultiSourceWebResult, tier: SearchSourceTier): SearchSourceCategory {
+  if (item.sourceCategory) return item.sourceCategory;
+  if (tier === 'guideline' || tier === 'who') return 'clinical';
+  if (tier === 'literature') return 'academic';
+  if (tier === 'reference') return 'reference';
+  return 'web';
+}
+
+function computeCategoryCounts(items: MultiSourceWebResult[]): Record<string, number> {
+  const counts: Record<string, number> = {
+    all: items.length,
+    web: 0,
+    news: 0,
+    academic: 0,
+    books_archive: 0,
+    tech: 0,
+    reference: 0,
+    clinical: 0
+  };
+  for (const it of items) {
+    const cat = it.sourceCategory || 'web';
+    counts[cat] = (counts[cat] || 0) + 1;
+  }
+  return counts;
 }
 
 async function executeUnifiedSearchPipeline(params: {
@@ -5049,7 +5810,9 @@ async function executeUnifiedSearchPipeline(params: {
   const { cleanQuery, mode, specialty, scopeFilter, history, onStage } = params;
   const isFollowUp = history.length > 0;
   const normalizedQuery = cleanQuery.trim().replace(/\s+/g, ' ').toLowerCase();
-  const cacheKey = `v5::${normalizedQuery}::${mode}::${String(specialty || '').toLowerCase()}::${scopeFilter}`;
+  const cacheKey = `v7::${normalizedQuery}::${mode}::${String(specialty || '').toLowerCase()}::${scopeFilter}`;
+  const poolId = `pool::${normalizedQuery}::${scopeFilter}`;
+  const PAGE_SIZE = 20;
 
   if (!isFollowUp) {
     const cachedEntry = googleSearchCache.get(cacheKey);
@@ -5074,79 +5837,196 @@ async function executeUnifiedSearchPipeline(params: {
 
   const runSearch = async () => {
     const rag = retrieveClinicalEvidence(cleanQuery, 5);
+    const intent = classifySearchIntent(cleanQuery, scopeFilter, rag.entries.length > 0);
+    const instantAnswer = !isFollowUp && !intent.isImages ? tryComputeInstantAnswer(cleanQuery) : null;
     const encodedQ = encodeURIComponent(cleanQuery);
 
-    // Build instant UCG authoritative source items synchronously (<2ms)
+    // Build instant UCG authoritative source items synchronously (<2ms) — only when relevant
     const ucgItems: MultiSourceWebResult[] = rag.entries.map((entry) => ({
       title: `${entry.condition} — ${entry.section}`,
       url: `https://health.go.ug/guidelines/${encodeURIComponent(entry.id)}`,
       snippet: `${entry.summary}${entry.firstLineCare?.[0] ? ` First-line: ${entry.firstLineCare[0]}` : ''}`,
       domain: 'health.go.ug',
       sourceProvider: entry.source || 'Uganda Clinical Guidelines',
+      sourceCategory: 'clinical',
       publicationDate: String(entry.year || 'UCG 2023')
     }));
 
-    // Instant <5ms stage delivery if streaming
     if (onStage) {
-      const instantDraft =
-        rag.entries.length > 0 && scopeFilter !== 'images'
+      const ucgDraft =
+        rag.entries.length > 0 && !intent.isImages
           ? `${rag.entries[0].summary}${rag.entries[0].firstLineCare?.[0] ? `\n\n**Uganda Clinical Guidelines First-Line:** ${rag.entries[0].firstLineCare[0]}` : ''}`
           : '';
-      onStage({
-        phase: 'instant',
-        ucgItems: ucgItems.map((it) => ({ ...it, sourceType: 'guideline' })),
-        draftAnswer: instantDraft,
-        sourceBreakdown: ucgItems.length > 0 ? ['Uganda Clinical Guidelines'] : []
-      });
+      const instantDraft = instantAnswer || ucgDraft;
+      if (instantDraft || ucgItems.length > 0) {
+        onStage({
+          phase: 'instant',
+          ucgItems: ucgItems.map((it) => ({ ...it, sourceType: 'guideline' })),
+          draftAnswer: instantDraft,
+          sourceBreakdown: [
+            ...(instantAnswer ? ['Instant Engine'] : []),
+            ...(ucgItems.length > 0 ? ['Uganda Clinical Guidelines'] : [])
+          ]
+        });
+      }
     }
 
-    // Parallel retrieval: external APIs (cached by query+scope) + Gemini live web search run CONCURRENTLY
-    const shouldQueryBiomed =
-      scopeFilter !== 'images' &&
-      scopeFilter !== 'videos' &&
-      (scopeFilter === 'academic' ||
-        scopeFilter === 'literature' ||
-        scopeFilter === 'who' ||
-        scopeFilter === 'uganda' ||
-        rag.entries.length > 0 ||
-        /\b(disease|symptom|fever|pain|malaria|hiv|tb|diabetes|hypertension|drug|dose|mg|antibiotic|clinical|trial|study|treatment|therapy|diagnosis|cancer|virus|bacteria|infection|vaccine|health|medical|medicine|patient|pediatric|maternal|surgery|guideline|who|ucg|moh|pubmed|cell|gene|syndrome|asthma|pneumonia|sepsis)\b/i.test(
-          cleanQuery
-        ));
-    const sourceCacheKey = `${normalizedQuery}::${scopeFilter === 'images' ? 'images' : shouldQueryBiomed ? 'bio' : 'web'}`;
+    // Broad worldwide parallel multi-source retrieval
+    const sourceCacheKey = `${normalizedQuery}::${intent.intentKey}`;
     const cachedSources = searchSourcesCache.get(sourceCacheKey);
-    const emptySrcBundle = {
-      pubmedItems: [] as MultiSourceWebResult[],
-      europePmcItems: [] as MultiSourceWebResult[],
-      crossrefItems: [] as MultiSourceWebResult[],
-      wikiItems: [] as MultiSourceWebResult[],
-      imageItems: [] as any[]
+    const liveBag = {
+      items: [] as MultiSourceWebResult[],
+      images: [] as any[],
+      providers: new Set<string>()
     };
+
+    const mergeIntoSearchResults = (candidates: MultiSourceWebResult[]) => {
+      const map = new Map<string, MultiSourceWebResult & { sourceType: SearchSourceTier; rank: number }>();
+      for (const it of candidates) {
+        if (!it.url) continue;
+        const cleanUrl = it.url.replace(/\/+$/, '');
+        if (map.has(cleanUrl)) continue;
+        let domain = it.domain;
+        try {
+          domain = new URL(it.url).hostname.replace(/^www\./, '');
+        } catch {}
+        const auth = classifySourceAuthority(it.url, it.sourceProvider);
+        const cat = inferSourceCategory(it, auth.tier);
+        map.set(cleanUrl, {
+          ...it,
+          domain,
+          sourceCategory: cat,
+          sourceType: auth.tier,
+          rank: auth.rank
+        });
+      }
+      return Array.from(map.values())
+        .sort((a, b) => a.rank - b.rank)
+        .map(({ rank: _r, ...rest }) => rest);
+    };
+
+    let lastStagePush = 0;
+    const pushIncrementalStage = (force = false) => {
+      if (!onStage) return;
+      const now = Date.now();
+      if (!force && now - lastStagePush < 90) return;
+      lastStagePush = now;
+      const merged = mergeIntoSearchResults([...ucgItems, ...liveBag.items]).slice(0, PAGE_SIZE);
+      const breakdown = [
+        ...(ucgItems.length > 0 ? ['Uganda Clinical Guidelines'] : []),
+        ...Array.from(liveBag.providers)
+      ];
+      onStage({
+        phase: 'sources',
+        searchResults: merged,
+        imageResults: liveBag.images.slice(0, 24),
+        sourceBreakdown: breakdown
+      });
+    };
+
     const fetchSourcesPromise =
       cachedSources && cachedSources.expiresAt > Date.now()
-        ? Promise.resolve(cachedSources.data)
+        ? Promise.resolve(cachedSources.data as { items: MultiSourceWebResult[]; images: any[]; providers: string[] }).then((cached) => {
+            liveBag.items = cached.items;
+            liveBag.images = cached.images;
+            for (const p of cached.providers) liveBag.providers.add(p);
+            pushIncrementalStage(true);
+            return cached;
+          })
         : (async () => {
-            const isImagesOnly = scopeFilter === 'images';
-            const [pubmedRes, europePmcRes, crossrefRes, wikiRes, imageRes] = await Promise.allSettled([
-              !isImagesOnly && shouldQueryBiomed ? fetchPubMedResults(cleanQuery) : Promise.resolve([]),
-              !isImagesOnly && shouldQueryBiomed ? fetchEuropePmcResults(cleanQuery) : Promise.resolve([]),
-              !isImagesOnly && shouldQueryBiomed ? fetchCrossrefResults(cleanQuery) : Promise.resolve([]),
-              fetchWikipediaResults(cleanQuery),
-              isImagesOnly ? fetchWikimediaImages(cleanQuery) : Promise.resolve([])
-            ]);
-            const bundle = {
-              pubmedItems: pubmedRes.status === 'fulfilled' ? pubmedRes.value : [],
-              europePmcItems: europePmcRes.status === 'fulfilled' ? europePmcRes.value : [],
-              crossrefItems: crossrefRes.status === 'fulfilled' ? crossrefRes.value : [],
-              wikiItems: wikiRes.status === 'fulfilled' ? wikiRes.value : [],
-              imageItems: imageRes.status === 'fulfilled' ? imageRes.value : []
+            const tasks: Array<Promise<void>> = [];
+            const enqueueProvider = (label: string, promise: Promise<MultiSourceWebResult[]>) => {
+              tasks.push(
+                promise
+                  .then((rows) => {
+                    if (rows.length > 0) {
+                      liveBag.items.push(...rows);
+                      liveBag.providers.add(label);
+                      pushIncrementalStage(liveBag.providers.size <= 2);
+                    }
+                  })
+                  .catch(() => {})
+              );
             };
-            pruneTtlCache(searchSourcesCache, 180);
+
+            if (intent.isImages) {
+              tasks.push(
+                fetchWikimediaImages(cleanQuery).then((imgs) => {
+                  if (imgs.length > 0) {
+                    liveBag.images.push(...imgs);
+                    liveBag.providers.add('Wikimedia Commons');
+                    pushIncrementalStage(true);
+                  }
+                }).catch(() => {}),
+                fetchOpenverseImages(cleanQuery).then((imgs) => {
+                  if (imgs.length > 0) {
+                    liveBag.images.push(...imgs);
+                    liveBag.providers.add('Openverse');
+                    pushIncrementalStage(true);
+                  }
+                }).catch(() => {})
+              );
+            } else if (intent.isVideos) {
+              enqueueProvider('Live Video Index', fetchDailymotionVideos(cleanQuery, 8));
+              enqueueProvider('Internet Archive Media', fetchInternetArchive(cleanQuery, 5, 1, 'movies'));
+              enqueueProvider('Wikipedia', fetchWikipediaResults(cleanQuery, 3));
+            } else if (intent.isNews) {
+              enqueueProvider('Google News World', fetchGoogleNewsRss(cleanQuery, 10));
+              enqueueProvider('Reddit Live', fetchRedditWorld(cleanQuery, 5));
+              if (intent.isTech) enqueueProvider('Tech Web', fetchHackerNewsResults(cleanQuery, 5));
+              enqueueProvider('Wikipedia', fetchWikipediaResults(cleanQuery, 3));
+            } else if (intent.isAcademic) {
+              enqueueProvider('OpenAlex (250M+ Works)', fetchOpenAlexResults(cleanQuery, 8));
+              enqueueProvider('Semantic Scholar', fetchSemanticScholar(cleanQuery, 5));
+              enqueueProvider('Crossref', fetchCrossrefResults(cleanQuery));
+              enqueueProvider('arXiv Preprints', fetchArxivResults(cleanQuery, 5));
+              enqueueProvider('Open Library Books', fetchOpenLibraryBooks(cleanQuery, 4));
+              enqueueProvider('Internet Archive', fetchInternetArchive(cleanQuery, 4, 1));
+              if (intent.isClinical) {
+                enqueueProvider('PubMed', fetchPubMedResults(cleanQuery));
+                enqueueProvider('Europe PMC', fetchEuropePmcResults(cleanQuery));
+              }
+            } else if (scopeFilter === 'uganda' || scopeFilter === 'who') {
+              enqueueProvider('PubMed', fetchPubMedResults(cleanQuery));
+              enqueueProvider('Europe PMC', fetchEuropePmcResults(cleanQuery));
+              enqueueProvider('OpenAlex (250M+ Works)', fetchOpenAlexResults(cleanQuery, 5));
+              enqueueProvider('Google News World', fetchGoogleNewsRss(cleanQuery, 4));
+              enqueueProvider('Wikipedia', fetchWikipediaResults(cleanQuery, 3));
+            } else {
+              // 'all' World Web Wide Search: fan out simultaneously across all global knowledge domains!
+              enqueueProvider('DuckDuckGo Web', fetchDuckDuckGoInstant(cleanQuery));
+              enqueueProvider('Wikipedia', fetchWikipediaResults(cleanQuery, 5));
+              enqueueProvider('Wikidata Graph', fetchWikidataEntities(cleanQuery, 4));
+              enqueueProvider('Google News World', fetchGoogleNewsRss(cleanQuery, 6));
+              enqueueProvider('OpenAlex Research', fetchOpenAlexResults(cleanQuery, 5));
+              enqueueProvider('Open Library Books', fetchOpenLibraryBooks(cleanQuery, 4));
+              enqueueProvider('Internet Archive', fetchInternetArchive(cleanQuery, 4, 1));
+              enqueueProvider('Reddit Global', fetchRedditWorld(cleanQuery, 4));
+              if (intent.isTech) {
+                enqueueProvider('GitHub Code', fetchGitHubRepos(cleanQuery, 5));
+                enqueueProvider('Stack Overflow', fetchStackOverflowResults(cleanQuery, 4));
+                enqueueProvider('Tech Web', fetchHackerNewsResults(cleanQuery, 4));
+              }
+              if (intent.isClinical) {
+                enqueueProvider('PubMed', fetchPubMedResults(cleanQuery));
+                enqueueProvider('Europe PMC', fetchEuropePmcResults(cleanQuery));
+              }
+            }
+
+            await Promise.allSettled(tasks);
+            pushIncrementalStage(true);
+            const bundle = {
+              items: liveBag.items,
+              images: liveBag.images,
+              providers: Array.from(liveBag.providers)
+            };
+            pruneTtlCache(searchSourcesCache, 240);
             searchSourcesCache.set(sourceCacheKey, { expiresAt: Date.now() + 8 * 60 * 1000, data: bundle });
             return bundle;
           })();
 
     const primaryCatalogLines: string[] = [];
-    if (rag.entries.length > 0 && scopeFilter !== 'images') {
+    if (rag.entries.length > 0 && !intent.isImages && intent.isClinical) {
       primaryCatalogLines.push('LOCAL UGANDA CLINICAL GUIDELINES (PRIMARY REFERENCE):');
       for (const e of rag.entries) {
         primaryCatalogLines.push(
@@ -5155,31 +6035,59 @@ async function executeUnifiedSearchPipeline(params: {
       }
     }
 
+    // Detect any public HTTP/HTTPS URL inside the search query for live in-app link inspection
+    const urlMatch = cleanQuery.match(/https?:\/\/[^\s<>"')]+/i);
+    const embeddedUrl = urlMatch && isSafePublicHttpUrl(urlMatch[0]) ? urlMatch[0].slice(0, 1400) : null;
+    let embeddedLinkPreview: { url: string; domain: string; title: string; snippet: string } | null = null;
+    if (embeddedUrl && !intent.isImages) {
+      try {
+        const parsedU = new URL(embeddedUrl);
+        embeddedLinkPreview = {
+          url: embeddedUrl,
+          domain: parsedU.hostname.replace(/^www\./, ''),
+          title: parsedU.hostname.replace(/^www\./, ''),
+          snippet: 'Inspecting link contents directly inside Doctorian Search...'
+        };
+      } catch {}
+    }
+
+    const isResearchMode = mode === 'research' || mode === 'deep' || /\b(research|literature review|systematic|compare|comprehensive|in-depth|thesis|paper|analyze|analysis|essay|report)\b/i.test(cleanQuery);
+    const isDailyMode = mode === 'daily' || mode === 'work';
+    const isEducationMode = mode === 'education' || mode === 'study';
+
+    const modeGuidance = isResearchMode
+      ? `RESEARCH MODE: Produce a thorough, comprehensive, well-structured research report (450–900 words). Include: a crisp Executive Summary, clearly titled sections with Markdown headings (##), bulleted evidence/findings, a Markdown comparison table when comparing options/methods/studies, practical implications or limitations, and inline verified URL citations [Source](https://...).`
+      : isDailyMode
+        ? `DAILY WORK MODE: Provide practical, immediately usable output (templates, checklists, formulas, step-by-step workflows, drafts, or clear action items) with crisp formatting and verified links.`
+        : isEducationMode
+          ? `EDUCATION MODE: Explain concepts clearly from fundamentals to advanced detail with concrete examples, key definitions, step-by-step reasoning, and study summary points.`
+          : `Keep answers focused, accurate, and high-signal (typically 180–360 words unless depth is requested).`;
+
     const systemInstruction = [
-      `You are Doctorian Search — a sharp, calm, deeply knowledgeable clinical and general search synthesizer writing in Grok's direct, clean, conversational style.`,
+      `You are Doctorian World Search — a fast, authoritative, all-domain global search engine covering worldwide web knowledge, current events, research work, daily work, education, technology, software engineering, business, science, history, law, culture, languages, and health.`,
       `Rules for every answer:`,
-      `1. Lead immediately with the direct answer in 1–2 crisp sentences. Zero greetings ("Hello!"), zero robotic meta-phrases ("Based on the provided sources...", "Here is a summary...").`,
-      `2. Write natural, readable prose in short paragraphs. Use clean bullet points only when listing dosing regimens, step-by-step protocols, diagnostic workups, or red flags.`,
-      `3. Source hierarchy (always prioritize in this order when relevant): Uganda Clinical Guidelines (UCG) & Uganda Ministry of Health (MOH) first for local clinical relevance, then WHO protocols, then peer-reviewed literature (PubMed, Europe PMC, Crossref, NEJM, The Lancet, BMJ, Cochrane), then verified live web results.`,
-      `4. Cite exact verified URLs inline using clean markdown links like [UCG 2023](https://...), [WHO](https://...), or [PubMed](https://...) only when the URL actually comes from retrieved context or Google Search grounding. Never invent URLs, DOIs, or drug doses.`,
-      `5. For clinical topics, stay accurate, practical, and candid: highlight key first-line care and urgent red flags plainly without bloated disclaimers or filler.`,
-      `6. Keep responses focused and easy to read (typically 180–340 words unless the user asks for depth). No emojis. No horizontal rule clutter. No badge labels.`
+      `1. Lead immediately with the direct answer in 1–2 crisp sentences. Zero greetings or filler phrases.`,
+      `2. Write clear, scannable prose and structured Markdown headings, lists, or tables when comparing options, listing steps, specs, timelines, definitions, or key facts.`,
+      `3. Search broadly across the whole web using live Google Search grounding (and URL context when a link is provided) to deliver accurate, current, real-world information.`,
+      `4. When and ONLY when a query asks about medicine, health, drugs, or patient care, prioritize Uganda Clinical Guidelines (UCG) & WHO alongside peer-reviewed literature.`,
+      `5. Cite exact verified URLs inline using clean markdown links like [Source](https://...) from live Google Search grounding when helpful. Never fabricate URLs.`,
+      `6. ${modeGuidance} No emojis.`
     ].join('\n');
 
     const scopeDirective =
       scopeFilter === 'uganda'
-        ? 'Focus primarily on Uganda Clinical Guidelines (UCG), Uganda Ministry of Health (MOH) documents, and East African relevance.'
+        ? 'Focus primarily on Uganda Clinical Guidelines (UCG), Uganda Ministry of Health (MOH) documents, and East African context.'
         : scopeFilter === 'who'
-          ? 'Focus primarily on World Health Organization (WHO) guidelines, IRIS publications, and Uganda Ministry of Health protocols.'
+          ? 'Focus primarily on World Health Organization (WHO) guidelines, IRIS publications, and MOH protocols.'
           : scopeFilter === 'literature' || scopeFilter === 'academic'
-            ? 'Focus primarily on peer-reviewed medical and academic literature (PubMed, Europe PMC, Crossref, systematic reviews, and clinical trials).'
+            ? 'Focus primarily on peer-reviewed global academic & scientific literature across all disciplines (OpenAlex, Semantic Scholar, arXiv, Crossref, PubMed).'
             : scopeFilter === 'news'
-              ? 'Focus on recent verified news updates, public health advisories, outbreaks, and policy announcements with clear dates and direct source links.'
+              ? 'Focus on live, current worldwide news updates, verified announcements, and recent developments with dates and direct sources.'
               : scopeFilter === 'videos'
-                ? 'Highlight reputable educational lectures, clinical walkthroughs, and official explainer video pages (WHO, medical universities, YouTube official channels) with real links.'
-                : 'Synthesize across Uganda Clinical Guidelines, WHO protocols, Ministry of Health guidance, verified medical literature, and live web results as appropriate for the query.';
+                ? 'Highlight practical video lectures, explainers, tutorials, and briefings with direct reputable video links.'
+                : 'Synthesize across the entire global web, current events, authoritative references, and research cleanly.';
 
-    const shouldSynthesize = scopeFilter !== 'images';
+    const shouldSynthesize = !intent.isImages && !instantAnswer;
     const client = getGeminiClient();
 
     const extractCitations = (interaction: any, target: MultiSourceWebResult[]) => {
@@ -5197,13 +6105,36 @@ async function executeUnifiedSearchPipeline(params: {
                   target.push({
                     title: String(ann.title || domain).trim(),
                     url: String(ann.url),
-                    snippet: `Grounded live reference from ${domain} cited in this answer.`,
+                    snippet: `Live web reference from ${domain} cited in synthesis.`,
                     domain,
                     sourceProvider: auth.label,
-                    publicationDate: 'Live Web'
+                    sourceCategory: inferSourceCategory({ title: '', url: ann.url, snippet: '', domain, sourceProvider: auth.label }, auth.tier),
+                    publicationDate: 'Live Web',
+                    isLiveFeed: true
                   });
                 }
               }
+            }
+          }
+        } else if (step?.type === 'google_search_result' || step?.type === 'search_result') {
+          const results = Array.isArray(step?.results) ? step.results : [];
+          for (const r of results) {
+            if (r?.url) {
+              let domain = 'web.source';
+              try {
+                domain = new URL(r.url).hostname.replace(/^www\./, '');
+              } catch {}
+              const auth = classifySourceAuthority(r.url, '');
+              target.push({
+                title: String(r.title || domain).trim(),
+                url: String(r.url),
+                snippet: String(r.snippet || `Live Google Search result from ${domain}.`).slice(0, 220),
+                domain,
+                sourceProvider: auth.label,
+                sourceCategory: inferSourceCategory({ title: '', url: r.url, snippet: '', domain, sourceProvider: auth.label }, auth.tier),
+                publicationDate: 'Live Web',
+                isLiveFeed: true
+              });
             }
           }
         }
@@ -5211,28 +6142,60 @@ async function executeUnifiedSearchPipeline(params: {
     };
 
     const geminiPromise = (async () => {
-      let synthesizedAnswer = '';
-      let geminiModelUsed = '';
+      let synthesizedAnswer = instantAnswer || '';
+      let geminiModelUsed = instantAnswer ? 'instant-engine' : '';
       let synthesisError: string | null = null;
       const geminiGroundedLinks: MultiSourceWebResult[] = [];
       let groundedChunksCount = 0;
 
       if (shouldSynthesize && client) {
-        // Prioritize ultra-fast gemini-helium for standard digest searches; reserve heavy reasoning model first for deep 'ai' mode
         const rawOrder =
-          mode === 'ai'
+          mode === 'ai' || isResearchMode
             ? [GEMINI_PRIMARY_MODEL, 'gemini-helium', GEMINI_FALLBACK_MODEL]
             : ['gemini-helium', GEMINI_FALLBACK_MODEL, GEMINI_PRIMARY_MODEL];
         const searchCandidates = rawOrder.filter(
           (m, idx, arr) => arr.indexOf(m) === idx && (Date.now() >= geminiPrimaryCooldownUntil || m !== GEMINI_PRIMARY_MODEL)
         );
+        const searchTools: Array<{ type: 'google_search' | 'url_context' }> = embeddedUrl
+          ? [{ type: 'url_context' }, { type: 'google_search' }]
+          : [{ type: 'google_search' }];
+
+        // Fetch lightweight safe link metadata in parallel if the query includes a URL
+        let extractedLinkText = '';
+        if (embeddedUrl) {
+          try {
+            const fetched = await fetchPublicUrlSafely(embeddedUrl, 3200, 2);
+            if (fetched && fetched.res.ok) {
+              const ct = fetched.res.headers.get('content-type') || '';
+              if (/text\/(html|plain)/i.test(ct)) {
+                const rawHtml = (await fetched.res.text()).slice(0, 120_000);
+                if (/text\/plain/i.test(ct)) {
+                  extractedLinkText = rawHtml.slice(0, 2400);
+                } else {
+                  const structured = extractStructuredArticleFromHtml(rawHtml, fetched.finalUrl);
+                  if (embeddedLinkPreview) {
+                    embeddedLinkPreview.title = structured.title || embeddedLinkPreview.domain;
+                    embeddedLinkPreview.snippet = (structured.description || structured.paragraphs[0] || '').slice(0, 280);
+                  }
+                  extractedLinkText = [
+                    structured.title ? `Page Title: ${structured.title}` : '',
+                    structured.description ? `Description: ${structured.description}` : '',
+                    structured.paragraphs.slice(0, 6).join('\n\n')
+                  ].filter(Boolean).join('\n').slice(0, 2800);
+                }
+              }
+            }
+          } catch {}
+        }
+
         const historyBlock = isFollowUp
           ? `Previous conversation:\n${history.map((h) => `${h.role === 'user' ? 'User' : 'Answer'}: ${h.text}`).join('\n\n')}\n\nFollow-up query: ${cleanQuery}`
           : `Query: ${cleanQuery}`;
         const inputPrompt = [
           historyBlock,
           scopeDirective,
-          specialty && specialty !== 'all' ? `Clinical focus: ${specialty}.` : '',
+          specialty && specialty !== 'all' ? `Topic focus: ${specialty}.` : '',
+          extractedLinkText ? `LIVE FETCHED CONTENT FROM LINK (${embeddedUrl}):\n${extractedLinkText}` : '',
           primaryCatalogLines.length > 0 ? primaryCatalogLines.join('\n') : ''
         ]
           .filter(Boolean)
@@ -5245,7 +6208,7 @@ async function executeUnifiedSearchPipeline(params: {
                 model,
                 system_instruction: systemInstruction,
                 input: inputPrompt,
-                tools: [{ type: 'google_search' }],
+                tools: searchTools,
                 stream: true,
                 store: false
               });
@@ -5260,7 +6223,7 @@ async function executeUnifiedSearchPipeline(params: {
                     streamedText += chunk;
                     bufferedDelta += chunk;
                     const now = Date.now();
-                    if (bufferedDelta.length >= 24 || now - lastEmitAt >= 48) {
+                    if (bufferedDelta.length >= 20 || now - lastEmitAt >= 42) {
                       onStage({ phase: 'delta', deltaText: streamedText });
                       bufferedDelta = '';
                       lastEmitAt = now;
@@ -5295,7 +6258,7 @@ async function executeUnifiedSearchPipeline(params: {
                 model,
                 system_instruction: systemInstruction,
                 input: inputPrompt,
-                tools: [{ type: 'google_search' }],
+                tools: searchTools,
                 store: false
               });
               const text = String(interaction?.output_text || '').trim();
@@ -5313,46 +6276,36 @@ async function executeUnifiedSearchPipeline(params: {
           }
         }
       } else if (shouldSynthesize && !client) {
-        synthesisError = 'Live AI synthesis is temporarily unavailable (check GEMINI_API_KEY configuration). Showing retrieved primary sources below.';
+        synthesisError = 'Live AI synthesis is temporarily unavailable (check GEMINI_API_KEY configuration). Showing live worldwide results below.';
       }
       return { synthesizedAnswer, geminiModelUsed, synthesisError, geminiGroundedLinks, groundedChunksCount };
     })();
 
-    // Stream intermediate live sources as soon as external APIs settle
-    if (onStage) {
-      fetchSourcesPromise
-        .then((src) => {
-          const quickMerged = [...ucgItems, ...src.pubmedItems, ...src.europePmcItems, ...src.crossrefItems, ...src.wikiItems.slice(0, 2)].slice(0, 10);
-          onStage({
-            phase: 'sources',
-            searchResults: quickMerged.map((item) => {
-              const auth = classifySourceAuthority(item.url, item.sourceProvider);
-              return { ...item, sourceType: auth.tier };
-            }),
-            imageResults: src.imageItems
-          });
-        })
-        .catch(() => {});
-    }
-
     const gemBundle = await geminiPromise;
+
+    // Smart adaptive grace timeout: never stall once abundant live world sources are already in hand
+    const currentLiveCount = ucgItems.length + liveBag.items.length + gemBundle.geminiGroundedLinks.length;
+    const graceMs = intent.isImages ? 1900 : currentLiveCount >= 10 ? 120 : currentLiveCount >= 4 ? 260 : 550;
     const srcBundle = await Promise.race([
       fetchSourcesPromise,
-      new Promise<typeof emptySrcBundle>((resolve) =>
-        setTimeout(() => resolve(emptySrcBundle), scopeFilter === 'images' ? 2100 : 280)
+      new Promise<{ items: MultiSourceWebResult[]; images: any[]; providers: string[] }>((resolve) =>
+        setTimeout(
+          () =>
+            resolve({
+              items: [...liveBag.items],
+              images: [...liveBag.images],
+              providers: Array.from(liveBag.providers)
+            }),
+          graceMs
+        )
       )
     ]);
-    const { pubmedItems, europePmcItems, crossrefItems, wikiItems, imageItems } = srcBundle;
-    const { synthesizedAnswer, geminiModelUsed, synthesisError, geminiGroundedLinks, groundedChunksCount } = gemBundle;
 
-    const sourceBreakdown = new Set<string>();
-    if (ucgItems.length > 0) sourceBreakdown.add('Uganda Clinical Guidelines');
-    if (pubmedItems.length > 0) sourceBreakdown.add('PubMed');
-    if (europePmcItems.length > 0) sourceBreakdown.add('Europe PMC');
-    if (crossrefItems.length > 0) sourceBreakdown.add('Crossref');
-    if (wikiItems.length > 0) sourceBreakdown.add('Wikipedia');
-    if (imageItems.length > 0) sourceBreakdown.add('Wikimedia Commons');
-    if (synthesizedAnswer) sourceBreakdown.add('Live Web');
+    const { synthesizedAnswer, geminiModelUsed, synthesisError, geminiGroundedLinks, groundedChunksCount } = gemBundle;
+    const sourceBreakdown = new Set<string>(srcBundle.providers);
+    if (instantAnswer) sourceBreakdown.add('Instant Engine');
+    if (ucgItems.length > 0 && intent.isClinical) sourceBreakdown.add('Uganda Clinical Guidelines');
+    if (synthesizedAnswer && !instantAnswer) sourceBreakdown.add('Google Search Live');
 
     const mergedMap = new Map<string, MultiSourceWebResult & { sourceType: SearchSourceTier; rank: number }>();
     const addRanked = (item: MultiSourceWebResult) => {
@@ -5364,22 +6317,26 @@ async function executeUnifiedSearchPipeline(params: {
         domain = new URL(item.url).hostname.replace(/^www\./, '');
       } catch {}
       const auth = classifySourceAuthority(item.url, item.sourceProvider);
+      const cat = inferSourceCategory(item, auth.tier);
       if (auth.tier === 'who') sourceBreakdown.add('WHO');
       if (auth.tier === 'guideline') sourceBreakdown.add('Uganda MOH / UCG');
       mergedMap.set(cleanUrl, {
         ...item,
         domain,
+        sourceCategory: cat,
         sourceType: auth.tier,
         rank: auth.rank
       });
     };
 
-    for (const it of ucgItems) addRanked(it);
+    if (intent.isClinical) {
+      for (const it of ucgItems) addRanked(it);
+    }
     for (const it of geminiGroundedLinks) addRanked(it);
-    for (const it of pubmedItems) addRanked(it);
-    for (const it of europePmcItems) addRanked(it);
-    for (const it of crossrefItems) addRanked(it);
-    for (const it of wikiItems.slice(0, 2)) addRanked(it);
+    for (const it of srcBundle.items) addRanked(it);
+    if (!intent.isClinical) {
+      for (const it of ucgItems) addRanked(it);
+    }
 
     let rankedResults = Array.from(mergedMap.values()).sort((a, b) => a.rank - b.rank);
 
@@ -5390,52 +6347,49 @@ async function executeUnifiedSearchPipeline(params: {
       const narrowed = rankedResults.filter((r) => r.sourceType === 'who' || r.sourceType === 'guideline');
       if (narrowed.length > 0) rankedResults = narrowed;
     } else if (scopeFilter === 'literature' || scopeFilter === 'academic') {
-      const narrowed = rankedResults.filter((r) => r.sourceType === 'literature');
+      const narrowed = rankedResults.filter((r) => r.sourceType === 'literature' || r.sourceCategory === 'academic' || r.sourceCategory === 'books_archive');
       if (narrowed.length > 0) rankedResults = narrowed;
     } else if (scopeFilter === 'videos') {
-      const narrowed = rankedResults.filter((r) => /youtube|youtu\.be|vimeo|who\.int|cdc\.gov|khanacademy/i.test(r.domain));
+      const narrowed = rankedResults.filter((r) =>
+        Boolean(r.thumbnailUrl) || /youtube|youtu\.be|vimeo|dailymotion|archive\.org|who\.int|cdc\.gov|khanacademy/i.test(r.domain)
+      );
       if (narrowed.length > 0) rankedResults = narrowed;
     }
 
-    if (rankedResults.length < 6 && scopeFilter !== 'images') {
-      const portals: MultiSourceWebResult[] =
-        scopeFilter === 'videos'
-          ? [
-              {
-                title: `YouTube Educational Search: ${cleanQuery}`,
-                url: `https://www.youtube.com/results?search_query=${encodedQ}`,
-                snippet: `Verified video walkthroughs, lectures, and medical explainers for "${cleanQuery}".`,
-                domain: 'youtube.com',
-                sourceProvider: 'YouTube',
-                publicationDate: 'Video Index'
-              },
-              {
-                title: `WHO Multimedia & Briefings: ${cleanQuery}`,
-                url: `https://www.who.int/search?indexCatalogue=genericsearchindex1&searchQuery=${encodedQ}`,
-                snippet: `Official WHO video briefings and public health resources matching "${cleanQuery}".`,
-                domain: 'who.int',
-                sourceProvider: 'World Health Organization',
-                publicationDate: 'Official Archive'
-              }
-            ]
-          : [
-              {
-                title: `WHO Global Health Search: ${cleanQuery}`,
-                url: `https://www.who.int/search?indexCatalogue=genericsearchindex1&searchQuery=${encodedQ}`,
-                snippet: `Official World Health Organization guidelines, fact sheets, and clinical protocols matching "${cleanQuery}".`,
-                domain: 'who.int',
-                sourceProvider: 'World Health Organization',
-                publicationDate: 'Official Archive'
-              },
-              {
-                title: `PubMed Literature Index: ${cleanQuery}`,
-                url: `https://pubmed.ncbi.nlm.nih.gov/?term=${encodedQ}`,
-                snippet: `Peer-reviewed biomedical research, systematic reviews, and clinical trials for "${cleanQuery}".`,
-                domain: 'pubmed.ncbi.nlm.nih.gov',
-                sourceProvider: 'PubMed / MEDLINE',
-                publicationDate: 'Live Index'
-              }
-            ];
+    // Only fallback to portal links if live providers returned fewer than 2 real URLs
+    if (rankedResults.length < 2 && !intent.isImages) {
+      const portals: MultiSourceWebResult[] = intent.isVideos
+        ? [
+            {
+              title: `YouTube Live Search: ${cleanQuery}`,
+              url: `https://www.youtube.com/results?search_query=${encodedQ}`,
+              snippet: `Educational lectures and video guides matching "${cleanQuery}".`,
+              domain: 'youtube.com',
+              sourceProvider: 'YouTube',
+              sourceCategory: 'web',
+              publicationDate: 'Video Index'
+            }
+          ]
+        : [
+            {
+              title: `Wikipedia Global Encyclopedia: ${cleanQuery}`,
+              url: `https://en.wikipedia.org/w/index.php?search=${encodedQ}`,
+              snippet: `Global encyclopedic articles matching "${cleanQuery}".`,
+              domain: 'en.wikipedia.org',
+              sourceProvider: 'Wikipedia',
+              sourceCategory: 'reference',
+              publicationDate: 'World Index'
+            },
+            {
+              title: `OpenAlex Global Research Index: ${cleanQuery}`,
+              url: `https://openalex.org/works?page=1&filter=default.search%3A${encodedQ}`,
+              snippet: `250M+ open scholarly works and research matching "${cleanQuery}".`,
+              domain: 'openalex.org',
+              sourceProvider: 'OpenAlex',
+              sourceCategory: 'academic',
+              publicationDate: 'Scholarly Index'
+            }
+          ];
       for (const p of portals) {
         const cleanUrl = p.url.replace(/\/+$/, '');
         if (!mergedMap.has(cleanUrl)) {
@@ -5445,28 +6399,51 @@ async function executeUnifiedSearchPipeline(params: {
       }
     }
 
-    const finalResults = rankedResults.slice(0, 12).map(({ rank: _r, ...rest }) => rest);
+    const fullPoolResults = rankedResults.slice(0, 120).map(({ rank: _r, ...rest }) => rest);
+    const fullImageResults = srcBundle.images.slice(0, 48);
+    const categoryCounts = computeCategoryCounts(fullPoolResults);
+    const pageOneResults = fullPoolResults.slice(0, PAGE_SIZE);
+    const breakdownArr = Array.from(sourceBreakdown);
+
+    // Cache full massive result pool server-side for instant O(1) pagination in /api/ai/google-search-more
+    pruneTtlCache(searchPoolCache, 180);
+    searchPoolCache.set(poolId, {
+      expiresAt: Date.now() + GOOGLE_SEARCH_CACHE_TTL_MS,
+      query: cleanQuery,
+      scopeFilter,
+      results: fullPoolResults,
+      images: fullImageResults,
+      sourceBreakdown: breakdownArr,
+      categoryCounts
+    });
 
     const responsePayload = {
       success: true,
       query: cleanQuery,
+      poolId,
+      page: 1,
+      pageSize: PAGE_SIZE,
+      totalResults: fullPoolResults.length,
+      hasMore: fullPoolResults.length > PAGE_SIZE || intent.isImages || intent.isAcademic || scopeFilter === 'all',
+      categoryCounts,
       searchQueries: [cleanQuery],
-      searchResults: finalResults,
-      imageResults: imageItems,
+      searchResults: pageOneResults,
+      imageResults: fullImageResults.slice(0, 24),
       aiAnalysis: synthesizedAnswer,
       synthesisAvailable: Boolean(synthesizedAnswer),
       synthesisError: synthesizedAnswer ? null : synthesisError,
-      sourceBreakdown: Array.from(sourceBreakdown),
+      sourceBreakdown: breakdownArr,
       model: geminiModelUsed || 'none',
-      groundedCount: groundedChunksCount + ucgItems.length + pubmedItems.length + europePmcItems.length + crossrefItems.length + imageItems.length,
+      groundedCount: groundedChunksCount + fullPoolResults.length + fullImageResults.length,
       scope: scopeFilter,
+      embeddedLinkPreview,
       elapsedMs: Math.max(1, Date.now() - startedAt),
       cachedResult: false,
       timestamp: new Date().toISOString()
     };
 
-    if (!isFollowUp && (synthesizedAnswer || imageItems.length > 0)) {
-      pruneTtlCache(googleSearchCache, 180);
+    if (!isFollowUp && (synthesizedAnswer || srcBundle.items.length > 0 || srcBundle.images.length > 0)) {
+      pruneTtlCache(googleSearchCache, 240);
       googleSearchCache.set(cacheKey, {
         expiresAt: Date.now() + GOOGLE_SEARCH_CACHE_TTL_MS,
         data: responsePayload
@@ -5500,9 +6477,116 @@ app.post('/api/ai/google-search', async (req: AuthedRequest, res) => {
         .slice(-6)
         .map((m: any) => ({ role: m.role, text: String(m.text).trim().slice(0, 1200) }))
     : [];
-  const scopeFilter = String(studyType || 'all').toLowerCase();
-  const payload = await executeUnifiedSearchPipeline({ cleanQuery, mode, specialty, scopeFilter, history });
-  return res.json(payload);
+  try {
+    const scopeFilter = String(studyType || 'all').toLowerCase();
+    const payload = await executeUnifiedSearchPipeline({ cleanQuery, mode, specialty, scopeFilter, history });
+    return res.json(payload);
+  } catch (err: any) {
+    console.error('[Google Search Error]', err);
+    return res.status(500).json({ error: err?.message || 'Search request failed. Please try again.' });
+  }
+});
+
+app.post('/api/ai/google-search-more', async (req: AuthedRequest, res) => {
+  try {
+    const { poolId = '', query = '', studyType = 'all', page = 2, pageSize = 20 } = req.body || {};
+    const cleanQuery = String(query || '').trim().slice(0, 600);
+    const scopeFilter = String(studyType || 'all').toLowerCase();
+    const targetPage = Math.max(2, Math.min(20, Number(page) || 2));
+    const size = Math.max(10, Math.min(40, Number(pageSize) || 20));
+    const normalizedQuery = cleanQuery.toLowerCase().replace(/\s+/g, ' ');
+    const resolvedPoolId = String(poolId || `pool::${normalizedQuery}::${scopeFilter}`);
+
+    let pool = searchPoolCache.get(resolvedPoolId);
+    if (!pool || pool.expiresAt <= Date.now()) {
+      pool = {
+        expiresAt: Date.now() + GOOGLE_SEARCH_CACHE_TTL_MS,
+        query: cleanQuery,
+        scopeFilter,
+        results: [],
+        images: [],
+        sourceBreakdown: [],
+        categoryCounts: {}
+      };
+      searchPoolCache.set(resolvedPoolId, pool);
+    }
+
+    const startIdx = (targetPage - 1) * size;
+    const endIdx = startIdx + size;
+
+    // For images, dynamically fetch deeper Openverse & Wikimedia pages on demand
+    if (scopeFilter === 'images' && cleanQuery && pool.images.length < targetPage * 24) {
+      const [moreWiki, moreOpenverse] = await Promise.allSettled([
+        fetchWikimediaImages(cleanQuery, (targetPage - 1) * 14),
+        fetchOpenverseImages(cleanQuery, targetPage)
+      ]);
+      const seenImg = new Set(pool.images.map((im: any) => im.url));
+      const newImgs = [
+        ...(moreWiki.status === 'fulfilled' ? moreWiki.value : []),
+        ...(moreOpenverse.status === 'fulfilled' ? moreOpenverse.value : [])
+      ].filter((im) => im?.url && !seenImg.has(im.url));
+      pool.images.push(...newImgs);
+      const sliceImgs = pool.images.slice(startIdx, startIdx + 24);
+      return res.json({
+        success: true,
+        page: targetPage,
+        searchResults: [],
+        imageResults: sliceImgs,
+        totalResults: pool.images.length,
+        hasMore: newImgs.length > 0 || pool.images.length > startIdx + 24
+      });
+    }
+
+    // If cached pool lacks enough items for the requested page, execute a fast Tier-2 Deep World Crawl!
+    if (pool.results.length < endIdx && cleanQuery) {
+      const [oaMore, olMore, iaMore, arMore, vidMore] = await Promise.allSettled([
+        fetchOpenAlexResults(cleanQuery, 8, targetPage),
+        fetchOpenLibraryBooks(cleanQuery, 6, targetPage),
+        fetchInternetArchive(cleanQuery, 6, targetPage),
+        scopeFilter === 'academic' ? fetchArxivResults(cleanQuery, 5, (targetPage - 1) * 5) : Promise.resolve([]),
+        scopeFilter === 'videos' ? fetchDailymotionVideos(cleanQuery, 8, targetPage) : Promise.resolve([])
+      ]);
+      const seenUrls = new Set(pool.results.map((r) => r.url.replace(/\/+$/, '')));
+      const freshRows = [
+        ...(oaMore.status === 'fulfilled' ? oaMore.value : []),
+        ...(olMore.status === 'fulfilled' ? olMore.value : []),
+        ...(iaMore.status === 'fulfilled' ? iaMore.value : []),
+        ...(arMore.status === 'fulfilled' ? arMore.value : []),
+        ...(vidMore.status === 'fulfilled' ? vidMore.value : [])
+      ];
+      for (const item of freshRows) {
+        if (!item?.url) continue;
+        const cleanUrl = item.url.replace(/\/+$/, '');
+        if (seenUrls.has(cleanUrl)) continue;
+        seenUrls.add(cleanUrl);
+        let domain = item.domain;
+        try {
+          domain = new URL(item.url).hostname.replace(/^www\./, '');
+        } catch {}
+        const auth = classifySourceAuthority(item.url, item.sourceProvider);
+        pool.results.push({
+          ...item,
+          domain,
+          sourceCategory: inferSourceCategory(item, auth.tier),
+          sourceType: auth.tier
+        });
+      }
+      pool.categoryCounts = computeCategoryCounts(pool.results);
+    }
+
+    const slice = pool.results.slice(startIdx, endIdx);
+    return res.json({
+      success: true,
+      page: targetPage,
+      searchResults: slice,
+      imageResults: [],
+      totalResults: pool.results.length,
+      categoryCounts: pool.categoryCounts,
+      hasMore: slice.length > 0 && (pool.results.length > endIdx || targetPage < 5)
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Unable to load additional world sources' });
+  }
 });
 
 app.post('/api/ai/google-search-stream', async (req: AuthedRequest, res) => {
@@ -5525,8 +6609,10 @@ app.post('/api/ai/google-search-stream', async (req: AuthedRequest, res) => {
   res.flushHeaders?.();
 
   let closed = false;
-  req.on('close', () => {
-    closed = true;
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      closed = true;
+    }
   });
 
   const emitEvent = (event: string, data: any) => {
@@ -5757,6 +6843,267 @@ app.post('/api/search/read-url', async (req: AuthedRequest, res) => {
     console.error('[In-App Reader Error]', err);
     return res.status(500).json({ error: 'Unable to load URL in app viewer.' });
   }
+});
+
+// ---------------------------------------------------------------------------
+// MULTILINGUAL DICTIONARY API (Online lookup + downloadable offline packs)
+// ---------------------------------------------------------------------------
+const DICTIONARY_PACK_CATALOG: Array<{
+  code: string;
+  name: string;
+  nativeName: string;
+  region: string;
+  estimatedWords: number;
+  description: string;
+}> = [
+  { code: 'en', name: 'English', nativeName: 'English', region: 'Global', estimatedWords: 120, description: 'Definitions, phonetics, synonyms, academic, daily work, tech, and health terms.' },
+  { code: 'lg', name: 'Luganda', nativeName: 'Oluganda', region: 'Uganda', estimatedWords: 75, description: 'Everyday expressions, education, workplace, travel, and health vocabulary with English meanings.' },
+  { code: 'sw', name: 'Swahili', nativeName: 'Kiswahili', region: 'East Africa', estimatedWords: 80, description: 'Core Swahili definitions, grammar notes, daily work, and clinical vocabulary.' },
+  { code: 'fr', name: 'French', nativeName: 'Français', region: 'Global / Africa', estimatedWords: 70, description: 'Essential French dictionary with English glosses, usage examples, and academic terms.' },
+  { code: 'es', name: 'Spanish', nativeName: 'Español', region: 'Global', estimatedWords: 70, description: 'Core Spanish definitions, everyday idioms, business, science, and healthcare terms.' },
+  { code: 'ar', name: 'Arabic', nativeName: 'العربية', region: 'Global / MENA', estimatedWords: 65, description: 'Modern Standard Arabic terms with transliteration, English meanings, and examples.' },
+  { code: 'pt', name: 'Portuguese', nativeName: 'Português', region: 'Global', estimatedWords: 60, description: 'Core Portuguese lexicon covering daily communication, education, and work.' },
+  { code: 'de', name: 'German', nativeName: 'Deutsch', region: 'Europe', estimatedWords: 60, description: 'Core German vocabulary with articles, English translations, and science terms.' },
+  { code: 'hi', name: 'Hindi', nativeName: 'हिन्दी', region: 'South Asia', estimatedWords: 60, description: 'Essential Hindi words with transliteration, English definitions, and usage.' },
+  { code: 'zh', name: 'Chinese (Mandarin)', nativeName: '中文', region: 'East Asia', estimatedWords: 60, description: 'Common Mandarin words with pinyin, English meanings, and example phrases.' },
+  { code: 'nyn', name: 'Runyankole', nativeName: 'Orunyankore', region: 'Western Uganda', estimatedWords: 50, description: 'Essential Runyankole phrases, family, community, school, and healthcare vocabulary.' },
+  { code: 'ach', name: 'Acholi', nativeName: 'Leb Acoli', region: 'Northern Uganda', estimatedWords: 50, description: 'Everyday Acholi greetings, community, education, and clinical terms.' },
+  { code: 'lgg', name: 'Lugbara', nativeName: 'Lugbarati', region: 'West Nile, Uganda', estimatedWords: 50, description: 'Essential Lugbara words for daily conversation, education, and clinic visits.' },
+  { code: 'ja', name: 'Japanese', nativeName: '日本語', region: 'East Asia', estimatedWords: 55, description: 'Core Japanese words with romaji, English translations, and usage examples.' },
+  { code: 'ru', name: 'Russian', nativeName: 'Русский', region: 'Eurasia', estimatedWords: 55, description: 'Essential Russian vocabulary with transliteration and English meanings.' },
+  { code: 'it', name: 'Italian', nativeName: 'Italiano', region: 'Europe', estimatedWords: 55, description: 'Core Italian dictionary for daily use, travel, education, and work.' }
+];
+
+const dictionaryLookupCache = new Map<string, { expiresAt: number; data: any }>();
+const dictionaryPackCache = new Map<string, { expiresAt: number; data: any }>();
+
+app.get('/api/dictionary/packs', (_req, res) => {
+  res.json({ packs: DICTIONARY_PACK_CATALOG });
+});
+
+app.post('/api/dictionary/lookup', async (req: AuthedRequest, res) => {
+  try {
+    const wordRaw = String(req.body?.word || '').trim().slice(0, 80);
+    const lang = String(req.body?.lang || 'en').trim().toLowerCase().slice(0, 10);
+    const translateTo = String(req.body?.translateTo || '').trim().toLowerCase().slice(0, 10);
+    if (!wordRaw) {
+      return res.status(400).json({ error: 'Word or phrase is required.' });
+    }
+
+    const cacheKey = `${lang}::${translateTo}::${wordRaw.toLowerCase()}`;
+    const cached = dictionaryLookupCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return res.json({ ...cached.data, cached: true });
+    }
+
+    const result: {
+      word: string;
+      lang: string;
+      phonetic: string;
+      audioUrl: string;
+      meanings: Array<{ partOfSpeech: string; definitions: Array<{ definition: string; example?: string }>; synonyms?: string[] }>;
+      translations: Record<string, string>;
+      source: string;
+      offlineReady: boolean;
+    } = {
+      word: wordRaw,
+      lang,
+      phonetic: '',
+      audioUrl: '',
+      meanings: [],
+      translations: {},
+      source: 'dictionary',
+      offlineReady: true
+    };
+
+    // 1. Free Dictionary API for fast authoritative English definitions
+    if ((lang === 'en' || lang === 'auto') && /^[a-zA-Z\s'-]{1,50}$/.test(wordRaw)) {
+      try {
+        const dRes = await fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(wordRaw.toLowerCase())}`, {
+          signal: AbortSignal.timeout(3500)
+        });
+        if (dRes.ok) {
+          const dJson = (await dRes.json()) as any;
+          if (Array.isArray(dJson) && dJson[0]) {
+            const first = dJson[0];
+            result.word = first.word || wordRaw;
+            result.phonetic = first.phonetic || first.phonetics?.find((p: any) => p?.text)?.text || '';
+            result.audioUrl = first.phonetics?.find((p: any) => p?.audio)?.audio || '';
+            result.meanings = (first.meanings || []).slice(0, 4).map((m: any) => ({
+              partOfSpeech: String(m.partOfSpeech || 'word'),
+              definitions: (m.definitions || []).slice(0, 3).map((d: any) => ({
+                definition: String(d.definition || ''),
+                ...(d.example ? { example: String(d.example) } : {})
+              })),
+              synonyms: Array.isArray(m.synonyms) ? m.synonyms.slice(0, 8).map(String) : []
+            }));
+            result.source = 'Free Dictionary API';
+          }
+        }
+      } catch {}
+    }
+
+    // 2. Wiktionary REST summary fallback for English & global languages
+    if (result.meanings.length === 0) {
+      const wikiLang = ['en', 'fr', 'es', 'de', 'pt', 'it', 'ru', 'ja', 'zh', 'ar', 'hi', 'sw'].includes(lang) ? lang : 'en';
+      try {
+        const wRes = await fetch(
+          `https://${wikiLang}.wiktionary.org/api/rest_v1/page/summary/${encodeURIComponent(wordRaw.replace(/\s+/g, '_'))}`,
+          { headers: { 'User-Agent': 'DoctorianDictionary/1.0' }, signal: AbortSignal.timeout(3200) }
+        );
+        if (wRes.ok) {
+          const wJson = (await wRes.json()) as any;
+          if (wJson?.extract) {
+            result.meanings.push({
+              partOfSpeech: wJson.description || 'entry',
+              definitions: [{ definition: String(wJson.extract).slice(0, 420) }],
+              synonyms: []
+            });
+            result.source = `Wiktionary (${wikiLang.toUpperCase()})`;
+          }
+        }
+      } catch {}
+    }
+
+    // 3. Gemini multilingual enrichment & translation (when translation requested or non-English/no hit)
+    const client = getGeminiClient();
+    const needsAi = Boolean(client) && (result.meanings.length === 0 || Boolean(translateTo) || !['en'].includes(lang));
+    if (needsAi && client) {
+      try {
+        const langMeta = DICTIONARY_PACK_CATALOG.find((p) => p.code === lang);
+        const targetMeta = translateTo ? DICTIONARY_PACK_CATALOG.find((p) => p.code === translateTo) : null;
+        const prompt = [
+          `Act as a precise multilingual lexicographer. Define the word or phrase: "${wordRaw}" (language: ${langMeta?.name || lang}).`,
+          targetMeta ? `Also include translation into ${targetMeta.name} (${targetMeta.code}).` : `Include concise translations into Luganda (lg), Swahili (sw), French (fr), Spanish (es), and Arabic (ar) if well-established.`,
+          `Return ONLY valid JSON with no markdown fences:`,
+          `{"word":"...","phonetic":"...","meanings":[{"partOfSpeech":"noun|verb|adjective|...","definitions":[{"definition":"clear concise definition","example":"natural sentence"}],"synonyms":["..."]}],"translations":{"lg":"...","sw":"...","fr":"...","es":"...","ar":"..."}}`
+        ].join('\n');
+        const interaction: any = await client.interactions.create({
+          model: 'gemini-helium',
+          input: prompt,
+          store: false
+        });
+        const rawText = String(interaction?.output_text || '').trim();
+        const s = rawText.indexOf('{');
+        const e = rawText.lastIndexOf('}');
+        if (s !== -1 && e > s) {
+          const parsed = JSON.parse(rawText.slice(s, e + 1));
+          if (!result.phonetic && parsed.phonetic) result.phonetic = String(parsed.phonetic);
+          if (result.meanings.length === 0 && Array.isArray(parsed.meanings) && parsed.meanings.length > 0) {
+            result.meanings = parsed.meanings.slice(0, 4).map((m: any) => ({
+              partOfSpeech: String(m.partOfSpeech || 'term'),
+              definitions: (m.definitions || []).slice(0, 3).map((d: any) => ({
+                definition: String(d.definition || ''),
+                ...(d.example ? { example: String(d.example) } : {})
+              })),
+              synonyms: Array.isArray(m.synonyms) ? m.synonyms.slice(0, 8).map(String) : []
+            }));
+            result.source = result.source === 'dictionary' ? 'Doctorian Multilingual Lexicon' : `${result.source} + Multilingual`;
+          }
+          if (parsed.translations && typeof parsed.translations === 'object') {
+            for (const [k, v] of Object.entries(parsed.translations)) {
+              if (v && typeof v === 'string') {
+                result.translations[k.toLowerCase()] = v.trim();
+              }
+            }
+          }
+        }
+      } catch (err) {
+        handleGeminiFailure(err, '/api/dictionary/lookup');
+      }
+    }
+
+    if (result.meanings.length === 0) {
+      return res.status(404).json({ error: `No dictionary entry found for "${wordRaw}".` });
+    }
+
+    pruneTtlCache(dictionaryLookupCache, 400);
+    dictionaryLookupCache.set(cacheKey, { expiresAt: Date.now() + 24 * 60 * 60 * 1000, data: result });
+    return res.json({ ...result, cached: false });
+  } catch (err) {
+    console.error('[Dictionary Lookup Error]', err);
+    return res.status(500).json({ error: 'Dictionary lookup failed.' });
+  }
+});
+
+app.get('/api/dictionary/pack/:lang', async (req, res) => {
+  const lang = String(req.params.lang || '').trim().toLowerCase();
+  const meta = DICTIONARY_PACK_CATALOG.find((p) => p.code === lang);
+  if (!meta) {
+    return res.status(404).json({ error: 'Unsupported dictionary language pack.' });
+  }
+
+  const cached = dictionaryPackCache.get(lang);
+  if (cached && cached.expiresAt > Date.now()) {
+    return res.json(cached.data);
+  }
+
+  // Generate a rich, structured offline pack of essential daily, academic, work, technology, and health terms
+  const client = getGeminiClient();
+  let entries: Array<{
+    word: string;
+    phonetic?: string;
+    partOfSpeech: string;
+    definition: string;
+    englishMeaning?: string;
+    example?: string;
+    synonyms?: string[];
+    category: string;
+  }> = [];
+
+  if (client) {
+    try {
+      const prompt = [
+        `Generate a compact, accurate downloadable offline dictionary pack for ${meta.name} (${meta.nativeName}, code: ${meta.code}).`,
+        `Include 45 high-value, accurate, everyday words spanning: daily conversation, education/research, business/daily work, technology, and health/wellbeing.`,
+        `Return ONLY a valid JSON array (no markdown fences) of objects:`,
+        `[{"word":"term in ${meta.name}","phonetic":"optional pronunciation","partOfSpeech":"noun|verb|adjective|phrase","definition":"concise clear meaning","englishMeaning":"exact English equivalent","example":"short natural example sentence","synonyms":["up to 3 synonyms"],"category":"daily|education|work|tech|health"}]`
+      ].join('\n');
+      const interaction: any = await client.interactions.create({
+        model: 'gemini-helium',
+        input: prompt,
+        store: false
+      });
+      const raw = String(interaction?.output_text || '').trim();
+      const s = raw.indexOf('[');
+      const e = raw.lastIndexOf(']');
+      if (s !== -1 && e > s) {
+        const parsed = JSON.parse(raw.slice(s, e + 1));
+        if (Array.isArray(parsed)) {
+          entries = parsed
+            .filter((x: any) => x && x.word && (x.definition || x.englishMeaning))
+            .slice(0, 60)
+            .map((x: any) => ({
+              word: String(x.word).trim(),
+              phonetic: x.phonetic ? String(x.phonetic).trim() : '',
+              partOfSpeech: String(x.partOfSpeech || 'word').trim(),
+              definition: String(x.definition || x.englishMeaning || '').trim(),
+              englishMeaning: x.englishMeaning ? String(x.englishMeaning).trim() : String(x.word).trim(),
+              example: x.example ? String(x.example).trim() : '',
+              synonyms: Array.isArray(x.synonyms) ? x.synonyms.slice(0, 4).map(String) : [],
+              category: String(x.category || 'daily').trim()
+            }));
+        }
+      }
+    } catch (err) {
+      handleGeminiFailure(err, `/api/dictionary/pack/${lang}`);
+    }
+  }
+
+  const payload = {
+    pack: {
+      ...meta,
+      wordCount: entries.length,
+      version: '1.0',
+      downloadedAt: new Date().toISOString()
+    },
+    entries
+  };
+
+  if (entries.length > 0) {
+    dictionaryPackCache.set(lang, { expiresAt: Date.now() + 7 * 24 * 60 * 60 * 1000, data: payload });
+  }
+  return res.json(payload);
 });
 
 // Safe Local Ollama Proxy — ONLY targets configured host OLLAMA_URL (never accepts user-provided URLs)
@@ -7579,15 +8926,39 @@ app.post('/api/referrals', requireRoles(['doctor', 'nurse', 'admin']), (req: Aut
 // HOSPITAL ADMIN & AUDIT ROUTES
 // ---------------------------------------------------------------------------
 app.get('/api/admin/overview', requireRoles(['admin']), (_req, res) => {
+  const t0 = performance.now();
   const patients = (db.prepare('SELECT COUNT(*) as c FROM patients').get() as { c: number }).c;
   const prescriptions = (db.prepare('SELECT COUNT(*) as c FROM prescriptions').get() as { c: number }).c;
   const pendingRx = (db.prepare("SELECT COUNT(*) as c FROM prescriptions WHERE status = 'pending_approval'").get() as { c: number }).c;
   const labs = (db.prepare('SELECT COUNT(*) as c FROM lab_results').get() as { c: number }).c;
   const criticalLabs = (db.prepare("SELECT COUNT(*) as c FROM lab_results WHERE interpretation = 'Critical'").get() as { c: number }).c;
   const users = (db.prepare('SELECT COUNT(*) as c FROM users').get() as { c: number }).c;
+  const pendingUsers = (db.prepare("SELECT COUNT(*) as c FROM users WHERE status = 'pending_verification'").get() as { c: number }).c;
+  const suspendedUsers = (db.prepare("SELECT COUNT(*) as c FROM users WHERE status = 'suspended'").get() as { c: number }).c;
   const referrals = (db.prepare('SELECT COUNT(*) as c FROM referrals').get() as { c: number }).c;
+  const appointments = (db.prepare('SELECT COUNT(*) as c FROM appointments').get() as { c: number }).c;
+  const auditLogsCount = (db.prepare('SELECT COUNT(*) as c FROM audit_logs').get() as { c: number }).c;
+  const activeSessions = (db.prepare('SELECT COUNT(*) as c FROM sessions WHERE revoked = 0 AND expires_at > ?').get(Date.now()) as { c: number }).c;
+  const neuralMessages = (db.prepare('SELECT COUNT(*) as c FROM neural_messages').get() as { c: number }).c;
+  const watchReadings = (db.prepare('SELECT COUNT(*) as c FROM watch_device_vitals').get() as { c: number }).c;
+  const smsThreads = (db.prepare('SELECT COUNT(*) as c FROM gsm_sms_threads').get() as { c: number }).c;
+  const dbPingMs = Math.max(0.1, Number((performance.now() - t0).toFixed(2)));
+
+  let dbSizeBytes = 0;
+  try {
+    const dbFile = path.resolve(process.cwd(), '.data', 'doctorian.db');
+    if (fs.existsSync(dbFile)) {
+      dbSizeBytes = fs.statSync(dbFile).size;
+    }
+  } catch {}
+
+  const onlineUserIds = getOnlineUserIds();
+  const mem = process.memoryUsage();
+  const neuralStats = getNeuralNetworkStats();
+  const { usable: hasUsableGemini } = hasUsableGeminiKey();
 
   res.json({
+    serverTime: new Date().toISOString(),
     metrics: {
       totalPatients: patients,
       totalPrescriptions: prescriptions,
@@ -7595,7 +8966,37 @@ app.get('/api/admin/overview', requireRoles(['admin']), (_req, res) => {
       totalLabs: labs,
       criticalLabs,
       activeStaffAccounts: users,
-      activeReferrals: referrals
+      totalUsers: users,
+      onlineUsers: onlineUserIds.length,
+      pendingUsers,
+      suspendedUsers,
+      activeSessions,
+      activeReferrals: referrals,
+      totalAppointments: appointments,
+      totalAuditLogs: auditLogsCount,
+      neuralMessages,
+      watchReadings,
+      smsThreads
+    },
+    system: {
+      uptimeSec: Math.round(process.uptime()),
+      nodeVersion: process.version,
+      platform: process.platform,
+      rssMb: Math.round((mem.rss / 1024 / 1024) * 10) / 10,
+      heapUsedMb: Math.round((mem.heapUsed / 1024 / 1024) * 10) / 10,
+      heapTotalMb: Math.round((mem.heapTotal / 1024 / 1024) * 10) / 10,
+      dbPingMs,
+      dbSizeBytes,
+      connectedSockets: neuralStats.connectedSockets,
+      geminiConfigured: hasUsableGemini,
+      activeGeminiModel: getCurrentActiveGeminiModel(),
+      caches: {
+        googleSearchEntries: googleSearchCache.size,
+        searchPoolEntries: searchPoolCache.size,
+        inAppReaderEntries: inAppReaderCache.size,
+        dictionaryEntries: dictionaryLookupCache.size,
+        dictionaryPacks: dictionaryPackCache.size
+      }
     }
   });
 });
@@ -7760,27 +9161,40 @@ app.patch('/api/admin/users/:id', requireRoles(['admin']), (req: AuthedRequest, 
 
 app.patch('/api/admin/users/:id/update', requireRoles(['admin']), (req: AuthedRequest, res) => {
   const { id } = req.params;
-  const { role, status, displayName, facility, specialty } = req.body || {};
-  if (role && ['patient', 'doctor', 'nurse', 'admin'].includes(role)) {
-    db.prepare('UPDATE users SET role = ? WHERE id = ?').run(role, id);
+  const { role, status, displayName, facility, specialty, phone, licenseNumber } = req.body || {};
+  const target = db.prepare('SELECT id, email FROM users WHERE id = ?').get(id) as any;
+  if (!target) return res.status(404).json({ error: 'User account not found.' });
+
+  const allowedRoles = ['patient', 'doctor', 'nurse', 'laboratory', 'pharmacist', 'hospital_admin', 'admin'];
+  if (role && allowedRoles.includes(String(role))) {
+    db.prepare('UPDATE users SET role = ? WHERE id = ?').run(String(role), id);
   }
-  if (status && ['active', 'suspended', 'pending_verification'].includes(status)) {
-    db.prepare('UPDATE users SET status = ? WHERE id = ?').run(status, id);
+  if (status && ['active', 'suspended', 'pending_verification'].includes(String(status))) {
+    db.prepare('UPDATE users SET status = ? WHERE id = ?').run(String(status), id);
     if (status === 'suspended') {
       revokeAllUserSessions(id);
     }
   }
-  if (displayName) {
-    db.prepare('UPDATE users SET display_name = ? WHERE id = ?').run(String(displayName).trim().slice(0, 80), id);
+  if (typeof displayName === 'string' && displayName.trim().length >= 2) {
+    db.prepare('UPDATE users SET display_name = ? WHERE id = ?').run(displayName.trim().slice(0, 80), id);
   }
-  if (facility) {
-    db.prepare('UPDATE users SET facility = ? WHERE id = ?').run(String(facility).trim().slice(0, 100), id);
+  if (typeof facility === 'string') {
+    db.prepare('UPDATE users SET facility = ? WHERE id = ?').run(facility.trim().slice(0, 100) || null, id);
   }
-  if (specialty) {
-    db.prepare('UPDATE users SET specialty = ? WHERE id = ?').run(String(specialty).trim().slice(0, 80), id);
+  if (typeof specialty === 'string') {
+    db.prepare('UPDATE users SET specialty = ? WHERE id = ?').run(specialty.trim().slice(0, 80) || null, id);
   }
-  logAudit(req.user!.id, req.user!.email, req.user!.role, 'ADMIN_USER_UPDATED', id, `role=${role || 'unchanged'} status=${status || 'unchanged'}`);
-  res.json({ success: true, user: db.prepare('SELECT id, email, display_name, role, specialty, facility, status, license_verified FROM users WHERE id = ?').get(id) });
+  if (typeof phone === 'string') {
+    db.prepare('UPDATE users SET phone = ? WHERE id = ?').run(phone.trim().slice(0, 32) || null, id);
+  }
+  if (typeof licenseNumber === 'string') {
+    db.prepare('UPDATE users SET license_number = ? WHERE id = ?').run(licenseNumber.trim().slice(0, 64) || null, id);
+  }
+  logAudit(req.user!.id, req.user!.email, req.user!.role, 'ADMIN_USER_UPDATED', id, `Updated ${target.email} (role=${role || 'unchanged'} status=${status || 'unchanged'})`);
+  res.json({
+    success: true,
+    user: db.prepare('SELECT id, email, display_name, role, specialty, facility, phone, license_number, status, license_verified FROM users WHERE id = ?').get(id)
+  });
 });
 
 app.get('/api/admin/audit-logs', requireRoles(['admin']), (_req, res) => {
@@ -10752,7 +12166,10 @@ app.post('/api/gsm/incoming-sms', async (req: AuthedRequest, res) => {
 // ---------------------------------------------------------------------------
 const distPath = path.resolve(__dirname, 'dist');
 const hasBuiltDist = fs.existsSync(path.resolve(distPath, 'index.html'));
-if (process.env.NODE_ENV === 'production' || (!process.argv.some((a) => a.includes('tsx')) && hasBuiltDist)) {
+const isDevTsx = process.argv.some((a) => a.includes('tsx'));
+
+// Only serve static files from dist if dist/index.html actually exists on disk AND we're not running in dev tsx mode
+if (hasBuiltDist && !isDevTsx) {
   app.use(
     '/assets',
     express.static(path.resolve(distPath, 'assets'), {
@@ -10773,15 +12190,34 @@ if (process.env.NODE_ENV === 'production' || (!process.argv.some((a) => a.includ
     })
   );
   app.get('*', (_req, res) => {
-    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-    res.sendFile(path.resolve(distPath, 'index.html'));
+    const indexPath = path.resolve(distPath, 'index.html');
+    if (fs.existsSync(indexPath)) {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.sendFile(indexPath);
+    } else {
+      res.status(404).send('Doctorian application index file not found');
+    }
   });
 } else {
   const { createServer } = await import('vite');
   const vite = await createServer({
-    server: { middlewareMode: true, hmr: false }
+    server: { middlewareMode: true, hmr: false },
+    appType: 'spa'
   });
   app.use(vite.middlewares);
+  app.use('*', async (req, res, next) => {
+    if (req.method !== 'GET') return next();
+    try {
+      const templatePath = path.resolve(__dirname, 'index.html');
+      if (!fs.existsSync(templatePath)) return next();
+      let template = fs.readFileSync(templatePath, 'utf-8');
+      template = await vite.transformIndexHtml(req.originalUrl, template);
+      res.status(200).set({ 'Content-Type': 'text/html' }).end(template);
+    } catch (e) {
+      if (vite.ssrFixStacktrace) vite.ssrFixStacktrace(e as Error);
+      next(e);
+    }
+  });
 }
 
 const httpServer = http.createServer(app);

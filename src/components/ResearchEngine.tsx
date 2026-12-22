@@ -38,12 +38,29 @@ import {
   Dices,
   ArrowRight,
   Flame,
-  Cpu
+  Cpu,
+  Volume2,
+  VolumeX,
+  Radio,
+  Star,
+  Loader2,
+  BookOpen
 } from 'lucide-react';
 import { api } from '../api';
-import { speechEngine } from '../utils/speechEngine';
+import { applyVoiceCalibration, speechEngine } from '../utils/speechEngine';
+import { parseBrowserVoiceCommand, type BrowserVoiceCommand } from '../utils/smartVoiceRouter';
+import {
+  isWebSpeechRecognitionAvailable,
+  startAudioClipRecorder,
+  type RecorderSessionHandle,
+} from '../utils/voiceTranslator';
+import { getAppLanguage } from '../utils/translations';
 import { analyzeUrlSecurity, loadShieldStats, recordShieldEvent } from '../utils/browserSecurity';
 import { saveWebPageToArchive } from '../utils/webArchiveStorage';
+import {
+  detectDictionaryIntent,
+  type DictionaryLookupResult,
+} from '../utils/dictionaryStorage';
 import { UNIFIED_MEDICAL_DATABASE } from '../data/medicalSearchCatalog';
 import {
   createPageTab,
@@ -121,14 +138,23 @@ const BACKDROP_PRESETS: Array<{
   { id: 'minimal', label: 'Clean Minimal', isLightSurface: true },
 ];
 
+type SourceCategoryKey = 'web' | 'news' | 'academic' | 'books_archive' | 'tech' | 'reference' | 'clinical';
+
 interface SourceItem {
   title: string;
   url: string;
   snippet: string;
   domain: string;
   sourceProvider?: string;
+  sourceCategory?: SourceCategoryKey;
   publicationDate?: string;
   sourceType?: 'guideline' | 'who' | 'literature' | 'web' | 'reference';
+  thumbnailUrl?: string;
+  videoDuration?: string;
+  citationsCount?: number;
+  starsCount?: number;
+  openAccess?: boolean;
+  isLiveFeed?: boolean;
 }
 
 interface ImageResultItem {
@@ -157,21 +183,32 @@ interface SearchTurn {
   elapsedMs?: number;
   cachedResult?: boolean;
   timestamp: string;
+  poolId?: string;
+  page?: number;
+  totalResults?: number;
+  hasMore?: boolean;
+  categoryCounts?: Record<string, number>;
+  isLoadingMore?: boolean;
+  dictionaryEntry?: DictionaryLookupResult | null;
+  embeddedLinkPreview?: { url: string; domain: string; title: string; snippet: string } | null;
+  searchMode?: 'digest' | 'research' | 'daily' | 'education';
 }
 
 const TRENDING_SEARCHES = [
-  'Doctorian Medical AI',
-  'AI in Education',
-  'Best Browsers 2026',
-  'Healthy Living',
-  'Technology News',
+  'World Breaking News Today',
+  'Deep Research: Renewable Energy 2026',
+  'Define resilience',
+  'Open Source AI Models & Coding',
+  'Study Guide: Data Structures & Algorithms',
+  'Uganda Clinical Guidelines Malaria',
 ];
 
 const LUCKY_DISCOVERIES = [
-  'WHO essential medicines update and malaria treatment guidelines',
-  'How AI clinical assistants improve rural primary care triage',
-  'Evidence-based hypertension lifestyle & first-line management',
-  'Next-generation privacy-first web browsers 2026',
+  'James Webb Space Telescope latest discoveries and exoplanet atmospheres',
+  'How open-source AI agents and fast browsers are changing global knowledge access',
+  'WHO essential medicines update and evidence-based primary care protocols',
+  'History of the Library of Alexandria and modern digital archives',
+  'Global renewable energy breakthroughs and grid battery storage 2026',
 ];
 
 const TOP_NAV_ITEMS: Array<{
@@ -230,37 +267,20 @@ function getResponsiveScopeGradient(scope: SearchVertical): string {
   }
 }
 
-const DoctorianOrbitalLogo: React.FC<{ className?: string }> = ({ className = 'w-9 h-9' }) => (
-  <svg viewBox="0 0 64 64" fill="none" className={className} aria-hidden="true">
-    <defs>
-      <linearGradient id="drSearchDGrad" x1="12" y1="8" x2="52" y2="56" gradientUnits="userSpaceOnUse">
-        <stop offset="0%" stopColor="#38bdf8" />
-        <stop offset="50%" stopColor="#2563eb" />
-        <stop offset="100%" stopColor="#4f46e5" />
-      </linearGradient>
-      <linearGradient id="drSearchRingGrad" x1="6" y1="42" x2="58" y2="20" gradientUnits="userSpaceOnUse">
-        <stop offset="0%" stopColor="#f59e0b" />
-        <stop offset="55%" stopColor="#fb923c" />
-        <stop offset="100%" stopColor="#38bdf8" />
-      </linearGradient>
-    </defs>
-    <path
-      d="M16 12h16c13.2 0 22 8.4 22 20s-8.8 20-22 20H16a4 4 0 0 1-4-4V16a4 4 0 0 1 4-4Z"
-      fill="url(#drSearchDGrad)"
-    />
-    <path
-      d="M25 22v20h7c6.8 0 11.5-4 11.5-10S38.8 22 32 22h-7Z"
-      fill="#ffffff"
-      fillOpacity="0.92"
-    />
-    <path
-      d="M9 39.5c8.5 7.5 31 5 46-13.5"
-      stroke="url(#drSearchRingGrad)"
-      strokeWidth="4.5"
-      strokeLinecap="round"
-    />
-    <path d="M55 15l1.6 3.4L60 20l-3.4 1.6L55 25l-1.6-3.4L50 20l3.4-1.6L55 15Z" fill="#7dd3fc" />
-  </svg>
+const RealAppLogo: React.FC<{ className?: string }> = ({ className = 'w-9 h-9' }) => (
+  <img
+    src="/logo.png"
+    alt="Doctorian"
+    draggable={false}
+    onError={(e) => {
+      const img = e.currentTarget;
+      if (!img.dataset.fallback) {
+        img.dataset.fallback = '1';
+        img.src = '/doctorian-logo.png';
+      }
+    }}
+    className={`object-contain select-none rounded-xl ${className}`}
+  />
 );
 
 const QuickSiteIcon: React.FC<{ brand: QuickSiteEntry['brand']; name: string }> = React.memo(({ brand, name }) => {
@@ -457,13 +477,18 @@ const SearchTurnArticle = React.memo<{
   isLast: boolean;
   isSearching: boolean;
   copiedTurnId: string | null;
+  speakingTurnId: string | null;
   latestTurnRef: React.RefObject<HTMLDivElement | null>;
   onOpenUrl: (url: string, title?: string, snippet?: string, opts?: { inSplit?: boolean }) => void;
   onRetry: (query: string, scope: SearchVertical) => void;
   onCopy: (turn: SearchTurn) => void;
+  onSpeakToggle: (turn: SearchTurn) => void;
   onAskAssistant: (query: string) => void;
-}>(({ turn, isLast, isSearching, copiedTurnId, latestTurnRef, onOpenUrl, onRetry, onCopy, onAskAssistant }) => {
+  onLoadMore: (turnId: string) => void;
+  onOpenDictionaries?: () => void;
+}>(({ turn, isLast, isSearching, copiedTurnId, speakingTurnId, latestTurnRef, onOpenUrl, onRetry, onCopy, onSpeakToggle, onAskAssistant, onLoadMore, onOpenDictionaries }) => {
   const isTurnLoading = isLast && isSearching && !turn.answer && turn.images.length === 0 && !turn.error;
+  const isTurnSpeaking = speakingTurnId === turn.id;
   return (
     <article
       ref={isLast ? latestTurnRef : undefined}
@@ -483,10 +508,94 @@ const SearchTurnArticle = React.memo<{
         )}
       </div>
 
+      {/* Inline Multilingual Dictionary Card */}
+      {turn.dictionaryEntry && (
+        <div className="mb-5 rounded-2xl border border-indigo-200/80 dark:border-indigo-500/30 bg-indigo-50/70 dark:bg-indigo-950/35 p-4 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-baseline gap-2.5 flex-wrap">
+              <BookOpen size={15} className="text-indigo-600 dark:text-indigo-400 self-center" />
+              <span className="text-lg font-bold text-slate-900 dark:text-white">{turn.dictionaryEntry.word}</span>
+              {turn.dictionaryEntry.phonetic && (
+                <span className="text-xs font-mono text-slate-500 dark:text-slate-400">{turn.dictionaryEntry.phonetic}</span>
+              )}
+              <span className="text-[11px] uppercase tracking-wide text-indigo-700 dark:text-indigo-300 font-medium">
+                {turn.dictionaryEntry.lang}
+              </span>
+            </div>
+            <div className="flex items-center gap-2 text-[11px] text-slate-500">
+              <span>{turn.dictionaryEntry.offlineReady ? 'Saved offline' : turn.dictionaryEntry.source}</span>
+              {onOpenDictionaries && (
+                <button
+                  type="button"
+                  onClick={onOpenDictionaries}
+                  className="text-indigo-600 dark:text-indigo-400 font-semibold hover:underline cursor-pointer"
+                >
+                  All Dictionaries
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="space-y-2">
+            {turn.dictionaryEntry.meanings.slice(0, 3).map((m, mi) => (
+              <div key={mi} className="text-[13.5px] leading-relaxed">
+                <span className="italic font-semibold text-indigo-700 dark:text-indigo-300 mr-2">{m.partOfSpeech}</span>
+                {m.definitions[0]?.definition && (
+                  <span className="text-slate-800 dark:text-slate-200">{m.definitions[0].definition}</span>
+                )}
+                {m.definitions[0]?.example && (
+                  <p className="text-xs text-slate-500 dark:text-slate-400 italic mt-0.5">"{m.definitions[0].example}"</p>
+                )}
+                {m.synonyms && m.synonyms.length > 0 && (
+                  <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                    <span className="font-medium">Synonyms:</span> {m.synonyms.slice(0, 6).join(', ')}
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+          {turn.dictionaryEntry.translations && Object.keys(turn.dictionaryEntry.translations).length > 0 && (
+            <div className="pt-2 border-t border-indigo-200/60 dark:border-indigo-500/20 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+              {Object.entries(turn.dictionaryEntry.translations).slice(0, 6).map(([code, val]) => (
+                <span key={code} className="text-slate-700 dark:text-slate-300">
+                  <strong className="uppercase text-indigo-700 dark:text-indigo-300">{code}:</strong> {val}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Embedded URL Link Preview Card */}
+      {turn.embeddedLinkPreview && (
+        <div className="mb-5 rounded-2xl border border-sky-200/80 dark:border-sky-500/30 bg-sky-50/70 dark:bg-sky-950/35 p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-semibold text-sky-700 dark:text-sky-300 uppercase tracking-wide">
+              Link Inspected In-App · {turn.embeddedLinkPreview.domain}
+            </p>
+            <p className="text-sm font-semibold text-slate-900 dark:text-white truncate mt-0.5">
+              {turn.embeddedLinkPreview.title}
+            </p>
+            {turn.embeddedLinkPreview.snippet && (
+              <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2 mt-0.5">
+                {turn.embeddedLinkPreview.snippet}
+              </p>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => onOpenUrl(turn.embeddedLinkPreview!.url, turn.embeddedLinkPreview!.title, turn.embeddedLinkPreview!.snippet)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <ExternalLink size={12} />
+            Open Full Page
+          </button>
+        </div>
+      )}
+
       {isTurnLoading && (
         <div className="space-y-3 py-2 max-w-[64ch]" role="status" aria-live="polite">
           <p className="text-[13px] text-blue-600 dark:text-sky-400 font-medium">
-            Streaming authoritative guidelines, peer-reviewed literature &amp; live web...
+            Searching live web, global news, academic papers, books &amp; clinical sources...
           </p>
           <div className="h-3.5 w-[92%] rounded bg-slate-200/75 dark:bg-white/10 animate-pulse" />
           <div className="h-3.5 w-[84%] rounded bg-slate-200/65 dark:bg-white/10 animate-pulse" />
@@ -515,33 +624,46 @@ const SearchTurnArticle = React.memo<{
       )}
 
       {turn.scope === 'images' && turn.images.length > 0 && (
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 pt-1">
-          {turn.images.map((img, iIdx) => (
-            <figure key={`${img.url}-${iIdx}`} className="group space-y-1.5">
-              <button
-                type="button"
-                onClick={() => onOpenUrl(img.url, img.title, img.snippet)}
-                className="block w-full aspect-[4/3] overflow-hidden rounded-xl bg-slate-200/60 dark:bg-slate-800 cursor-pointer"
-              >
-                <img
-                  src={img.thumbnailUrl}
-                  alt={img.title}
-                  loading="lazy"
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-200"
-                />
-              </button>
-              <figcaption className="text-[12px] leading-snug text-slate-700 dark:text-slate-300 line-clamp-1">
-                {img.title}
-              </figcaption>
-              <p className="text-[11px] text-slate-500">{img.sourceProvider}</p>
-            </figure>
-          ))}
+        <div className="space-y-4 pt-1">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
+            {turn.images.map((img, iIdx) => (
+              <figure key={`${img.url}-${iIdx}`} className="group space-y-1.5">
+                <button
+                  type="button"
+                  onClick={() => onOpenUrl(img.url, img.title, img.snippet)}
+                  className="block w-full aspect-[4/3] overflow-hidden rounded-xl bg-slate-200/60 dark:bg-slate-800 cursor-pointer"
+                >
+                  <img
+                    src={img.thumbnailUrl}
+                    alt={img.title}
+                    loading="lazy"
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-200"
+                  />
+                </button>
+                <figcaption className="text-[12px] leading-snug text-slate-700 dark:text-slate-300 line-clamp-1">
+                  {img.title}
+                </figcaption>
+                <p className="text-[11px] text-slate-500">{img.sourceProvider}</p>
+              </figure>
+            ))}
+          </div>
+          {turn.hasMore && (
+            <button
+              type="button"
+              disabled={turn.isLoadingMore}
+              onClick={() => onLoadMore(turn.id)}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-slate-200 dark:border-white/[0.12] bg-white dark:bg-white/[0.05] hover:bg-slate-50 dark:hover:bg-white/[0.1] text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer disabled:opacity-60"
+            >
+              {turn.isLoadingMore && <Loader2 size={13} className="animate-spin" />}
+              <span>{turn.isLoadingMore ? 'Loading more world images...' : 'Load More World Images'}</span>
+            </button>
+          )}
         </div>
       )}
 
       {turn.scope === 'images' && !isTurnLoading && turn.images.length === 0 && !turn.error && (
-        <p className="text-sm text-slate-500">No open-licensed Wikimedia images matched this query.</p>
+        <p className="text-sm text-slate-500">No open-licensed world images matched this query.</p>
       )}
 
       {turn.answer && (
@@ -554,7 +676,7 @@ const SearchTurnArticle = React.memo<{
           <SearchAnswerMarkdown answer={turn.answer} onOpenUrl={onOpenUrl} />
 
           <div className="pt-3 border-t border-slate-100 dark:border-white/[0.06] flex flex-wrap items-center justify-between gap-2 text-[12.5px] text-slate-600 dark:text-slate-300">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => onCopy(turn)}
@@ -562,6 +684,18 @@ const SearchTurnArticle = React.memo<{
               >
                 {copiedTurnId === turn.id ? <Check size={13} className="text-emerald-500" /> : <Copy size={13} />}
                 <span>{copiedTurnId === turn.id ? 'Copied' : 'Copy'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onSpeakToggle(turn)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border font-medium transition-colors cursor-pointer ${
+                  isTurnSpeaking
+                    ? 'border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-500/40 dark:bg-rose-500/15 dark:text-rose-300'
+                    : 'border-slate-200 dark:border-white/[0.12] bg-white dark:bg-white/[0.05] hover:bg-slate-50 dark:hover:bg-white/[0.1]'
+                }`}
+              >
+                {isTurnSpeaking ? <VolumeX size={13} /> : <Volume2 size={13} />}
+                <span>{isTurnSpeaking ? 'Stop Audio' : 'Read Aloud'}</span>
               </button>
               <button
                 type="button"
@@ -586,105 +720,303 @@ const SearchTurnArticle = React.memo<{
 
 SearchTurnArticle.displayName = 'SearchTurnArticle';
 
+const SOURCE_CATEGORY_TABS: Array<{ id: 'all' | SourceCategoryKey; label: string }> = [
+  { id: 'all', label: 'All Sources' },
+  { id: 'web', label: 'Live Web' },
+  { id: 'news', label: 'News' },
+  { id: 'academic', label: 'Academic' },
+  { id: 'books_archive', label: 'Books & Archive' },
+  { id: 'tech', label: 'Tech & Code' },
+  { id: 'reference', label: 'Reference' },
+  { id: 'clinical', label: 'Clinical' },
+];
+
 const PrimarySourcesSection = React.memo<{
+  turnId: string;
   sources: SourceItem[];
+  totalResults?: number;
+  hasMore?: boolean;
+  isLoadingMore?: boolean;
+  categoryCounts?: Record<string, number>;
   showAllSources: boolean;
   bookmarks: BookmarkEntry[];
   onToggleShowAll: () => void;
+  onLoadMore: (turnId: string) => void;
   onOpenUrl: (url: string, title?: string, snippet?: string, opts?: { inSplit?: boolean }) => void;
   onToggleBookmark: (entry: { title: string; url: string; domain: string }) => void;
-}>(({ sources, showAllSources, bookmarks, onToggleShowAll, onOpenUrl, onToggleBookmark }) => {
-  const visibleSources = showAllSources ? sources : sources.slice(0, 6);
+}>(({ turnId, sources, totalResults, hasMore, isLoadingMore, categoryCounts, showAllSources, bookmarks, onToggleShowAll, onLoadMore, onOpenUrl, onToggleBookmark }) => {
+  const [selectedCategory, setSelectedCategory] = useState<'all' | SourceCategoryKey>('all');
+  const [filterText, setFilterText] = useState('');
+  const [sortBy, setSortBy] = useState<'ranked' | 'citations' | 'stars' | 'recent'>('ranked');
+  const deferredFilter = useDeferredValue(filterText);
+
+  useEffect(() => {
+    setSelectedCategory('all');
+    setFilterText('');
+    setSortBy('ranked');
+  }, [turnId]);
+
   const bookmarkedSet = useMemo(() => new Set(bookmarks.map((b) => b.url)), [bookmarks]);
+
+  const liveCounts = useMemo(() => {
+    const counts: Record<string, number> = { all: sources.length };
+    for (const s of sources) {
+      const cat = s.sourceCategory || 'web';
+      counts[cat] = (counts[cat] || 0) + 1;
+    }
+    return counts;
+  }, [sources]);
+
+  const filteredAndSorted = useMemo(() => {
+    const q = deferredFilter.trim().toLowerCase();
+    let list = sources.filter((src) => {
+      if (selectedCategory !== 'all' && (src.sourceCategory || 'web') !== selectedCategory) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        src.title.toLowerCase().includes(q) ||
+        src.domain.toLowerCase().includes(q) ||
+        (src.snippet || '').toLowerCase().includes(q) ||
+        (src.sourceProvider || '').toLowerCase().includes(q)
+      );
+    });
+
+    if (sortBy === 'citations') {
+      list = [...list].sort((a, b) => (b.citationsCount || 0) - (a.citationsCount || 0));
+    } else if (sortBy === 'stars') {
+      list = [...list].sort((a, b) => (b.starsCount || 0) - (a.starsCount || 0));
+    } else if (sortBy === 'recent') {
+      list = [...list].sort((a, b) => {
+        const ya = parseInt((a.publicationDate || '').match(/\d{4}/)?.[0] || '0', 10);
+        const yb = parseInt((b.publicationDate || '').match(/\d{4}/)?.[0] || '0', 10);
+        return yb - ya;
+      });
+    }
+    return list;
+  }, [sources, selectedCategory, deferredFilter, sortBy]);
+
   if (sources.length === 0) return null;
+
+  const initialCap = 12;
+  const visibleSources = showAllSources ? filteredAndSorted : filteredAndSorted.slice(0, initialCap);
+  const pooledTotal = Math.max(sources.length, totalResults || 0);
+
   return (
     <section className="mt-6 rounded-3xl bg-white/90 dark:bg-[#0d182d]/90 backdrop-blur-md border border-slate-200/80 dark:border-white/[0.09] p-5 sm:p-7 shadow-[0_6px_28px_rgba(15,23,42,0.05)]">
-      <div className="flex items-center justify-between gap-2 mb-5">
-        <h3 className="text-[13px] font-semibold text-slate-500 dark:text-slate-400">
-          Primary Sources &amp; Live Web Links
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+        <h3 className="text-[13px] font-semibold text-slate-600 dark:text-slate-300">
+          World Sources &amp; Live Index
         </h3>
-        <span className="font-mono tabular-nums text-[12px] text-slate-400">{sources.length} sources</span>
+        <span className="font-mono tabular-nums text-[12px] text-slate-500 dark:text-slate-400">
+          Showing {filteredAndSorted.length} of {pooledTotal} indexed sources
+        </span>
       </div>
+
+      {/* Category Filter Tabs across all world data domains */}
+      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-3 mb-4 border-b border-slate-100 dark:border-white/[0.07] text-[12px]">
+        {SOURCE_CATEGORY_TABS.map((cat) => {
+          const count = cat.id === 'all' ? sources.length : liveCounts[cat.id] || categoryCounts?.[cat.id] || 0;
+          if (cat.id !== 'all' && count === 0) return null;
+          const active = selectedCategory === cat.id;
+          return (
+            <button
+              key={cat.id}
+              type="button"
+              onClick={() => setSelectedCategory(cat.id)}
+              className={`px-2.5 py-1 rounded-lg font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                active
+                  ? 'bg-[#1d6ef5]/12 text-[#1d6ef5] dark:bg-sky-500/20 dark:text-sky-300 font-semibold'
+                  : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/[0.06]'
+              }`}
+            >
+              {cat.label} ({count})
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Fast Filter & Sort Controls for large result pools */}
+      {sources.length > 6 && (
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2 mb-5">
+          <div className="relative flex-1 min-w-0">
+            <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+            <input
+              type="text"
+              value={filterText}
+              onChange={(e) => setFilterText(e.target.value)}
+              placeholder="Filter loaded sources by title, domain, or keyword..."
+              className="w-full h-8 pl-8 pr-7 rounded-lg bg-slate-50 dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/[0.1] text-xs text-slate-800 dark:text-slate-200 placeholder-slate-400 focus:outline-none focus:border-[#1d6ef5]"
+            />
+            {filterText && (
+              <button
+                type="button"
+                onClick={() => setFilterText('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                aria-label="Clear filter"
+              >
+                <X size={12} />
+              </button>
+            )}
+          </div>
+          <select
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as any)}
+            aria-label="Sort sources"
+            className="h-8 px-2.5 rounded-lg bg-slate-50 dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/[0.1] text-xs font-medium text-slate-700 dark:text-slate-200 focus:outline-none focus:border-[#1d6ef5] cursor-pointer"
+          >
+            <option value="ranked">Sort: Best Ranked</option>
+            <option value="recent">Sort: Most Recent</option>
+            <option value="citations">Sort: Most Cited</option>
+            <option value="stars">Sort: GitHub Stars</option>
+          </select>
+        </div>
+      )}
+
       <ol className="space-y-5">
         {visibleSources.map((src, idx) => {
           const safeHref = safeExternalUrl(src.url);
           const isBookmarked = bookmarkedSet.has(src.url);
           return (
-            <li key={`${src.url}-${idx}`} className="group">
-              <div className="text-[12.5px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-1.5 mb-0.5">
-                <span>{getSourceLabel(src)}</span>
-                <span aria-hidden="true">·</span>
-                <span className="truncate max-w-[240px]">{src.domain}</span>
-                {src.publicationDate && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span>{src.publicationDate}</span>
-                  </>
-                )}
-              </div>
-              <div className="flex items-start gap-2">
-                {safeHref ? (
-                  <button
-                    type="button"
-                    onClick={() => onOpenUrl(safeHref, src.title, src.snippet)}
-                    className="text-left text-[16.5px] leading-snug font-semibold text-[#0b5ed7] dark:text-[#7ab7ff] hover:underline cursor-pointer"
-                  >
-                    {src.title}
-                  </button>
-                ) : (
-                  <span className="text-[16.5px] leading-snug font-semibold text-slate-900 dark:text-slate-100">
-                    {src.title}
-                  </span>
-                )}
-                {safeHref && (
-                  <span className="inline-flex items-center gap-1 opacity-75 group-hover:opacity-100 transition-opacity pt-0.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => onOpenUrl(safeHref, src.title, src.snippet, { inSplit: true })}
-                      title="Open in split screen"
-                      className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
-                    >
-                      <Columns2 size={13} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onToggleBookmark({ title: src.title, url: safeHref, domain: src.domain })}
-                      title={isBookmarked ? 'Remove bookmark' : 'Bookmark'}
-                      className="p-1 rounded-md text-slate-400 hover:text-[#1d6ef5] hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
-                    >
-                      <Bookmark size={13} className={isBookmarked ? 'fill-current text-[#1d6ef5]' : ''} />
-                    </button>
-                    <a
-                      href={safeHref}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      title="Open externally"
-                      className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10"
-                    >
-                      <ExternalLink size={12} />
-                    </a>
-                  </span>
-                )}
-              </div>
-              {src.snippet && (
-                <p className="text-[13.5px] leading-relaxed text-slate-600 dark:text-slate-400 mt-1 line-clamp-2">
-                  {src.snippet}
-                </p>
+            <li key={`${src.url}-${idx}`} className="group flex items-start gap-3.5">
+              {src.thumbnailUrl && (
+                <button
+                  type="button"
+                  onClick={() => safeHref && onOpenUrl(safeHref, src.title, src.snippet)}
+                  className="relative w-24 sm:w-28 aspect-video rounded-xl overflow-hidden bg-slate-200 dark:bg-slate-800 shrink-0 mt-1 cursor-pointer"
+                >
+                  <img
+                    src={src.thumbnailUrl}
+                    alt={src.title}
+                    loading="lazy"
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform"
+                  />
+                  {src.videoDuration && (
+                    <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-black/75 text-[10px] font-mono text-white">
+                      {src.videoDuration}
+                    </span>
+                  )}
+                </button>
               )}
+
+              <div className="min-w-0 flex-1">
+                <div className="text-[12px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-1.5 mb-0.5">
+                  <span className="font-medium text-slate-700 dark:text-slate-300">{getSourceLabel(src)}</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="truncate max-w-[220px]">{src.domain}</span>
+                  {src.publicationDate && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>{src.publicationDate}</span>
+                    </>
+                  )}
+                  {typeof src.citationsCount === 'number' && src.citationsCount > 0 && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono tabular-nums">{src.citationsCount.toLocaleString()} citations</span>
+                    </>
+                  )}
+                  {typeof src.starsCount === 'number' && src.starsCount > 0 && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="inline-flex items-center gap-0.5 font-mono tabular-nums">
+                        <Star size={11} className="text-amber-500 fill-current" />
+                        {src.starsCount.toLocaleString()}
+                      </span>
+                    </>
+                  )}
+                  {src.openAccess && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-emerald-600 dark:text-emerald-400 font-medium">Open Access</span>
+                    </>
+                  )}
+                </div>
+
+                <div className="flex items-start gap-2">
+                  {safeHref ? (
+                    <button
+                      type="button"
+                      onClick={() => onOpenUrl(safeHref, src.title, src.snippet)}
+                      className="text-left text-[16px] leading-snug font-semibold text-[#0b5ed7] dark:text-[#7ab7ff] hover:underline cursor-pointer"
+                    >
+                      {src.title}
+                    </button>
+                  ) : (
+                    <span className="text-[16px] leading-snug font-semibold text-slate-900 dark:text-slate-100">
+                      {src.title}
+                    </span>
+                  )}
+                  {safeHref && (
+                    <span className="inline-flex items-center gap-1 opacity-75 group-hover:opacity-100 transition-opacity pt-0.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => onOpenUrl(safeHref, src.title, src.snippet, { inSplit: true })}
+                        title="Open in split screen"
+                        className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
+                      >
+                        <Columns2 size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onToggleBookmark({ title: src.title, url: safeHref, domain: src.domain })}
+                        title={isBookmarked ? 'Remove bookmark' : 'Bookmark'}
+                        className="p-1 rounded-md text-slate-400 hover:text-[#1d6ef5] hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
+                      >
+                        <Bookmark size={13} className={isBookmarked ? 'fill-current text-[#1d6ef5]' : ''} />
+                      </button>
+                      <a
+                        href={safeHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title="Open externally"
+                        className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10"
+                      >
+                        <ExternalLink size={12} />
+                      </a>
+                    </span>
+                  )}
+                </div>
+
+                {src.snippet && (
+                  <p className="text-[13.5px] leading-relaxed text-slate-600 dark:text-slate-400 mt-1 line-clamp-2">
+                    {src.snippet}
+                  </p>
+                )}
+              </div>
             </li>
           );
         })}
       </ol>
 
-      {sources.length > 6 && (
-        <button
-          type="button"
-          onClick={onToggleShowAll}
-          className="mt-5 inline-flex items-center px-4 py-1.5 rounded-lg border border-slate-200 dark:border-white/[0.12] bg-white dark:bg-white/[0.05] hover:bg-slate-50 dark:hover:bg-white/[0.1] text-[12.5px] font-medium text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
-        >
-          {showAllSources ? 'Show fewer sources' : `Show all ${sources.length} sources`}
-        </button>
+      {filteredAndSorted.length === 0 && (
+        <p className="text-sm text-slate-500 py-4">No sources match this filter.</p>
       )}
+
+      <div className="mt-5 flex flex-wrap items-center gap-2.5">
+        {filteredAndSorted.length > initialCap && (
+          <button
+            type="button"
+            onClick={onToggleShowAll}
+            className="inline-flex items-center px-4 py-1.5 rounded-lg border border-slate-200 dark:border-white/[0.12] bg-white dark:bg-white/[0.05] hover:bg-slate-50 dark:hover:bg-white/[0.1] text-[12.5px] font-medium text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+          >
+            {showAllSources ? 'Show top 12' : `Expand all ${filteredAndSorted.length} loaded`}
+          </button>
+        )}
+
+        {hasMore && (
+          <button
+            type="button"
+            disabled={isLoadingMore}
+            onClick={() => onLoadMore(turnId)}
+            className="inline-flex items-center gap-2 px-4 py-1.5 rounded-lg bg-[#1d6ef5] hover:bg-[#175bd0] disabled:opacity-60 text-white text-[12.5px] font-semibold transition-colors cursor-pointer"
+          >
+            {isLoadingMore ? <Loader2 size={13} className="animate-spin" /> : <Globe size={13} />}
+            <span>{isLoadingMore ? 'Crawling more global sources...' : 'Load More World Results'}</span>
+          </button>
+        )}
+      </div>
     </section>
   );
 });
@@ -706,6 +1038,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
   const [isSearching, setIsSearching] = useState(false);
   const [copiedTurnId, setCopiedTurnId] = useState<string | null>(null);
   const [showAllSources, setShowAllSources] = useState(false);
+  const [searchMode, setSearchMode] = useState<'digest' | 'research' | 'daily' | 'education'>('digest');
 
   // Speed & Predictive Autocomplete
   const deferredQueryInput = useDeferredValue(queryInput);
@@ -716,9 +1049,31 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
   const hoverPrefetchTimerRef = useRef<number | null>(null);
   const [lastSearchMetric, setLastSearchMetric] = useState<{ ms: number; cached: boolean } | null>(null);
 
-  // Voice search state
+  // Next-level voice command HUD & speech state
   const [isListening, setIsListening] = useState(false);
+  const [voiceHudOpen, setVoiceHudOpen] = useState(false);
+  const [handsFreeVoice, setHandsFreeVoice] = useState(false);
+  const [voiceAutoRead, setVoiceAutoRead] = useState(false);
+  const [voiceInterim, setVoiceInterim] = useState('');
+  const [voiceLevel, setVoiceLevel] = useState(0);
+  const [voiceActionFeedback, setVoiceActionFeedback] = useState<string | null>(null);
+  const [isRecordingClip, setIsRecordingClip] = useState(false);
+  const [speakingTurnId, setSpeakingTurnId] = useState<string | null>(null);
   const [voiceError, setVoiceError] = useState<string | null>(null);
+
+  const voiceRafRef = useRef<number | null>(null);
+  const clipRecorderRef = useRef<RecorderSessionHandle | null>(null);
+  const voiceKeepAliveRef = useRef(false);
+  const voiceAutoReadRef = useRef(false);
+  const resultsScrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    voiceAutoReadRef.current = voiceAutoRead;
+  }, [voiceAutoRead]);
+
+  useEffect(() => {
+    voiceKeepAliveRef.current = handsFreeVoice;
+  }, [handsFreeVoice]);
 
   // Quick shortcuts & custom sites
   const [quickSites, setQuickSites] = useState<QuickSiteEntry[]>(() => {
@@ -790,11 +1145,6 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
   const turns = activeTab ? tabTurns[activeTab.id] || [] : [];
   const hasResults = turns.length > 0 || isSearching;
   const latestTurn = turns.length > 0 ? turns[turns.length - 1] : null;
-  const visibleSources = latestTurn
-    ? showAllSources
-      ? latestTurn.sources
-      : latestTurn.sources.slice(0, 6)
-    : [];
 
   const shieldStats = useMemo(() => loadShieldStats(), [shieldStatsVersion]);
 
@@ -828,6 +1178,10 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
       window.removeEventListener('offline', onOffline);
       document.removeEventListener('fullscreenchange', onFsChange);
       searchAbortRef.current?.abort();
+      speechEngine.stopListening();
+      speechEngine.stopMicrophoneAnalyser();
+      speechEngine.stopSpeaking();
+      if (voiceRafRef.current) cancelAnimationFrame(voiceRafRef.current);
       if (hoverPrefetchTimerRef.current) window.clearTimeout(hoverPrefetchTimerRef.current);
     };
   }, []);
@@ -1144,10 +1498,34 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
     setWorkspace((prev) => ({ ...prev, prefs: { ...prev.prefs, ...patch } }));
   }, []);
 
+  const speakTurnAnswer = useCallback((turn: SearchTurn | null) => {
+    if (!turn?.answer) return;
+    if (speakingTurnId === turn.id && speechEngine.isSpeaking()) {
+      speechEngine.stopSpeaking();
+      setSpeakingTurnId(null);
+      return;
+    }
+    const cleanSpeech = turn.answer
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+      .replace(/[#*_`>~-]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 1800);
+    if (!cleanSpeech) return;
+    setSpeakingTurnId(turn.id);
+    speechEngine.speak(cleanSpeech, {
+      rate: 1.02,
+      volume: 0.9,
+      onStart: () => setSpeakingTurnId(turn.id),
+      onEnd: () => setSpeakingTurnId((curr) => (curr === turn.id ? null : curr)),
+      onError: () => setSpeakingTurnId((curr) => (curr === turn.id ? null : curr)),
+    });
+  }, [speakingTurnId]);
+
   const executeSearch = useCallback(
     async (
       rawQuery: string,
-      opts?: { targetScope?: SearchVertical; isFollowUp?: boolean; targetTabId?: string; mode?: 'digest' | 'ai' }
+      opts?: { targetScope?: SearchVertical; isFollowUp?: boolean; targetTabId?: string; mode?: 'digest' | 'ai'; readAloud?: boolean }
     ) => {
       const clean = rawQuery.trim();
       if (!clean) return;
@@ -1181,7 +1559,21 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
           ])
         : undefined;
 
-      const requestedMode = opts?.mode || 'digest';
+      const requestedMode = (opts?.mode as 'digest' | 'research' | 'daily' | 'education') || searchMode;
+      const dictIntent = !isFollowUp ? detectDictionaryIntent(clean) : { isDictionary: false, term: '' };
+      if (dictIntent.isDictionary && dictIntent.term) {
+        void api.dictionary
+          .lookup(dictIntent.term, 'en', dictIntent.targetLang || '')
+          .then((dictRes) => {
+            setTabTurns((prev) => ({
+              ...prev,
+              [tabId]: (prev[tabId] || []).map((t) =>
+                t.query === clean ? { ...t, dictionaryEntry: dictRes } : t
+              ),
+            }));
+          })
+          .catch(() => {});
+      }
       const cachedHit = !isFollowUp ? api.ai.peekCachedSearch(clean, requestedMode, scopeToUse) : null;
 
       if (cachedHit) {
@@ -1199,6 +1591,11 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
           elapsedMs: 1,
           cachedResult: true,
           timestamp: cachedHit.timestamp || new Date().toISOString(),
+          poolId: cachedHit.poolId,
+          page: cachedHit.page || 1,
+          totalResults: cachedHit.totalResults || cachedHit.searchResults?.length || 0,
+          hasMore: Boolean(cachedHit.hasMore),
+          categoryCounts: cachedHit.categoryCounts,
         };
         setIsSearching(false);
         setShowAllSources(false);
@@ -1221,6 +1618,9 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
           domain: `search:${scopeToUse}`,
           kind: 'search',
         });
+        if ((opts?.readAloud || voiceAutoReadRef.current) && instantTurn.answer) {
+          speakTurnAnswer(instantTurn);
+        }
         setTimeout(() => {
           latestTurnRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
         }, 30);
@@ -1245,6 +1645,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
         error: null,
         scope: scopeToUse,
         timestamp: new Date().toISOString(),
+        page: 1,
       };
 
       searchStartRef.current = performance.now();
@@ -1277,7 +1678,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
 
       try {
         const res = await api.ai.googleSearchStream(clean, {
-          mode: opts?.mode || 'digest',
+          mode: requestedMode,
           studyType: scopeToUse,
           conversationHistory: historyPayload,
           signal: controller.signal,
@@ -1307,6 +1708,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                   ...t,
                   sources: stage.searchResults?.length ? stage.searchResults : t.sources,
                   images: stage.imageResults?.length ? stage.imageResults : t.images,
+                  sourceBreakdown: stage.sourceBreakdown?.length ? stage.sourceBreakdown : t.sourceBreakdown,
                 };
               }),
             }));
@@ -1318,26 +1720,36 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
         const finalMs = res.cachedResult ? clientElapsed : res.elapsedMs || clientElapsed;
         setLastSearchMetric({ ms: finalMs, cached: Boolean(res.cachedResult) });
 
+        const finalAnswer = (res.aiAnalysis || '').trim();
+        const completedTurn: SearchTurn = {
+          ...pendingTurn,
+          answer: finalAnswer || localSeed.draft,
+          isDraftAnswer: false,
+          sources: Array.isArray(res.searchResults) ? res.searchResults : pendingTurn.sources,
+          images: Array.isArray(res.imageResults) ? res.imageResults : pendingTurn.images,
+          sourceBreakdown: Array.isArray(res.sourceBreakdown) ? res.sourceBreakdown : pendingTurn.sourceBreakdown,
+          synthesisError: res.synthesisError || null,
+          error: null,
+          elapsedMs: finalMs,
+          cachedResult: Boolean(res.cachedResult),
+          timestamp: res.timestamp || new Date().toISOString(),
+          poolId: res.poolId,
+          page: res.page || 1,
+          totalResults: res.totalResults || res.searchResults?.length || 0,
+          hasMore: Boolean(res.hasMore),
+          categoryCounts: res.categoryCounts,
+          embeddedLinkPreview: res.embeddedLinkPreview || null,
+          searchMode: requestedMode,
+        };
+
         setTabTurns((prev) => ({
           ...prev,
-          [tabId]: (prev[tabId] || []).map((t) =>
-            t.id === turnId
-              ? {
-                  ...t,
-                  answer: (res.aiAnalysis || t.answer || '').trim(),
-                  isDraftAnswer: false,
-                  sources: Array.isArray(res.searchResults) ? res.searchResults : t.sources,
-                  images: Array.isArray(res.imageResults) ? res.imageResults : t.images,
-                  sourceBreakdown: Array.isArray(res.sourceBreakdown) ? res.sourceBreakdown : t.sourceBreakdown,
-                  synthesisError: res.synthesisError || null,
-                  error: null,
-                  elapsedMs: finalMs,
-                  cachedResult: Boolean(res.cachedResult),
-                  timestamp: res.timestamp || new Date().toISOString(),
-                }
-              : t
-          ),
+          [tabId]: (prev[tabId] || []).map((t) => (t.id === turnId ? { ...completedTurn, dictionaryEntry: t.dictionaryEntry || null } : t)),
         }));
+
+        if ((opts?.readAloud || voiceAutoReadRef.current) && completedTurn.answer) {
+          speakTurnAnswer(completedTurn);
+        }
       } catch (err: any) {
         if (err?.name === 'AbortError' || controller.signal.aborted) return;
         setTabTurns((prev) => ({
@@ -1354,40 +1766,477 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
         }
       }
     },
-    [activeTab, activeScope, tabTurns, updateTab, openUrlInTab, createNewSearchTab, recordHistory]
+    [activeTab, activeScope, searchMode, tabTurns, updateTab, openUrlInTab, createNewSearchTab, recordHistory, speakTurnAnswer]
   );
 
-  const toggleVoiceSearch = () => {
-    setVoiceError(null);
-    if (isListening) {
-      speechEngine.stopListening();
-      setIsListening(false);
-      return;
+  const handleLoadMoreResults = useCallback(
+    async (turnId: string) => {
+      if (!activeTab) return;
+      const list = tabTurns[activeTab.id] || [];
+      const target = list.find((t) => t.id === turnId);
+      if (!target || target.isLoadingMore || !target.hasMore) return;
+      const nextPage = (target.page || 1) + 1;
+
+      setTabTurns((prev) => ({
+        ...prev,
+        [activeTab.id]: (prev[activeTab.id] || []).map((t) =>
+          t.id === turnId ? { ...t, isLoadingMore: true } : t
+        ),
+      }));
+
+      try {
+        const more = await api.ai.loadMoreSearchResults({
+          poolId: target.poolId,
+          query: target.query,
+          studyType: target.scope,
+          page: nextPage,
+          pageSize: 20,
+        });
+
+        setTabTurns((prev) => ({
+          ...prev,
+          [activeTab.id]: (prev[activeTab.id] || []).map((t) => {
+            if (t.id !== turnId) return t;
+            const seenSrc = new Set(t.sources.map((s) => s.url.replace(/\/+$/, '')));
+            const mergedSources = [...t.sources];
+            for (const s of more.searchResults || []) {
+              const cleanUrl = (s.url || '').replace(/\/+$/, '');
+              if (cleanUrl && !seenSrc.has(cleanUrl)) {
+                seenSrc.add(cleanUrl);
+                mergedSources.push(s);
+              }
+            }
+            const seenImg = new Set(t.images.map((im) => im.url));
+            const mergedImages = [...t.images];
+            for (const im of more.imageResults || []) {
+              if (im.url && !seenImg.has(im.url)) {
+                seenImg.add(im.url);
+                mergedImages.push(im);
+              }
+            }
+            return {
+              ...t,
+              sources: mergedSources,
+              images: mergedImages,
+              page: more.page || nextPage,
+              totalResults: Math.max(mergedSources.length, more.totalResults || 0),
+              hasMore: Boolean(more.hasMore),
+              categoryCounts: more.categoryCounts || t.categoryCounts,
+              isLoadingMore: false,
+            };
+          }),
+        }));
+        setShowAllSources(true);
+      } catch {
+        setTabTurns((prev) => ({
+          ...prev,
+          [activeTab.id]: (prev[activeTab.id] || []).map((t) =>
+            t.id === turnId ? { ...t, isLoadingMore: false } : t
+          ),
+        }));
+      }
+    },
+    [activeTab, tabTurns]
+  );
+
+  const stopVoiceHudCapture = useCallback(() => {
+    speechEngine.stopListening();
+    speechEngine.stopMicrophoneAnalyser();
+    if (voiceRafRef.current) {
+      cancelAnimationFrame(voiceRafRef.current);
+      voiceRafRef.current = null;
     }
-    if (!speechEngine.isSTTSupported()) {
-      setVoiceError('Voice search is not supported in this browser.');
-      return;
+    if (clipRecorderRef.current) {
+      clipRecorderRef.current.cancel();
+      clipRecorderRef.current = null;
     }
-    setIsListening(true);
-    speechEngine.startListening(
-      {
-        onResult: (transcript, isFinal) => {
-          setQueryInput(transcript);
-          if (isFinal && transcript.trim()) {
-            setIsListening(false);
-            speechEngine.stopListening();
-            void executeSearch(transcript.trim(), { isFollowUp: false });
+    setIsRecordingClip(false);
+    setIsListening(false);
+    setVoiceLevel(0);
+    setVoiceInterim('');
+  }, []);
+
+  const showTimedFeedback = useCallback((msg: string) => {
+    setVoiceActionFeedback(msg);
+    window.setTimeout(() => {
+      setVoiceActionFeedback((curr) => (curr === msg ? null : curr));
+    }, 2600);
+  }, []);
+
+  const handleBrowserVoiceCommand = useCallback(
+    (cmd: BrowserVoiceCommand) => {
+      showTimedFeedback(cmd.summary);
+      if (cmd.kind === 'search') {
+        const targetTabId = cmd.newTab ? createNewSearchTab(cmd.query, cmd.scope) : undefined;
+        void executeSearch(cmd.query, {
+          targetScope: cmd.scope,
+          mode: cmd.mode,
+          targetTabId,
+          readAloud: Boolean(cmd.readAloud || voiceAutoReadRef.current),
+          isFollowUp: false,
+        });
+        return;
+      }
+      if (cmd.kind === 'open_url') {
+        openUrlInTab(cmd.url, cmd.title, `${cmd.title} web portal`, { inSplit: cmd.inSplit });
+        return;
+      }
+      // workspace & browser actions
+      switch (cmd.action) {
+        case 'new_tab':
+          createNewSearchTab();
+          break;
+        case 'close_tab':
+          if (activeTab) closeTab(activeTab.id);
+          break;
+        case 'reopen_tab':
+          reopenClosedTab();
+          break;
+        case 'split_on':
+          setWorkspace((prev) => {
+            if (prev.splitSecondaryTabId) return prev;
+            const other = prev.tabs.find((t) => t.id !== prev.activeTabId);
+            if (other) return { ...prev, splitSecondaryTabId: other.id };
+            const fresh = createSearchTab('', prev.prefs.defaultScope);
+            return { ...prev, tabs: [...prev.tabs, fresh], splitSecondaryTabId: fresh.id };
+          });
+          break;
+        case 'split_off':
+          setWorkspace((prev) => ({ ...prev, splitSecondaryTabId: null }));
+          break;
+        case 'bookmark':
+          if (activeTab?.url) {
+            toggleBookmark({
+              title: activeTab.title,
+              url: activeTab.url,
+              domain: activeTab.domain || 'web.reference',
+            });
+          } else if (latestTurn?.sources?.[0]) {
+            const top = latestTurn.sources[0];
+            toggleBookmark({ title: top.title, url: top.url, domain: top.domain });
           }
+          break;
+        case 'save_offline':
+          if (activeTab?.url) {
+            void saveWebPageToArchive({
+              id: `offline-${Date.now()}`,
+              query: activeTab.title,
+              title: activeTab.title,
+              url: activeTab.url,
+              domain: activeTab.domain || 'web.reference',
+              snippet: activeTab.excerpt || activeTab.snippet || '',
+              source: activeTab.domain?.includes('who.int') ? 'who' : 'google',
+              category: 'general',
+              timestamp: Date.now(),
+            });
+          }
+          break;
+        case 'go_home':
+          searchAbortRef.current?.abort();
+          setIsSearching(false);
+          if (activeTab) {
+            setTabTurns((prev) => ({ ...prev, [activeTab.id]: [] }));
+            updateTab(activeTab.id, { query: undefined, title: 'New Tab' });
+          }
+          setQueryInput('');
+          break;
+        case 'scroll_down':
+          resultsScrollRef.current?.scrollBy({ top: 480, behavior: 'smooth' });
+          window.scrollBy({ top: 480, behavior: 'smooth' });
+          break;
+        case 'scroll_up':
+          resultsScrollRef.current?.scrollBy({ top: -480, behavior: 'smooth' });
+          window.scrollBy({ top: -480, behavior: 'smooth' });
+          break;
+        case 'read_aloud':
+          if (latestTurn) speakTurnAnswer(latestTurn);
+          break;
+        case 'stop_speaking':
+          speechEngine.stopSpeaking();
+          setSpeakingTurnId(null);
+          break;
+        case 'open_bookmarks':
+          setDrawerSection('bookmarks');
+          setDrawerOpen(true);
+          break;
+        case 'open_history':
+          setDrawerSection('history');
+          setDrawerOpen(true);
+          break;
+        case 'open_downloads':
+          setDrawerSection('offline');
+          setDrawerOpen(true);
+          break;
+        case 'open_privacy':
+          setDrawerSection('privacy');
+          setDrawerOpen(true);
+          break;
+        case 'open_settings':
+          setDrawerSection('settings');
+          setDrawerOpen(true);
+          break;
+        case 'open_assistant':
+          setAgentMode('assistant');
+          setAgentOpen(true);
+          break;
+        case 'open_agent':
+          setAgentMode('agent');
+          setAgentOpen(true);
+          break;
+        case 'load_more':
+          if (latestTurn) void handleLoadMoreResults(latestTurn.id);
+          break;
+        case 'dark_mode':
+          window.dispatchEvent(new CustomEvent('doctorian-set-theme', { detail: { dark: true } }));
+          break;
+        case 'light_mode':
+          window.dispatchEvent(new CustomEvent('doctorian-set-theme', { detail: { dark: false } }));
+          break;
+        case 'fullscreen_toggle':
+          if (!document.fullscreenElement) {
+            void document.documentElement.requestFullscreen().catch(() => {});
+          } else {
+            void document.exitFullscreen().catch(() => {});
+          }
+          break;
+        case 'scope_switch':
+          if (cmd.scope) {
+            if (activeTab && activeTab.kind === 'search') {
+              updateTab(activeTab.id, { scope: cmd.scope });
+            }
+            if (latestTurn) {
+              void executeSearch(latestTurn.query, { targetScope: cmd.scope, isFollowUp: false });
+            }
+          }
+          break;
+      }
+    },
+    [
+      activeTab,
+      closeTab,
+      createNewSearchTab,
+      executeSearch,
+      handleLoadMoreResults,
+      latestTurn,
+      openUrlInTab,
+      reopenClosedTab,
+      showTimedFeedback,
+      speakTurnAnswer,
+      toggleBookmark,
+      updateTab,
+    ]
+  );
+
+  const runVoiceTranscript = useCallback(
+    (rawText: string) => {
+      const calibrated = applyVoiceCalibration(rawText.trim()).calibrated;
+      if (!calibrated) return;
+      const parsed = parseBrowserVoiceCommand(calibrated);
+      if (parsed) {
+        if (parsed.kind === 'search') setQueryInput(parsed.query);
+        handleBrowserVoiceCommand(parsed);
+        return;
+      }
+      setQueryInput(calibrated);
+      showTimedFeedback(`World Search: "${calibrated}"`);
+      void executeSearch(calibrated, {
+        isFollowUp: false,
+        readAloud: voiceAutoReadRef.current,
+      });
+    },
+    [executeSearch, handleBrowserVoiceCommand, showTimedFeedback]
+  );
+
+  const startVoiceLevelLoop = useCallback(() => {
+    if (voiceRafRef.current) cancelAnimationFrame(voiceRafRef.current);
+    const buf = new Uint8Array(8);
+    let lastDraw = 0;
+    void speechEngine.setupMicrophoneAnalyser().then((analyser) => {
+      if (!analyser) return;
+      const tick = (now: number) => {
+        voiceRafRef.current = requestAnimationFrame(tick);
+        if (now - lastDraw < 65) return;
+        lastDraw = now;
+        speechEngine.getAnalyserData(buf);
+        let sum = 0;
+        for (let i = 0; i < buf.length; i++) sum += buf[i];
+        setVoiceLevel(Math.min(1, sum / (buf.length * 125)));
+      };
+      voiceRafRef.current = requestAnimationFrame(tick);
+    });
+  }, []);
+
+  const stopClipAndRunVoice = useCallback(async () => {
+    const handle = clipRecorderRef.current;
+    clipRecorderRef.current = null;
+    setIsRecordingClip(false);
+    setIsListening(false);
+    speechEngine.stopMicrophoneAnalyser();
+    if (voiceRafRef.current) {
+      cancelAnimationFrame(voiceRafRef.current);
+      voiceRafRef.current = null;
+    }
+    if (!handle) return;
+    try {
+      const { transcript } = await handle.stopAndTranscribe(getAppLanguage());
+      if (transcript.trim()) {
+        runVoiceTranscript(transcript.trim());
+      } else {
+        setVoiceError('No speech detected — please try again.');
+      }
+    } catch (err: any) {
+      setVoiceError(err?.message || 'Unable to transcribe audio clip.');
+    }
+  }, [runVoiceTranscript]);
+
+  const startVoiceHudCapture = useCallback(
+    (continuousOverride?: boolean) => {
+      setVoiceError(null);
+      setVoiceHudOpen(true);
+      setVoiceInterim('');
+
+      if (!isWebSpeechRecognitionAvailable() || !speechEngine.isSTTSupported()) {
+        // Fallback audio recorder + server STT for browsers without WebSpeech API
+        setIsRecordingClip(true);
+        setIsListening(true);
+        startVoiceLevelLoop();
+        void startAudioClipRecorder()
+          .then((handle) => {
+            clipRecorderRef.current = handle;
+          })
+          .catch(() => {
+            setIsRecordingClip(false);
+            setIsListening(false);
+            setVoiceError('Microphone permission denied or unavailable.');
+          });
+        return;
+      }
+
+      const useContinuous = continuousOverride ?? handsFreeVoice;
+      setIsListening(true);
+      startVoiceLevelLoop();
+
+      speechEngine.startListening(
+        {
+          onResult: (transcript, isFinal) => {
+            const calibrated = applyVoiceCalibration(transcript).calibrated;
+            setVoiceInterim(calibrated);
+            setQueryInput(calibrated);
+            if (isFinal && calibrated.trim()) {
+              setVoiceInterim('');
+              if (!useContinuous && !voiceKeepAliveRef.current) {
+                stopVoiceHudCapture();
+              }
+              runVoiceTranscript(calibrated.trim());
+            }
+          },
+          onError: (err) => {
+            stopVoiceHudCapture();
+            setVoiceError(typeof err === 'string' ? err : 'Voice recognition stopped.');
+          },
+          onEnd: () => {
+            if (voiceKeepAliveRef.current) {
+              window.setTimeout(() => {
+                if (voiceKeepAliveRef.current) {
+                  startVoiceHudCapture(true);
+                }
+              }, 240);
+            } else {
+              stopVoiceHudCapture();
+            }
+          },
         },
-        onError: (err) => {
-          setIsListening(false);
-          setVoiceError(typeof err === 'string' ? err : 'Voice recognition stopped.');
-        },
-        onEnd: () => setIsListening(false),
-      },
-      { continuous: false }
-    );
-  };
+        { continuous: useContinuous }
+      );
+    },
+    [handsFreeVoice, runVoiceTranscript, startVoiceLevelLoop, stopVoiceHudCapture]
+  );
+
+  const toggleVoiceSearch = useCallback(() => {
+    setVoiceError(null);
+    if (isRecordingClip) {
+      void stopClipAndRunVoice();
+      return;
+    }
+    if (isListening) {
+      setHandsFreeVoice(false);
+      voiceKeepAliveRef.current = false;
+      stopVoiceHudCapture();
+      return;
+    }
+    startVoiceHudCapture();
+  }, [isListening, isRecordingClip, startVoiceHudCapture, stopClipAndRunVoice, stopVoiceHudCapture]);
+
+  // Listen to global voice events, cross-view research dispatches, and keyboard shortcuts (/, Cmd+K, Cmd+Shift+V)
+  useEffect(() => {
+    const onResearchEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent<any>).detail;
+      if (!detail?.query) return;
+      try {
+        sessionStorage.removeItem('doctorian_pending_research_query');
+        sessionStorage.removeItem('doctorian_pending_browser_voice_cmd');
+      } catch {}
+      const targetTabId = detail.newTab ? createNewSearchTab(detail.query, detail.scope || 'all') : undefined;
+      void executeSearch(String(detail.query), {
+        targetScope: detail.scope || 'all',
+        mode: detail.mode || 'digest',
+        targetTabId,
+        readAloud: Boolean(detail.readAloud),
+        isFollowUp: false,
+      });
+    };
+
+    const onBrowserVoiceEvent = (ev: Event) => {
+      const cmd = (ev as CustomEvent<BrowserVoiceCommand>).detail;
+      if (!cmd) return;
+      try {
+        sessionStorage.removeItem('doctorian_pending_browser_voice_cmd');
+      } catch {}
+      handleBrowserVoiceCommand(cmd);
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      const inEditable = tag === 'INPUT' || tag === 'TEXTAREA' || (e.target as HTMLElement | null)?.isContentEditable;
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        (hasResults ? topInputRef.current : heroInputRef.current)?.focus();
+      } else if (e.key === '/' && !inEditable) {
+        e.preventDefault();
+        (hasResults ? topInputRef.current : heroInputRef.current)?.focus();
+      } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'v') {
+        e.preventDefault();
+        toggleVoiceSearch();
+      }
+    };
+
+    window.addEventListener('doctorian-research-query', onResearchEvent);
+    window.addEventListener('doctorian-browser-voice-action', onBrowserVoiceEvent);
+    window.addEventListener('keydown', onKeyDown);
+
+    // Flush any pending command buffered before ResearchEngine mounted
+    try {
+      const rawCmd = sessionStorage.getItem('doctorian_pending_browser_voice_cmd');
+      const rawQ = sessionStorage.getItem('doctorian_pending_research_query');
+      if (rawCmd) {
+        sessionStorage.removeItem('doctorian_pending_browser_voice_cmd');
+        sessionStorage.removeItem('doctorian_pending_research_query');
+        const parsed = JSON.parse(rawCmd) as BrowserVoiceCommand;
+        if (parsed && parsed.kind) {
+          handleBrowserVoiceCommand(parsed);
+        }
+      } else if (rawQ) {
+        sessionStorage.removeItem('doctorian_pending_research_query');
+        void executeSearch(rawQ, { isFollowUp: false });
+      }
+    } catch {}
+
+    return () => {
+      window.removeEventListener('doctorian-research-query', onResearchEvent);
+      window.removeEventListener('doctorian-browser-voice-action', onBrowserVoiceEvent);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [createNewSearchTab, executeSearch, handleBrowserVoiceCommand, hasResults, toggleVoiceSearch]);
 
   const handleLuckySearch = () => {
     if (queryInput.trim()) {
@@ -1540,7 +2389,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
         onClick={handleResetActiveSearch}
         className="flex items-center gap-2 shrink-0 cursor-pointer group whitespace-nowrap"
       >
-        <DoctorianOrbitalLogo className="w-7 h-7 transition-transform duration-150 group-hover:scale-105" />
+        <RealAppLogo className="w-7 h-7 transition-transform duration-150 group-hover:scale-105" />
         <span className="font-display text-[15.5px] font-bold tracking-tight whitespace-nowrap">
           <span className="text-[#1d6ef5] dark:text-sky-400">Doctorian</span>{' '}
           <span className="text-slate-900 dark:text-white">Search</span>
@@ -1760,7 +2609,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
           <div className="relative z-10 w-full max-w-5xl flex flex-col items-center text-center my-auto py-4">
             {/* Hero Brand Lockup matching picture */}
             <div className="mb-6 flex flex-col sm:flex-row items-center gap-3 sm:gap-4 select-none">
-              <DoctorianOrbitalLogo className="w-14 h-14 sm:w-16 sm:h-16 drop-shadow-[0_10px_22px_rgba(0,0,0,0.28)] shrink-0" />
+              <RealAppLogo className="w-14 h-14 sm:w-16 sm:h-16 drop-shadow-[0_10px_22px_rgba(0,0,0,0.28)] shrink-0" />
               <div className="text-center sm:text-left">
                 <h1
                   className="font-display text-3xl sm:text-[42px] font-bold tracking-[-0.025em] leading-none"
@@ -2097,25 +2946,25 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
               <button
                 type="button"
                 onClick={() => {
-                  setDrawerSection('offline');
+                  setDrawerSection('dictionaries');
                   setDrawerOpen(true);
                 }}
                 className="group p-4 rounded-2xl bg-white/85 hover:bg-white/95 dark:bg-[#0e1b33]/85 dark:hover:bg-[#132442]/94 backdrop-blur-md border border-white/75 dark:border-white/[0.12] shadow-[0_10px_28px_rgba(15,23,42,0.12)] transition-all cursor-pointer flex items-start gap-3"
               >
                 <div className="w-9 h-9 rounded-xl bg-sky-500/15 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0 mt-0.5">
-                  {isOnline ? <Cloud size={19} /> : <CloudOff size={19} />}
+                  <BookOpen size={19} />
                 </div>
                 <div className="min-w-0 flex-1">
                   <h2 className="font-display text-[15px] font-bold text-slate-900 dark:text-white leading-tight">
-                    Works Offline
+                    Offline &amp; Dictionaries
                   </h2>
                   <p className="text-[12px] text-slate-600 dark:text-slate-300 mt-1 leading-snug">
                     {isOnline
-                      ? 'Saved pages, local clinical guidelines, and Ollama support.'
-                      : 'Offline archive and local clinical index active.'}
+                      ? 'Auto-saved searches, reader pages, and 16 downloadable language dictionaries.'
+                      : 'Offline archive and downloaded dictionaries active.'}
                   </p>
                   <span className="mt-2 inline-flex items-center gap-1 text-[12px] font-semibold text-blue-600 dark:text-sky-400 group-hover:underline">
-                    <span>Offline Archive</span>
+                    <span>Open Dictionaries</span>
                     <ArrowRight size={12} />
                   </span>
                 </div>
@@ -2238,7 +3087,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
     const responsiveWash = getResponsiveScopeGradient(activeScope);
 
     return (
-      <div className="relative flex-1 min-h-0 overflow-y-auto text-slate-900 dark:text-slate-100">
+      <div ref={resultsScrollRef} className="relative flex-1 min-h-0 overflow-y-auto text-slate-900 dark:text-slate-100">
         {/* Responding Ambient Web Backdrop Layer */}
         {adaptiveResultsBg && activeBackdrop.image ? (
           <>
@@ -2329,34 +3178,67 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
               </form>
             </div>
 
-            {/* Inline Vertical Scope Filters */}
-            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar text-[12.5px]">
-              {(
-                [
-                  { id: 'all' as SearchVertical, label: 'All Web' },
-                  { id: 'uganda' as SearchVertical, label: 'Clinical Guidelines' },
-                  { id: 'academic' as SearchVertical, label: 'Academic' },
-                  { id: 'news' as SearchVertical, label: 'News' },
-                  { id: 'images' as SearchVertical, label: 'Images' },
-                  { id: 'videos' as SearchVertical, label: 'Videos' },
-                ] as const
-              ).map((tabItem) => {
-                const selected = activeScope === tabItem.id;
-                return (
-                  <button
-                    key={tabItem.id}
-                    type="button"
-                    onClick={() => handleScopeChange(tabItem.id)}
-                    className={`px-3 py-1 rounded-lg font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                      selected
-                        ? 'bg-[#1d6ef5]/10 text-[#1d6ef5] dark:bg-sky-500/20 dark:text-sky-300 font-semibold'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100/80 dark:hover:bg-white/[0.06]'
-                    }`}
-                  >
-                    {tabItem.label}
-                  </button>
-                );
-              })}
+            {/* Inline Vertical Scope Filters + Research Mode & Dictionaries */}
+            <div className="flex items-center justify-between gap-2 overflow-x-auto no-scrollbar text-[12.5px]">
+              <div className="flex items-center gap-1 shrink-0">
+                {(
+                  [
+                    { id: 'all' as SearchVertical, label: 'All Web' },
+                    { id: 'academic' as SearchVertical, label: 'Academic' },
+                    { id: 'news' as SearchVertical, label: 'News' },
+                    { id: 'uganda' as SearchVertical, label: 'Health / UCG' },
+                    { id: 'images' as SearchVertical, label: 'Images' },
+                    { id: 'videos' as SearchVertical, label: 'Videos' },
+                  ] as const
+                ).map((tabItem) => {
+                  const selected = activeScope === tabItem.id;
+                  return (
+                    <button
+                      key={tabItem.id}
+                      type="button"
+                      onClick={() => handleScopeChange(tabItem.id)}
+                      className={`px-3 py-1 rounded-lg font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                        selected
+                          ? 'bg-[#1d6ef5]/10 text-[#1d6ef5] dark:bg-sky-500/20 dark:text-sky-300 font-semibold'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100/80 dark:hover:bg-white/[0.06]'
+                      }`}
+                    >
+                      {tabItem.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <select
+                  aria-label="Search depth mode"
+                  value={searchMode}
+                  onChange={(e) => {
+                    const nextMode = e.target.value as 'digest' | 'research' | 'daily' | 'education';
+                    setSearchMode(nextMode);
+                    if (latestTurn?.query) {
+                      void executeSearch(latestTurn.query, { mode: nextMode, targetScope: activeScope, isFollowUp: false });
+                    }
+                  }}
+                  className="h-7 px-2.5 rounded-lg border border-slate-200 dark:border-white/[0.12] bg-white/90 dark:bg-white/[0.05] text-[12px] font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+                >
+                  <option value="digest" className="text-slate-900">Quick Web</option>
+                  <option value="research" className="text-slate-900">Deep Research</option>
+                  <option value="daily" className="text-slate-900">Daily Work</option>
+                  <option value="education" className="text-slate-900">Education</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDrawerSection('dictionaries');
+                    setDrawerOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 text-[12px] font-medium whitespace-nowrap shrink-0 cursor-pointer hover:bg-indigo-100 dark:hover:bg-indigo-500/25"
+                >
+                  <BookOpen size={12} />
+                  <span>Dictionaries</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -2374,10 +3256,17 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                     isLast={idx === turns.length - 1}
                     isSearching={isSearching}
                     copiedTurnId={copiedTurnId}
+                    speakingTurnId={speakingTurnId}
                     latestTurnRef={latestTurnRef}
                     onOpenUrl={openUrlInTab}
                     onRetry={(q, sc) => void executeSearch(q, { targetScope: sc, isFollowUp: false })}
                     onCopy={(t) => void handleCopy(t)}
+                    onSpeakToggle={speakTurnAnswer}
+                    onLoadMore={(tid) => void handleLoadMoreResults(tid)}
+                    onOpenDictionaries={() => {
+                      setDrawerSection('dictionaries');
+                      setDrawerOpen(true);
+                    }}
                     onAskAssistant={(q) => {
                       setAgentMode('assistant');
                       setAgentInitialPrompt(`Expand on "${q}" with practical next steps.`);
@@ -2418,13 +3307,19 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                 </form>
               )}
 
-              {/* Authoritative Primary Sources List */}
+              {/* Authoritative Worldwide Primary Sources List */}
               {latestTurn && latestTurn.scope !== 'images' && (
                 <PrimarySourcesSection
+                  turnId={latestTurn.id}
                   sources={latestTurn.sources}
+                  totalResults={latestTurn.totalResults}
+                  hasMore={latestTurn.hasMore}
+                  isLoadingMore={latestTurn.isLoadingMore}
+                  categoryCounts={latestTurn.categoryCounts}
                   showAllSources={showAllSources}
                   bookmarks={workspace.bookmarks}
                   onToggleShowAll={() => setShowAllSources((prev) => !prev)}
+                  onLoadMore={(tid) => void handleLoadMoreResults(tid)}
                   onOpenUrl={openUrlInTab}
                   onToggleBookmark={toggleBookmark}
                 />
@@ -2691,6 +3586,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
             shieldStatsVersion={shieldStatsVersion}
             onClose={() => setDrawerOpen(false)}
             onOpenUrlInTab={(url, title) => openUrlInTab(url, title)}
+            onRunSearch={(q) => void executeSearch(q, { isFollowUp: false })}
             onAddBookmark={(entry) =>
               setWorkspace((prev) => ({ ...prev, bookmarks: [entry, ...prev.bookmarks].slice(0, 300) }))
             }
@@ -2756,6 +3652,134 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
         <Suspense fallback={null}>
           <LocalAISetupWizard isOpen={ollamaOpen} onClose={() => setOllamaOpen(false)} />
         </Suspense>
+      )}
+
+      {/* Next-Level Voice Command HUD (Live Frequency Bars + NLU Preview + Hands-Free Mode) */}
+      {(voiceHudOpen || isListening || voiceActionFeedback) && (
+        <div
+          role="region"
+          aria-label="Voice Command Center"
+          className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 w-[min(94vw,580px)] rounded-2xl bg-white/96 dark:bg-[#0d182d]/96 backdrop-blur-xl border border-slate-200/90 dark:border-white/[0.14] shadow-[0_20px_50px_rgba(8,22,48,0.28)] px-4 py-3 text-slate-900 dark:text-white"
+        >
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0 flex-1">
+              <button
+                type="button"
+                onClick={toggleVoiceSearch}
+                aria-label={isListening ? 'Stop voice capture' : 'Start voice capture'}
+                className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
+                  isListening
+                    ? 'bg-rose-500 text-white shadow-md shadow-rose-500/30'
+                    : 'bg-[#1d6ef5] text-white hover:bg-[#175bd0]'
+                }`}
+              >
+                {isListening ? <MicOff size={17} /> : <Mic size={17} />}
+              </button>
+
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-bold tracking-tight">
+                    {isRecordingClip
+                      ? 'Recording Audio Clip (Tap Mic to Transcribe)'
+                      : isListening
+                        ? handsFreeVoice
+                          ? 'Hands-Free Voice AI Active'
+                          : 'Listening for Search or Browser Command...'
+                        : voiceActionFeedback
+                          ? 'Voice Command Executed'
+                          : 'Voice Command Center'}
+                  </span>
+                  {isListening && (
+                    <span className="flex items-end gap-[2px] h-3.5" aria-hidden="true">
+                      {[0.4, 0.85, 0.6, 1.0, 0.7, 0.9, 0.5, 0.8].map((weight, bIdx) => (
+                        <span
+                          key={bIdx}
+                          className="w-[2.5px] rounded-full bg-[#1d6ef5] dark:bg-sky-400 transition-all duration-75"
+                          style={{ height: `${Math.max(3, Math.round(3 + weight * 11 * (0.25 + voiceLevel * 1.25)))}px` }}
+                        />
+                      ))}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[12.5px] text-slate-600 dark:text-slate-300 truncate mt-0.5">
+                  {voiceInterim || voiceActionFeedback || (voiceHudOpen ? 'Try: "Search latest news on renewable energy", "Open Wikipedia", "Split screen"' : '')}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !handsFreeVoice;
+                  setHandsFreeVoice(next);
+                  voiceKeepAliveRef.current = next;
+                  if (next && !isListening) startVoiceHudCapture(true);
+                }}
+                title="Continuous hands-free listening"
+                className={`h-7 px-2.5 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                  handsFreeVoice
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-slate-100 dark:bg-white/[0.08] text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-white/[0.14]'
+                }`}
+              >
+                <Radio size={12} />
+                <span className="hidden sm:inline">Continuous</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setVoiceAutoRead((v) => !v)}
+                title="Auto-read answers aloud"
+                className={`h-7 px-2.5 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                  voiceAutoRead
+                    ? 'bg-indigo-600 text-white'
+                    : 'bg-slate-100 dark:bg-white/[0.08] text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-white/[0.14]'
+                }`}
+              >
+                <Volume2 size={12} />
+                <span className="hidden sm:inline">Auto-Read</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setHandsFreeVoice(false);
+                  voiceKeepAliveRef.current = false;
+                  stopVoiceHudCapture();
+                  setVoiceHudOpen(false);
+                  setVoiceActionFeedback(null);
+                }}
+                aria-label="Close voice hub"
+                className="w-7 h-7 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/[0.08] flex items-center justify-center cursor-pointer"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          </div>
+
+          {voiceHudOpen && (
+            <div className="mt-2.5 pt-2 border-t border-slate-100 dark:border-white/[0.08] flex items-center gap-1.5 overflow-x-auto no-scrollbar text-[11px]">
+              <span className="text-slate-400 font-medium shrink-0">Say:</span>
+              {[
+                'Search world news on climate tech',
+                'Search papers on quantum computing',
+                'Open Wikipedia',
+                'Split screen',
+                'Read aloud',
+              ].map((sample) => (
+                <button
+                  key={sample}
+                  type="button"
+                  onClick={() => runVoiceTranscript(sample)}
+                  className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-white/[0.06] hover:bg-blue-50 dark:hover:bg-sky-500/20 text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                >
+                  &ldquo;{sample}&rdquo;
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
       )}
     </div>
   );

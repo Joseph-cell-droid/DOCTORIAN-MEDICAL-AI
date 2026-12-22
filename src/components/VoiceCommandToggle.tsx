@@ -8,6 +8,8 @@ import {
   resolveSmartVoiceCommand,
   searchAppEverything,
   extractGoogleSearchQuery,
+  parseBrowserVoiceCommand,
+  type BrowserVoiceCommand,
   type SmartVoiceIntent
 } from '../utils/smartVoiceRouter';
 import { getAppLanguage, getLanguageFontProfile, setAppLanguage } from '../utils/translations';
@@ -133,26 +135,77 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
     });
   }, []);
 
-  const launchGoogleResearchOutput = useCallback(
-    (rawQuery: string) => {
-      const cleanQuery = extractGoogleSearchQuery(rawQuery);
-      if (!cleanQuery) return;
+  const dispatchBrowserVoiceCommand = useCallback(
+    (cmd: BrowserVoiceCommand) => {
       if (resetTimerRef.current) window.clearTimeout(resetTimerRef.current);
-      try {
-        sessionStorage.setItem('doctorian_pending_research_query', cleanQuery);
-      } catch {}
-      onNavigate('biomatic');
-      window.setTimeout(() => {
-        window.dispatchEvent(new CustomEvent('doctorian-research-query', { detail: { query: cleanQuery } }));
-      }, 120);
-      setStatus('success');
-      setResultText(`Searching Google & generating explanation for "${cleanQuery}" in Research Hub.`);
-      speakResponse(`Searching Google and opening explanation for ${cleanQuery}`, getAppLanguage(), 1.04, 0.7);
+      if (cmd.kind === 'search') {
+        const detail = {
+          query: cmd.query,
+          scope: cmd.scope,
+          mode: cmd.mode,
+          readAloud: cmd.readAloud,
+          newTab: cmd.newTab,
+        };
+        try {
+          sessionStorage.setItem('doctorian_pending_research_query', cmd.query);
+          sessionStorage.setItem('doctorian_pending_browser_voice_cmd', JSON.stringify(cmd));
+        } catch {}
+        onNavigate('biomatic');
+        window.setTimeout(() => {
+          window.dispatchEvent(new CustomEvent('doctorian-research-query', { detail }));
+        }, 120);
+        setStatus('success');
+        setResultText(cmd.summary);
+        speakResponse(cmd.summary, getAppLanguage(), 1.04, 0.7);
+      } else {
+        try {
+          sessionStorage.setItem('doctorian_pending_browser_voice_cmd', JSON.stringify(cmd));
+        } catch {}
+        if (cmd.kind === 'browser_action') {
+          if (cmd.action === 'dark_mode') {
+            window.dispatchEvent(new CustomEvent('doctorian-set-theme', { detail: { dark: true } }));
+          } else if (cmd.action === 'light_mode') {
+            window.dispatchEvent(new CustomEvent('doctorian-set-theme', { detail: { dark: false } }));
+          } else if (cmd.action === 'stop_speaking') {
+            speechEngine.stopSpeaking();
+          }
+        }
+        onNavigate('biomatic');
+        window.setTimeout(() => {
+          window.dispatchEvent(new CustomEvent('doctorian-browser-voice-action', { detail: cmd }));
+        }, 120);
+        setStatus('success');
+        setResultText(cmd.summary);
+        if (!(cmd.kind === 'browser_action' && (cmd.action === 'stop_speaking' || cmd.action === 'read_aloud'))) {
+          speakResponse(cmd.summary, getAppLanguage(), 1.06, 0.68);
+        }
+      }
       resetTimerRef.current = window.setTimeout(() => {
         if (isOpenRef.current) closeSpotlight();
-      }, 1050);
+      }, 950);
     },
     [closeSpotlight, onNavigate, speakResponse]
+  );
+
+  const launchGoogleResearchOutput = useCallback(
+    (rawQuery: string) => {
+      const parsed = parseBrowserVoiceCommand(rawQuery);
+      if (parsed && parsed.kind === 'search') {
+        dispatchBrowserVoiceCommand(parsed);
+        return;
+      }
+      const cleanQuery = extractGoogleSearchQuery(rawQuery);
+      if (!cleanQuery) return;
+      dispatchBrowserVoiceCommand({
+        kind: 'search',
+        query: cleanQuery,
+        scope: 'all',
+        mode: 'digest',
+        confidence: 0.9,
+        summary: `World Search: "${cleanQuery}"`,
+      });
+    },
+    [dispatchBrowserVoiceCommand]
   );
 
   const readLiveVitalsOutLoud = useCallback(() => {
@@ -243,10 +296,27 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
       const activeLang = getAppLanguage();
       const forcedOffline = typeof localStorage !== 'undefined' && localStorage.getItem('medical_forced_offline') === 'true';
 
+      // 0. Check structured worldwide browser & search voice grammar first (<1ms)
+      const browserCmd = parseBrowserVoiceCommand(clean);
+      if (browserCmd && (browserCmd.kind === 'browser_action' || browserCmd.kind === 'open_url')) {
+        dispatchBrowserVoiceCommand(browserCmd);
+        return true;
+      }
+      if (browserCmd && browserCmd.kind === 'search' && (browserCmd.scope !== 'all' || browserCmd.mode === 'ai' || browserCmd.readAloud || browserCmd.newTab)) {
+        dispatchBrowserVoiceCommand(browserCmd);
+        return true;
+      }
+
       // 1. Instant local resolver (includes explicit Google research triggers and all app pages/features)
       const localRes = resolveSmartVoiceCommand(clean, activeLang);
       if (localRes.matched && localRes.intent && localRes.confidence >= 0.65) {
         executeResolvedIntent(localRes.intent, clean, localRes.searchQuery);
+        return true;
+      }
+
+      // 2. General worldwide web/knowledge query routes directly into Doctorian World Search
+      if (browserCmd && browserCmd.kind === 'search') {
+        dispatchBrowserVoiceCommand(browserCmd);
         return true;
       }
 
@@ -308,7 +378,7 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
       launchGoogleResearchOutput(clean);
       return true;
     },
-    [closeSpotlight, executeResolvedIntent, launchGoogleResearchOutput, speakResponse]
+    [closeSpotlight, dispatchBrowserVoiceCommand, executeResolvedIntent, launchGoogleResearchOutput, speakResponse]
   );
 
   const startVoiceLevelMeter = useCallback(() => {
@@ -467,10 +537,17 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
       const clean = finalStr.trim();
       if (clean && clean.length >= 4 && !isOpenRef.current) {
         // Smart ambient voice intent execution in background without disorganizing the app layout
+        const browserCmd = parseBrowserVoiceCommand(clean);
+        if (browserCmd && (browserCmd.kind === 'browser_action' || browserCmd.kind === 'open_url')) {
+          dispatchBrowserVoiceCommand(browserCmd);
+          return;
+        }
         const activeLang = getAppLanguage();
         const localRes = resolveSmartVoiceCommand(clean, activeLang);
         if (localRes.matched && localRes.intent && localRes.confidence >= 0.75) {
           executeResolvedIntent(localRes.intent, clean, localRes.searchQuery);
+        } else if (browserCmd && browserCmd.kind === 'search') {
+          dispatchBrowserVoiceCommand(browserCmd);
         } else if (/^(search|google|what|how|why|research)\b/i.test(clean) || clean.includes('?')) {
           launchGoogleResearchOutput(clean);
         }
@@ -502,7 +579,7 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
         alwaysOnRecRef.current = null;
       }
     };
-  }, [isAlwaysOnActive, speechAvailable, executeResolvedIntent, launchGoogleResearchOutput]);
+  }, [isAlwaysOnActive, speechAvailable, dispatchBrowserVoiceCommand, executeResolvedIntent, launchGoogleResearchOutput]);
 
   const stopClipAndTranscribe = useCallback(async () => {
     const handle = clipRecorderRef.current;
@@ -612,13 +689,21 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
   const activeText = (interimText || queryText).trim();
   const matchingAppItems = useMemo(() => searchAppEverything(activeText, 5), [activeText]);
 
+  const liveBrowserCmd = useMemo(() => {
+    if (!activeText) return null;
+    return parseBrowserVoiceCommand(activeText);
+  }, [activeText]);
+
   const livePrediction = useMemo(() => {
     if (!activeText) return null;
     const res = resolveSmartVoiceCommand(activeText, getAppLanguage());
     return res.matched && res.intent && res.confidence >= 0.65 ? res.intent : null;
   }, [activeText]);
 
-  const cleanGoogleQuery = useMemo(() => extractGoogleSearchQuery(activeText), [activeText]);
+  const cleanGoogleQuery = useMemo(() => {
+    if (liveBrowserCmd?.kind === 'search') return liveBrowserCmd.query;
+    return extractGoogleSearchQuery(activeText);
+  }, [activeText, liveBrowserCmd]);
 
   return (
     <div ref={containerRef} className="relative flex items-center gap-0.5">
@@ -767,10 +852,10 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
             </div>
 
             {/* Feedback Banner */}
-            {(isProcessing || resultText || livePrediction) && (
+            {(isProcessing || resultText || liveBrowserCmd || livePrediction) && (
               <div className="px-4 py-2.5 border-t border-slate-100 dark:border-slate-800/80 text-xs flex items-center justify-between gap-2 bg-slate-50/70 dark:bg-slate-950/50">
                 {isProcessing ? (
-                  <span className="text-slate-500 dark:text-slate-400">Processing command...</span>
+                  <span className="text-slate-500 dark:text-slate-400">Processing voice command...</span>
                 ) : resultText ? (
                   <div className="flex items-start justify-between gap-2 w-full text-slate-700 dark:text-slate-200 leading-snug">
                     <div className="flex items-start gap-2 min-w-0">
@@ -795,6 +880,17 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
                       </button>
                     )}
                   </div>
+                ) : liveBrowserCmd && (liveBrowserCmd.kind === 'browser_action' || liveBrowserCmd.kind === 'open_url') ? (
+                  <button
+                    type="button"
+                    onClick={() => dispatchBrowserVoiceCommand(liveBrowserCmd)}
+                    className="w-full flex items-center justify-between text-left text-slate-700 dark:text-slate-200 hover:text-blue-600 dark:hover:text-sky-400 cursor-pointer"
+                  >
+                    <span className="truncate">
+                      Voice action: <strong className="font-semibold">{liveBrowserCmd.summary}</strong>
+                    </span>
+                    <span className="text-blue-600 dark:text-sky-400 font-semibold shrink-0 ml-2">Run →</span>
+                  </button>
                 ) : livePrediction ? (
                   <button
                     type="button"
@@ -806,11 +902,22 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
                     </span>
                     <span className="text-emerald-600 dark:text-emerald-400 font-semibold shrink-0 ml-2">Open →</span>
                   </button>
+                ) : liveBrowserCmd?.kind === 'search' ? (
+                  <button
+                    type="button"
+                    onClick={() => dispatchBrowserVoiceCommand(liveBrowserCmd)}
+                    className="w-full flex items-center justify-between text-left text-slate-700 dark:text-slate-200 hover:text-blue-600 dark:hover:text-sky-400 cursor-pointer"
+                  >
+                    <span className="truncate">
+                      World search: <strong className="font-semibold">{liveBrowserCmd.summary}</strong>
+                    </span>
+                    <span className="text-blue-600 dark:text-sky-400 font-semibold shrink-0 ml-2">Search →</span>
+                  </button>
                 ) : null}
               </div>
             )}
 
-            {/* Direct Google Search & Explain Output Trigger */}
+            {/* Direct World Search & Scoped Trigger */}
             {cleanGoogleQuery && (
               <div className="px-3 py-2 border-t border-slate-100 dark:border-slate-800/80 flex items-center gap-2">
                 <button
@@ -821,10 +928,12 @@ export const VoiceCommandToggle: React.FC<VoiceCommandToggleProps> = ({ onNaviga
                   <span className="flex items-center gap-2 truncate">
                     <Globe size={15} className="shrink-0" />
                     <span className="truncate">
-                      Search Google &amp; Explain &ldquo;{cleanGoogleQuery}&rdquo;
+                      {liveBrowserCmd?.kind === 'search'
+                        ? liveBrowserCmd.summary
+                        : `Search World Sources & AI: "${cleanGoogleQuery}"`}
                     </span>
                   </span>
-                  <span className="shrink-0 font-bold">Research Hub →</span>
+                  <span className="shrink-0 font-bold">Go →</span>
                 </button>
                 <a
                   href={`https://www.google.com/search?q=${encodeURIComponent(cleanGoogleQuery)}`}

@@ -64,7 +64,10 @@ import {
   CreditCard,
   ShieldCheck as AdminShield,
   Smartphone,
-  Lightbulb
+  Lightbulb,
+  ChevronLeft,
+  Pause,
+  Play
 } from 'lucide-react';
 import { Vitals, HealthStatus } from '../hooks/useArduino';
 import { HospitalLocationGuideModal } from './HospitalLocationGuideModal';
@@ -72,6 +75,98 @@ import { useNearestHospital } from '../hooks/useNearestHospital';
 import { useLiveDashboardSummary } from '../hooks/useLiveDashboardSummary';
 import { useAppLanguage } from '../utils/translations';
 import naturalCareTeamBackdrop from '../assets/images/greeting_natural_care_team_1797878545477.jpg';
+import mulagoHospitalBackdrop from '../assets/images/mulago_hospital_real_facade_1797168701899.jpg';
+import wardDoctorBackdrop from '../assets/images/doctorian_ward_doctor_use_1797168699623.jpg';
+import nakaseroHospitalBackdrop from '../assets/images/nakasero_kampala_hospital_real_1797168701987.jpg';
+import nursingBackdrop from '../assets/images/doctorian_triage_nurse_use_1797168700637.jpg';
+import aruaHospitalBackdrop from '../assets/images/arua_regional_hospital_1794745893470.jpg';
+import communityBackdrop from '../assets/images/doctorian_community_medic_use_1797168703533.jpg';
+import telehealthBackdrop from '../assets/images/hero_uganda_telehealth_1794559827344.jpg';
+
+export interface HealthGreetingBackdrop {
+  id: string;
+  category: string;
+  tagline: string;
+  image: string;
+  alt: string;
+  colorTone: string;
+  objectPosition: string;
+}
+
+export const GREETING_HEALTH_BACKDROPS: HealthGreetingBackdrop[] = [
+  {
+    id: 'clinical_care_team',
+    category: 'Clinical Care Team',
+    tagline: 'Multi-disciplinary physician rounds & clinical consultation',
+    image: naturalCareTeamBackdrop,
+    alt: 'Doctorian clinical care team walking together in a sunlit hospital atrium',
+    colorTone: '#38bdf8',
+    objectPosition: 'center 24%'
+  },
+  {
+    id: 'national_referral_facility',
+    category: 'National Referral Hospital',
+    tagline: 'Mulago National Referral Hospital emergency triage & referral complex',
+    image: mulagoHospitalBackdrop,
+    alt: 'Mulago National Referral Hospital modern medical complex facility',
+    colorTone: '#34d399',
+    objectPosition: 'center 35%'
+  },
+  {
+    id: 'ward_physician',
+    category: 'Inpatient Ward Physician',
+    tagline: 'Direct bedside ward rounds & patient care evaluation',
+    image: wardDoctorBackdrop,
+    alt: 'Inpatient ward doctor conducting medical chart review and evaluation',
+    colorTone: '#818cf8',
+    objectPosition: 'center 22%'
+  },
+  {
+    id: 'advanced_medical_center',
+    category: 'Specialized Medical Center',
+    tagline: 'Nakasero Hospital modern clinical medical center facility',
+    image: nakaseroHospitalBackdrop,
+    alt: 'Nakasero Hospital modern clinical medical center facility',
+    colorTone: '#22d3ee',
+    objectPosition: 'center 30%'
+  },
+  {
+    id: 'patient_nursing',
+    category: 'Nursing & Patient Care',
+    tagline: 'Bedside triage assessment & compassionate vitals check',
+    image: nursingBackdrop,
+    alt: 'Triage nurse monitoring patient status and physiological indicators',
+    colorTone: '#fbbf24',
+    objectPosition: 'center 20%'
+  },
+  {
+    id: 'regional_referral_hospital',
+    category: 'Regional Referral Hospital',
+    tagline: 'Arua Regional Referral Hospital healthcare center',
+    image: aruaHospitalBackdrop,
+    alt: 'Arua Regional Referral Hospital healthcare center building',
+    colorTone: '#2dd4bf',
+    objectPosition: 'center 35%'
+  },
+  {
+    id: 'community_public_health',
+    category: 'Community Health Medic',
+    tagline: 'Decentralized rural VHT outreach & preventative healthcare',
+    image: communityBackdrop,
+    alt: 'Community health worker providing field healthcare outreach',
+    colorTone: '#10b981',
+    objectPosition: 'center 25%'
+  },
+  {
+    id: 'telehealth_consultation',
+    category: 'Telehealth Clinical Care',
+    tagline: 'Live remote physician consultation & patient care guidance',
+    image: telehealthBackdrop,
+    alt: 'Telehealth physician providing medical consultation to patients',
+    colorTone: '#a855f7',
+    objectPosition: 'center 28%'
+  }
+];
 
 const DoctorianVideoConsultationModal = React.lazy(() => import('./DoctorianVideoConsultationModal'));
 const DoctorianVoiceCallModal = React.lazy(() => import('./DoctorianVoiceCallModal'));
@@ -619,6 +714,35 @@ export const Dashboard: React.FC<DashboardProps> = React.memo(({
       ? 'text-amber-200'
       : 'text-emerald-300';
 
+  // 30-second rotating health category photos (humans and health places only, offline-ready)
+  const [greetingPhotoIndex, setGreetingPhotoIndex] = useState(0);
+  const [greetingAutoCyclePaused, setGreetingAutoCyclePaused] = useState(false);
+
+  useEffect(() => {
+    if (greetingAutoCyclePaused) return;
+    const interval = setInterval(() => {
+      setGreetingPhotoIndex((idx) => (idx + 1) % GREETING_HEALTH_BACKDROPS.length);
+    }, 30000); // Automatically slides every 30 seconds
+    return () => clearInterval(interval);
+  }, [greetingAutoCyclePaused]);
+
+  const handleNextGreetingPhoto = React.useCallback((e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    setGreetingPhotoIndex((idx) => (idx + 1) % GREETING_HEALTH_BACKDROPS.length);
+  }, []);
+
+  const handlePrevGreetingPhoto = React.useCallback((e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    setGreetingPhotoIndex((idx) => (idx - 1 + GREETING_HEALTH_BACKDROPS.length) % GREETING_HEALTH_BACKDROPS.length);
+  }, []);
+
+  const handleSelectGreetingPhoto = React.useCallback((idx: number, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    setGreetingPhotoIndex(idx);
+  }, []);
+
+  const currentGreetingBackdrop = GREETING_HEALTH_BACKDROPS[greetingPhotoIndex] || GREETING_HEALTH_BACKDROPS[0];
+
   const adviceMarqueeText = React.useMemo(
     () => HEALTH_ADVISORIES.map((item) => t(item)).join('   •   '),
     [HEALTH_ADVISORIES, t]
@@ -652,13 +776,25 @@ export const Dashboard: React.FC<DashboardProps> = React.memo(({
               <div aria-hidden="true" className="doctorian-greeting-cyber-halo" />
 
               <div className="doctorian-greeting-cyber-inner">
-                {/* Full-Bleed Natural Clinical Care Team Photo Behind Text */}
-                <img
-                  src={naturalCareTeamBackdrop}
-                  alt="Doctorian clinical care team walking together in a sunlit hospital atrium"
-                  referrerPolicy="no-referrer"
-                  className="absolute inset-0 z-0 w-full h-full object-cover object-[center_24%] select-none pointer-events-none"
-                />
+                {/* 30-Second Auto-Rotating Offline Health Categories Photo Layer */}
+                <div className="absolute inset-0 z-0 overflow-hidden select-none pointer-events-none">
+                  {GREETING_HEALTH_BACKDROPS.map((backdrop, idx) => {
+                    const isCurrent = idx === greetingPhotoIndex;
+                    return (
+                      <img
+                        key={backdrop.id}
+                        src={backdrop.image}
+                        alt={backdrop.alt}
+                        referrerPolicy="no-referrer"
+                        loading={idx === 0 ? 'eager' : 'lazy'}
+                        className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-1000 ease-in-out ${
+                          isCurrent ? 'opacity-100' : 'opacity-0'
+                        }`}
+                        style={{ objectPosition: backdrop.objectPosition }}
+                      />
+                    );
+                  })}
+                </div>
 
                 {/* Calibrated Translucent Scrim: Keeps Real Photo Bright & Clear While Text Stays Crisp */}
                 <div
@@ -686,17 +822,80 @@ export const Dashboard: React.FC<DashboardProps> = React.memo(({
 
                 {/* Clean Compact Foreground Content Layer Over Photo */}
                 <div className="relative z-10 px-4 py-3 sm:px-6 sm:py-3.5 flex flex-col justify-between gap-2.5 min-h-[180px] sm:min-h-[192px] text-white">
-                  {/* Top Live Telemetry Strip */}
+                  {/* Top Live Telemetry Strip + 30-Second Category Switcher */}
                   <div className="flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1 text-[10.5px] font-semibold text-white/95 border-b border-white/15 pb-1.5 [text-shadow:0_1px_6px_rgba(2,6,23,0.92)]">
                     <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0">
                       <span className="text-white font-bold whitespace-nowrap">{todayFormatted}</span>
                       <span aria-hidden="true" className="text-white/60">·</span>
-                      <span className="truncate max-w-[150px] sm:max-w-[220px] text-slate-100">{t(greetingData.shift)}</span>
+                      <span className="truncate max-w-[110px] sm:max-w-[160px] text-slate-100">{t(greetingData.shift)}</span>
                       <span aria-hidden="true" className="text-white/60">·</span>
                       <span className="inline-flex items-center gap-1 font-mono tabular-nums text-cyan-200 font-bold whitespace-nowrap">
                         <Clock size={11} className="shrink-0" />
                         <LiveEatClock />
                       </span>
+                    </div>
+
+                    {/* Offline Health Category Auto-Rotator (Humans & Health Facilities) */}
+                    <div className="flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-slate-950/80 backdrop-blur-md border border-cyan-400/40 text-[10px] shadow-sm select-none">
+                      {/* Category Dot & Title */}
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0 animate-pulse"
+                        style={{ backgroundColor: currentGreetingBackdrop.colorTone }}
+                        title={`Category: ${currentGreetingBackdrop.category}`}
+                      />
+                      <span
+                        className="font-bold truncate max-w-[120px] sm:max-w-[190px] text-cyan-200"
+                        title={currentGreetingBackdrop.tagline}
+                      >
+                        {currentGreetingBackdrop.category}
+                      </span>
+
+                      {/* Micro Navigation Controls */}
+                      <div className="flex items-center gap-0.5 ml-0.5 pl-1 border-l border-white/20">
+                        <button
+                          type="button"
+                          onClick={handlePrevGreetingPhoto}
+                          className="p-0.5 text-white/70 hover:text-cyan-300 hover:bg-white/10 rounded transition-colors"
+                          title="Previous photo"
+                          aria-label="Previous photo"
+                        >
+                          <ChevronLeft size={10} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setGreetingAutoCyclePaused((prev) => !prev)}
+                          className="p-0.5 text-white/70 hover:text-cyan-300 hover:bg-white/10 rounded transition-colors"
+                          title={greetingAutoCyclePaused ? "Resume auto slide" : "Pause photo slide"}
+                          aria-label={greetingAutoCyclePaused ? "Resume auto slide" : "Pause photo slide"}
+                        >
+                          {greetingAutoCyclePaused ? <Play size={10} className="text-emerald-400" /> : <Pause size={10} />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleNextGreetingPhoto}
+                          className="p-0.5 text-white/70 hover:text-cyan-300 hover:bg-white/10 rounded transition-colors"
+                          title="Next photo"
+                          aria-label="Next photo"
+                        >
+                          <ChevronRight size={10} />
+                        </button>
+                      </div>
+
+                      {/* Mini Category Dots */}
+                      <div className="hidden md:flex items-center gap-1 pl-1 border-l border-white/20">
+                        {GREETING_HEALTH_BACKDROPS.map((item, idx) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={(e) => handleSelectGreetingPhoto(idx, e)}
+                            className={`h-1.5 rounded-full transition-all duration-300 cursor-pointer ${
+                              idx === greetingPhotoIndex ? 'w-3.5 bg-cyan-300' : 'w-1.5 bg-white/30 hover:bg-white/60'
+                            }`}
+                            title={`${item.category} (Offline)`}
+                            aria-label={item.category}
+                          />
+                        ))}
+                      </div>
                     </div>
 
                     <div className={`flex items-center gap-1 font-mono tabular-nums text-[10.5px] font-bold whitespace-nowrap shrink-0 ${acuityToneClass}`}>

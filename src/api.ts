@@ -3,6 +3,19 @@ import { generateProfessionalTitle } from './utils/titleGenerator';
 import { cleanAiResponse } from './utils/cleanAiResponse';
 import { runAutonomousOfflineMedicalAI } from './utils/offlineMedicalAI';
 import {
+  saveFullSearchBundle,
+  searchArchivedWebPages,
+  getCachedAiSynthesis
+} from './utils/webArchiveStorage';
+import {
+  DEFAULT_DICTIONARY_PACKS,
+  installLanguagePackData,
+  saveLookupResultToOfflineDictionary,
+  searchOfflineDictionaries,
+  type DictionaryLookupResult,
+  type DictionaryPackMeta
+} from './utils/dictionaryStorage';
+import {
   distillOnlineAnswerToElectron,
   exportElectronModelBundle,
   getElectronStats,
@@ -2097,6 +2110,53 @@ export const api = {
     },
   },
   admin: {
+    async overview() {
+      const res = await fetch(`${API_BASE}/admin/overview`, { credentials: "include" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to load admin overview");
+      return data as {
+        serverTime?: string;
+        metrics: {
+          totalPatients: number;
+          totalPrescriptions: number;
+          pendingApprovals: number;
+          totalLabs: number;
+          criticalLabs: number;
+          activeStaffAccounts: number;
+          totalUsers?: number;
+          onlineUsers?: number;
+          pendingUsers?: number;
+          suspendedUsers?: number;
+          activeSessions?: number;
+          activeReferrals: number;
+          totalAppointments?: number;
+          totalAuditLogs?: number;
+          neuralMessages?: number;
+          watchReadings?: number;
+          smsThreads?: number;
+        };
+        system?: {
+          uptimeSec: number;
+          nodeVersion: string;
+          platform: string;
+          rssMb: number;
+          heapUsedMb: number;
+          heapTotalMb: number;
+          dbPingMs: number;
+          dbSizeBytes: number;
+          connectedSockets: number;
+          geminiConfigured: boolean;
+          activeGeminiModel: string;
+          caches?: {
+            googleSearchEntries: number;
+            searchPoolEntries: number;
+            inAppReaderEntries: number;
+            dictionaryEntries: number;
+            dictionaryPacks: number;
+          };
+        };
+      };
+    },
     async pendingClinicians() {
       const res = await fetch(`${API_BASE}/admin/pending-clinicians`, { credentials: "include" });
       const data = await res.json();
@@ -2282,6 +2342,9 @@ export const api = {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to fetch live connections summary");
       return data;
+    },
+    async dictionaryPacks() {
+      return api.dictionary.packs();
     },
     async runSystemControl(action: 'backup' | 'optimize' | 'integrity_check' | 'prune_sessions' | 'refresh_telemetry') {
       const res = await fetch(`${API_BASE}/admin/system-control`, {
@@ -4922,13 +4985,13 @@ export const api = {
           if (typeof localStorage !== 'undefined') {
             const entries = Array.from(map.entries())
               .filter(([, v]) => v.exp > Date.now())
-              .slice(-18)
+              .slice(-12)
               .map(([key, v]) => ({
                 k: key,
                 exp: v.exp,
                 data: {
                   ...v.data,
-                  searchResults: Array.isArray(v.data?.searchResults) ? v.data.searchResults.slice(0, 10) : [],
+                  searchResults: Array.isArray(v.data?.searchResults) ? v.data.searchResults.slice(0, 15) : [],
                   imageResults: Array.isArray(v.data?.imageResults) ? v.data.imageResults.slice(0, 8) : [],
                 },
               }));
@@ -4950,38 +5013,48 @@ export const api = {
       }
 
       if (isOffline()) {
-        const encodedQ = encodeURIComponent(query);
+        const [archivedPages, cachedSynth, dictHits] = await Promise.all([
+          searchArchivedWebPages(query, 'all', 20).catch(() => []),
+          getCachedAiSynthesis(query).catch(() => null),
+          searchOfflineDictionaries(query, 'all', 5).catch(() => [])
+        ]);
+        const offlineResults = archivedPages.map((p) => ({
+          title: p.title,
+          url: p.url,
+          snippet: p.snippet || `Cached offline from ${p.domain}`,
+          domain: p.domain,
+          sourceProvider: p.authorsOrOrganization || 'Offline Archive',
+          sourceCategory: p.category === 'guidelines' ? 'clinical' as const : 'web' as const,
+          publicationDate: p.publicationDate || 'Cached Offline',
+          sourceType: (p.source === 'who' ? 'who' : p.source === 'pubmed' ? 'literature' : 'web') as 'guideline' | 'who' | 'literature' | 'web' | 'reference'
+        }));
+        const dictSummary = dictHits.length > 0
+          ? `### Offline Dictionary Matches\n${dictHits.map((d) => `- **${d.word}** (${d.lang.toUpperCase()} · ${d.partOfSpeech}): ${d.definition}${d.example ? ` — _"${d.example}"_` : ''}`).join('\n')}`
+          : '';
+        const fallbackAnalysis = cachedSynth?.aiAnalysis
+          || dictSummary
+          || (offlineResults.length > 0
+            ? `Showing ${offlineResults.length} previously cached offline web result${offlineResults.length === 1 ? '' : 's'} matching **"${query}"**.`
+            : generateOfflineMedicalResponse(`Provide a direct briefing on: ${query}`));
         return {
           success: true,
           query,
           searchQueries: [query],
-          searchResults: [
-            {
-              title: `WHO Global Health Search: ${query}`,
-              url: `https://www.who.int/search?indexCatalogue=genericsearchindex1&searchQuery=${encodedQ}`,
-              snippet: `Official World Health Organization guidelines and protocols matching ${query}.`,
-              domain: "who.int",
-              sourceProvider: "World Health Organization",
-              sourceType: "who" as const,
-            },
-            {
-              title: `PubMed / MEDLINE Repository: ${query}`,
-              url: `https://pubmed.ncbi.nlm.nih.gov/?term=${encodedQ}`,
-              snippet: `Peer-reviewed biomedical literature repository and PubMed citations for ${query}.`,
-              domain: "pubmed.ncbi.nlm.nih.gov",
-              sourceProvider: "PubMed",
-              sourceType: "literature" as const,
-            },
-          ],
-          aiAnalysis: generateOfflineMedicalResponse(`Provide a direct clinical briefing on: ${query}`),
-          synthesisAvailable: true,
+          searchResults: offlineResults,
+          aiAnalysis: fallbackAnalysis,
+          synthesisAvailable: Boolean(fallbackAnalysis),
           synthesisError: null,
-          sourceBreakdown: ["Offline Clinical Reference"],
-          model: "offline-reference",
-          groundedCount: 2,
+          sourceBreakdown: [
+            ...(cachedSynth ? ['Offline AI Cache'] : []),
+            ...(offlineResults.length > 0 ? ['Offline Web Archive'] : []),
+            ...(dictHits.length > 0 ? ['Offline Dictionary'] : []),
+            ...(offlineResults.length === 0 && !cachedSynth && dictHits.length === 0 ? ['Offline Reference'] : [])
+          ],
+          model: cachedSynth ? 'offline-archive' : 'offline-reference',
+          groundedCount: offlineResults.length + dictHits.length,
           scope: studyType || "all",
           elapsedMs: 4,
-          cachedResult: false,
+          cachedResult: Boolean(cachedSynth || offlineResults.length > 0),
           timestamp: new Date().toISOString()
         };
       }
@@ -4997,10 +5070,23 @@ export const api = {
       if (!res.ok) throw new Error(data.error || "Search request failed");
       if (!isFollowUp && (data?.aiAnalysis || data?.searchResults?.length)) {
         saveCacheEntry(cacheKey, data);
+        void saveFullSearchBundle({
+          query,
+          scope: studyType || 'all',
+          aiAnalysis: data.aiAnalysis,
+          model: data.model,
+          searchResults: data.searchResults
+        }).catch(() => {});
       }
       return data as {
         success: boolean;
         query: string;
+        poolId?: string;
+        page?: number;
+        pageSize?: number;
+        totalResults?: number;
+        hasMore?: boolean;
+        categoryCounts?: Record<string, number>;
         searchQueries: string[];
         searchResults: Array<{
           title: string;
@@ -5008,8 +5094,15 @@ export const api = {
           snippet: string;
           domain: string;
           sourceProvider?: string;
+          sourceCategory?: 'web' | 'news' | 'academic' | 'books_archive' | 'tech' | 'reference' | 'clinical';
           publicationDate?: string;
           sourceType?: 'guideline' | 'who' | 'literature' | 'web' | 'reference';
+          thumbnailUrl?: string;
+          videoDuration?: string;
+          citationsCount?: number;
+          starsCount?: number;
+          openAccess?: boolean;
+          isLiveFeed?: boolean;
         }>;
         imageResults?: Array<{
           title: string;
@@ -5029,6 +5122,7 @@ export const api = {
         model?: string;
         groundedCount?: number;
         scope?: string;
+        embeddedLinkPreview?: { url: string; domain: string; title: string; snippet: string } | null;
         elapsedMs?: number;
         cachedResult?: boolean;
         timestamp: string;
@@ -5206,19 +5300,26 @@ export const api = {
               if (typeof localStorage !== 'undefined') {
                 const entries = Array.from(clientCache.entries())
                   .filter(([, v]) => v.exp > Date.now())
-                  .slice(-18)
+                  .slice(-12)
                   .map(([key, v]) => ({
                     k: key,
                     exp: v.exp,
                     data: {
                       ...v.data,
-                      searchResults: Array.isArray(v.data?.searchResults) ? v.data.searchResults.slice(0, 10) : [],
+                      searchResults: Array.isArray(v.data?.searchResults) ? v.data.searchResults.slice(0, 15) : [],
                       imageResults: Array.isArray(v.data?.imageResults) ? v.data.imageResults.slice(0, 8) : [],
                     },
                   }));
                 localStorage.setItem(CACHE_LS_KEY, JSON.stringify(entries));
               }
             } catch {}
+            void saveFullSearchBundle({
+              query,
+              scope: studyType || 'all',
+              aiAnalysis: finalPayload.aiAnalysis,
+              model: finalPayload.model,
+              searchResults: finalPayload.searchResults
+            }).catch(() => {});
           }
           return finalPayload;
         }
@@ -5226,6 +5327,67 @@ export const api = {
         if (err?.name === 'AbortError') throw err;
       }
       return api.ai.googleSearch(query, mode, specialty, studyType, conversationHistory, signal);
+    },
+    async loadMoreSearchResults(params: {
+      poolId?: string;
+      query: string;
+      studyType?: string;
+      page: number;
+      pageSize?: number;
+    }) {
+      if (isOffline()) {
+        return {
+          success: true,
+          page: params.page,
+          searchResults: [],
+          imageResults: [],
+          totalResults: 0,
+          hasMore: false,
+          categoryCounts: {},
+        };
+      }
+      const res = await fetch(`${API_BASE}/ai/google-search-more`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(params),
+        credentials: "include",
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Unable to load more world results");
+      return data as {
+        success: boolean;
+        page: number;
+        totalResults: number;
+        hasMore: boolean;
+        categoryCounts?: Record<string, number>;
+        searchResults: Array<{
+          title: string;
+          url: string;
+          snippet: string;
+          domain: string;
+          sourceProvider?: string;
+          sourceCategory?: 'web' | 'news' | 'academic' | 'books_archive' | 'tech' | 'reference' | 'clinical';
+          publicationDate?: string;
+          sourceType?: 'guideline' | 'who' | 'literature' | 'web' | 'reference';
+          thumbnailUrl?: string;
+          videoDuration?: string;
+          citationsCount?: number;
+          starsCount?: number;
+          openAccess?: boolean;
+          isLiveFeed?: boolean;
+        }>;
+        imageResults: Array<{
+          title: string;
+          url: string;
+          imageUrl: string;
+          thumbnailUrl: string;
+          domain: string;
+          sourceProvider: string;
+          snippet: string;
+          width?: number;
+          height?: number;
+        }>;
+      };
     },
     async readUrl(url: string, fallbackTitle = "", fallbackSnippet = "") {
       const res = await fetch(`${API_BASE}/search/read-url`, {
@@ -7258,6 +7420,75 @@ export const api = {
       if (!res.ok) throw new Error(data.error || 'Conflict resolution failed');
       removeStoredSyncConflict(conflictId);
       return data;
+    }
+  },
+  dictionary: {
+    async packs(): Promise<DictionaryPackMeta[]> {
+      if (isOffline()) return DEFAULT_DICTIONARY_PACKS;
+      try {
+        const res = await fetch(`${API_BASE}/dictionary/packs`, { credentials: 'include' });
+        if (!res.ok) return DEFAULT_DICTIONARY_PACKS;
+        const data = await res.json();
+        return Array.isArray(data.packs) && data.packs.length > 0 ? data.packs : DEFAULT_DICTIONARY_PACKS;
+      } catch {
+        return DEFAULT_DICTIONARY_PACKS;
+      }
+    },
+    async lookup(word: string, lang = 'en', translateTo = ''): Promise<DictionaryLookupResult> {
+      const cleanWord = word.trim();
+      if (!cleanWord) throw new Error('Enter a word to look up.');
+
+      if (!isOffline()) {
+        try {
+          const res = await fetch(`${API_BASE}/dictionary/lookup`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ word: cleanWord, lang, translateTo }),
+            credentials: 'include'
+          });
+          if (res.ok) {
+            const data = (await res.json()) as DictionaryLookupResult;
+            void saveLookupResultToOfflineDictionary(data).catch(() => {});
+            return data;
+          }
+        } catch {}
+      }
+
+      const offlineHits = await searchOfflineDictionaries(cleanWord, lang === 'all' ? 'all' : 'all', 5);
+      if (offlineHits.length > 0) {
+        const top = offlineHits[0];
+        return {
+          word: top.word,
+          lang: top.lang,
+          phonetic: top.phonetic || '',
+          meanings: [
+            {
+              partOfSpeech: top.partOfSpeech || 'word',
+              definitions: [{ definition: top.definition, ...(top.example ? { example: top.example } : {}) }],
+              synonyms: top.synonyms || []
+            }
+          ],
+          translations: top.translations || (top.englishMeaning && top.lang !== 'en' ? { en: top.englishMeaning } : {}),
+          source: top.source || 'Offline Dictionary',
+          offlineReady: true,
+          cached: true
+        };
+      }
+      throw new Error(`"${cleanWord}" was not found in the offline dictionary.`);
+    },
+    async downloadPack(langCode: string): Promise<{ pack: DictionaryPackMeta; savedCount: number }> {
+      if (isOffline()) {
+        throw new Error('Connect to the internet once to download this dictionary pack for offline use.');
+      }
+      const res = await fetch(`${API_BASE}/dictionary/pack/${encodeURIComponent(langCode)}`, {
+        credentials: 'include'
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.pack) {
+        throw new Error(data?.error || 'Could not download dictionary pack.');
+      }
+      const savedCount = await installLanguagePackData(data.pack, Array.isArray(data.entries) ? data.entries : []);
+      return { pack: { ...data.pack, installed: true, wordCount: savedCount }, savedCount };
     }
   }
 };

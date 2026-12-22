@@ -1,14 +1,26 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
   X, Bookmark, History, HardDrive, Download, Shield, Sliders,
-  Trash2, ExternalLink, Upload, Plus, Cpu, Check
+  Trash2, ExternalLink, Upload, Plus, Cpu, Check, BookOpen, Search
 } from 'lucide-react';
+import { api } from '../api';
 import {
   clearWebArchive,
   getArchiveStats,
+  getTopSearchedQueries,
   searchArchivedWebPages,
   type ArchivedWebPage,
+  type SearchFrequencyStat,
 } from '../utils/webArchiveStorage';
+import {
+  DEFAULT_DICTIONARY_PACKS,
+  getDictionaryStats,
+  getInstalledLanguagePacks,
+  removeLanguagePack,
+  searchOfflineDictionaries,
+  type DictionaryEntryRecord,
+  type DictionaryPackMeta,
+} from '../utils/dictionaryStorage';
 import {
   loadShieldStats,
   resetShieldStats,
@@ -30,6 +42,7 @@ export type WorkspaceDrawerSection =
   | 'bookmarks'
   | 'history'
   | 'offline'
+  | 'dictionaries'
   | 'downloads'
   | 'privacy'
   | 'settings';
@@ -44,6 +57,7 @@ interface BrowserWorkspaceDrawerProps {
   shieldStatsVersion: number;
   onClose: () => void;
   onOpenUrlInTab: (url: string, title?: string) => void;
+  onRunSearch?: (query: string) => void;
   onAddBookmark: (entry: BookmarkEntry) => void;
   onImportBookmarks: (entries: BookmarkEntry[]) => void;
   onRemoveBookmark: (id: string) => void;
@@ -59,6 +73,7 @@ const SECTIONS: Array<{ id: WorkspaceDrawerSection; label: string; icon: React.C
   { id: 'bookmarks', label: 'Bookmarks', icon: Bookmark },
   { id: 'history', label: 'History', icon: History },
   { id: 'offline', label: 'Offline', icon: HardDrive },
+  { id: 'dictionaries', label: 'Dictionaries', icon: BookOpen },
   { id: 'downloads', label: 'Downloads', icon: Download },
   { id: 'privacy', label: 'Privacy', icon: Shield },
   { id: 'settings', label: 'Preferences', icon: Sliders },
@@ -74,6 +89,7 @@ export const BrowserWorkspaceDrawer: React.FC<BrowserWorkspaceDrawerProps> = ({
   shieldStatsVersion,
   onClose,
   onOpenUrlInTab,
+  onRunSearch,
   onAddBookmark,
   onImportBookmarks,
   onRemoveBookmark,
@@ -87,13 +103,34 @@ export const BrowserWorkspaceDrawer: React.FC<BrowserWorkspaceDrawerProps> = ({
   const [section, setSection] = useState<WorkspaceDrawerSection>(initialSection);
   const [filter, setFilter] = useState('');
   const [offlinePages, setOfflinePages] = useState<ArchivedWebPage[]>([]);
+  const [topQueries, setTopQueries] = useState<SearchFrequencyStat[]>([]);
   const [archiveCount, setArchiveCount] = useState(0);
+  const [dictPacks, setDictPacks] = useState<DictionaryPackMeta[]>(DEFAULT_DICTIONARY_PACKS);
+  const [installedCodes, setInstalledCodes] = useState<Record<string, DictionaryPackMeta>>({});
+  const [dictStats, setDictStats] = useState({ installedPacksCount: 0, totalEntries: 0, estimatedSizeKb: 0 });
+  const [downloadingLang, setDownloadingLang] = useState<string | null>(null);
+  const [dictQuery, setDictQuery] = useState('');
+  const [dictHits, setDictHits] = useState<DictionaryEntryRecord[]>([]);
+  const [dictNotice, setDictNotice] = useState<string | null>(null);
   const [shieldStats, setShieldStats] = useState<BrowserShieldStats>(() => loadShieldStats());
   const [permissions, setPermissions] = useState<Record<string, string>>({});
   const [newBmTitle, setNewBmTitle] = useState('');
   const [newBmUrl, setNewBmUrl] = useState('');
   const [importNotice, setImportNotice] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const refreshDictionaries = async () => {
+    const [catalog, installed, stats] = await Promise.all([
+      api.dictionary.packs().catch(() => DEFAULT_DICTIONARY_PACKS),
+      getInstalledLanguagePacks().catch(() => []),
+      getDictionaryStats().catch(() => ({ installedPacksCount: 0, totalEntries: 0, estimatedSizeKb: 0 }))
+    ]);
+    setDictPacks(catalog);
+    const map: Record<string, DictionaryPackMeta> = {};
+    for (const item of installed) map[item.code] = item;
+    setInstalledCodes(map);
+    setDictStats(stats);
+  };
 
   useEffect(() => {
     if (isOpen) {
@@ -107,6 +144,11 @@ export const BrowserWorkspaceDrawer: React.FC<BrowserWorkspaceDrawerProps> = ({
     if (section === 'offline' || section === 'privacy') {
       void searchArchivedWebPages('').then((list) => setOfflinePages(list.slice(0, 60))).catch(() => {});
       void getArchiveStats().then((st) => setArchiveCount(st.totalWebPages)).catch(() => {});
+      void getTopSearchedQueries(10).then(setTopQueries).catch(() => {});
+    }
+    if (section === 'dictionaries') {
+      void refreshDictionaries();
+      void searchOfflineDictionaries(dictQuery, 'all', 12).then(setDictHits).catch(() => {});
     }
     if (section === 'privacy' && typeof navigator !== 'undefined' && navigator.permissions?.query) {
       const names: PermissionName[] = ['microphone', 'camera', 'geolocation', 'notifications'];
@@ -124,6 +166,14 @@ export const BrowserWorkspaceDrawer: React.FC<BrowserWorkspaceDrawerProps> = ({
       }).catch(() => {});
     }
   }, [isOpen, section]);
+
+  useEffect(() => {
+    if (section !== 'dictionaries' || !isOpen) return;
+    const t = window.setTimeout(() => {
+      void searchOfflineDictionaries(dictQuery, 'all', 12).then(setDictHits).catch(() => {});
+    }, 150);
+    return () => window.clearTimeout(t);
+  }, [dictQuery, section, isOpen]);
 
   if (!isOpen) return null;
 
@@ -363,7 +413,7 @@ export const BrowserWorkspaceDrawer: React.FC<BrowserWorkspaceDrawerProps> = ({
 
           {/* OFFLINE SAVED PAGES */}
           {section === 'offline' && (
-            <div className="space-y-3">
+            <div className="space-y-4">
               <div className="flex items-center justify-between text-slate-500">
                 <span>{archiveCount} page{archiveCount === 1 ? '' : 's'} cached in IndexedDB</span>
                 {archiveCount > 0 && (
@@ -372,6 +422,7 @@ export const BrowserWorkspaceDrawer: React.FC<BrowserWorkspaceDrawerProps> = ({
                     onClick={() => {
                       void clearWebArchive().then(() => {
                         setOfflinePages([]);
+                        setTopQueries([]);
                         setArchiveCount(0);
                       });
                     }}
@@ -381,8 +432,30 @@ export const BrowserWorkspaceDrawer: React.FC<BrowserWorkspaceDrawerProps> = ({
                   </button>
                 )}
               </div>
+
+              {topQueries.length > 0 && (
+                <div className="space-y-2 pb-3 border-b border-slate-200/70 dark:border-slate-800/70">
+                  <p className="font-semibold text-slate-900 dark:text-white">Commonly searched (offline ready)</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {topQueries.map((q) => (
+                      <button
+                        key={q.queryKey}
+                        type="button"
+                        onClick={() => {
+                          onRunSearch?.(q.query);
+                          onClose();
+                        }}
+                        className="px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 text-[11px] transition-colors cursor-pointer"
+                      >
+                        {q.query} <span className="text-slate-400">· {q.hitCount}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {filteredOffline.length === 0 ? (
-                <p className="text-slate-500 py-6 text-center">Save any article in Reader mode to read it offline.</p>
+                <p className="text-slate-500 py-6 text-center">Search results and Reader articles are saved automatically here for offline access.</p>
               ) : (
                 <ul className="space-y-2.5">
                   {filteredOffline.map((p) => (
@@ -403,6 +476,137 @@ export const BrowserWorkspaceDrawer: React.FC<BrowserWorkspaceDrawerProps> = ({
                   ))}
                 </ul>
               )}
+            </div>
+          )}
+
+          {/* MULTILINGUAL DICTIONARIES */}
+          {section === 'dictionaries' && (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between text-slate-500">
+                <span>
+                  {dictStats.installedPacksCount} pack{dictStats.installedPacksCount === 1 ? '' : 's'} installed · {dictStats.totalEntries} offline entries · {dictStats.estimatedSizeKb} KB
+                </span>
+              </div>
+
+              <div className="relative">
+                <Search size={13} className="text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={dictQuery}
+                  onChange={(e) => setDictQuery(e.target.value)}
+                  placeholder="Search offline dictionaries (all installed languages)..."
+                  className="w-full h-9 pl-8 pr-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-xs focus:outline-none focus:border-slate-400"
+                />
+              </div>
+
+              {dictNotice && (
+                <p className="text-[11px] px-2.5 py-2 rounded-lg bg-indigo-50 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-500/20">
+                  {dictNotice}
+                </p>
+              )}
+
+              {/* Quick Offline Dictionary Hits */}
+              {dictQuery.trim() && (
+                <div className="space-y-2 pb-3 border-b border-slate-200/70 dark:border-slate-800/70">
+                  <div className="flex items-center justify-between">
+                    <p className="font-semibold text-slate-900 dark:text-white">Offline matches</p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDictNotice(`Looking up "${dictQuery}" online...`);
+                        void api.dictionary.lookup(dictQuery, 'en').then((res) => {
+                          setDictNotice(`Saved "${res.word}" to offline dictionary (${res.source}).`);
+                          void searchOfflineDictionaries(dictQuery, 'all', 12).then(setDictHits);
+                          void refreshDictionaries();
+                        }).catch((err: any) => setDictNotice(err?.message || 'Lookup failed.'));
+                      }}
+                      className="text-[11px] text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                    >
+                      Look up online &amp; save
+                    </button>
+                  </div>
+                  {dictHits.length === 0 ? (
+                    <p className="text-[11px] text-slate-500">No offline hit yet. Click "Look up online &amp; save" to cache it permanently.</p>
+                  ) : (
+                    <ul className="space-y-2">
+                      {dictHits.slice(0, 6).map((hit) => (
+                        <li key={hit.id} className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-900/70 border border-slate-200/60 dark:border-slate-800">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-slate-900 dark:text-white">
+                              {hit.word} {hit.phonetic ? <span className="font-normal text-slate-400">{hit.phonetic}</span> : null}
+                            </span>
+                            <span className="text-[10px] uppercase text-slate-400">{hit.lang} · {hit.partOfSpeech}</span>
+                          </div>
+                          <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-1">{hit.definition}</p>
+                          {hit.example && <p className="text-[11px] italic text-slate-500 mt-0.5">"{hit.example}"</p>}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+
+              {/* Downloadable Packs */}
+              <div className="space-y-2">
+                <p className="font-semibold text-slate-900 dark:text-white">Downloadable language packs</p>
+                <ul className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                  {dictPacks.map((pack) => {
+                    const installed = installedCodes[pack.code];
+                    const isBusy = downloadingLang === pack.code;
+                    return (
+                      <li key={pack.code} className="py-2.5 flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="font-medium text-slate-900 dark:text-slate-100">
+                            {pack.name} <span className="font-normal text-slate-500">({pack.nativeName})</span>
+                          </p>
+                          <p className="text-[11px] text-slate-500 line-clamp-2 mt-0.5">{pack.description}</p>
+                          {installed && (
+                            <p className="text-[10px] text-emerald-600 dark:text-emerald-400 mt-0.5">
+                              Installed · {installed.wordCount || pack.estimatedWords} words cached offline
+                            </p>
+                          )}
+                        </div>
+                        <div className="shrink-0 flex items-center gap-1.5">
+                          {installed ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void removeLanguagePack(pack.code).then(() => {
+                                  setDictNotice(`Removed ${pack.name} offline pack.`);
+                                  void refreshDictionaries();
+                                });
+                              }}
+                              className="px-2 py-1 text-[11px] rounded-md border border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                            >
+                              Remove
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={downloadingLang !== null}
+                              onClick={() => {
+                                setDownloadingLang(pack.code);
+                                setDictNotice(`Downloading ${pack.name} dictionary pack...`);
+                                void api.dictionary.downloadPack(pack.code)
+                                  .then((res) => {
+                                    setDictNotice(`Downloaded ${pack.name} (${res.savedCount} entries ready offline).`);
+                                    return refreshDictionaries();
+                                  })
+                                  .catch((err: any) => setDictNotice(err?.message || `Failed to download ${pack.name}.`))
+                                  .finally(() => setDownloadingLang(null));
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-md bg-slate-900 dark:bg-white text-white dark:text-slate-950 disabled:opacity-50 cursor-pointer"
+                            >
+                              <Download size={11} />
+                              {isBusy ? 'Saving...' : 'Download'}
+                            </button>
+                          )}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
             </div>
           )}
 

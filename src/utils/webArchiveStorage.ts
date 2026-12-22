@@ -40,8 +40,16 @@ export interface BrowserImportedItem {
   tags: string[];
 }
 
+export interface SearchFrequencyStat {
+  queryKey: string;
+  query: string;
+  hitCount: number;
+  lastSearchedAt: number;
+  lastScope?: string;
+}
+
 const DB_NAME = 'Doctorian_Web_Archive_DB';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 let dbInstance: IDBDatabase | null = null;
 
@@ -77,6 +85,13 @@ export async function openWebArchiveDB(): Promise<IDBDatabase> {
         const importStore = db.createObjectStore('browser_imports', { keyPath: 'id' });
         importStore.createIndex('domain', 'domain', { unique: false });
         importStore.createIndex('addedAt', 'addedAt', { unique: false });
+      }
+
+      // 4. Commonly searched query frequencies for offline quick access
+      if (!db.objectStoreNames.contains('search_stats')) {
+        const statStore = db.createObjectStore('search_stats', { keyPath: 'queryKey' });
+        statStore.createIndex('hitCount', 'hitCount', { unique: false });
+        statStore.createIndex('lastSearchedAt', 'lastSearchedAt', { unique: false });
       }
     };
 
@@ -384,16 +399,125 @@ export async function getArchiveStats(): Promise<{
   };
 }
 
+export async function recordSearchQuery(query: string, scope = 'all'): Promise<void> {
+  const clean = query.trim();
+  const queryKey = clean.toLowerCase().replace(/\s+/g, ' ');
+  if (!queryKey || queryKey.length < 2) return;
+  try {
+    const db = await openWebArchiveDB();
+    const tx = db.transaction('search_stats', 'readwrite');
+    const store = tx.objectStore('search_stats');
+    const existing = await new Promise<SearchFrequencyStat | undefined>((resolve) => {
+      const req = store.get(queryKey);
+      req.onsuccess = () => resolve(req.result as SearchFrequencyStat | undefined);
+      req.onerror = () => resolve(undefined);
+    });
+    store.put({
+      queryKey,
+      query: existing?.query || clean,
+      hitCount: (existing?.hitCount || 0) + 1,
+      lastSearchedAt: Date.now(),
+      lastScope: scope
+    });
+  } catch {}
+}
+
+export async function getTopSearchedQueries(limit = 12): Promise<SearchFrequencyStat[]> {
+  try {
+    const db = await openWebArchiveDB();
+    const tx = db.transaction('search_stats', 'readonly');
+    const req = tx.objectStore('search_stats').getAll();
+    const all = await new Promise<SearchFrequencyStat[]>((resolve) => {
+      req.onsuccess = () => resolve(req.result || []);
+      req.onerror = () => resolve([]);
+    });
+    return all
+      .sort((a, b) => b.hitCount - a.hitCount || b.lastSearchedAt - a.lastSearchedAt)
+      .slice(0, limit);
+  } catch {
+    return [];
+  }
+}
+
+export async function saveFullSearchBundle(params: {
+  query: string;
+  scope?: string;
+  aiAnalysis?: string;
+  model?: string;
+  searchResults?: Array<{
+    title: string;
+    url: string;
+    snippet?: string;
+    domain?: string;
+    sourceProvider?: string;
+    sourceCategory?: string;
+    publicationDate?: string;
+  }>;
+}): Promise<void> {
+  const cleanQuery = params.query.trim();
+  if (!cleanQuery) return;
+  await recordSearchQuery(cleanQuery, params.scope || 'all');
+
+  const now = Date.now();
+  const rows = (params.searchResults || []).slice(0, 30);
+  if (rows.length > 0) {
+    const pages: ArchivedWebPage[] = rows
+      .filter((r) => r && r.url && r.title)
+      .map((r) => {
+        let domain = r.domain || 'web.source';
+        try {
+          domain = new URL(r.url).hostname.replace(/^www\./, '');
+        } catch {}
+        return {
+          id: `live_${Math.abs(hashString(r.url))}`,
+          query: cleanQuery,
+          title: r.title,
+          url: r.url,
+          domain,
+          snippet: r.snippet || '',
+          source: domain.includes('who.int')
+            ? 'who'
+            : domain.includes('pubmed') || domain.includes('pmc')
+              ? 'pubmed'
+              : r.sourceCategory === 'academic'
+                ? 'scholar'
+                : 'google',
+          category: r.sourceCategory === 'clinical' ? 'guidelines' : 'general',
+          publicationDate: r.publicationDate || new Date().toLocaleDateString('en-US', { month: 'short', year: 'numeric' }),
+          authorsOrOrganization: r.sourceProvider || domain,
+          timestamp: now
+        };
+      });
+    await saveBatchWebPages(pages);
+  }
+
+  if (params.aiAnalysis && params.aiAnalysis.trim().length > 20) {
+    await saveAiSynthesis({
+      query: cleanQuery,
+      aiAnalysis: params.aiAnalysis,
+      searchQueries: [cleanQuery],
+      searchResults: rows.slice(0, 15).map((r) => ({
+        title: r.title,
+        url: r.url,
+        snippet: r.snippet || '',
+        domain: r.domain || 'web.source'
+      })),
+      model: params.model || 'google-search-live',
+      timestamp: now
+    });
+  }
+}
+
 /**
  * Clears the offline archive if requested
  */
 export async function clearWebArchive(): Promise<void> {
   try {
     const db = await openWebArchiveDB();
-    const tx = db.transaction(['web_pages', 'ai_syntheses', 'browser_imports'], 'readwrite');
-    tx.objectStore('web_pages').clear();
-    tx.objectStore('ai_syntheses').clear();
-    tx.objectStore('browser_imports').clear();
+    const stores = ['web_pages', 'ai_syntheses', 'browser_imports'];
+    if (db.objectStoreNames.contains('search_stats')) stores.push('search_stats');
+    const tx = db.transaction(stores, 'readwrite');
+    for (const s of stores) tx.objectStore(s).clear();
     return new Promise((resolve) => {
       tx.oncomplete = () => resolve();
     });

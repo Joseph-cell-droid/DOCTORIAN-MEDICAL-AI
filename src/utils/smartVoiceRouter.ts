@@ -24,6 +24,61 @@ export interface SmartVoiceResolution {
   suggestions: SmartVoiceIntent[];
 }
 
+export type BrowserVoiceScope = 'all' | 'uganda' | 'who' | 'academic' | 'news' | 'images' | 'videos';
+
+export type BrowserVoiceAction =
+  | 'new_tab'
+  | 'close_tab'
+  | 'reopen_tab'
+  | 'split_on'
+  | 'split_off'
+  | 'bookmark'
+  | 'save_offline'
+  | 'go_home'
+  | 'scroll_down'
+  | 'scroll_up'
+  | 'read_aloud'
+  | 'stop_speaking'
+  | 'open_bookmarks'
+  | 'open_history'
+  | 'open_downloads'
+  | 'open_privacy'
+  | 'open_settings'
+  | 'open_assistant'
+  | 'open_agent'
+  | 'load_more'
+  | 'dark_mode'
+  | 'light_mode'
+  | 'fullscreen_toggle'
+  | 'scope_switch';
+
+export type BrowserVoiceCommand =
+  | {
+      kind: 'search';
+      query: string;
+      scope: BrowserVoiceScope;
+      mode: 'digest' | 'ai';
+      readAloud?: boolean;
+      newTab?: boolean;
+      confidence: number;
+      summary: string;
+    }
+  | {
+      kind: 'open_url';
+      url: string;
+      title: string;
+      inSplit?: boolean;
+      confidence: number;
+      summary: string;
+    }
+  | {
+      kind: 'browser_action';
+      action: BrowserVoiceAction;
+      scope?: BrowserVoiceScope;
+      confidence: number;
+      summary: string;
+    };
+
 const INTEREST_STORAGE_KEY = 'doctorian_user_interests_v1';
 
 export const VOICE_INTENTS: SmartVoiceIntent[] = [
@@ -434,8 +489,8 @@ export const VOICE_INTENTS: SmartVoiceIntent[] = [
   },
   {
     id: 'google_research',
-    label: 'Google Medical Research',
-    subtitle: 'Open Google links & AI explanation in Research Hub',
+    label: 'Doctorian World Search',
+    subtitle: 'Search all global web, news, scholarly papers, books & clinical sources',
     actionType: 'google_research',
     target: 'biomatic',
     category: 'diagnostics',
@@ -443,15 +498,17 @@ export const VOICE_INTENTS: SmartVoiceIntent[] = [
       'google',
       'search google',
       'google search',
+      'world search',
       'web search',
       'search web',
+      'search everything',
       'look up',
       'find links',
       'research engine',
       'explain online',
       'google links'
     ],
-    defaultWeight: 9
+    defaultWeight: 10
   },
   {
     id: 'biomatic',
@@ -1031,6 +1088,249 @@ export function resolveSmartVoiceCommand(rawInput: string, activeLanguage = 'Eng
       .trim(),
     suggestions: getSmartVoiceSuggestions(trimmed, 5)
   };
+}
+
+const KNOWN_VOICE_SITES: Array<{ aliases: string[]; url: string; title: string }> = [
+  { aliases: ['youtube', 'you tube'], url: 'https://www.youtube.com', title: 'YouTube' },
+  { aliases: ['google'], url: 'https://www.google.com', title: 'Google' },
+  { aliases: ['wikipedia', 'wiki'], url: 'https://en.wikipedia.org', title: 'Wikipedia' },
+  { aliases: ['github', 'git hub'], url: 'https://github.com', title: 'GitHub' },
+  { aliases: ['gmail', 'google mail'], url: 'https://mail.google.com', title: 'Gmail' },
+  { aliases: ['google maps', 'maps'], url: 'https://maps.google.com', title: 'Google Maps' },
+  { aliases: ['google drive', 'drive'], url: 'https://drive.google.com', title: 'Google Drive' },
+  { aliases: ['play store', 'google play'], url: 'https://play.google.com', title: 'Play Store' },
+  { aliases: ['bing'], url: 'https://www.bing.com', title: 'Bing' },
+  { aliases: ['bbc', 'bbc news'], url: 'https://www.bbc.com/news', title: 'BBC News' },
+  { aliases: ['reuters'], url: 'https://www.reuters.com', title: 'Reuters' },
+  { aliases: ['al jazeera', 'aljazeera'], url: 'https://www.aljazeera.com', title: 'Al Jazeera' },
+  { aliases: ['who', 'world health organization'], url: 'https://www.who.int', title: 'WHO' },
+  { aliases: ['pubmed'], url: 'https://pubmed.ncbi.nlm.nih.gov', title: 'PubMed' },
+  { aliases: ['arxiv'], url: 'https://arxiv.org', title: 'arXiv' },
+  { aliases: ['open library', 'openlibrary'], url: 'https://openlibrary.org', title: 'Open Library' },
+  { aliases: ['internet archive', 'archive'], url: 'https://archive.org', title: 'Internet Archive' },
+  { aliases: ['stack overflow', 'stackoverflow'], url: 'https://stackoverflow.com', title: 'Stack Overflow' },
+  { aliases: ['hacker news', 'hackernews'], url: 'https://news.ycombinator.com', title: 'Hacker News' },
+  { aliases: ['reddit'], url: 'https://www.reddit.com', title: 'Reddit' },
+];
+
+export function parseBrowserVoiceCommand(rawInput: string): BrowserVoiceCommand | null {
+  const original = rawInput.trim().replace(/\s+/g, ' ');
+  if (!original) return null;
+  const low = original.toLowerCase().replace(/[?.!]+$/, '').trim();
+
+  // 1. Direct browser workspace & speech actions
+  if (/^(stop speaking|stop reading|shut up|be quiet|mute voice|stop voice)$/i.test(low)) {
+    return { kind: 'browser_action', action: 'stop_speaking', confidence: 0.99, summary: 'Stop reading aloud' };
+  }
+  if (/^(read this|read aloud|read answer|read result|speak answer|read it out loud|read summary)$/i.test(low)) {
+    return { kind: 'browser_action', action: 'read_aloud', confidence: 0.98, summary: 'Read current answer aloud' };
+  }
+  if (/^(new tab|open new tab|open a new tab|create tab|create new tab)$/i.test(low)) {
+    return { kind: 'browser_action', action: 'new_tab', confidence: 0.98, summary: 'Open a new browser tab' };
+  }
+  if (/^(close tab|close this tab|close current tab)$/i.test(low)) {
+    return { kind: 'browser_action', action: 'close_tab', confidence: 0.98, summary: 'Close active tab' };
+  }
+  if (/^(reopen tab|undo close tab|reopen closed tab|restore tab)$/i.test(low)) {
+    return { kind: 'browser_action', action: 'reopen_tab', confidence: 0.97, summary: 'Reopen last closed tab' };
+  }
+  if (/^(split screen|open split screen|enable split view|side by side)$/i.test(low)) {
+    return { kind: 'browser_action', action: 'split_on', confidence: 0.97, summary: 'Enable split-screen workspace' };
+  }
+  if (/^(exit split screen|close split screen|single view|turn off split)$/i.test(low)) {
+    return { kind: 'browser_action', action: 'split_off', confidence: 0.97, summary: 'Exit split-screen mode' };
+  }
+  if (/^(bookmark|bookmark this|bookmark page|save bookmark|add bookmark)$/i.test(low)) {
+    return { kind: 'browser_action', action: 'bookmark', confidence: 0.96, summary: 'Bookmark active page' };
+  }
+  if (/^(save offline|save page offline|download for offline|archive page)$/i.test(low)) {
+    return { kind: 'browser_action', action: 'save_offline', confidence: 0.96, summary: 'Save page to Offline Archive' };
+  }
+  if (/^(go home|search home|home screen|reset search|clear search|back to home)$/i.test(low)) {
+    return { kind: 'browser_action', action: 'go_home', confidence: 0.96, summary: 'Return to Search Home' };
+  }
+  if (/^(scroll down|page down|go down)$/i.test(low)) {
+    return { kind: 'browser_action', action: 'scroll_down', confidence: 0.95, summary: 'Scroll down page' };
+  }
+  if (/^(scroll up|page up|go up|back to top)$/i.test(low)) {
+    return { kind: 'browser_action', action: 'scroll_up', confidence: 0.95, summary: 'Scroll up page' };
+  }
+  if (/^(load more|show more results|more results|next page)$/i.test(low)) {
+    return { kind: 'browser_action', action: 'load_more', confidence: 0.95, summary: 'Load more world results' };
+  }
+  if (/^(open bookmarks|show bookmarks|my bookmarks)$/i.test(low)) {
+    return { kind: 'browser_action', action: 'open_bookmarks', confidence: 0.96, summary: 'Open Bookmarks' };
+  }
+  if (/^(open history|show history|search history|browsing history)$/i.test(low)) {
+    return { kind: 'browser_action', action: 'open_history', confidence: 0.96, summary: 'Open Browsing History' };
+  }
+  if (/^(open downloads|show downloads|offline archive)$/i.test(low)) {
+    return { kind: 'browser_action', action: 'open_downloads', confidence: 0.95, summary: 'Open Downloads & Offline Archive' };
+  }
+  if (/^(privacy shield|open privacy shield|security shield|tracker blocker)$/i.test(low)) {
+    return { kind: 'browser_action', action: 'open_privacy', confidence: 0.96, summary: 'Open Privacy Shield' };
+  }
+  if (/^(browser settings|search settings|search preferences)$/i.test(low)) {
+    return { kind: 'browser_action', action: 'open_settings', confidence: 0.95, summary: 'Open Search Preferences' };
+  }
+  if (/^(open ai assistant|ai assistant|open assistant)$/i.test(low)) {
+    return { kind: 'browser_action', action: 'open_assistant', confidence: 0.95, summary: 'Open AI Assistant' };
+  }
+  if (/^(open browsing agent|autonomous agent|browser agent)$/i.test(low)) {
+    return { kind: 'browser_action', action: 'open_agent', confidence: 0.95, summary: 'Open Autonomous Browsing Agent' };
+  }
+  if (/^(dark mode|enable dark mode|switch to dark mode)$/i.test(low)) {
+    return { kind: 'browser_action', action: 'dark_mode', confidence: 0.97, summary: 'Switch to Dark Mode' };
+  }
+  if (/^(light mode|enable light mode|switch to light mode)$/i.test(low)) {
+    return { kind: 'browser_action', action: 'light_mode', confidence: 0.97, summary: 'Switch to Light Mode' };
+  }
+  if (/^(fullscreen|toggle fullscreen|enter fullscreen|exit fullscreen)$/i.test(low)) {
+    return { kind: 'browser_action', action: 'fullscreen_toggle', confidence: 0.95, summary: 'Toggle Fullscreen' };
+  }
+
+  // 2. Scope switch commands without a query
+  const scopeOnlyMap: Array<{ re: RegExp; scope: BrowserVoiceScope; label: string }> = [
+    { re: /^(switch to |show |open )?(news|news tab|world news)$/i, scope: 'news', label: 'News' },
+    { re: /^(switch to |show |open )?(images|images tab|pictures)$/i, scope: 'images', label: 'Images' },
+    { re: /^(switch to |show |open )?(videos|videos tab)$/i, scope: 'videos', label: 'Videos' },
+    { re: /^(switch to |show |open )?(academic|academic tab|scholarly|papers)$/i, scope: 'academic', label: 'Academic' },
+    { re: /^(switch to |show |open )?(clinical guidelines|uganda guidelines|guidelines tab)$/i, scope: 'uganda', label: 'Clinical Guidelines' },
+    { re: /^(switch to |show |open )?(all web|web tab|all results)$/i, scope: 'all', label: 'All Web' },
+  ];
+  for (const s of scopeOnlyMap) {
+    if (s.re.test(low)) {
+      return {
+        kind: 'browser_action',
+        action: 'scope_switch',
+        scope: s.scope,
+        confidence: 0.92,
+        summary: `Switch to ${s.label}`,
+      };
+    }
+  }
+
+  // 3. Open URL / Known Portal command
+  const inSplit = /\b(in split screen|on the side|split screen)\b/i.test(low);
+  const openSiteMatch = original.match(/^(?:please\s+)?(?:open|go to|visit|launch|load)\s+(.+?)(?:\s+in split screen|\s+on the side)?$/i);
+  if (openSiteMatch) {
+    const target = openSiteMatch[1].trim();
+    const targetLow = target.toLowerCase();
+    for (const site of KNOWN_VOICE_SITES) {
+      if (site.aliases.includes(targetLow)) {
+        return {
+          kind: 'open_url',
+          url: site.url,
+          title: site.title,
+          inSplit,
+          confidence: 0.96,
+          summary: `Open ${site.title}${inSplit ? ' in split screen' : ''}`,
+        };
+      }
+    }
+    if (/^(https?:\/\/)?[a-z0-9-]+(\.[a-z0-9-]+)+(\/.*)?$/i.test(target) && !target.includes(' ')) {
+      const fullUrl = /^https?:\/\//i.test(target) ? target : `https://${target}`;
+      return {
+        kind: 'open_url',
+        url: fullUrl,
+        title: target.replace(/^https?:\/\//i, ''),
+        inSplit,
+        confidence: 0.95,
+        summary: `Navigate to ${target}`,
+      };
+    }
+  }
+  if (/^(https?:\/\/)?[a-z0-9-]+(\.[a-z]{2,})(\/.*)?$/i.test(original) && !original.includes(' ')) {
+    const fullUrl = /^https?:\/\//i.test(original) ? original : `https://${original}`;
+    return {
+      kind: 'open_url',
+      url: fullUrl,
+      title: original.replace(/^https?:\/\//i, ''),
+      confidence: 0.95,
+      summary: `Navigate to ${original}`,
+    };
+  }
+
+  // 4. Scoped World Searches with optional spoken modifiers ("... in a new tab", "... and read aloud")
+  let working = original;
+  let readAloud = false;
+  let newTab = false;
+  if (/\b(and read( it)?( out)?( aloud| loud)?|speak( the)? answer)\s*$/i.test(working)) {
+    readAloud = true;
+    working = working.replace(/\b(and read( it)?( out)?( aloud| loud)?|speak( the)? answer)\s*$/i, '').trim();
+  }
+  if (/\b(in a new tab|new tab)\s*$/i.test(working)) {
+    newTab = true;
+    working = working.replace(/\b(in a new tab|new tab)\s*$/i, '').trim();
+  }
+
+  let scope: BrowserVoiceScope = 'all';
+  let mode: 'digest' | 'ai' = 'digest';
+
+  const aiSearchPrefix = working.match(/^(?:please\s+)?(?:deep ai search|ai search|deep search|ask ai(?:\s+about)?)\s+(?:for\s+|about\s+)?(.+)$/i);
+  const imagesPrefix = working.match(/^(?:please\s+)?(?:search|find|show|get|look up)\s+(?:me\s+)?(?:images|pictures|photos|illustrations)\s+(?:of|for|about)\s+(.+)$/i);
+  const videosPrefix = working.match(/^(?:please\s+)?(?:search|find|show|watch|look up)\s+(?:me\s+)?(?:videos|lectures|tutorials|clips)\s+(?:of|for|about|on)\s+(.+)$/i);
+  const newsPrefix = working.match(/^(?:please\s+)?(?:search|find|show|get|what is the|what's the)?\s*(?:latest|breaking|world|global)?\s*news\s+(?:on|about|for|in)\s+(.+)$/i);
+  const academicPrefix = working.match(/^(?:please\s+)?(?:search|find|show|look up)\s+(?:academic papers|research papers|scholarly papers|studies|papers|books|literature)\s+(?:on|about|for)\s+(.+)$/i);
+  const guidelinePrefix = working.match(/^(?:please\s+)?(?:search|find|check)?\s*(?:uganda\s+)?(?:clinical\s+)?guidelines?\s+(?:for|on|about)\s+(.+)$/i);
+  const whoPrefix = working.match(/^(?:please\s+)?(?:search|find|check)?\s*(?:who|world health organization)\s+(?:guidelines?|advisory|protocol)\s+(?:for|on|about)\s+(.+)$/i);
+
+  if (aiSearchPrefix) {
+    mode = 'ai';
+    working = aiSearchPrefix[1].trim();
+  } else if (imagesPrefix) {
+    scope = 'images';
+    working = imagesPrefix[1].trim();
+  } else if (videosPrefix) {
+    scope = 'videos';
+    working = videosPrefix[1].trim();
+  } else if (newsPrefix) {
+    scope = 'news';
+    working = newsPrefix[1].trim();
+  } else if (academicPrefix) {
+    scope = 'academic';
+    working = academicPrefix[1].trim();
+  } else if (guidelinePrefix) {
+    scope = 'uganda';
+    working = guidelinePrefix[1].trim();
+  } else if (whoPrefix) {
+    scope = 'who';
+    working = whoPrefix[1].trim();
+  } else {
+    working = extractGoogleSearchQuery(working);
+  }
+
+  if (!working) return null;
+
+  const explicitSearchTrigger =
+    Boolean(aiSearchPrefix || imagesPrefix || videosPrefix || newsPrefix || academicPrefix || guidelinePrefix || whoPrefix) ||
+    /^(search|find|google|look up|research|explore|what|who|where|when|why|how|tell me|explain|compare|define|calculate|convert|latest)\b/i.test(low) ||
+    original.includes('?') ||
+    original.split(/\s+/).length >= 3;
+
+  if (explicitSearchTrigger || readAloud || newTab) {
+    const scopeLabel =
+      scope === 'images' ? 'Images' :
+      scope === 'videos' ? 'Videos' :
+      scope === 'news' ? 'Global News' :
+      scope === 'academic' ? 'Academic & Books' :
+      scope === 'uganda' ? 'Clinical Guidelines' :
+      scope === 'who' ? 'WHO' :
+      mode === 'ai' ? 'AI Deep Search' : 'World Search';
+
+    return {
+      kind: 'search',
+      query: working,
+      scope,
+      mode,
+      readAloud,
+      newTab,
+      confidence: 0.92,
+      summary: `${scopeLabel}: "${working}"${readAloud ? ' + Read Aloud' : ''}`,
+    };
+  }
+
+  return null;
 }
 
 export function getSpeechRecognitionLocale(appLang: string): string {

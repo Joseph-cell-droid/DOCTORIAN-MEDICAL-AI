@@ -3720,7 +3720,17 @@ export default function App() {
             exit={{ opacity: 0, scale: 1.05 }}
             className="w-full"
           >
-            <About />
+            <About
+              onStartSession={() => {
+                if (user) {
+                  setCurrentView('ai_nexus');
+                } else {
+                  setAuthModalView('login');
+                  setAuthModalAction(null);
+                  setIsAuthModalOpen(true);
+                }
+              }}
+            />
           </motion.div>
         ) : currentView === 'learn_more' ? (
           <motion.div

@@ -67,6 +67,8 @@ export interface BrowserPreferences {
   defaultScope: SearchVertical;
   preferredModelId: AiModelId;
   readerFontScale: 'sm' | 'md' | 'lg';
+  zoomPercent?: number;
+  highContrastReader?: boolean;
   defaultTranslateLang: string;
   compactTabStrip: boolean;
 }
@@ -96,6 +98,8 @@ export const DEFAULT_BROWSER_PREFS: BrowserPreferences = {
   defaultScope: 'all',
   preferredModelId: 'haxzyon',
   readerFontScale: 'md',
+  zoomPercent: 100,
+  highContrastReader: false,
   defaultTranslateLang: 'English',
   compactTabStrip: true,
 };

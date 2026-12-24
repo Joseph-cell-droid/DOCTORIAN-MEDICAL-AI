@@ -327,10 +327,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ addToast, onNavi
   const handleRunProbe = async () => {
     const t0 = performance.now();
     try {
-      const ok = await probeServerConnection();
-      const latencyMs = Math.max(1, Math.round(performance.now() - t0));
-      setProbeResult({ ok, latencyMs, checkedAt: new Date().toLocaleTimeString() });
-      notify(ok ? `Server reachable in ${latencyMs} ms.` : 'Server connection probe failed.', ok ? 'success' : 'error');
+      const res = await probeServerConnection();
+      const latencyMs = Math.max(1, Math.round(res.latencyMs || (performance.now() - t0)));
+      setProbeResult({ ok: res.reachable, latencyMs, checkedAt: new Date().toLocaleTimeString() });
+      notify(res.reachable ? `Server reachable in ${latencyMs} ms.` : 'Server connection probe failed.', res.reachable ? 'success' : 'error');
     } catch {
       setProbeResult({ ok: false, checkedAt: new Date().toLocaleTimeString() });
       notify('Could not reach backend server.', 'error');
@@ -415,7 +415,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ addToast, onNavi
     if (!editingUser) return;
     setEditBusy(true);
     try {
-      await api.admin.updateUser(editingUser.id, editForm);
+      await api.admin.updateUser(editingUser.id, {
+        ...editForm,
+        role: editForm.role as any,
+        status: editForm.status as 'active' | 'suspended' | 'pending_verification'
+      });
       notify(`Updated ${editForm.displayName || editingUser.email}.`, 'success');
       setEditingUser(null);
       await Promise.all([loadUsers(usersPage), loadOverviewAndTelemetry()]);
@@ -796,7 +800,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ addToast, onNavi
                   <dl className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
                     {[
                       { k: 'Active Sessions', v: String(metrics?.activeSessions ?? 0) },
-                      { k: 'WebSocket Nodes', v: String(sys?.connectedSockets ?? neuralState.connectedSockets ?? 0) },
+                      { k: 'WebSocket Nodes', v: String(sys?.connectedSockets ?? connections?.neuralMesh?.connectedSockets ?? (neuralState.connected ? 1 : 0)) },
                       { k: 'Heap Memory', v: sys ? `${sys.heapUsedMb} / ${sys.heapTotalMb} MB` : '—' },
                       { k: 'AI Engine', v: sys?.geminiConfigured ? `Live (${sys.activeGeminiModel})` : 'Fallback Mode' },
                       { k: 'Search Cache', v: sys?.caches ? `${sys.caches.googleSearchEntries} queries` : '—' },
@@ -1168,7 +1172,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ addToast, onNavi
                 <dl className="space-y-2 text-xs">
                   <div className="flex justify-between"><dt className="text-slate-500">Connected Sockets</dt><dd className="font-mono">{connections?.neuralMesh?.connectedSockets ?? sys?.connectedSockets ?? 0}</dd></div>
                   <div className="flex justify-between"><dt className="text-slate-500">Watch Readings</dt><dd className="font-mono">{connections?.wearableBridge?.storedReadings ?? metrics?.watchReadings ?? 0}</dd></div>
-                  <div className="flex justify-between"><dt className="text-slate-500">Arduino Status</dt><dd className="font-mono">{arduino.isConnected ? 'Connected' : 'Disconnected'}</dd></div>
+                  <div className="flex justify-between"><dt className="text-slate-500">Arduino Status</dt><dd className="font-mono">{arduino.connection?.connected ? 'Connected' : 'Disconnected'}</dd></div>
                   <div className="flex justify-between"><dt className="text-slate-500">GSM SMS Bridge</dt><dd className="font-mono">{connections?.gsmGateway?.connected ? 'Online' : 'Standby'}</dd></div>
                 </dl>
               </div>

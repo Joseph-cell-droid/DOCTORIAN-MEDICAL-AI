@@ -5389,6 +5389,26 @@ export const api = {
         }>;
       };
     },
+    async suggestQueries(query: string, scope = "all", signal?: AbortSignal) {
+      const clean = query.trim();
+      if (!clean) return [] as Array<{ text: string; kind: 'web' | 'wiki' | 'url'; description?: string; url?: string }>;
+      try {
+        const res = await fetch(
+          `${API_BASE}/search/suggest?q=${encodeURIComponent(clean)}&scope=${encodeURIComponent(scope)}`,
+          { credentials: "include", signal }
+        );
+        if (!res.ok) return [];
+        const data = await res.json();
+        return (Array.isArray(data?.suggestions) ? data.suggestions : []) as Array<{
+          text: string;
+          kind: 'web' | 'wiki' | 'url';
+          description?: string;
+          url?: string;
+        }>;
+      } catch {
+        return [];
+      }
+    },
     async readUrl(url: string, fallbackTitle = "", fallbackSnippet = "") {
       const res = await fetch(`${API_BASE}/search/read-url`, {
         method: "POST",
@@ -5401,9 +5421,12 @@ export const api = {
       return data as {
         success: boolean;
         url: string;
+        canonicalUrl?: string;
         domain: string;
         title: string;
         description: string;
+        imageUrl?: string;
+        images?: Array<{ url: string; alt: string }>;
         headings: string[];
         paragraphs: string[];
         keyTakeaways: string[];

@@ -511,7 +511,7 @@
   width: max-content;
   white-space: nowrap;
   will-change: transform;
-  animation: doctorian-marquee-rtl 64s linear infinite;
+  animation: doctorian-marquee-rtl 115s linear infinite;
 }
 
 .doctorian-marquee-viewport:hover .doctorian-marquee-track {
@@ -852,20 +852,14 @@
   );
 }
 
-/* Delicate Breathing Cyber Ambient Glow Over Full-Bleed Photo (Never Obscures Subject) */
+/* Clear, Unobstructed Real Photo Presentation (no foggy screen haze) */
 .doctorian-greeting-cyber-inner::before {
   content: '';
   position: absolute;
-  inset: -14%;
+  inset: 0;
   pointer-events: none;
   z-index: 2;
-  mix-blend-mode: screen;
-  background:
-    radial-gradient(circle at 14% 22%, rgba(34, 211, 238, 0.24), transparent 40%),
-    radial-gradient(circle at 86% 20%, rgba(139, 92, 246, 0.2), transparent 38%),
-    radial-gradient(circle at 80% 88%, rgba(16, 185, 129, 0.18), transparent 40%);
-  animation: doctorian-inner-breath 6.2s ease-in-out infinite;
-  will-change: transform, opacity;
+  background: none;
 }
 
 /* Live Breathing Smart Greeting Headline Text Over Natural Photo */
@@ -900,7 +894,7 @@
   width: max-content;
   white-space: nowrap;
   will-change: transform;
-  animation: doctorian-advice-scroll 88s linear infinite;
+  animation: doctorian-advice-scroll 145s linear infinite;
 }
 
 .doctorian-advice-marquee-viewport:hover .doctorian-advice-marquee-track,
@@ -909,22 +903,10 @@
 }
 
 .doctorian-advice-cyber-text {
-  font-weight: 800;
-  background-image: linear-gradient(
-    95deg,
-    #67e8f9 0%,
-    #34d399 24%,
-    #e0f2fe 48%,
-    #38bdf8 72%,
-    #c084fc 88%,
-    #67e8f9 100%
-  );
-  background-size: 260% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: doctorian-cyber-text-shift 10s ease-in-out infinite;
-  filter: drop-shadow(0 0 8px rgba(34, 211, 238, 0.35));
+  font-weight: 600;
+  color: #f8fafc;
+  letter-spacing: 0.01em;
+  text-shadow: 0 1px 2px rgba(2, 6, 23, 0.72);
 }
 
 .doctorian-cyber-notch {

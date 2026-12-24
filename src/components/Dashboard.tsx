@@ -776,8 +776,8 @@ export const Dashboard: React.FC<DashboardProps> = React.memo(({
               <div aria-hidden="true" className="doctorian-greeting-cyber-halo" />
 
               <div className="doctorian-greeting-cyber-inner">
-                {/* 30-Second Auto-Rotating Offline Health Categories Photo Layer */}
-                <div className="absolute inset-0 z-0 overflow-hidden select-none pointer-events-none">
+                {/* 30-Second Auto-Rotating Real Health & Hospital Photo Layer (Crisp 4K-Clarity Rendering) */}
+                <div className="absolute inset-0 z-0 overflow-hidden select-none pointer-events-none bg-slate-900">
                   {GREETING_HEALTH_BACKDROPS.map((backdrop, idx) => {
                     const isCurrent = idx === greetingPhotoIndex;
                     return (
@@ -786,8 +786,9 @@ export const Dashboard: React.FC<DashboardProps> = React.memo(({
                         src={backdrop.image}
                         alt={backdrop.alt}
                         referrerPolicy="no-referrer"
-                        loading={idx === 0 ? 'eager' : 'lazy'}
-                        className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-1000 ease-in-out ${
+                        loading={idx < 2 ? 'eager' : 'lazy'}
+                        decoding={isCurrent ? 'sync' : 'async'}
+                        className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-1000 ease-in-out contrast-[1.06] saturate-[1.08] brightness-[1.02] [image-rendering:-webkit-optimize-contrast] ${
                           isCurrent ? 'opacity-100' : 'opacity-0'
                         }`}
                         style={{ objectPosition: backdrop.objectPosition }}
@@ -796,158 +797,59 @@ export const Dashboard: React.FC<DashboardProps> = React.memo(({
                   })}
                 </div>
 
-                {/* Calibrated Translucent Scrim: Keeps Real Photo Bright & Clear While Text Stays Crisp */}
+                {/* Light Natural Scrim: Real Background Photograph Stays Bright, Clear & Sharp */}
                 <div
                   aria-hidden="true"
-                  className="absolute inset-0 z-[1] pointer-events-none bg-gradient-to-b from-slate-950/52 via-slate-950/24 to-slate-950/66"
-                />
-                <div
-                  aria-hidden="true"
-                  className="absolute inset-0 z-[1] pointer-events-none bg-[radial-gradient(ellipse_at_center,rgba(4,12,28,0.34)_0%,rgba(4,12,28,0.12)_65%,rgba(4,12,28,0.28)_100%)]"
+                  className="absolute inset-0 z-[1] pointer-events-none bg-gradient-to-b from-slate-950/10 via-slate-950/12 to-slate-950/55"
                 />
 
-                {/* Precision Multi-Color Corner Brackets Following Chamfered Edges */}
-                <svg
-                  aria-hidden="true"
-                  className="doctorian-cyber-edge-ticks hidden sm:block w-full h-full"
-                  viewBox="0 0 1000 180"
-                  preserveAspectRatio="none"
-                  fill="none"
-                >
-                  <path d="M2 28 L2 18 L18 2 L44 2" stroke="#22d3ee" strokeWidth="1.5" strokeOpacity="0.9" vectorEffect="non-scaling-stroke" />
-                  <path d="M956 2 L982 2 L998 18 L998 28" stroke="#a78bfa" strokeWidth="1.5" strokeOpacity="0.9" vectorEffect="non-scaling-stroke" />
-                  <path d="M2 152 L2 162 L18 178 L44 178" stroke="#10b981" strokeWidth="1.5" strokeOpacity="0.85" vectorEffect="non-scaling-stroke" />
-                  <path d="M956 178 L982 178 L998 162 L998 152" stroke="#f0abfc" strokeWidth="1.5" strokeOpacity="0.85" vectorEffect="non-scaling-stroke" />
-                </svg>
+                {/* Clean Foreground Content Layer Over Unobstructed Real Photo */}
+                <div className="relative z-10 px-4 py-4 sm:px-6 sm:py-5 flex flex-col justify-between gap-4 min-h-[220px] sm:min-h-[258px] lg:min-h-[276px] text-white">
+                  {/* Top spacer keeps greeting balanced while keeping upper photo completely clear */}
+                  <div className="h-2 sm:h-4" aria-hidden="true" />
 
-                {/* Clean Compact Foreground Content Layer Over Photo */}
-                <div className="relative z-10 px-4 py-3 sm:px-6 sm:py-3.5 flex flex-col justify-between gap-2.5 min-h-[180px] sm:min-h-[192px] text-white">
-                  {/* Top Live Telemetry Strip + 30-Second Category Switcher */}
-                  <div className="flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1 text-[10.5px] font-semibold text-white/95 border-b border-white/15 pb-1.5 [text-shadow:0_1px_6px_rgba(2,6,23,0.92)]">
-                    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0">
-                      <span className="text-white font-bold whitespace-nowrap">{todayFormatted}</span>
-                      <span aria-hidden="true" className="text-white/60">·</span>
-                      <span className="truncate max-w-[110px] sm:max-w-[160px] text-slate-100">{t(greetingData.shift)}</span>
-                      <span aria-hidden="true" className="text-white/60">·</span>
-                      <span className="inline-flex items-center gap-1 font-mono tabular-nums text-cyan-200 font-bold whitespace-nowrap">
-                        <Clock size={11} className="shrink-0" />
-                        <LiveEatClock />
-                      </span>
-                    </div>
-
-                    {/* Offline Health Category Auto-Rotator (Humans & Health Facilities) */}
-                    <div className="flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-slate-950/80 backdrop-blur-md border border-cyan-400/40 text-[10px] shadow-sm select-none">
-                      {/* Category Dot & Title */}
-                      <span
-                        className="w-2 h-2 rounded-full shrink-0 animate-pulse"
-                        style={{ backgroundColor: currentGreetingBackdrop.colorTone }}
-                        title={`Category: ${currentGreetingBackdrop.category}`}
-                      />
-                      <span
-                        className="font-bold truncate max-w-[120px] sm:max-w-[190px] text-cyan-200"
-                        title={currentGreetingBackdrop.tagline}
-                      >
-                        {currentGreetingBackdrop.category}
-                      </span>
-
-                      {/* Micro Navigation Controls */}
-                      <div className="flex items-center gap-0.5 ml-0.5 pl-1 border-l border-white/20">
-                        <button
-                          type="button"
-                          onClick={handlePrevGreetingPhoto}
-                          className="p-0.5 text-white/70 hover:text-cyan-300 hover:bg-white/10 rounded transition-colors"
-                          title="Previous photo"
-                          aria-label="Previous photo"
-                        >
-                          <ChevronLeft size={10} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setGreetingAutoCyclePaused((prev) => !prev)}
-                          className="p-0.5 text-white/70 hover:text-cyan-300 hover:bg-white/10 rounded transition-colors"
-                          title={greetingAutoCyclePaused ? "Resume auto slide" : "Pause photo slide"}
-                          aria-label={greetingAutoCyclePaused ? "Resume auto slide" : "Pause photo slide"}
-                        >
-                          {greetingAutoCyclePaused ? <Play size={10} className="text-emerald-400" /> : <Pause size={10} />}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleNextGreetingPhoto}
-                          className="p-0.5 text-white/70 hover:text-cyan-300 hover:bg-white/10 rounded transition-colors"
-                          title="Next photo"
-                          aria-label="Next photo"
-                        >
-                          <ChevronRight size={10} />
-                        </button>
-                      </div>
-
-                      {/* Mini Category Dots */}
-                      <div className="hidden md:flex items-center gap-1 pl-1 border-l border-white/20">
-                        {GREETING_HEALTH_BACKDROPS.map((item, idx) => (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={(e) => handleSelectGreetingPhoto(idx, e)}
-                            className={`h-1.5 rounded-full transition-all duration-300 cursor-pointer ${
-                              idx === greetingPhotoIndex ? 'w-3.5 bg-cyan-300' : 'w-1.5 bg-white/30 hover:bg-white/60'
-                            }`}
-                            title={`${item.category} (Offline)`}
-                            aria-label={item.category}
-                          />
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className={`flex items-center gap-1 font-mono tabular-nums text-[10.5px] font-bold whitespace-nowrap shrink-0 ${acuityToneClass}`}>
-                      <Activity size={11} className="shrink-0" />
-                      <span>NEWS2 {news2Score}</span>
-                      <span aria-hidden="true" className="text-white/55">·</span>
-                      <span className="font-sans">{t(acuityLabel)}</span>
-                    </div>
-                  </div>
-
-                  {/* Centered Live Breathing Greeting Block Over Full-Bleed Photo */}
-                  <div className="flex flex-col items-center justify-center text-center px-2 sm:px-6 py-0.5 space-y-1">
-                    <div className="inline-flex items-center justify-center gap-1.5 text-[10.5px] font-semibold tracking-[0.1em] uppercase text-cyan-200 [text-shadow:0_1px_8px_rgba(2,6,23,0.95)]">
-                      <greetingData.icon size={12} className="shrink-0" />
+                  {/* Centered Clean Greeting Over Full-Bleed Real Photo */}
+                  <div className="flex flex-col items-center justify-center text-center px-2 sm:px-6 py-1 space-y-1.5">
+                    <div className="inline-flex items-center justify-center gap-1.5 text-[11px] font-bold tracking-[0.12em] uppercase text-white [text-shadow:0_2px_12px_rgba(2,6,23,0.95)]">
+                      <greetingData.icon size={13} className="shrink-0 text-cyan-200" />
                       <span>{t(greetingData.timeWindow)}</span>
                     </div>
 
                     <h1
-                      className="doctorian-greeting-phrase-breathe font-display text-[21px] sm:text-[26px] font-extrabold tracking-[-0.025em] leading-[1.16] max-w-[34ch]"
+                      className="doctorian-greeting-phrase-breathe font-display text-[23px] sm:text-[30px] font-extrabold tracking-[-0.025em] leading-[1.15] max-w-[34ch]"
                       style={{ textWrap: 'balance' }}
                     >
-                      <span className="font-semibold text-white [text-shadow:0_2px_10px_rgba(2,6,23,0.88)]">
+                      <span className="font-semibold text-white [text-shadow:0_2px_14px_rgba(2,6,23,0.92)]">
                         {t(greetingData.prefix)}{' '}
                       </span>
-                      <span className="doctorian-cyber-breathing-text">
+                      <span className="text-cyan-100 [text-shadow:0_2px_14px_rgba(2,6,23,0.95)]">
                         {user?.displayName || 'Health Champion'}
                       </span>
                     </h1>
 
                     <p
-                      className="text-[12px] sm:text-[12.5px] font-medium text-white/95 leading-snug max-w-[46ch] [text-shadow:0_1px_10px_rgba(2,6,23,0.96)]"
+                      className="text-[12.5px] sm:text-[13.5px] font-semibold text-white/95 leading-snug max-w-[48ch] [text-shadow:0_2px_12px_rgba(2,6,23,0.98)]"
                       style={{ textWrap: 'balance' }}
                     >
                       {t(greetingData.subtext)}
                     </p>
                   </div>
 
-                  {/* Highly Visible Bold Smart Cyber-Colored Slow-Moving Daily Advice Strip */}
+                  {/* High-Visibility, Calm-Speed, Ultra-Readable Daily Advice Strip */}
                   <div
-                    className="w-full bg-[#030b1b]/90 backdrop-blur-md border border-cyan-400/55 px-3 py-2 flex items-center gap-2.5 doctorian-cyber-notch shadow-[0_6px_22px_rgba(6,182,212,0.28),inset_0_0_20px_rgba(34,211,238,0.12)]"
+                    className="w-full rounded-xl bg-slate-950/82 backdrop-blur-md border border-white/25 px-3.5 py-2.5 flex items-center gap-3 shadow-[0_8px_24px_rgba(2,6,23,0.45)]"
                     title={t('Hover to pause daily health advice')}
                   >
-                    <div className="flex items-center gap-1.5 pr-2.5 border-r border-cyan-400/35 shrink-0">
-                      <Lightbulb size={14} className="text-cyan-300 shrink-0 drop-shadow-[0_0_6px_rgba(34,211,238,0.7)]" />
-                      <span className="text-[10.5px] font-display font-extrabold uppercase tracking-wider text-emerald-300 whitespace-nowrap drop-shadow-[0_0_8px_rgba(16,185,129,0.45)]">
+                    <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-400/45 shrink-0">
+                      <Lightbulb size={14} className="text-emerald-300 shrink-0" />
+                      <span className="text-[11px] font-extrabold uppercase tracking-[0.08em] text-emerald-200 whitespace-nowrap">
                         {t('Daily Advice')}
                       </span>
                     </div>
                     <div className="doctorian-advice-marquee-viewport flex-1 min-w-0">
-                      <div className="doctorian-advice-marquee-track text-[13px] sm:text-[13.5px] font-extrabold tracking-[0.015em]">
-                        <span className="pr-14 doctorian-advice-cyber-text">{adviceMarqueeText}   ◆   </span>
-                        <span className="pr-14 doctorian-advice-cyber-text" aria-hidden="true">{adviceMarqueeText}   ◆   </span>
+                      <div className="doctorian-advice-marquee-track text-[14px] sm:text-[15px] font-semibold tracking-[0.01em] leading-snug">
+                        <span className="pr-16 doctorian-advice-cyber-text">{adviceMarqueeText}   •   </span>
+                        <span className="pr-16 doctorian-advice-cyber-text" aria-hidden="true">{adviceMarqueeText}   •   </span>
                       </div>
                     </div>
                   </div>
@@ -1214,16 +1116,16 @@ export const Dashboard: React.FC<DashboardProps> = React.memo(({
                   <p className="text-[11px] text-cyan-300 font-bold uppercase tracking-wider">
                     {t(directionText)}
                   </p>
-                  <div className="doctorian-marquee-viewport py-0.5 bg-[#040e22]/75 px-3 rounded-xl border border-cyan-400/35">
-                    <div className="doctorian-marquee-track text-[12.5px] sm:text-[13px] font-extrabold tracking-[0.012em]">
-                      <span className="inline-flex items-center gap-3 pr-14 doctorian-advice-cyber-text">
+                  <div className="doctorian-marquee-viewport py-1.5 bg-slate-950/85 px-3.5 rounded-xl border border-white/25 shadow-sm">
+                    <div className="doctorian-marquee-track text-[13.5px] sm:text-[14px] font-semibold tracking-[0.01em] leading-snug">
+                      <span className="inline-flex items-center gap-3 pr-16 doctorian-advice-cyber-text">
                         <span>{t('Stay healthy, stay strong!')}</span>
-                        <span aria-hidden="true">◆</span>
+                        <span aria-hidden="true" className="text-emerald-300">•</span>
                         <span>{adviceMarqueeText}</span>
                       </span>
-                      <span aria-hidden="true" className="inline-flex items-center gap-3 pr-14 doctorian-advice-cyber-text">
+                      <span aria-hidden="true" className="inline-flex items-center gap-3 pr-16 doctorian-advice-cyber-text">
                         <span>{t('Stay healthy, stay strong!')}</span>
-                        <span>◆</span>
+                        <span className="text-emerald-300">•</span>
                         <span>{adviceMarqueeText}</span>
                       </span>
                     </div>

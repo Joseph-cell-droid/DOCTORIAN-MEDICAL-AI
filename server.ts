@@ -4580,14 +4580,19 @@ function extractStructuredArticleFromHtml(html: string, baseUrl: string): {
   paragraphs: string[];
   headings: string[];
   links: Array<{ title: string; url: string; domain: string }>;
+  imageUrl: string;
+  images: Array<{ url: string; alt: string }>;
 } {
-  const truncated = html.slice(0, 320_000);
+  const truncated = html.slice(0, 340_000);
   const titleMatch =
     truncated.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i) ||
     truncated.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
   const descMatch =
     truncated.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']+)["']/i) ||
     truncated.match(/<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']+)["']/i);
+  const ogImgMatch =
+    truncated.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i) ||
+    truncated.match(/<meta[^>]+name=["']twitter:image["'][^>]+content=["']([^"']+)["']/i);
 
   const cleanedBody = truncated
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
@@ -4600,7 +4605,7 @@ function extractStructuredArticleFromHtml(html: string, baseUrl: string): {
   const headings: string[] = [];
   const headingRegex = /<h[1-3][^>]*>([\s\S]*?)<\/h[1-3]>/gi;
   let hMatch: RegExpExecArray | null;
-  while ((hMatch = headingRegex.exec(cleanedBody)) !== null && headings.length < 10) {
+  while ((hMatch = headingRegex.exec(cleanedBody)) !== null && headings.length < 14) {
     const cleanH = decodeHtmlEntities(hMatch[1].replace(/<[^>]+>/g, ' '));
     if (cleanH.length >= 4 && cleanH.length <= 160 && !headings.includes(cleanH)) {
       headings.push(cleanH);
@@ -4610,9 +4615,9 @@ function extractStructuredArticleFromHtml(html: string, baseUrl: string): {
   const paragraphs: string[] = [];
   const pRegex = /<(?:p|li)[^>]*>([\s\S]*?)<\/(?:p|li)>/gi;
   let pMatch: RegExpExecArray | null;
-  while ((pMatch = pRegex.exec(cleanedBody)) !== null && paragraphs.length < 28) {
+  while ((pMatch = pRegex.exec(cleanedBody)) !== null && paragraphs.length < 40) {
     const cleanP = decodeHtmlEntities(pMatch[1].replace(/<[^>]+>/g, ' '));
-    if (cleanP.length >= 42 && !/^(cookie|privacy|subscribe|sign in|menu|skip to)/i.test(cleanP)) {
+    if (cleanP.length >= 36 && !/^(cookie|privacy|subscribe|sign in|menu|skip to)/i.test(cleanP)) {
       if (!paragraphs.includes(cleanP)) paragraphs.push(cleanP);
     }
   }
@@ -4621,16 +4626,48 @@ function extractStructuredArticleFromHtml(html: string, baseUrl: string): {
   const seenLinkUrls = new Set<string>();
   const aRegex = /<a[^>]+href=["']([^"'#]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
   let aMatch: RegExpExecArray | null;
-  while ((aMatch = aRegex.exec(cleanedBody)) !== null && links.length < 10) {
+  while ((aMatch = aRegex.exec(cleanedBody)) !== null && links.length < 24) {
     try {
       const resolved = new URL(aMatch[1].trim(), baseUrl);
       if (!isSafePublicHttpUrl(resolved.toString())) continue;
       const hrefStr = resolved.toString();
       if (hrefStr === baseUrl || seenLinkUrls.has(hrefStr)) continue;
       const linkText = decodeHtmlEntities(aMatch[2].replace(/<[^>]+>/g, ' ')).slice(0, 120);
-      if (linkText.length < 6) continue;
+      if (linkText.length < 4) continue;
       seenLinkUrls.add(hrefStr);
       links.push({ title: linkText, url: hrefStr, domain: resolved.hostname });
+    } catch {}
+  }
+
+  const images: Array<{ url: string; alt: string }> = [];
+  const seenImgs = new Set<string>();
+  let imageUrl = '';
+  if (ogImgMatch?.[1]) {
+    try {
+      const resolvedOg = new URL(ogImgMatch[1].trim(), baseUrl);
+      if (isSafePublicHttpUrl(resolvedOg.toString()) && resolvedOg.protocol === 'https:') {
+        imageUrl = resolvedOg.toString();
+        seenImgs.add(imageUrl);
+      }
+    } catch {}
+  }
+  const imgRegex = /<img[^>]+src=["']([^"']+)["'][^>]*>/gi;
+  let imgMatch: RegExpExecArray | null;
+  while ((imgMatch = imgRegex.exec(cleanedBody)) !== null && images.length < 6) {
+    try {
+      const tag = imgMatch[0];
+      const rawSrc = imgMatch[1].trim();
+      if (!rawSrc || rawSrc.startsWith('data:') || /\.svg(\?|$)/i.test(rawSrc)) continue;
+      if (/(logo|icon|sprite|avatar|pixel|tracking|badge|1x1)/i.test(rawSrc)) continue;
+      const resolved = new URL(rawSrc, baseUrl);
+      if (!isSafePublicHttpUrl(resolved.toString()) || resolved.protocol !== 'https:') continue;
+      const imgHref = resolved.toString();
+      if (seenImgs.has(imgHref)) continue;
+      const altMatch = tag.match(/alt=["']([^"']*)["']/i);
+      const alt = decodeHtmlEntities((altMatch?.[1] || '').trim()).slice(0, 120);
+      seenImgs.add(imgHref);
+      images.push({ url: imgHref, alt: alt || resolved.hostname });
+      if (!imageUrl) imageUrl = imgHref;
     } catch {}
   }
 
@@ -4639,7 +4676,9 @@ function extractStructuredArticleFromHtml(html: string, baseUrl: string): {
     description: decodeHtmlEntities((descMatch?.[1] || '').replace(/<[^>]+>/g, ' ')),
     paragraphs,
     headings,
-    links
+    links,
+    imageUrl,
+    images
   };
 }
 
@@ -5749,7 +5788,6 @@ function classifySearchIntent(cleanQuery: string, scopeFilter: string, hasUcgMat
     scopeFilter === 'literature' ||
     /\b(research|study|studies|paper|papers|journal|trial|trials|review|meta-analysis|evidence|education|university|science|theory|algorithm|book|books|history|physics|math|economics|law|philosophy)\b/i.test(cleanQuery);
   const isClinical =
-    hasUcgMatches ||
     scopeFilter === 'uganda' ||
     scopeFilter === 'who' ||
     /\b(disease|symptom|symptoms|fever|pain|malaria|hiv|tb|tuberculosis|diabetes|hypertension|drug|dose|dosing|mg|antibiotic|clinical|treatment|therapy|diagnosis|cancer|virus|bacteria|infection|vaccine|health|medical|medicine|patient|pediatric|maternal|surgery|guideline|who|ucg|moh|pubmed|cell|gene|syndrome|asthma|pneumonia|sepsis)\b/i.test(cleanQuery);
@@ -5853,19 +5891,20 @@ async function executeUnifiedSearchPipeline(params: {
     }));
 
     if (onStage) {
+      const clinicalUcgItems = intent.isClinical ? ucgItems : [];
       const ucgDraft =
-        rag.entries.length > 0 && !intent.isImages
+        intent.isClinical && rag.entries.length > 0 && !intent.isImages
           ? `${rag.entries[0].summary}${rag.entries[0].firstLineCare?.[0] ? `\n\n**Uganda Clinical Guidelines First-Line:** ${rag.entries[0].firstLineCare[0]}` : ''}`
           : '';
       const instantDraft = instantAnswer || ucgDraft;
-      if (instantDraft || ucgItems.length > 0) {
+      if (instantDraft || clinicalUcgItems.length > 0) {
         onStage({
           phase: 'instant',
-          ucgItems: ucgItems.map((it) => ({ ...it, sourceType: 'guideline' })),
+          ucgItems: clinicalUcgItems.map((it) => ({ ...it, sourceType: 'guideline' })),
           draftAnswer: instantDraft,
           sourceBreakdown: [
-            ...(instantAnswer ? ['Instant Engine'] : []),
-            ...(ucgItems.length > 0 ? ['Uganda Clinical Guidelines'] : [])
+            ...(instantAnswer ? ['Instant Index'] : []),
+            ...(clinicalUcgItems.length > 0 ? ['Uganda Clinical Guidelines'] : [])
           ]
         });
       }
@@ -5911,9 +5950,10 @@ async function executeUnifiedSearchPipeline(params: {
       const now = Date.now();
       if (!force && now - lastStagePush < 90) return;
       lastStagePush = now;
-      const merged = mergeIntoSearchResults([...ucgItems, ...liveBag.items]).slice(0, PAGE_SIZE);
+      const clinicalUcg = intent.isClinical ? ucgItems : [];
+      const merged = mergeIntoSearchResults([...clinicalUcg, ...liveBag.items]).slice(0, PAGE_SIZE);
       const breakdown = [
-        ...(ucgItems.length > 0 ? ['Uganda Clinical Guidelines'] : []),
+        ...(clinicalUcg.length > 0 ? ['Uganda Clinical Guidelines'] : []),
         ...Array.from(liveBag.providers)
       ];
       onStage({
@@ -6143,28 +6183,33 @@ async function executeUnifiedSearchPipeline(params: {
 
     const geminiPromise = (async () => {
       let synthesizedAnswer = instantAnswer || '';
-      let geminiModelUsed = instantAnswer ? 'instant-engine' : '';
+      let geminiModelUsed = instantAnswer ? 'instant-index' : '';
       let synthesisError: string | null = null;
       const geminiGroundedLinks: MultiSourceWebResult[] = [];
       let groundedChunksCount = 0;
 
       if (shouldSynthesize && client) {
-        const rawOrder =
-          mode === 'ai' || isResearchMode
-            ? [GEMINI_PRIMARY_MODEL, 'gemini-helium', GEMINI_FALLBACK_MODEL]
-            : ['gemini-helium', GEMINI_FALLBACK_MODEL, GEMINI_PRIMARY_MODEL];
-        const searchCandidates = rawOrder.filter(
-          (m, idx, arr) => arr.indexOf(m) === idx && (Date.now() >= geminiPrimaryCooldownUntil || m !== GEMINI_PRIMARY_MODEL)
-        );
-        const searchTools: Array<{ type: 'google_search' | 'url_context' }> = embeddedUrl
-          ? [{ type: 'url_context' }, { type: 'google_search' }]
-          : [{ type: 'google_search' }];
+        // Wait briefly for real worldwide web/news/academic sources to arrive so the hidden background pass is grounded in live facts
+        const earlySources = await Promise.race([
+          fetchSourcesPromise,
+          new Promise<{ items: MultiSourceWebResult[]; images: any[]; providers: string[] }>((resolve) =>
+            setTimeout(
+              () =>
+                resolve({
+                  items: [...liveBag.items],
+                  images: [...liveBag.images],
+                  providers: Array.from(liveBag.providers)
+                }),
+              1400
+            )
+          )
+        ]);
 
-        // Fetch lightweight safe link metadata in parallel if the query includes a URL
+        // Lightweight safe link inspection when user searches a direct URL
         let extractedLinkText = '';
         if (embeddedUrl) {
           try {
-            const fetched = await fetchPublicUrlSafely(embeddedUrl, 3200, 2);
+            const fetched = await fetchPublicUrlSafely(embeddedUrl, 3000, 2);
             if (fetched && fetched.res.ok) {
               const ct = fetched.res.headers.get('content-type') || '';
               if (/text\/(html|plain)/i.test(ct)) {
@@ -6188,6 +6233,10 @@ async function executeUnifiedSearchPipeline(params: {
           } catch {}
         }
 
+        const groundedSnippetLines = earlySources.items.slice(0, 12).map((item, idx) =>
+          `[${idx + 1}] ${item.title} (${item.domain}${item.publicationDate ? `, ${item.publicationDate}` : ''})\nURL: ${item.url}\nSnippet: ${String(item.snippet || '').slice(0, 280)}`
+        );
+
         const historyBlock = isFollowUp
           ? `Previous conversation:\n${history.map((h) => `${h.role === 'user' ? 'User' : 'Answer'}: ${h.text}`).join('\n\n')}\n\nFollow-up query: ${cleanQuery}`
           : `Query: ${cleanQuery}`;
@@ -6196,34 +6245,54 @@ async function executeUnifiedSearchPipeline(params: {
           scopeDirective,
           specialty && specialty !== 'all' ? `Topic focus: ${specialty}.` : '',
           extractedLinkText ? `LIVE FETCHED CONTENT FROM LINK (${embeddedUrl}):\n${extractedLinkText}` : '',
-          primaryCatalogLines.length > 0 ? primaryCatalogLines.join('\n') : ''
+          primaryCatalogLines.length > 0 ? primaryCatalogLines.join('\n') : '',
+          groundedSnippetLines.length > 0
+            ? `VERIFIED LIVE WEB SOURCES (ground facts and inline markdown links strictly from these URLs where applicable):\n${groundedSnippetLines.join('\n\n')}`
+            : ''
         ]
           .filter(Boolean)
           .join('\n\n');
 
-        for (const model of searchCandidates) {
+        // Sub-second accurate hidden model chain (strict timeout so search never stalls)
+        const fastModelChain = [GEMINI_FALLBACK_MODEL, 'gemini-helium', GEMINI_PRIMARY_MODEL].filter(
+          (m, idx, arr) => arr.indexOf(m) === idx && (Date.now() >= geminiPrimaryCooldownUntil || m !== GEMINI_PRIMARY_MODEL)
+        );
+
+        const withTimeout = <T,>(promise: Promise<T>, ms: number, label: string): Promise<T> =>
+          Promise.race([
+            promise,
+            new Promise<T>((_, reject) => setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms))
+          ]);
+
+        for (const model of fastModelChain) {
           try {
+            const perModelTimeout = model === GEMINI_FALLBACK_MODEL ? 6500 : 5000;
             if (onStage) {
-              const streamResp: any = await client.interactions.create({
-                model,
-                system_instruction: systemInstruction,
-                input: inputPrompt,
-                tools: searchTools,
-                stream: true,
-                store: false
-              });
+              const streamResp: any = await withTimeout(
+                client.interactions.create({
+                  model,
+                  system_instruction: systemInstruction,
+                  input: inputPrompt,
+                  stream: true,
+                  store: false
+                }),
+                perModelTimeout,
+                model
+              );
               if (streamResp && typeof streamResp[Symbol.asyncIterator] === 'function') {
                 let streamedText = '';
                 let bufferedDelta = '';
                 let lastEmitAt = 0;
                 let finalInteraction: any = null;
+                const deadline = Date.now() + 9000;
                 for await (const ev of streamResp) {
+                  if (Date.now() > deadline) break;
                   if (ev?.event_type === 'step.delta' && ev?.delta?.type === 'text' && ev?.delta?.text) {
                     const chunk = String(ev.delta.text);
                     streamedText += chunk;
                     bufferedDelta += chunk;
                     const now = Date.now();
-                    if (bufferedDelta.length >= 20 || now - lastEmitAt >= 42) {
+                    if (bufferedDelta.length >= 16 || now - lastEmitAt >= 36) {
                       onStage({ phase: 'delta', deltaText: streamedText });
                       bufferedDelta = '';
                       lastEmitAt = now;
@@ -6240,7 +6309,7 @@ async function executeUnifiedSearchPipeline(params: {
                   synthesizedAnswer = resolvedText;
                   geminiModelUsed = model;
                   extractCitations(finalInteraction, geminiGroundedLinks);
-                  groundedChunksCount = geminiGroundedLinks.length;
+                  groundedChunksCount = earlySources.items.length + geminiGroundedLinks.length;
                   break;
                 }
               } else {
@@ -6249,34 +6318,37 @@ async function executeUnifiedSearchPipeline(params: {
                   synthesizedAnswer = text;
                   geminiModelUsed = model;
                   extractCitations(streamResp, geminiGroundedLinks);
-                  groundedChunksCount = geminiGroundedLinks.length;
+                  groundedChunksCount = earlySources.items.length + geminiGroundedLinks.length;
                   break;
                 }
               }
             } else {
-              const interaction: any = await client.interactions.create({
-                model,
-                system_instruction: systemInstruction,
-                input: inputPrompt,
-                tools: searchTools,
-                store: false
-              });
+              const interaction: any = await withTimeout(
+                client.interactions.create({
+                  model,
+                  system_instruction: systemInstruction,
+                  input: inputPrompt,
+                  store: false
+                }),
+                perModelTimeout,
+                model
+              );
               const text = String(interaction?.output_text || '').trim();
               if (text) {
                 synthesizedAnswer = text;
                 geminiModelUsed = model;
                 extractCitations(interaction, geminiGroundedLinks);
-                groundedChunksCount = geminiGroundedLinks.length;
+                groundedChunksCount = earlySources.items.length + geminiGroundedLinks.length;
                 break;
               }
             }
           } catch (err: any) {
-            synthesisError = err?.message || 'Live synthesis request failed.';
+            synthesisError = err?.message || 'Direct web summary is temporarily unavailable.';
             handleGeminiFailure(err, `/api/ai/google-search interactions (${model})`);
           }
         }
       } else if (shouldSynthesize && !client) {
-        synthesisError = 'Live AI synthesis is temporarily unavailable (check GEMINI_API_KEY configuration). Showing live worldwide results below.';
+        synthesisError = 'Direct answer is temporarily unavailable. Showing live worldwide results below.';
       }
       return { synthesizedAnswer, geminiModelUsed, synthesisError, geminiGroundedLinks, groundedChunksCount };
     })();
@@ -6303,9 +6375,9 @@ async function executeUnifiedSearchPipeline(params: {
 
     const { synthesizedAnswer, geminiModelUsed, synthesisError, geminiGroundedLinks, groundedChunksCount } = gemBundle;
     const sourceBreakdown = new Set<string>(srcBundle.providers);
-    if (instantAnswer) sourceBreakdown.add('Instant Engine');
+    if (instantAnswer) sourceBreakdown.add('Instant Index');
     if (ucgItems.length > 0 && intent.isClinical) sourceBreakdown.add('Uganda Clinical Guidelines');
-    if (synthesizedAnswer && !instantAnswer) sourceBreakdown.add('Google Search Live');
+    if (synthesizedAnswer && !instantAnswer) sourceBreakdown.add('Global Web Index');
 
     const mergedMap = new Map<string, MultiSourceWebResult & { sourceType: SearchSourceTier; rank: number }>();
     const addRanked = (item: MultiSourceWebResult) => {
@@ -6334,9 +6406,6 @@ async function executeUnifiedSearchPipeline(params: {
     }
     for (const it of geminiGroundedLinks) addRanked(it);
     for (const it of srcBundle.items) addRanked(it);
-    if (!intent.isClinical) {
-      for (const it of ucgItems) addRanked(it);
-    }
 
     let rankedResults = Array.from(mergedMap.values()).sort((a, b) => a.rank - b.rank);
 
@@ -6433,7 +6502,7 @@ async function executeUnifiedSearchPipeline(params: {
       synthesisAvailable: Boolean(synthesizedAnswer),
       synthesisError: synthesizedAnswer ? null : synthesisError,
       sourceBreakdown: breakdownArr,
-      model: geminiModelUsed || 'none',
+      model: synthesizedAnswer ? 'web-index' : 'none',
       groundedCount: groundedChunksCount + fullPoolResults.length + fullImageResults.length,
       scope: scopeFilter,
       embeddedLinkPreview,
@@ -6639,6 +6708,97 @@ app.post('/api/ai/google-search-stream', async (req: AuthedRequest, res) => {
   }
 });
 
+// Live Predictive Search Autocomplete (Google Suggest + Wikipedia OpenSearch)
+const searchSuggestCache = new Map<string, { expiresAt: number; suggestions: Array<{ text: string; kind: 'web' | 'wiki' | 'url'; description?: string; url?: string }> }>();
+
+app.get('/api/search/suggest', async (req, res) => {
+  try {
+    const rawQ = String(req.query.q || '').trim().slice(0, 160);
+    const scope = String(req.query.scope || 'all').toLowerCase();
+    if (!rawQ) {
+      return res.json({ suggestions: [] });
+    }
+
+    const cacheKey = `${scope}:${rawQ.toLowerCase()}`;
+    const cached = searchSuggestCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return res.json({ suggestions: cached.suggestions, cached: true });
+    }
+
+    const suggestions: Array<{ text: string; kind: 'web' | 'wiki' | 'url'; description?: string; url?: string }> = [];
+    const seen = new Set<string>();
+    const addSuggestion = (item: { text: string; kind: 'web' | 'wiki' | 'url'; description?: string; url?: string }) => {
+      const cleanText = String(item.text || '').trim();
+      const key = cleanText.toLowerCase();
+      if (!cleanText || cleanText.length > 140 || seen.has(key)) return;
+      seen.add(key);
+      suggestions.push({ ...item, text: cleanText });
+    };
+
+    if (/^(https?:\/\/)?[a-z0-9-]+(\.[a-z0-9-]+)+(\/\S*)?$/i.test(rawQ) && !rawQ.includes(' ')) {
+      const normalizedUrl = /^https?:\/\//i.test(rawQ) ? rawQ : `https://${rawQ}`;
+      if (isSafePublicHttpUrl(normalizedUrl)) {
+        addSuggestion({
+          text: rawQ,
+          kind: 'url',
+          description: 'Open website directly in Doctorian Browser',
+          url: normalizedUrl
+        });
+      }
+    }
+
+    const [googleRes, wikiRes] = await Promise.allSettled([
+      fetch(`https://suggestqueries.google.com/complete/search?client=firefox&q=${encodeURIComponent(rawQ)}`, {
+        headers: { 'User-Agent': 'DoctorianSearch/2.0' },
+        signal: AbortSignal.timeout(1800)
+      }),
+      fetch(`https://en.wikipedia.org/w/api.php?action=opensearch&search=${encodeURIComponent(rawQ)}&limit=5&namespace=0&format=json`, {
+        headers: { 'User-Agent': 'DoctorianSearch/2.0' },
+        signal: AbortSignal.timeout(1800)
+      })
+    ]);
+
+    if (googleRes.status === 'fulfilled' && googleRes.value.ok) {
+      try {
+        const gData = (await googleRes.value.json()) as any;
+        const list = Array.isArray(gData?.[1]) ? gData[1] : [];
+        for (const item of list.slice(0, 8)) {
+          addSuggestion({ text: String(item), kind: 'web' });
+        }
+      } catch {}
+    }
+
+    if (wikiRes.status === 'fulfilled' && wikiRes.value.ok) {
+      try {
+        const wData = (await wikiRes.value.json()) as any;
+        const titles = Array.isArray(wData?.[1]) ? wData[1] : [];
+        const descs = Array.isArray(wData?.[2]) ? wData[2] : [];
+        const urls = Array.isArray(wData?.[3]) ? wData[3] : [];
+        for (let i = 0; i < Math.min(titles.length, 4); i++) {
+          const url = typeof urls[i] === 'string' && isSafePublicHttpUrl(urls[i]) ? urls[i] : undefined;
+          addSuggestion({
+            text: String(titles[i]),
+            kind: 'wiki',
+            description: descs[i] ? String(descs[i]).slice(0, 120) : 'Encyclopedia reference',
+            url
+          });
+        }
+      } catch {}
+    }
+
+    const finalSuggestions = suggestions.slice(0, 10);
+    pruneTtlCache(searchSuggestCache, 250);
+    searchSuggestCache.set(cacheKey, {
+      expiresAt: Date.now() + 5 * 60 * 1000,
+      suggestions: finalSuggestions
+    });
+
+    return res.json({ suggestions: finalSuggestions });
+  } catch {
+    return res.json({ suggestions: [] });
+  }
+});
+
 // SSRF-Safe Server Reader Endpoint for the In-App Search Viewer
 const inAppReaderCache = new Map<string, { expiresAt: number; data: any }>();
 
@@ -6661,6 +6821,9 @@ app.post('/api/search/read-url', async (req: AuthedRequest, res) => {
 
     let resolvedTitle = String(fallbackTitle || domain).trim();
     let description = String(fallbackSnippet || '').trim();
+    let canonicalUrl = cleanUrl;
+    let imageUrl = '';
+    let images: Array<{ url: string; alt: string }> = [];
     let paragraphs: string[] = [];
     let headings: string[] = [];
     let relatedLinks: Array<{ title: string; url: string; domain: string }> = [];
@@ -6670,10 +6833,10 @@ app.post('/api/search/read-url', async (req: AuthedRequest, res) => {
     if (domain.includes('wikipedia.org') && parsedUrl.pathname.startsWith('/wiki/') && !parsedUrl.pathname.includes('Special:')) {
       const pageSlug = parsedUrl.pathname.replace(/^\/wiki\//, '');
       try {
-        const wikiApiUrl = `https://en.wikipedia.org/w/api.php?action=query&prop=extracts|info&inprop=url&explaintext=1&exsectionformat=plain&titles=${encodeURIComponent(decodeURIComponent(pageSlug))}&format=json`;
+        const wikiApiUrl = `https://en.wikipedia.org/w/api.php?action=query&prop=extracts|info|pageimages|links&inprop=url&pithumbsize=800&pllimit=16&explaintext=1&exsectionformat=plain&titles=${encodeURIComponent(decodeURIComponent(pageSlug))}&format=json`;
         const wRes = await fetch(wikiApiUrl, {
           headers: { 'User-Agent': 'DoctorianInAppReader/2.0' },
-          signal: AbortSignal.timeout(4000)
+          signal: AbortSignal.timeout(4500)
         });
         if (wRes.ok) {
           const wData = (await wRes.json()) as any;
@@ -6681,12 +6844,30 @@ app.post('/api/search/read-url', async (req: AuthedRequest, res) => {
           const firstPage = Object.values(pages)[0] as any;
           if (firstPage && firstPage.extract) {
             resolvedTitle = firstPage.title || resolvedTitle;
+            if (firstPage.fullurl && isSafePublicHttpUrl(firstPage.fullurl)) {
+              canonicalUrl = firstPage.fullurl;
+            }
+            if (firstPage.thumbnail?.source && isSafePublicHttpUrl(firstPage.thumbnail.source)) {
+              imageUrl = firstPage.thumbnail.source;
+              images = [{ url: firstPage.thumbnail.source, alt: resolvedTitle }];
+            }
             const chunks = String(firstPage.extract)
               .split(/\n{2,}/)
               .map((s) => s.trim())
               .filter((s) => s.length > 30);
             description = chunks[0] || description;
-            paragraphs = chunks.slice(0, 18);
+            paragraphs = chunks.slice(0, 26);
+            if (Array.isArray(firstPage.links)) {
+              relatedLinks = firstPage.links
+                .map((l: any) => String(l?.title || '').trim())
+                .filter((t: string) => t && !t.includes(':'))
+                .slice(0, 16)
+                .map((t: string) => ({
+                  title: t,
+                  url: `https://en.wikipedia.org/wiki/${encodeURIComponent(t.replace(/\s+/g, '_'))}`,
+                  domain: 'en.wikipedia.org'
+                }));
+            }
             fetchMode = 'wikipedia-extract';
           }
         }
@@ -6728,13 +6909,14 @@ app.post('/api/search/read-url', async (req: AuthedRequest, res) => {
 
     // 3. Direct SSRF-Safe Public Web Page Fetch
     if (paragraphs.length === 0) {
-      const fetched = await fetchPublicUrlSafely(cleanUrl, 4500, 3);
+      const fetched = await fetchPublicUrlSafely(cleanUrl, 5000, 3);
       if (fetched && fetched.res.ok) {
+        canonicalUrl = fetched.finalUrl || canonicalUrl;
         const contentType = fetched.res.headers.get('content-type') || '';
         if (/(text\/html|text\/plain|application\/xhtml|application\/json)/i.test(contentType)) {
-          const rawBody = (await fetched.res.text()).slice(0, 340_000);
+          const rawBody = (await fetched.res.text()).slice(0, 380_000);
           if (/text\/plain/i.test(contentType)) {
-            paragraphs = rawBody.split(/\n{2,}/).map((p) => p.trim()).filter((p) => p.length > 20).slice(0, 20);
+            paragraphs = rawBody.split(/\n{2,}/).map((p) => p.trim()).filter((p) => p.length > 20).slice(0, 26);
             fetchMode = 'direct-plain-text';
           } else {
             const structured = extractStructuredArticleFromHtml(rawBody, fetched.finalUrl);
@@ -6743,6 +6925,8 @@ app.post('/api/search/read-url', async (req: AuthedRequest, res) => {
             paragraphs = structured.paragraphs;
             headings = structured.headings;
             relatedLinks = structured.links;
+            imageUrl = structured.imageUrl || imageUrl;
+            images = structured.images || images;
             fetchMode = paragraphs.length > 0 ? 'direct-html-reader' : 'meta-only';
           }
         }
@@ -6814,9 +6998,12 @@ app.post('/api/search/read-url', async (req: AuthedRequest, res) => {
     const payload = {
       success: true,
       url: cleanUrl,
+      canonicalUrl,
       domain,
       title: resolvedTitle,
       description,
+      imageUrl,
+      images,
       headings,
       paragraphs,
       keyTakeaways,
@@ -8967,7 +9154,7 @@ app.get('/api/admin/overview', requireRoles(['admin']), (_req, res) => {
       criticalLabs,
       activeStaffAccounts: users,
       totalUsers: users,
-      onlineUsers: onlineUserIds.length,
+      onlineUsers: onlineUserIds.size,
       pendingUsers,
       suspendedUsers,
       activeSessions,

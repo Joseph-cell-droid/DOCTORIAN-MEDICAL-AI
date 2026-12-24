@@ -44,7 +44,11 @@ import {
   Radio,
   Star,
   Loader2,
-  BookOpen
+  BookOpen,
+  ZoomIn,
+  ZoomOut,
+  Contrast,
+  Eye
 } from 'lucide-react';
 import { api } from '../api';
 import { applyVoiceCalibration, speechEngine } from '../utils/speechEngine';
@@ -56,7 +60,7 @@ import {
 } from '../utils/voiceTranslator';
 import { getAppLanguage } from '../utils/translations';
 import { analyzeUrlSecurity, loadShieldStats, recordShieldEvent } from '../utils/browserSecurity';
-import { saveWebPageToArchive } from '../utils/webArchiveStorage';
+import { saveWebPageToArchive, getTopSearchedQueries } from '../utils/webArchiveStorage';
 import {
   detectDictionaryIntent,
   type DictionaryLookupResult,
@@ -367,48 +371,68 @@ const SearchAnswerMarkdown: React.FC<{
 }> = React.memo(({ answer, onOpenUrl }) => {
   const mdComponents = useMemo(
     () => ({
-      p: ({ children }: any) => <p className="leading-[1.74]">{children}</p>,
+      p: ({ children }: any) => <p className="leading-[1.74] break-words [overflow-wrap:anywhere] max-w-full">{children}</p>,
       h1: ({ children }: any) => (
-        <h3 className="text-[18px] font-semibold text-slate-900 dark:text-white pt-3">{children}</h3>
+        <h3 className="text-[1.15em] font-semibold text-slate-900 dark:text-white pt-3 break-words">{children}</h3>
       ),
       h2: ({ children }: any) => (
-        <h3 className="text-[17px] font-semibold text-slate-900 dark:text-white pt-3">{children}</h3>
+        <h3 className="text-[1.1em] font-semibold text-slate-900 dark:text-white pt-3 break-words">{children}</h3>
       ),
       h3: ({ children }: any) => (
-        <h4 className="text-[15.5px] font-semibold text-slate-900 dark:text-white pt-2">{children}</h4>
+        <h4 className="text-[1.02em] font-semibold text-slate-900 dark:text-white pt-2 break-words">{children}</h4>
       ),
-      ul: ({ children }: any) => <ul className="list-disc pl-5 space-y-1.5">{children}</ul>,
-      ol: ({ children }: any) => <ol className="list-decimal pl-5 space-y-1.5">{children}</ol>,
-      li: ({ children }: any) => <li className="leading-[1.68]">{children}</li>,
+      ul: ({ children }: any) => <ul className="list-disc pl-5 space-y-1.5 max-w-full">{children}</ul>,
+      ol: ({ children }: any) => <ol className="list-decimal pl-5 space-y-1.5 max-w-full">{children}</ol>,
+      li: ({ children }: any) => <li className="leading-[1.68] break-words [overflow-wrap:anywhere]">{children}</li>,
       strong: ({ children }: any) => (
         <strong className="font-semibold text-slate-950 dark:text-white">{children}</strong>
       ),
       a: ({ href, children }: any) => {
         const safe = safeExternalUrl(href);
-        if (!safe) return <span>{children}</span>;
+        if (!safe) return <span className="break-words">{children}</span>;
         return (
           <button
             type="button"
             onClick={() => onOpenUrl(safe, String(children || safe))}
-            className="inline text-left text-[#1a0dab] dark:text-[#7ab7ff] underline decoration-[#1a0dab]/30 dark:decoration-[#7ab7ff]/35 underline-offset-2 hover:decoration-current transition-colors cursor-pointer"
+            className="inline text-left text-[#1a0dab] dark:text-[#7ab7ff] underline decoration-[#1a0dab]/30 dark:decoration-[#7ab7ff]/35 underline-offset-2 hover:decoration-current transition-colors cursor-pointer break-words [overflow-wrap:anywhere]"
           >
             {children}
           </button>
         );
       },
       code: ({ children }: any) => (
-        <code className="font-mono text-[13.5px] text-slate-900 dark:text-slate-100 bg-slate-100 dark:bg-slate-800/80 px-1.5 py-0.5 rounded">
+        <code className="font-mono text-[0.88em] text-slate-900 dark:text-slate-100 bg-slate-100 dark:bg-slate-800/80 px-1.5 py-0.5 rounded break-words [overflow-wrap:anywhere]">
           {children}
         </code>
+      ),
+      pre: ({ children }: any) => (
+        <pre className="w-full max-w-full overflow-x-auto rounded-lg bg-slate-100 dark:bg-slate-900 p-3 text-[0.85em] border border-slate-200 dark:border-slate-800">
+          {children}
+        </pre>
+      ),
+      table: ({ children }: any) => (
+        <div className="w-full max-w-full overflow-x-auto my-3 border border-slate-200 dark:border-slate-800 rounded-lg">
+          <table className="w-full text-left border-collapse text-[0.9em]">{children}</table>
+        </div>
+      ),
+      th: ({ children }: any) => (
+        <th className="px-3 py-2 border-b border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 font-semibold">
+          {children}
+        </th>
+      ),
+      td: ({ children }: any) => (
+        <td className="px-3 py-2 border-b border-slate-100 dark:border-slate-800 break-words">{children}</td>
       ),
     }),
     [onOpenUrl]
   );
 
   return (
-    <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={mdComponents}>
-      {answer}
-    </ReactMarkdown>
+    <div className="w-full max-w-full min-w-0 break-words [overflow-wrap:anywhere]">
+      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={mdComponents}>
+        {answer}
+      </ReactMarkdown>
+    </div>
   );
 });
 
@@ -478,6 +502,8 @@ const SearchTurnArticle = React.memo<{
   isSearching: boolean;
   copiedTurnId: string | null;
   speakingTurnId: string | null;
+  zoomPercent: number;
+  highContrast: boolean;
   latestTurnRef: React.RefObject<HTMLDivElement | null>;
   onOpenUrl: (url: string, title?: string, snippet?: string, opts?: { inSplit?: boolean }) => void;
   onRetry: (query: string, scope: SearchVertical) => void;
@@ -486,23 +512,31 @@ const SearchTurnArticle = React.memo<{
   onAskAssistant: (query: string) => void;
   onLoadMore: (turnId: string) => void;
   onOpenDictionaries?: () => void;
-}>(({ turn, isLast, isSearching, copiedTurnId, speakingTurnId, latestTurnRef, onOpenUrl, onRetry, onCopy, onSpeakToggle, onAskAssistant, onLoadMore, onOpenDictionaries }) => {
+}>(({ turn, isLast, isSearching, copiedTurnId, speakingTurnId, zoomPercent, highContrast, latestTurnRef, onOpenUrl, onRetry, onCopy, onSpeakToggle, onAskAssistant, onLoadMore, onOpenDictionaries }) => {
   const isTurnLoading = isLast && isSearching && !turn.answer && turn.images.length === 0 && !turn.error;
   const isTurnSpeaking = speakingTurnId === turn.id;
+  const bodyFontPx = Math.round(15.5 * (zoomPercent / 100) * 10) / 10;
+  const titleFontPx = Math.round(22 * (zoomPercent / 100));
   return (
     <article
       ref={isLast ? latestTurnRef : undefined}
-      className="rounded-3xl bg-white/90 dark:bg-[#0d182d]/90 backdrop-blur-md border border-slate-200/80 dark:border-white/[0.09] p-5 sm:p-7 shadow-[0_6px_28px_rgba(15,23,42,0.06)]"
+      className={`w-full max-w-full min-w-0 overflow-hidden rounded-xl border p-4 sm:p-6 break-words [overflow-wrap:anywhere] ${
+        highContrast
+          ? 'bg-white dark:bg-black border-slate-900 dark:border-white text-black dark:text-white'
+          : 'bg-white dark:bg-[#0d182d] border-slate-200 dark:border-white/[0.1] shadow-sm'
+      }`}
     >
-      <div className="flex flex-wrap items-baseline justify-between gap-2 mb-4">
+      <div className="flex flex-wrap items-baseline justify-between gap-2 mb-4 min-w-0">
         <h2
-          className="font-display text-xl sm:text-2xl font-bold tracking-[-0.02em] text-slate-900 dark:text-white leading-snug"
-          style={{ textWrap: 'balance' }}
+          className={`font-display font-bold tracking-[-0.02em] leading-snug break-words min-w-0 ${
+            highContrast ? 'text-black dark:text-white' : 'text-slate-900 dark:text-white'
+          }`}
+          style={{ fontSize: `${titleFontPx}px`, textWrap: 'balance' }}
         >
           {turn.query}
         </h2>
         {turn.elapsedMs !== undefined && (
-          <span className="font-mono tabular-nums text-[11.5px] text-slate-500 dark:text-slate-400">
+          <span className="font-mono tabular-nums text-[11.5px] text-slate-500 dark:text-slate-400 shrink-0">
             {turn.cachedResult ? `Cached (${turn.elapsedMs}ms)` : `${(turn.elapsedMs / 1000).toFixed(2)}s`}
           </span>
         )}
@@ -595,7 +629,7 @@ const SearchTurnArticle = React.memo<{
       {isTurnLoading && (
         <div className="space-y-3 py-2 max-w-[64ch]" role="status" aria-live="polite">
           <p className="text-[13px] text-blue-600 dark:text-sky-400 font-medium">
-            Searching live web, global news, academic papers, books &amp; clinical sources...
+            Searching worldwide web, news, research papers &amp; references...
           </p>
           <div className="h-3.5 w-[92%] rounded bg-slate-200/75 dark:bg-white/10 animate-pulse" />
           <div className="h-3.5 w-[84%] rounded bg-slate-200/65 dark:bg-white/10 animate-pulse" />
@@ -667,10 +701,15 @@ const SearchTurnArticle = React.memo<{
       )}
 
       {turn.answer && (
-        <div className="max-w-[68ch] text-[15.5px] leading-[1.74] text-slate-800 dark:text-slate-200 space-y-4">
+        <div
+          className={`w-full max-w-full min-w-0 leading-[1.76] space-y-4 break-words [overflow-wrap:anywhere] ${
+            highContrast ? 'text-black dark:text-white font-medium' : 'text-slate-800 dark:text-slate-200'
+          }`}
+          style={{ fontSize: `${bodyFontPx}px` }}
+        >
           {turn.isDraftAnswer && isSearching && (
             <p className="text-xs font-medium text-blue-600 dark:text-sky-400">
-              Streaming live synthesis...
+              Updating results...
             </p>
           )}
           <SearchAnswerMarkdown answer={turn.answer} onOpenUrl={onOpenUrl} />
@@ -702,8 +741,8 @@ const SearchTurnArticle = React.memo<{
                 onClick={() => onAskAssistant(turn.query)}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#1d6ef5]/25 bg-[#1d6ef5]/8 hover:bg-[#1d6ef5]/15 text-[#1d6ef5] dark:text-sky-300 font-medium transition-colors cursor-pointer"
               >
-                <Sparkles size={13} />
-                <span>Ask assistant</span>
+                <BookOpen size={13} />
+                <span>More details</span>
               </button>
             </div>
             {turn.sourceBreakdown.length > 0 && (
@@ -740,11 +779,13 @@ const PrimarySourcesSection = React.memo<{
   categoryCounts?: Record<string, number>;
   showAllSources: boolean;
   bookmarks: BookmarkEntry[];
+  zoomPercent: number;
+  highContrast: boolean;
   onToggleShowAll: () => void;
   onLoadMore: (turnId: string) => void;
   onOpenUrl: (url: string, title?: string, snippet?: string, opts?: { inSplit?: boolean }) => void;
   onToggleBookmark: (entry: { title: string; url: string; domain: string }) => void;
-}>(({ turnId, sources, totalResults, hasMore, isLoadingMore, categoryCounts, showAllSources, bookmarks, onToggleShowAll, onLoadMore, onOpenUrl, onToggleBookmark }) => {
+}>(({ turnId, sources, totalResults, hasMore, isLoadingMore, categoryCounts, showAllSources, bookmarks, zoomPercent, highContrast, onToggleShowAll, onLoadMore, onOpenUrl, onToggleBookmark }) => {
   const [selectedCategory, setSelectedCategory] = useState<'all' | SourceCategoryKey>('all');
   const [filterText, setFilterText] = useState('');
   const [sortBy, setSortBy] = useState<'ranked' | 'citations' | 'stars' | 'recent'>('ranked');
@@ -801,11 +842,19 @@ const PrimarySourcesSection = React.memo<{
   const initialCap = 12;
   const visibleSources = showAllSources ? filteredAndSorted : filteredAndSorted.slice(0, initialCap);
   const pooledTotal = Math.max(sources.length, totalResults || 0);
+  const srcTitlePx = Math.round(16 * (zoomPercent / 100));
+  const srcBodyPx = Math.round(13.5 * (zoomPercent / 100) * 10) / 10;
 
   return (
-    <section className="mt-6 rounded-3xl bg-white/90 dark:bg-[#0d182d]/90 backdrop-blur-md border border-slate-200/80 dark:border-white/[0.09] p-5 sm:p-7 shadow-[0_6px_28px_rgba(15,23,42,0.05)]">
-      <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-        <h3 className="text-[13px] font-semibold text-slate-600 dark:text-slate-300">
+    <section
+      className={`mt-6 w-full max-w-full min-w-0 overflow-hidden rounded-xl border p-4 sm:p-6 break-words [overflow-wrap:anywhere] ${
+        highContrast
+          ? 'bg-white dark:bg-black border-slate-900 dark:border-white text-black dark:text-white'
+          : 'bg-white dark:bg-[#0d182d] border-slate-200 dark:border-white/[0.1] shadow-sm'
+      }`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-4 min-w-0">
+        <h3 className={`text-[13px] font-semibold ${highContrast ? 'text-black dark:text-white' : 'text-slate-700 dark:text-slate-200'}`}>
           World Sources &amp; Live Index
         </h3>
         <span className="font-mono tabular-nums text-[12px] text-slate-500 dark:text-slate-400">
@@ -934,22 +983,34 @@ const PrimarySourcesSection = React.memo<{
                   )}
                 </div>
 
-                <div className="flex items-start gap-2">
+                <div className="flex flex-wrap items-start gap-2 min-w-0">
                   {safeHref ? (
                     <button
                       type="button"
                       onClick={() => onOpenUrl(safeHref, src.title, src.snippet)}
-                      className="text-left text-[16px] leading-snug font-semibold text-[#0b5ed7] dark:text-[#7ab7ff] hover:underline cursor-pointer"
+                      style={{ fontSize: `${srcTitlePx}px` }}
+                      className="text-left leading-snug font-semibold text-[#0b5ed7] dark:text-[#7ab7ff] hover:underline cursor-pointer break-words [overflow-wrap:anywhere] min-w-0 flex-1"
                     >
                       {src.title}
                     </button>
                   ) : (
-                    <span className="text-[16px] leading-snug font-semibold text-slate-900 dark:text-slate-100">
+                    <span
+                      style={{ fontSize: `${srcTitlePx}px` }}
+                      className={`leading-snug font-semibold break-words min-w-0 flex-1 ${highContrast ? 'text-black dark:text-white' : 'text-slate-900 dark:text-slate-100'}`}
+                    >
                       {src.title}
                     </span>
                   )}
                   {safeHref && (
-                    <span className="inline-flex items-center gap-1 opacity-75 group-hover:opacity-100 transition-opacity pt-0.5 shrink-0">
+                    <span className="inline-flex items-center gap-1 pt-0.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => onOpenUrl(safeHref, src.title, src.snippet)}
+                        title="Browse page inside Doctorian"
+                        className="px-2 py-0.5 rounded border border-[#1d6ef5]/30 bg-[#1d6ef5]/8 hover:bg-[#1d6ef5]/15 text-[#1d6ef5] dark:text-sky-300 text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                      >
+                        Browse
+                      </button>
                       <button
                         type="button"
                         onClick={() => onOpenUrl(safeHref, src.title, src.snippet, { inSplit: true })}
@@ -980,7 +1041,12 @@ const PrimarySourcesSection = React.memo<{
                 </div>
 
                 {src.snippet && (
-                  <p className="text-[13.5px] leading-relaxed text-slate-600 dark:text-slate-400 mt-1 line-clamp-2">
+                  <p
+                    style={{ fontSize: `${srcBodyPx}px` }}
+                    className={`leading-relaxed mt-1 break-words [overflow-wrap:anywhere] ${
+                      highContrast ? 'text-black dark:text-white' : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
                     {src.snippet}
                   </p>
                 )}
@@ -1044,10 +1110,54 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
   const deferredQueryInput = useDeferredValue(queryInput);
   const [autocompleteOpen, setAutocompleteOpen] = useState(false);
   const [selectedSuggestionIdx, setSelectedSuggestionIdx] = useState(-1);
+  const [remoteSuggestions, setRemoteSuggestions] = useState<Array<{ text: string; kind: 'web' | 'wiki' | 'url'; description?: string; url?: string }>>([]);
+  const [topCachedQueries, setTopCachedQueries] = useState<string[]>([]);
+  const [isPredicting, setIsPredicting] = useState(false);
   const searchAbortRef = useRef<AbortController | null>(null);
+  const suggestAbortRef = useRef<AbortController | null>(null);
   const searchStartRef = useRef<number>(0);
   const hoverPrefetchTimerRef = useRef<number | null>(null);
   const [lastSearchMetric, setLastSearchMetric] = useState<{ ms: number; cached: boolean } | null>(null);
+
+  // Accessibility Magnifier & Reading Aid (for users with visual impairments / eye defects)
+  const ZOOM_LEVELS = [100, 115, 130, 150, 175];
+  const [zoomPercent, setZoomPercent] = useState<number>(() => {
+    if (typeof localStorage === 'undefined') return 100;
+    const raw = Number(localStorage.getItem('doctorian_search_zoom_v1') || '100');
+    return ZOOM_LEVELS.includes(raw) ? raw : 100;
+  });
+  const [highContrast, setHighContrast] = useState<boolean>(() => {
+    if (typeof localStorage === 'undefined') return false;
+    return localStorage.getItem('doctorian_search_high_contrast_v1') === 'true';
+  });
+  const [readingGuide, setReadingGuide] = useState<boolean>(false);
+  const [readingGuideY, setReadingGuideY] = useState<number | null>(null);
+  const [magnifierMenuOpen, setMagnifierMenuOpen] = useState(false);
+
+  const handleSetZoom = useCallback((nextZoom: number) => {
+    const clamped = Math.max(100, Math.min(175, nextZoom));
+    setZoomPercent(clamped);
+    try {
+      localStorage.setItem('doctorian_search_zoom_v1', String(clamped));
+    } catch {}
+  }, []);
+
+  const stepZoom = useCallback((delta: number) => {
+    const idx = ZOOM_LEVELS.indexOf(zoomPercent);
+    const currentIdx = idx === -1 ? 0 : idx;
+    const nextIdx = Math.max(0, Math.min(ZOOM_LEVELS.length - 1, currentIdx + delta));
+    handleSetZoom(ZOOM_LEVELS[nextIdx]);
+  }, [zoomPercent, handleSetZoom]);
+
+  const toggleHighContrast = useCallback(() => {
+    setHighContrast((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('doctorian_search_high_contrast_v1', String(next));
+      } catch {}
+      return next;
+    });
+  }, []);
 
   // Next-level voice command HUD & speech state
   const [isListening, setIsListening] = useState(false);
@@ -1186,57 +1296,180 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
     };
   }, []);
 
-  // Non-blocking predictive autocomplete + recent queries on focus
-  const autocompleteSuggestions = useMemo(() => {
-    const q = deferredQueryInput.trim().toLowerCase();
-    const seen = new Set<string>();
-    const matches: Array<{ text: string; kind: 'history' | 'guideline' | 'trending' }> = [];
+  // Load top cached searches from IndexedDB for instant offline prediction
+  useEffect(() => {
+    let active = true;
+    void getTopSearchedQueries(15)
+      .then((stats) => {
+        if (!active || !Array.isArray(stats)) return;
+        setTopCachedQueries(stats.map((s) => s.query).filter(Boolean));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [workspace.history.length]);
 
-    if (!q || q.length < 2) {
+  // Live debounced search-as-you-type predictions (Google Suggest + Wikipedia OpenSearch)
+  useEffect(() => {
+    const raw = queryInput.trim();
+    if (raw.length < 1) {
+      suggestAbortRef.current?.abort();
+      setRemoteSuggestions([]);
+      setIsPredicting(false);
+      return;
+    }
+    if (!isOnline) {
+      setRemoteSuggestions([]);
+      setIsPredicting(false);
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      suggestAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      suggestAbortRef.current = ctrl;
+      setIsPredicting(true);
+      void api.ai
+        .suggestQueries(raw, activeScope, ctrl.signal)
+        .then((list) => {
+          if (!ctrl.signal.aborted) {
+            setRemoteSuggestions(list);
+            const topQuery = list.find((s) => s.kind !== 'url' && s.text.trim().length >= 4)?.text;
+            if (topQuery && !raw.includes('://')) {
+              api.ai.prefetchSearch(topQuery, activeScope);
+            }
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!ctrl.signal.aborted) setIsPredicting(false);
+        });
+    }, 120);
+
+    // Silent background warm-up for typed queries so submitting returns accurate results almost instantly
+    const prefetchTimer =
+      raw.length >= 4 && !/^(https?:\/\/)?[a-z0-9-]+(\.[a-z0-9-]+)+(\/\S*)?$/i.test(raw)
+        ? window.setTimeout(() => {
+            api.ai.prefetchSearch(raw, activeScope);
+          }, 420)
+        : null;
+
+    return () => {
+      window.clearTimeout(timer);
+      if (prefetchTimer !== null) window.clearTimeout(prefetchTimer);
+    };
+  }, [queryInput, activeScope, isOnline]);
+
+  // Non-blocking predictive autocomplete (URL shortcut + history + cached + live web/wiki + guidelines + trending)
+  const autocompleteSuggestions = useMemo(() => {
+    const q = deferredQueryInput.trim();
+    const ql = q.toLowerCase();
+    const seen = new Set<string>();
+    const matches: Array<{
+      text: string;
+      kind: 'url' | 'web' | 'wiki' | 'history' | 'cached' | 'guideline' | 'trending';
+      description?: string;
+      url?: string;
+    }> = [];
+
+    const push = (item: {
+      text: string;
+      kind: 'url' | 'web' | 'wiki' | 'history' | 'cached' | 'guideline' | 'trending';
+      description?: string;
+      url?: string;
+    }) => {
+      const key = item.text.trim().toLowerCase();
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      matches.push(item);
+    };
+
+    if (!ql) {
       for (const h of workspace.history) {
-        if (h.kind === 'search' && !seen.has(h.title.toLowerCase())) {
-          seen.add(h.title.toLowerCase());
-          matches.push({ text: h.title, kind: 'history' });
+        if (h.kind === 'search') {
+          push({ text: h.title, kind: 'history' });
           if (matches.length >= 4) break;
         }
       }
-      if (matches.length < 4) {
-        for (const t of TRENDING_SEARCHES) {
-          if (!seen.has(t.toLowerCase())) {
-            seen.add(t.toLowerCase());
-            matches.push({ text: t, kind: 'trending' });
-            if (matches.length >= 5) break;
-          }
-        }
+      for (const cq of topCachedQueries) {
+        push({ text: cq, kind: 'cached', description: 'Saved offline' });
+        if (matches.length >= 6) break;
+      }
+      for (const t of TRENDING_SEARCHES) {
+        push({ text: t, kind: 'trending' });
+        if (matches.length >= 8) break;
       }
       return matches;
     }
 
+    // Direct website browsing prediction when typing a domain/URL
+    if (/^(https?:\/\/)?[a-z0-9-]+(\.[a-z0-9-]+)+(\/\S*)?$/i.test(q) && !q.includes(' ')) {
+      const normUrl = /^https?:\/\//i.test(q) ? q : `https://${q}`;
+      push({ text: q, kind: 'url', description: `Browse ${q} directly in-app`, url: normUrl });
+    }
+
+    // Matching user history first
+    let histCount = 0;
     for (const h of workspace.history) {
-      if (h.kind === 'search' && h.title.toLowerCase().includes(q) && !seen.has(h.title.toLowerCase())) {
-        seen.add(h.title.toLowerCase());
-        matches.push({ text: h.title, kind: 'history' });
-        if (matches.length >= 2) break;
+      if (h.kind === 'search' && h.title.toLowerCase().includes(ql)) {
+        push({ text: h.title, kind: 'history' });
+        histCount += 1;
+        if (histCount >= 2) break;
       }
     }
+
+    // Matching frequently cached offline queries
+    let cachedCount = 0;
+    for (const cq of topCachedQueries) {
+      if (cq.toLowerCase().includes(ql)) {
+        push({ text: cq, kind: 'cached', description: 'Available offline' });
+        cachedCount += 1;
+        if (cachedCount >= 2) break;
+      }
+    }
+
+    // Live Google Suggest & Wikipedia OpenSearch predictions
+    for (const rs of remoteSuggestions) {
+      push({
+        text: rs.text,
+        kind: rs.kind,
+        description: rs.description,
+        url: rs.url,
+      });
+      if (matches.length >= 8) break;
+    }
+
+    // Offline medical guidelines fallback
     for (const item of UNIFIED_MEDICAL_DATABASE) {
-      if (
-        (item.title.toLowerCase().includes(q) || item.snippet.toLowerCase().includes(q)) &&
-        !seen.has(item.title.toLowerCase())
-      ) {
-        seen.add(item.title.toLowerCase());
-        matches.push({ text: item.title, kind: 'guideline' });
-        if (matches.length >= 5) break;
+      if (matches.length >= 9) break;
+      if (item.title.toLowerCase().includes(ql) || item.snippet.toLowerCase().includes(ql)) {
+        push({ text: item.title, kind: 'guideline', description: item.journalOrSource });
       }
     }
+
+    // General trending fallback
     for (const t of TRENDING_SEARCHES) {
-      if (t.toLowerCase().includes(q) && !seen.has(t.toLowerCase())) {
-        seen.add(t.toLowerCase());
-        matches.push({ text: t, kind: 'trending' });
+      if (matches.length >= 9) break;
+      if (t.toLowerCase().includes(ql)) {
+        push({ text: t, kind: 'trending' });
       }
     }
-    return matches.slice(0, 6);
-  }, [deferredQueryInput, workspace.history]);
+
+    return matches.slice(0, 9);
+  }, [deferredQueryInput, workspace.history, topCachedQueries, remoteSuggestions]);
+
+  // Inline ghost text prediction right inside the search input before user finishes typing
+  const inlineGhostText = useMemo(() => {
+    const raw = queryInput;
+    if (!raw || raw.length < 2 || raw.endsWith('  ')) return '';
+    const lower = raw.toLowerCase();
+    const match = autocompleteSuggestions.find(
+      (s) => s.kind !== 'url' && s.text.toLowerCase().startsWith(lower) && s.text.length > raw.length
+    );
+    if (!match) return '';
+    return match.text.slice(raw.length);
+  }, [queryInput, autocompleteSuggestions]);
 
   // Debounced workspace persistence so active search renders never stall on JSON serialization
   useEffect(() => {
@@ -1525,7 +1758,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
   const executeSearch = useCallback(
     async (
       rawQuery: string,
-      opts?: { targetScope?: SearchVertical; isFollowUp?: boolean; targetTabId?: string; mode?: 'digest' | 'ai'; readAloud?: boolean }
+      opts?: { targetScope?: SearchVertical; isFollowUp?: boolean; targetTabId?: string; mode?: 'digest' | 'ai' | 'research' | 'daily' | 'education'; readAloud?: boolean }
     ) => {
       const clean = rawQuery.trim();
       if (!clean) return;
@@ -1539,8 +1772,8 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
       setAutocompleteOpen(false);
       setSelectedSuggestionIdx(-1);
 
-      // Smart URL omnibox detection
-      if (!opts?.isFollowUp && /^(https?:\/\/|[a-z0-9-]+\.[a-z]{2,}(\/|$))/i.test(clean) && !clean.includes(' ')) {
+      // Smart URL omnibox detection (handles subdomains, paths, and full URLs)
+      if (!opts?.isFollowUp && /^(https?:\/\/)?[a-z0-9-]+(\.[a-z0-9-]+)+(\/\S*)?$/i.test(clean) && !clean.includes(' ')) {
         const targetUrl = /^https?:\/\//i.test(clean) ? clean : `https://${clean}`;
         openUrlInTab(targetUrl, clean);
         return;
@@ -2365,6 +2598,21 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
   const activeBackdrop = BACKDROP_PRESETS.find((b) => b.id === backdropId) || BACKDROP_PRESETS[0];
 
   const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Tab' && inlineGhostText) {
+      e.preventDefault();
+      setQueryInput((prev) => prev + inlineGhostText);
+      return;
+    }
+    if (
+      e.key === 'ArrowRight' &&
+      inlineGhostText &&
+      e.currentTarget.selectionStart === queryInput.length &&
+      e.currentTarget.selectionEnd === queryInput.length
+    ) {
+      e.preventDefault();
+      setQueryInput((prev) => prev + inlineGhostText);
+      return;
+    }
     if (!autocompleteOpen || autocompleteSuggestions.length === 0) return;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
@@ -2375,10 +2623,121 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
     } else if (e.key === 'Enter' && selectedSuggestionIdx >= 0) {
       e.preventDefault();
       const picked = autocompleteSuggestions[selectedSuggestionIdx];
-      if (picked) void executeSearch(picked.text, { isFollowUp: false });
+      if (picked?.kind === 'url' && picked.url) {
+        openUrlInTab(picked.url, picked.text);
+      } else if (picked) {
+        void executeSearch(picked.text, { isFollowUp: false });
+      }
     } else if (e.key === 'Escape') {
       setAutocompleteOpen(false);
     }
+  };
+
+  const renderAutocompleteDropdown = (className: string) => {
+    if (!autocompleteOpen || autocompleteSuggestions.length === 0) return null;
+    return (
+      <div
+        role="listbox"
+        aria-label="Predicted search suggestions"
+        className={`${className} rounded-lg bg-white dark:bg-[#0f1b33] border border-slate-300 dark:border-white/[0.15] shadow-xl overflow-hidden z-50 text-left py-1`}
+      >
+        {isPredicting && (
+          <div className="px-3.5 py-1 text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5 border-b border-slate-100 dark:border-white/[0.06]">
+            <Loader2 size={11} className="animate-spin text-[#1d6ef5]" />
+            <span>Predicting live searches…</span>
+          </div>
+        )}
+        {autocompleteSuggestions.map((item, idx) => {
+          const isSelected = selectedSuggestionIdx === idx;
+          const kindLabel =
+            item.kind === 'url'
+              ? 'Open Site'
+              : item.kind === 'wiki'
+                ? 'Wiki'
+                : item.kind === 'web'
+                  ? 'Predict'
+                  : item.kind === 'cached'
+                    ? 'Offline'
+                    : item.kind === 'guideline'
+                      ? 'Health'
+                      : item.kind === 'history'
+                        ? 'Recent'
+                        : 'Trending';
+          return (
+            <div
+              key={`${item.text}-${item.kind}-${idx}`}
+              role="option"
+              aria-selected={isSelected}
+              className={`w-full px-3 py-2 flex items-center justify-between gap-2 transition-colors ${
+                isSelected
+                  ? 'bg-blue-50 dark:bg-sky-500/20 text-blue-800 dark:text-sky-200'
+                  : 'text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-white/[0.07]'
+              }`}
+            >
+              <button
+                type="button"
+                onMouseEnter={() => scheduleHoverPrefetch(item.text)}
+                onMouseLeave={cancelHoverPrefetch}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  if (item.kind === 'url' && item.url) {
+                    openUrlInTab(item.url, item.text);
+                  } else {
+                    void executeSearch(item.text, { isFollowUp: false });
+                  }
+                }}
+                className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer"
+              >
+                {item.kind === 'url' ? (
+                  <Globe size={15} className="text-[#1d6ef5] shrink-0" />
+                ) : item.kind === 'wiki' ? (
+                  <BookOpen size={14} className="text-indigo-500 shrink-0" />
+                ) : item.kind === 'guideline' ? (
+                  <ShieldCheck size={14} className="text-emerald-600 shrink-0" />
+                ) : item.kind === 'cached' ? (
+                  <Zap size={14} className="text-amber-500 shrink-0" />
+                ) : (
+                  <Search size={14} className="text-slate-400 shrink-0" />
+                )}
+                <div className="min-w-0 flex-1">
+                  <p
+                    className="font-medium break-words [overflow-wrap:anywhere] leading-snug"
+                    style={{ fontSize: `${Math.round(13.5 * Math.min(1.3, zoomPercent / 100))}px` }}
+                  >
+                    {item.text}
+                  </p>
+                  {item.description && (
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                      {item.description}
+                    </p>
+                  )}
+                </div>
+              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="text-[10.5px] font-medium text-slate-400 uppercase tracking-wide hidden sm:inline">
+                  {kindLabel}
+                </span>
+                {item.kind !== 'url' && (
+                  <button
+                    type="button"
+                    title="Fill into search box"
+                    aria-label={`Fill ${item.text}`}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      setQueryInput(item.text);
+                      setSelectedSuggestionIdx(-1);
+                    }}
+                    className="p-1 rounded hover:bg-slate-200 dark:hover:bg-white/15 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+                  >
+                    <ArrowUp size={12} className="-rotate-45" />
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    );
   };
 
   const renderTopNavHeader = () => (
@@ -2515,8 +2874,134 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
         </div>
       </nav>
 
-      {/* Zone 3: Right Circular Utility Controls */}
-      <div className="flex items-center gap-1.5 shrink-0">
+      {/* Zone 3: Right Utility Controls including Accessibility Magnifier for Eye Defects */}
+      <div className="relative flex items-center gap-1.5 shrink-0">
+        <button
+          type="button"
+          onClick={() => setMagnifierMenuOpen((v) => !v)}
+          title="Magnifier & reading aid for low vision"
+          aria-label="Open magnifier and zoom controls"
+          className={`h-8 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer shrink-0 ${
+            zoomPercent > 100 || highContrast || readingGuide
+              ? 'bg-[#1d6ef5] text-white border-[#1d6ef5]'
+              : 'bg-slate-100/90 dark:bg-white/[0.08] border-slate-200 dark:border-white/[0.1] hover:bg-slate-200 dark:hover:bg-white/[0.15] text-slate-700 dark:text-slate-200'
+          }`}
+        >
+          <ZoomIn size={15} />
+          <span className="font-mono tabular-nums text-[11px]">{zoomPercent}%</span>
+        </button>
+
+        {magnifierMenuOpen && (
+          <div className="absolute right-0 top-10 w-72 max-w-[calc(100vw-1.5rem)] p-3.5 rounded-xl bg-white dark:bg-[#0f1b33] border border-slate-300 dark:border-white/[0.16] shadow-2xl z-50 text-left space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-sm font-bold text-slate-900 dark:text-white">
+                <Eye size={15} className="text-[#1d6ef5]" />
+                <span>Visual Magnifier</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMagnifierMenuOpen(false)}
+                aria-label="Close magnifier panel"
+                className="p-1 rounded text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <p className="text-[11.5px] text-slate-600 dark:text-slate-300 leading-snug">
+              Enlarge text and increase contrast while keeping everything neatly inside page boundaries.
+            </p>
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => stepZoom(-1)}
+                disabled={zoomPercent <= 100}
+                aria-label="Zoom out"
+                className="flex-1 h-9 rounded-lg border border-slate-300 dark:border-slate-700 flex items-center justify-center gap-1 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35 cursor-pointer"
+              >
+                <ZoomOut size={15} />
+                <span>Smaller</span>
+              </button>
+              <span className="font-mono font-bold text-sm tabular-nums text-[#1d6ef5] dark:text-sky-400 w-12 text-center">
+                {zoomPercent}%
+              </span>
+              <button
+                type="button"
+                onClick={() => stepZoom(1)}
+                disabled={zoomPercent >= 175}
+                aria-label="Zoom in"
+                className="flex-1 h-9 rounded-lg bg-[#1d6ef5] hover:bg-[#1759c8] text-white flex items-center justify-center gap-1 text-xs font-semibold disabled:opacity-35 cursor-pointer"
+              >
+                <ZoomIn size={15} />
+                <span>Larger</span>
+              </button>
+            </div>
+            <div className="grid grid-cols-5 gap-1">
+              {ZOOM_LEVELS.map((lvl) => (
+                <button
+                  key={lvl}
+                  type="button"
+                  onClick={() => handleSetZoom(lvl)}
+                  className={`py-1.5 rounded text-[11px] font-mono font-semibold cursor-pointer border ${
+                    zoomPercent === lvl
+                      ? 'bg-[#1d6ef5] text-white border-[#1d6ef5]'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {lvl}%
+                </button>
+              ))}
+            </div>
+            <div className="pt-2 border-t border-slate-200 dark:border-slate-700 space-y-2">
+              <button
+                type="button"
+                onClick={toggleHighContrast}
+                className={`w-full px-3 py-2 rounded-lg border text-xs font-semibold flex items-center justify-between cursor-pointer ${
+                  highContrast
+                    ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-black dark:border-white'
+                    : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                }`}
+              >
+                <span className="flex items-center gap-2">
+                  <Contrast size={14} />
+                  <span>High-Contrast Mode</span>
+                </span>
+                <span>{highContrast ? 'ON' : 'OFF'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setReadingGuide((v) => !v)}
+                className={`w-full px-3 py-2 rounded-lg border text-xs font-semibold flex items-center justify-between cursor-pointer ${
+                  readingGuide
+                    ? 'bg-amber-400 text-slate-950 border-amber-500'
+                    : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                }`}
+              >
+                <span className="flex items-center gap-2">
+                  <Eye size={14} />
+                  <span>Reading Guide Strip</span>
+                </span>
+                <span>{readingGuide ? 'ON' : 'OFF'}</span>
+              </button>
+              {(zoomPercent !== 100 || highContrast || readingGuide) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleSetZoom(100);
+                    setHighContrast(false);
+                    setReadingGuide(false);
+                    try {
+                      localStorage.setItem('doctorian_search_high_contrast_v1', 'false');
+                    } catch {}
+                  }}
+                  className="w-full py-1.5 text-xs font-medium text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                >
+                  Reset visual settings
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         <button
           type="button"
           onClick={() => {
@@ -2525,7 +3010,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
           }}
           title="Search & browser preferences"
           aria-label="Search settings"
-          className="w-8 h-8 rounded-full bg-slate-100/90 dark:bg-white/[0.08] hover:bg-slate-200 dark:hover:bg-white/[0.15] text-slate-700 dark:text-slate-200 flex items-center justify-center transition-colors cursor-pointer"
+          className="w-8 h-8 rounded-lg bg-slate-100/90 dark:bg-white/[0.08] hover:bg-slate-200 dark:hover:bg-white/[0.15] text-slate-700 dark:text-slate-200 flex items-center justify-center transition-colors cursor-pointer"
         >
           <Settings size={15} />
         </button>
@@ -2538,7 +3023,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
           }}
           title="Security & Privacy Shield"
           aria-label="Security shield"
-          className="w-8 h-8 rounded-full bg-slate-100/90 dark:bg-white/[0.08] hover:bg-slate-200 dark:hover:bg-white/[0.15] text-slate-700 dark:text-slate-200 flex items-center justify-center transition-colors cursor-pointer"
+          className="w-8 h-8 rounded-lg bg-slate-100/90 dark:bg-white/[0.08] hover:bg-slate-200 dark:hover:bg-white/[0.15] text-slate-700 dark:text-slate-200 flex items-center justify-center transition-colors cursor-pointer"
         >
           <ShieldCheck size={15} />
         </button>
@@ -2555,7 +3040,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
           }}
           title="Account & Medical ID"
           aria-label="Open account"
-          className="w-8 h-8 rounded-full bg-slate-100/90 dark:bg-white/[0.08] hover:bg-slate-200 dark:hover:bg-white/[0.15] text-slate-700 dark:text-slate-200 flex items-center justify-center transition-colors cursor-pointer"
+          className="w-8 h-8 rounded-lg bg-slate-100/90 dark:bg-white/[0.08] hover:bg-slate-200 dark:hover:bg-white/[0.15] text-slate-700 dark:text-slate-200 flex items-center justify-center transition-colors cursor-pointer"
         >
           <User size={15} />
         </button>
@@ -2565,7 +3050,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
           onClick={() => void handleToggleFullscreen()}
           title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen mode'}
           aria-label="Toggle fullscreen"
-          className="hidden sm:flex w-8 h-8 rounded-full bg-slate-100/90 dark:bg-white/[0.08] hover:bg-slate-200 dark:hover:bg-white/[0.15] text-slate-700 dark:text-slate-200 items-center justify-center transition-colors cursor-pointer"
+          className="hidden sm:flex w-8 h-8 rounded-lg bg-slate-100/90 dark:bg-white/[0.08] hover:bg-slate-200 dark:hover:bg-white/[0.15] text-slate-700 dark:text-slate-200 items-center justify-center transition-colors cursor-pointer"
         >
           {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
         </button>
@@ -2632,8 +3117,8 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
               </div>
             </div>
 
-            {/* Signature Rounded White Pill Search Bar + Predictive Autocomplete */}
-            <div className="relative w-full max-w-[46rem]">
+            {/* Clean Plane Search Bar with Inline Ghost Prediction & Magnifier */}
+            <div className="relative w-full max-w-[48rem] min-w-0">
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
@@ -2641,35 +3126,82 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                 }}
                 className="w-full"
               >
-                <div className="group flex items-center w-full h-14 sm:h-[58px] rounded-full bg-white/98 dark:bg-[#101c31]/96 border border-white/90 dark:border-white/15 focus-within:ring-4 focus-within:ring-sky-400/35 transition-all duration-150 pl-5 pr-2 shadow-[0_16px_42px_rgba(8,22,48,0.24)]">
-                  <Search size={19} className="text-slate-500 dark:text-sky-400 shrink-0 mr-3" aria-hidden="true" />
-                  <input
-                    ref={heroInputRef}
-                    type="text"
-                    value={queryInput}
-                    onFocus={() => setAutocompleteOpen(true)}
-                    onBlur={() => setTimeout(() => setAutocompleteOpen(false), 160)}
-                    onKeyDown={handleSearchKeyDown}
-                    onChange={(e) => {
-                      setQueryInput(e.target.value);
-                      setAutocompleteOpen(true);
-                      setSelectedSuggestionIdx(-1);
-                    }}
-                    placeholder="Search the web, ask anything or get AI answers..."
-                    aria-label="Search the web, ask anything or get AI answers"
-                    className="w-full bg-transparent text-[15px] sm:text-[16px] text-slate-900 dark:text-white placeholder-slate-500 dark:placeholder-slate-400 focus:outline-none"
-                    autoComplete="off"
-                  />
+                <div
+                  className={`group flex items-center w-full h-14 sm:h-[58px] rounded-xl border focus-within:border-[#1d6ef5] focus-within:ring-2 focus-within:ring-[#1d6ef5]/25 transition-all duration-150 pl-4 pr-2 ${
+                    highContrast
+                      ? 'bg-white dark:bg-black border-slate-900 dark:border-white shadow-lg'
+                      : 'bg-white dark:bg-[#101c31] border-slate-300/90 dark:border-white/20 shadow-[0_12px_32px_rgba(8,22,48,0.18)]'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => stepZoom(zoomPercent >= 175 ? -4 : 1)}
+                    title={`Magnify text (currently ${zoomPercent}%)`}
+                    aria-label={`Magnify text, currently ${zoomPercent} percent`}
+                    className="p-1.5 rounded-lg text-[#1d6ef5] dark:text-sky-400 hover:bg-blue-50 dark:hover:bg-sky-500/15 shrink-0 mr-2 cursor-pointer"
+                  >
+                    <ZoomIn size={20} />
+                  </button>
+
+                  <div className="relative flex-1 min-w-0 flex items-center h-full overflow-hidden">
+                    {inlineGhostText && (
+                      <div
+                        aria-hidden="true"
+                        className="absolute inset-0 flex items-center pointer-events-none select-none overflow-hidden whitespace-pre text-[15px] sm:text-[16px]"
+                        style={{ fontSize: `${Math.round(15.5 * Math.min(1.25, zoomPercent / 100))}px` }}
+                      >
+                        <span className="text-transparent">{queryInput}</span>
+                        <span className="text-slate-400/90 dark:text-slate-500">{inlineGhostText}</span>
+                      </div>
+                    )}
+                    <input
+                      ref={heroInputRef}
+                      type="text"
+                      value={queryInput}
+                      onFocus={() => setAutocompleteOpen(true)}
+                      onBlur={() => setTimeout(() => setAutocompleteOpen(false), 180)}
+                      onKeyDown={handleSearchKeyDown}
+                      onChange={(e) => {
+                        setQueryInput(e.target.value);
+                        setAutocompleteOpen(true);
+                        setSelectedSuggestionIdx(-1);
+                      }}
+                      placeholder="Search the web, enter a website URL, or ask anything..."
+                      aria-label="Search the web, enter a website URL, or ask anything"
+                      style={{ fontSize: `${Math.round(15.5 * Math.min(1.25, zoomPercent / 100))}px` }}
+                      className={`relative z-10 w-full bg-transparent focus:outline-none min-w-0 ${
+                        highContrast
+                          ? 'text-black dark:text-white placeholder-slate-700 dark:placeholder-slate-300 font-medium'
+                          : 'text-slate-900 dark:text-white placeholder-slate-500 dark:placeholder-slate-400'
+                      }`}
+                      autoComplete="off"
+                    />
+                  </div>
+
+                  {inlineGhostText && (
+                    <button
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        setQueryInput((prev) => prev + inlineGhostText);
+                      }}
+                      className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-[10px] font-mono text-slate-500 mr-1.5 cursor-pointer shrink-0"
+                    >
+                      Tab
+                    </button>
+                  )}
+
                   {queryInput && (
                     <button
                       type="button"
                       onClick={() => {
                         setQueryInput('');
                         setAutocompleteOpen(false);
+                        setRemoteSuggestions([]);
                         heroInputRef.current?.focus();
                       }}
                       aria-label="Clear search"
-                      className="w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10 transition-colors cursor-pointer shrink-0 mr-1"
+                      className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10 transition-colors cursor-pointer shrink-0 mr-1"
                     >
                       <X size={16} />
                     </button>
@@ -2679,7 +3211,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                     onClick={toggleVoiceSearch}
                     aria-label={isListening ? 'Stop voice search' : 'Voice search'}
                     title="Voice search"
-                    className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors cursor-pointer shrink-0 mr-1 ${
+                    className={`w-9 h-9 rounded-lg flex items-center justify-center transition-colors cursor-pointer shrink-0 mr-1 ${
                       isListening
                         ? 'bg-rose-500 text-white'
                         : 'text-violet-600 dark:text-violet-400 hover:bg-violet-50 dark:hover:bg-violet-500/15'
@@ -2691,41 +3223,15 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                     type="submit"
                     disabled={!queryInput.trim()}
                     aria-label="Search"
-                    className="h-10 sm:h-11 px-5 sm:px-6 rounded-full bg-gradient-to-r from-[#2563eb] to-[#1d8cf8] hover:from-[#1d4ed8] hover:to-[#0ea5e9] disabled:opacity-65 text-white text-[14px] font-semibold shadow-[0_6px_16px_rgba(37,99,235,0.35)] flex items-center justify-center transition-all shrink-0 cursor-pointer disabled:cursor-default whitespace-nowrap"
+                    className="h-10 px-4 sm:px-5 rounded-lg bg-[#1d6ef5] hover:bg-[#1759c8] disabled:opacity-55 text-white text-[14px] font-semibold flex items-center justify-center transition-colors shrink-0 cursor-pointer disabled:cursor-default whitespace-nowrap"
                   >
                     Search
                   </button>
                 </div>
               </form>
 
-              {/* Predictive Instant Suggestions & Recent History Popover */}
-              {autocompleteOpen && autocompleteSuggestions.length > 0 && (
-                <div className="absolute left-2 right-2 top-[64px] rounded-2xl bg-white/98 dark:bg-[#0f1b33]/98 backdrop-blur-xl border border-slate-200/90 dark:border-white/[0.12] shadow-2xl overflow-hidden z-40 text-left py-1.5">
-                  {autocompleteSuggestions.map((item, idx) => (
-                    <button
-                      key={`${item.text}-${idx}`}
-                      type="button"
-                      onMouseEnter={() => scheduleHoverPrefetch(item.text)}
-                      onMouseLeave={cancelHoverPrefetch}
-                      onMouseDown={(e) => {
-                        e.preventDefault();
-                        void executeSearch(item.text, { isFollowUp: false });
-                      }}
-                      className={`w-full px-4 py-2.5 flex items-center justify-between gap-3 text-sm transition-colors cursor-pointer ${
-                        selectedSuggestionIdx === idx
-                          ? 'bg-blue-50 dark:bg-sky-500/15 text-blue-700 dark:text-sky-300'
-                          : 'text-slate-800 dark:text-slate-100 hover:bg-slate-100/80 dark:hover:bg-white/[0.06]'
-                      }`}
-                    >
-                      <span className="flex items-center gap-2.5 min-w-0 truncate">
-                        <Search size={14} className="text-slate-400 shrink-0" />
-                        <span className="truncate">{item.text}</span>
-                      </span>
-                      <span className="text-[11px] text-slate-400 capitalize shrink-0">{item.kind}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
+              {/* Predictive Instant Suggestions (Live Web + Wiki + URL + Offline Cache) */}
+              {renderAutocompleteDropdown('absolute left-0 right-0 top-[62px]')}
             </div>
 
             {voiceError && (
@@ -2740,16 +3246,19 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                 type="button"
                 onClick={() => {
                   if (queryInput.trim()) {
-                    void executeSearch(queryInput.trim(), { targetScope: 'all', mode: 'ai', isFollowUp: false });
+                    void executeSearch(queryInput.trim(), { targetScope: 'all', mode: 'research', isFollowUp: false });
                   } else {
-                    setAgentMode('assistant');
-                    setAgentOpen(true);
+                    void executeSearch('Latest global scientific and technology breakthroughs', {
+                      targetScope: 'academic',
+                      mode: 'research',
+                      isFollowUp: false,
+                    });
                   }
                 }}
                 className="h-10 px-4 rounded-xl bg-white/24 hover:bg-white/34 dark:bg-white/15 dark:hover:bg-white/25 backdrop-blur-md border border-white/45 text-white text-[13px] font-medium inline-flex items-center gap-2 shadow-sm transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
-                <Sparkles size={14} className="text-sky-200" />
-                <span>AI Deep Search</span>
+                <BookOpen size={14} className="text-sky-200" />
+                <span>Deep Research</span>
               </button>
 
               <button
@@ -3109,10 +3618,16 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
           />
         )}
 
-        {/* Sticky Streamlined Results Command Bar with Integrated Vertical Tabs */}
-        <div className="sticky top-0 z-20 bg-white/90 dark:bg-[#0b1322]/90 backdrop-blur-xl border-b border-slate-200/80 dark:border-white/[0.08]">
-          <div className="max-w-6xl mx-auto px-4 sm:px-8 pt-2.5 pb-2 space-y-2">
-            <div className="flex items-center gap-3">
+        {/* Sticky Plane Results Command Bar with Live Predictions & Magnifier */}
+        <div
+          className={`sticky top-0 z-20 border-b ${
+            highContrast
+              ? 'bg-white dark:bg-black border-slate-900 dark:border-white'
+              : 'bg-white/95 dark:bg-[#0b1322]/95 backdrop-blur-md border-slate-200 dark:border-white/[0.08]'
+          }`}
+        >
+          <div className="w-full max-w-6xl mx-auto px-3 sm:px-6 pt-2.5 pb-2 space-y-2 min-w-0">
+            <div className="flex items-center gap-2 sm:gap-3 min-w-0">
               <button
                 type="button"
                 onClick={handleResetActiveSearch}
@@ -3123,59 +3638,119 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                 <ArrowLeft size={15} />
               </button>
 
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void executeSearch(queryInput, { isFollowUp: false });
-                }}
-                className="flex-1 min-w-0 max-w-3xl"
-              >
-                <div className="flex items-center h-10 rounded-xl bg-white dark:bg-[#0f1c33] border border-slate-200 dark:border-white/[0.14] focus-within:border-[#1d6ef5] focus-within:ring-2 focus-within:ring-[#1d6ef5]/20 pl-3.5 pr-1.5 shadow-2xs transition-all">
-                  <Search size={15} className="text-[#1d6ef5] dark:text-sky-400 shrink-0 mr-2.5" aria-hidden="true" />
-                  <input
-                    ref={topInputRef}
-                    type="text"
-                    value={queryInput}
-                    onChange={(e) => setQueryInput(e.target.value)}
-                    placeholder="Search guidelines, web, or enter a URL..."
-                    aria-label="Search query"
-                    className="w-full bg-transparent text-[14.5px] text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none"
-                    autoComplete="off"
-                  />
-                  {queryInput && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setQueryInput('');
-                        topInputRef.current?.focus();
-                      }}
-                      aria-label="Clear search"
-                      className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer shrink-0"
-                    >
-                      <X size={14} />
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={toggleVoiceSearch}
-                    aria-label={isListening ? 'Stop voice search' : 'Voice search'}
-                    className={`p-1.5 rounded-lg mx-1 cursor-pointer shrink-0 transition-colors ${
-                      isListening
-                        ? 'bg-rose-500 text-white'
-                        : 'text-violet-600 dark:text-violet-400 hover:bg-violet-50 dark:hover:bg-violet-500/15'
+              <div className="relative flex-1 min-w-0 max-w-3xl">
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void executeSearch(queryInput, { isFollowUp: false });
+                  }}
+                  className="w-full"
+                >
+                  <div
+                    className={`flex items-center h-10 rounded-lg border focus-within:border-[#1d6ef5] focus-within:ring-2 focus-within:ring-[#1d6ef5]/20 pl-3 pr-1.5 transition-all min-w-0 ${
+                      highContrast
+                        ? 'bg-white dark:bg-black border-slate-900 dark:border-white'
+                        : 'bg-white dark:bg-[#0f1c33] border-slate-300 dark:border-white/[0.16]'
                     }`}
                   >
-                    {isListening ? <MicOff size={15} /> : <Mic size={15} />}
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={!queryInput.trim()}
-                    className="h-7 px-3.5 rounded-lg bg-gradient-to-r from-[#2563eb] to-[#1d8cf8] hover:from-[#1d4ed8] hover:to-[#0ea5e9] disabled:opacity-45 text-white text-[12px] font-semibold transition-all cursor-pointer shrink-0 whitespace-nowrap"
-                  >
-                    Search
-                  </button>
-                </div>
-              </form>
+                    <Search size={15} className="text-[#1d6ef5] dark:text-sky-400 shrink-0 mr-2" aria-hidden="true" />
+                    <div className="relative flex-1 min-w-0 flex items-center h-full overflow-hidden">
+                      {inlineGhostText && autocompleteOpen && (
+                        <div
+                          aria-hidden="true"
+                          className="absolute inset-0 flex items-center pointer-events-none select-none overflow-hidden whitespace-pre text-[14.5px]"
+                        >
+                          <span className="text-transparent">{queryInput}</span>
+                          <span className="text-slate-400 dark:text-slate-500">{inlineGhostText}</span>
+                        </div>
+                      )}
+                      <input
+                        ref={topInputRef}
+                        type="text"
+                        value={queryInput}
+                        onFocus={() => setAutocompleteOpen(true)}
+                        onBlur={() => setTimeout(() => setAutocompleteOpen(false), 180)}
+                        onKeyDown={handleSearchKeyDown}
+                        onChange={(e) => {
+                          setQueryInput(e.target.value);
+                          setAutocompleteOpen(true);
+                          setSelectedSuggestionIdx(-1);
+                        }}
+                        placeholder="Search web, predict queries, or enter a URL..."
+                        aria-label="Search query or website URL"
+                        className={`relative z-10 w-full bg-transparent text-[14.5px] focus:outline-none min-w-0 ${
+                          highContrast
+                            ? 'text-black dark:text-white placeholder-slate-700 dark:placeholder-slate-300 font-medium'
+                            : 'text-slate-900 dark:text-slate-100 placeholder-slate-400'
+                        }`}
+                        autoComplete="off"
+                      />
+                    </div>
+                    {queryInput && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setQueryInput('');
+                          setRemoteSuggestions([]);
+                          topInputRef.current?.focus();
+                        }}
+                        aria-label="Clear search"
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer shrink-0"
+                      >
+                        <X size={14} />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={toggleVoiceSearch}
+                      aria-label={isListening ? 'Stop voice search' : 'Voice search'}
+                      className={`p-1.5 rounded-lg mx-0.5 cursor-pointer shrink-0 transition-colors ${
+                        isListening
+                          ? 'bg-rose-500 text-white'
+                          : 'text-violet-600 dark:text-violet-400 hover:bg-violet-50 dark:hover:bg-violet-500/15'
+                      }`}
+                    >
+                      {isListening ? <MicOff size={15} /> : <Mic size={15} />}
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={!queryInput.trim()}
+                      className="h-7 px-3 rounded-md bg-[#1d6ef5] hover:bg-[#1759c8] disabled:opacity-45 text-white text-[12px] font-semibold transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                    >
+                      Search
+                    </button>
+                  </div>
+                </form>
+
+                {renderAutocompleteDropdown('absolute left-0 right-0 top-[44px]')}
+              </div>
+
+              {/* Inline Magnifier Stepper for Eye Defects */}
+              <div className="hidden md:inline-flex items-center border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-[#0f1c33] shrink-0 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => stepZoom(-1)}
+                  disabled={zoomPercent <= 100}
+                  aria-label="Smaller text"
+                  title="Decrease magnification"
+                  className="p-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
+                >
+                  <ZoomOut size={14} />
+                </button>
+                <span className="px-1.5 font-mono text-[11px] font-semibold tabular-nums text-slate-700 dark:text-slate-200">
+                  {zoomPercent}%
+                </span>
+                <button
+                  type="button"
+                  onClick={() => stepZoom(1)}
+                  disabled={zoomPercent >= 175}
+                  aria-label="Larger text"
+                  title="Magnify text for easier reading"
+                  className="p-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 cursor-pointer text-[#1d6ef5] dark:text-sky-400"
+                >
+                  <ZoomIn size={14} />
+                </button>
+              </div>
             </div>
 
             {/* Inline Vertical Scope Filters + Research Mode & Dictionaries */}
@@ -3243,12 +3818,12 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
           </div>
         </div>
 
-        {/* Balanced 2-Column Desktop Results Layout */}
-        <main className="relative z-10 max-w-6xl mx-auto px-4 sm:px-8 pt-6 pb-24">
-          <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_310px] gap-6 items-start">
+        {/* Balanced 2-Column Desktop Results Layout — strictly contained within page boundaries */}
+        <main className="relative z-10 w-full max-w-6xl mx-auto px-3 sm:px-6 pt-5 pb-24 min-w-0 overflow-x-hidden">
+          <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_300px] gap-5 items-start min-w-0">
             {/* Primary Answer & Sources Column */}
-            <div className="min-w-0">
-              <div className="space-y-6">
+            <div className="min-w-0 max-w-full">
+              <div className="space-y-5 min-w-0">
                 {turns.map((turn, idx) => (
                   <SearchTurnArticle
                     key={turn.id}
@@ -3257,6 +3832,8 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                     isSearching={isSearching}
                     copiedTurnId={copiedTurnId}
                     speakingTurnId={speakingTurnId}
+                    zoomPercent={zoomPercent}
+                    highContrast={highContrast}
                     latestTurnRef={latestTurnRef}
                     onOpenUrl={openUrlInTab}
                     onRetry={(q, sc) => void executeSearch(q, { targetScope: sc, isFollowUp: false })}
@@ -3285,20 +3862,20 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                   }}
                   className="mt-5"
                 >
-                  <div className="flex items-center h-12 rounded-2xl bg-white/95 dark:bg-[#0d182d]/95 backdrop-blur-md border border-slate-200 dark:border-white/[0.12] focus-within:border-[#1d6ef5] focus-within:ring-2 focus-within:ring-[#1d6ef5]/20 pl-4 pr-2 shadow-sm transition-all">
+                  <div className="flex items-center h-12 rounded-xl bg-white dark:bg-[#0d182d] border border-slate-300 dark:border-white/[0.14] focus-within:border-[#1d6ef5] focus-within:ring-2 focus-within:ring-[#1d6ef5]/20 pl-4 pr-2 shadow-sm transition-all">
                     <input
                       type="text"
                       value={followUpInput}
                       onChange={(e) => setFollowUpInput(e.target.value)}
                       placeholder="Ask a follow-up question..."
                       aria-label="Ask a follow-up question"
-                      className="w-full bg-transparent text-[14.5px] text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none"
+                      className="w-full bg-transparent text-[14.5px] text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none min-w-0"
                       autoComplete="off"
                     />
                     <button
                       type="submit"
                       disabled={!followUpInput.trim()}
-                      className="h-8 px-4 rounded-xl bg-gradient-to-r from-[#2563eb] to-[#1d8cf8] hover:from-[#1d4ed8] hover:to-[#0ea5e9] disabled:opacity-45 text-white text-xs font-semibold flex items-center gap-1 transition-all shrink-0 ml-2 cursor-pointer disabled:cursor-default"
+                      className="h-8 px-4 rounded-lg bg-[#1d6ef5] hover:bg-[#1759c8] disabled:opacity-45 text-white text-xs font-semibold flex items-center gap-1 transition-all shrink-0 ml-2 cursor-pointer disabled:cursor-default"
                     >
                       <span>Ask</span>
                       <ArrowUp size={13} strokeWidth={2.25} />
@@ -3318,6 +3895,8 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                   categoryCounts={latestTurn.categoryCounts}
                   showAllSources={showAllSources}
                   bookmarks={workspace.bookmarks}
+                  zoomPercent={zoomPercent}
+                  highContrast={highContrast}
                   onToggleShowAll={() => setShowAllSources((prev) => !prev)}
                   onLoadMore={(tid) => void handleLoadMoreResults(tid)}
                   onOpenUrl={openUrlInTab}
@@ -3379,8 +3958,8 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                     }}
                     className="w-full px-3 py-2 rounded-xl hover:bg-slate-100/80 dark:hover:bg-white/[0.06] text-[12.5px] font-medium text-slate-700 dark:text-slate-200 flex items-center gap-2 transition-colors cursor-pointer"
                   >
-                    <Bot size={14} className="text-blue-600 dark:text-sky-400" />
-                    <span>Analyze with AI Assistant</span>
+                    <BookOpen size={14} className="text-blue-600 dark:text-sky-400" />
+                    <span>Deep Dive &amp; Summary</span>
                   </button>
                   <button
                     type="button"
@@ -3413,6 +3992,14 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
             isBookmarked={isBm}
             isSplitSecondary={isSplitSecondary}
             isSplitActive={Boolean(secondaryTab)}
+            zoomPercent={zoomPercent}
+            highContrast={highContrast}
+            onZoomChange={handleSetZoom}
+            onToggleHighContrast={toggleHighContrast}
+            onSearchFromBrowser={(q) => {
+              const targetTab = createNewSearchTab(q, activeScope);
+              void executeSearch(q, { targetTabId: targetTab, targetScope: activeScope, isFollowUp: false });
+            }}
             onUpdateTab={updateTab}
             onNavigateInTab={navigateInTab}
             onToggleBookmark={toggleBookmark}
@@ -3439,7 +4026,24 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
   };
 
   return (
-    <div className="w-full min-h-[calc(100dvh-68px)] flex flex-col bg-[#eef3f8] dark:bg-[#0a101d] text-slate-900 dark:text-slate-100">
+    <div
+      onMouseMove={(e) => {
+        if (readingGuide) setReadingGuideY(e.clientY);
+      }}
+      onTouchMove={(e) => {
+        if (readingGuide && e.touches[0]) setReadingGuideY(e.touches[0].clientY);
+      }}
+      className={`w-full max-w-full min-h-[calc(100dvh-68px)] flex flex-col overflow-x-hidden ${
+        highContrast ? 'bg-white dark:bg-black text-black dark:text-white' : 'bg-[#eef3f8] dark:bg-[#0a101d] text-slate-900 dark:text-slate-100'
+      }`}
+    >
+      {readingGuide && readingGuideY !== null && (
+        <div
+          aria-hidden="true"
+          style={{ top: `${Math.max(0, readingGuideY - 22)}px` }}
+          className="fixed left-0 right-0 h-11 bg-amber-300/25 border-y-2 border-amber-500/70 pointer-events-none z-50 transition-[top] duration-75"
+        />
+      )}
       {/* Compact Browser Tab & Split-Workspace Bar */}
       <div className="h-9 px-2.5 sm:px-3.5 bg-[#e6edf6] dark:bg-[#080e19] border-b border-slate-200/80 dark:border-white/[0.07] flex items-center justify-between gap-2 shrink-0 select-none">
         <div className="flex items-end gap-1 overflow-x-auto no-scrollbar min-w-0 flex-1 h-full pt-1">

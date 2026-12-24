@@ -6,8 +6,14 @@ import {
   Stethoscope, Sparkles, MapPin, ExternalLink, X, Maximize2, Briefcase, Building2
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
+import { DocumentationModal } from './DocumentationModal';
 
-export const About: React.FC = () => {
+interface AboutProps {
+  onStartSession?: () => void;
+}
+
+export const About: React.FC<AboutProps> = ({ onStartSession }) => {
+  const [showDocumentation, setShowDocumentation] = useState(false);
   const [selectedEvidencePhoto, setSelectedEvidencePhoto] = useState<{
     url: string;
     title: string;
@@ -861,14 +867,34 @@ export const About: React.FC = () => {
       <section className="text-center py-20">
          <h2 className="text-4xl font-black text-slate-900 dark:text-white mb-8">Ready to sync with your health?</h2>
          <div className="flex flex-col sm:flex-row items-center justify-center gap-6">
-            <button className="px-10 py-5 bg-blue-600 text-white rounded-full font-black text-lg shadow-2xl shadow-blue-600/30 hover:scale-105 active:scale-95 transition-all">
+            <button
+              type="button"
+              onClick={() => {
+                if (onStartSession) {
+                  onStartSession();
+                } else {
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }
+              }}
+              className="px-10 py-5 bg-blue-600 text-white rounded-full font-black text-lg shadow-2xl shadow-blue-600/30 hover:scale-105 active:scale-95 transition-all cursor-pointer"
+            >
                Initialize Session
             </button>
-            <button className="px-10 py-5 bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white rounded-full font-black text-lg hover:bg-slate-200 dark:hover:bg-slate-700 transition-all">
+            <button
+              type="button"
+              onClick={() => setShowDocumentation(true)}
+              className="px-10 py-5 bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white rounded-full font-black text-lg hover:bg-slate-200 dark:hover:bg-slate-700 transition-all cursor-pointer"
+            >
                View Documentation
             </button>
          </div>
       </section>
+
+      <DocumentationModal
+        isOpen={showDocumentation}
+        onClose={() => setShowDocumentation(false)}
+        onStartSession={onStartSession}
+      />
     </main>
   );
 };

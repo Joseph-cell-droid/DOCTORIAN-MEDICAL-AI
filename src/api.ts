@@ -6925,8 +6925,9 @@ export const api = {
       }
       return data;
     },
-    async matchContacts(contacts: Array<{ name: string; phones: string[]; emails: string[] }>): Promise<{
+    async getSyncedContacts(): Promise<{
       matches: Array<{
+        id: string;
         userId: string;
         displayName: string;
         role: string;
@@ -6937,16 +6938,108 @@ export const api = {
         matchedVia: 'email' | 'phone';
         matchedValue: string;
         contactName?: string;
+        contactLabel?: string;
+        source?: string;
         connectionStatus?: string;
         connectionId?: string | null;
+        initiatedByMe?: boolean;
       }>;
-      unmatched: Array<{ name: string; phones: string[]; emails: string[] }>;
+      unmatched: Array<{ id?: string; name: string; phones: string[]; emails: string[]; source?: string; updatedAt?: string }>;
       totalChecked: number;
+      totalSaved: number;
+      lastSyncedAt: string | null;
+    }> {
+      const res = await fetch(`${API_BASE}/comm/contacts`, { credentials: "include" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || "Failed to load synced contacts");
+      return data;
+    },
+    async syncContacts(
+      contacts: Array<{ name: string; phones: string[]; emails: string[]; source?: string; photoUrl?: string }>
+    ): Promise<{
+      matches: Array<{
+        id: string;
+        userId: string;
+        displayName: string;
+        role: string;
+        photoURL?: string | null;
+        address?: string | null;
+        interests?: string[];
+        isOnline?: boolean;
+        matchedVia: 'email' | 'phone';
+        matchedValue: string;
+        contactName?: string;
+        contactLabel?: string;
+        source?: string;
+        connectionStatus?: string;
+        connectionId?: string | null;
+        initiatedByMe?: boolean;
+      }>;
+      unmatched: Array<{ id?: string; name: string; phones: string[]; emails: string[]; source?: string; updatedAt?: string }>;
+      totalChecked: number;
+      totalSaved: number;
+      upsertedCount?: number;
+      lastSyncedAt: string | null;
+    }> {
+      const res = await fetch(`${API_BASE}/comm/contacts/sync`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ contacts }),
+        credentials: "include"
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || "Failed to sync contacts");
+      return data;
+    },
+    async clearSyncedContacts(): Promise<{ success: boolean; deletedCount: number }> {
+      const res = await fetch(`${API_BASE}/comm/contacts`, {
+        method: "DELETE",
+        credentials: "include"
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || "Failed to clear synced contacts");
+      return data;
+    },
+    async deleteSyncedContact(contactId: string): Promise<{ success: boolean; deletedId: string }> {
+      const res = await fetch(`${API_BASE}/comm/contacts/${encodeURIComponent(contactId)}`, {
+        method: "DELETE",
+        credentials: "include"
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || "Failed to remove synced contact");
+      return data;
+    },
+    async matchContacts(
+      contacts: Array<{ name: string; phones: string[]; emails: string[]; source?: string; photoUrl?: string }>,
+      persist = true
+    ): Promise<{
+      matches: Array<{
+        id: string;
+        userId: string;
+        displayName: string;
+        role: string;
+        photoURL?: string | null;
+        address?: string | null;
+        interests?: string[];
+        isOnline?: boolean;
+        matchedVia: 'email' | 'phone';
+        matchedValue: string;
+        contactName?: string;
+        contactLabel?: string;
+        source?: string;
+        connectionStatus?: string;
+        connectionId?: string | null;
+        initiatedByMe?: boolean;
+      }>;
+      unmatched: Array<{ id?: string; name: string; phones: string[]; emails: string[]; source?: string; updatedAt?: string }>;
+      totalChecked: number;
+      totalSaved?: number;
+      lastSyncedAt?: string | null;
     }> {
       const res = await fetch(`${API_BASE}/comm/contacts/match`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ contacts }),
+        body: JSON.stringify({ contacts, persist }),
         credentials: "include"
       });
       const data = await res.json().catch(() => ({}));

@@ -9055,6 +9055,22 @@ db.exec(`
 `);
 try { db.exec(`ALTER TABLE custom_comm_rooms ADD COLUMN default_address TEXT DEFAULT ''`); } catch {}
 try { db.exec(`ALTER TABLE custom_comm_rooms ADD COLUMN default_interests TEXT DEFAULT '[]'`); } catch {}
+db.exec(`
+  CREATE TABLE IF NOT EXISTS user_synced_contacts (
+    id TEXT PRIMARY KEY,
+    owner_user_id TEXT NOT NULL,
+    dedupe_key TEXT NOT NULL,
+    name TEXT NOT NULL,
+    emails_json TEXT NOT NULL DEFAULT '[]',
+    phones_json TEXT NOT NULL DEFAULT '[]',
+    source TEXT NOT NULL DEFAULT 'device',
+    photo_url TEXT DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(owner_user_id, dedupe_key)
+  );
+  CREATE INDEX IF NOT EXISTS idx_user_synced_contacts_owner ON user_synced_contacts(owner_user_id, updated_at DESC);
+`);
 
 app.get('/api/medications', requireNonGuest, (req: AuthedRequest, res) => {
   const rows = db
@@ -11817,19 +11833,98 @@ app.delete('/api/comm/rooms/:roomId/members/:userId', requireNonGuest, (req: Aut
   return res.json({ success: true, roomId: room.id, members, memberCount: members.length });
 });
 
-app.post('/api/comm/contacts/match', requireNonGuest, (req: AuthedRequest, res) => {
-  const rawContacts = Array.isArray(req.body?.contacts) ? req.body.contacts.slice(0, 300) : [];
-  if (rawContacts.length === 0) {
-    return res.json({ matches: [], totalChecked: 0 });
-  }
+type NormalizedContactInput = {
+  dedupeKey: string;
+  name: string;
+  emails: string[];
+  phones: string[];
+  source: 'device' | 'google' | 'vcard' | 'csv' | 'manual';
+  photoUrl: string;
+};
 
+function sanitizeContactInputList(rawContacts: any[]): NormalizedContactInput[] {
+  const deduped = new Map<string, NormalizedContactInput>();
+  for (const c of rawContacts.slice(0, 1000)) {
+    const rawEmails: any[] = Array.isArray(c?.emails) ? c.emails : c?.email ? [c.email] : [];
+    const rawPhones: any[] = Array.isArray(c?.phones) ? c.phones : c?.phone ? [c.phone] : [];
+
+    const emails = Array.from(
+      new Set(
+        rawEmails
+          .map((e) => String(e || '').trim().toLowerCase().slice(0, 180))
+          .filter((e) => e.length >= 4 && e.includes('@') && !/\s/.test(e))
+      )
+    ).slice(0, 5);
+
+    const phones = Array.from(
+      new Set(
+        rawPhones
+          .map((p) => String(p || '').trim().slice(0, 40))
+          .filter((p) => normalizePhoneDigits(p).length >= 7)
+      )
+    ).slice(0, 5);
+
+    if (emails.length === 0 && phones.length === 0) continue;
+
+    const rawName = String(c?.name || emails[0] || phones[0] || 'Contact')
+      .trim()
+      .replace(/[\r\n\t]+/g, ' ')
+      .slice(0, 120);
+    const name = rawName || emails[0] || phones[0] || 'Contact';
+
+    const rawSource = String(c?.source || 'device').toLowerCase();
+    const source: NormalizedContactInput['source'] =
+      rawSource === 'google' || rawSource === 'vcard' || rawSource === 'csv' || rawSource === 'manual'
+        ? rawSource
+        : 'device';
+
+    const rawPhoto = String(c?.photoUrl || '').trim();
+    const photoUrl =
+      rawPhoto && (rawPhoto.startsWith('https://') || rawPhoto.startsWith('http://'))
+        ? rawPhoto.slice(0, 500)
+        : '';
+
+    const primaryPhoneDigits = phones[0] ? normalizePhoneDigits(phones[0]) : '';
+    const dedupeKey = emails[0]
+      ? `e:${emails[0]}`
+      : primaryPhoneDigits
+      ? `p:${primaryPhoneDigits.slice(-10)}`
+      : `n:${name.toLowerCase()}`;
+
+    const existing = deduped.get(dedupeKey);
+    if (existing) {
+      existing.emails = Array.from(new Set([...existing.emails, ...emails])).slice(0, 5);
+      existing.phones = Array.from(new Set([...existing.phones, ...phones])).slice(0, 5);
+      if (existing.name === existing.emails[0] || existing.name === existing.phones[0]) {
+        existing.name = name;
+      }
+      if (!existing.photoUrl && photoUrl) existing.photoUrl = photoUrl;
+    } else {
+      deduped.set(dedupeKey, { dedupeKey, name, emails, phones, source, photoUrl });
+    }
+  }
+  return Array.from(deduped.values());
+}
+
+function resolveContactsAgainstDirectory(
+  ownerUserId: string,
+  contacts: Array<{
+    id?: string;
+    name: string;
+    emails: string[];
+    phones: string[];
+    source?: string;
+    photoUrl?: string;
+    updatedAt?: string;
+  }>
+) {
   const users = db
     .prepare(`
       SELECT u.id, u.email, u.display_name, u.photo_url, u.role, u.specialty, u.facility, u.address, u.interests, u.phone
       FROM users u
       WHERE u.status = 'active' AND u.role != 'guest' AND u.id != ?
     `)
-    .all(req.user!.id) as any[];
+    .all(ownerUserId) as any[];
 
   const onlineSet = getOnlineUserIds();
   const byEmail = new Map<string, any>();
@@ -11848,59 +11943,222 @@ app.post('/api/comm/contacts/match', requireNonGuest, (req: AuthedRequest, res) 
   }
 
   const matchedUsers = new Map<string, any>();
-  for (const c of rawContacts) {
-    const emails: string[] = Array.isArray(c?.emails) ? c.emails : c?.email ? [c.email] : [];
-    const phones: string[] = Array.isArray(c?.phones) ? c.phones : c?.phone ? [c.phone] : [];
+  const unmatched: Array<{
+    id?: string;
+    name: string;
+    phones: string[];
+    emails: string[];
+    source?: string;
+    updatedAt?: string;
+  }> = [];
+
+  for (const c of contacts) {
     let matchedUser: any = null;
     let matchedVia: 'email' | 'phone' | null = null;
+    let matchedValue = '';
 
-    for (const em of emails) {
-      const hit = byEmail.get(String(em || '').trim().toLowerCase());
+    for (const em of c.emails) {
+      const cleanEmail = String(em || '').trim().toLowerCase();
+      const hit = byEmail.get(cleanEmail);
       if (hit) {
         matchedUser = hit;
         matchedVia = 'email';
+        matchedValue = cleanEmail;
         break;
       }
     }
     if (!matchedUser) {
-      for (const ph of phones) {
+      for (const ph of c.phones) {
         const d = normalizePhoneDigits(ph);
         if (d.length < 7) continue;
         const hit = byPhone.get(d) || (d.length >= 9 ? byPhoneSuffix.get(d.slice(-9)) : null);
         if (hit) {
           matchedUser = hit;
           matchedVia = 'phone';
+          matchedValue = String(ph).trim();
           break;
         }
       }
     }
 
-    if (matchedUser && !matchedUsers.has(matchedUser.id)) {
-      const conn = getConnectionBetween(req.user!.id, matchedUser.id);
-      const connectionStatus = conn?.status || 'none';
-      const parsedInterests = parseInterestList(matchedUser.interests);
-      matchedUsers.set(matchedUser.id, {
-        id: matchedUser.id,
-        displayName: matchedUser.display_name,
-        contactLabel: String(c?.name || matchedUser.display_name).trim(),
-        matchedVia,
-        photoURL: matchedUser.photo_url || undefined,
-        role: matchedUser.role,
-        specialty: matchedUser.specialty || undefined,
-        address: String(matchedUser.address || matchedUser.facility || '').trim(),
-        interests: parsedInterests.length > 0 ? parsedInterests : parseInterestList(matchedUser.specialty),
-        isOnline: onlineSet.has(matchedUser.id),
-        connectionId: conn?.id || null,
-        connectionStatus,
-        isConnected: connectionStatus === 'accepted',
-        initiatedByMe: conn ? conn.initiated_by === req.user!.id : false
+    if (matchedUser) {
+      if (!matchedUsers.has(matchedUser.id)) {
+        const conn = getConnectionBetween(ownerUserId, matchedUser.id);
+        const connectionStatus = conn?.status || 'none';
+        const parsedInterests = parseInterestList(matchedUser.interests);
+        matchedUsers.set(matchedUser.id, {
+          id: matchedUser.id,
+          userId: matchedUser.id,
+          displayName: matchedUser.display_name,
+          contactName: String(c.name || matchedUser.display_name).trim(),
+          contactLabel: String(c.name || matchedUser.display_name).trim(),
+          matchedVia,
+          matchedValue,
+          source: c.source || 'device',
+          photoURL: matchedUser.photo_url || undefined,
+          role: matchedUser.role,
+          specialty: matchedUser.specialty || undefined,
+          address: String(matchedUser.address || matchedUser.facility || '').trim(),
+          interests: parsedInterests.length > 0 ? parsedInterests : parseInterestList(matchedUser.specialty),
+          isOnline: onlineSet.has(matchedUser.id),
+          connectionId: conn?.id || null,
+          connectionStatus,
+          isConnected: connectionStatus === 'accepted',
+          initiatedByMe: conn ? conn.initiated_by === ownerUserId : false
+        });
+      }
+    } else {
+      unmatched.push({
+        id: c.id,
+        name: c.name,
+        phones: c.phones,
+        emails: c.emails,
+        source: c.source || 'device',
+        updatedAt: c.updatedAt
       });
     }
   }
 
-  res.json({
+  return {
     matches: Array.from(matchedUsers.values()),
-    totalChecked: rawContacts.length
+    unmatched,
+    totalChecked: contacts.length
+  };
+}
+
+function loadOwnerSyncedContactsAndMatch(ownerUserId: string) {
+  const rows = db
+    .prepare(`
+      SELECT id, name, emails_json, phones_json, source, photo_url, updated_at
+      FROM user_synced_contacts
+      WHERE owner_user_id = ?
+      ORDER BY LOWER(name) ASC
+      LIMIT 1000
+    `)
+    .all(ownerUserId) as any[];
+
+  let lastSyncedAt: string | null = null;
+  const parsed = rows.map((r) => {
+    if (r.updated_at && (!lastSyncedAt || String(r.updated_at) > lastSyncedAt)) {
+      lastSyncedAt = String(r.updated_at);
+    }
+    let emails: string[] = [];
+    let phones: string[] = [];
+    try { emails = JSON.parse(r.emails_json || '[]'); } catch {}
+    try { phones = JSON.parse(r.phones_json || '[]'); } catch {}
+    return {
+      id: String(r.id),
+      name: String(r.name),
+      emails: Array.isArray(emails) ? emails : [],
+      phones: Array.isArray(phones) ? phones : [],
+      source: String(r.source || 'device'),
+      photoUrl: r.photo_url ? String(r.photo_url) : undefined,
+      updatedAt: r.updated_at ? String(r.updated_at) : undefined
+    };
+  });
+
+  const resolved = resolveContactsAgainstDirectory(ownerUserId, parsed);
+  return {
+    ...resolved,
+    totalSaved: parsed.length,
+    lastSyncedAt
+  };
+}
+
+function upsertOwnerSyncedContacts(ownerUserId: string, inputs: NormalizedContactInput[]): number {
+  if (inputs.length === 0) return 0;
+  const nowIso = new Date().toISOString();
+  const stmt = db.prepare(`
+    INSERT INTO user_synced_contacts (id, owner_user_id, dedupe_key, name, emails_json, phones_json, source, photo_url, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(owner_user_id, dedupe_key) DO UPDATE SET
+      name = excluded.name,
+      emails_json = excluded.emails_json,
+      phones_json = excluded.phones_json,
+      source = excluded.source,
+      photo_url = CASE WHEN excluded.photo_url != '' THEN excluded.photo_url ELSE user_synced_contacts.photo_url END,
+      updated_at = excluded.updated_at
+  `);
+  const tx = db.transaction((list: NormalizedContactInput[]) => {
+    for (const c of list) {
+      const contactId = `cnt_${crypto.createHash('sha256').update(`${ownerUserId}:${c.dedupeKey}`).digest('hex').slice(0, 20)}`;
+      stmt.run(
+        contactId,
+        ownerUserId,
+        c.dedupeKey,
+        c.name,
+        JSON.stringify(c.emails),
+        JSON.stringify(c.phones),
+        c.source,
+        c.photoUrl,
+        nowIso,
+        nowIso
+      );
+    }
+  });
+  tx(inputs);
+  return inputs.length;
+}
+
+app.get('/api/comm/contacts', requireNonGuest, (req: AuthedRequest, res) => {
+  const result = loadOwnerSyncedContactsAndMatch(req.user!.id);
+  res.json(result);
+});
+
+app.post('/api/comm/contacts/sync', requireNonGuest, (req: AuthedRequest, res) => {
+  const rawContacts = Array.isArray(req.body?.contacts) ? req.body.contacts : [];
+  if (rawContacts.length === 0) {
+    return res.json(loadOwnerSyncedContactsAndMatch(req.user!.id));
+  }
+  const normalized = sanitizeContactInputList(rawContacts);
+  const upsertedCount = upsertOwnerSyncedContacts(req.user!.id, normalized);
+  const result = loadOwnerSyncedContactsAndMatch(req.user!.id);
+  res.json({
+    ...result,
+    upsertedCount,
+    totalChecked: normalized.length
+  });
+});
+
+app.delete('/api/comm/contacts', requireNonGuest, (req: AuthedRequest, res) => {
+  const info = db.prepare('DELETE FROM user_synced_contacts WHERE owner_user_id = ?').run(req.user!.id);
+  res.json({ success: true, deletedCount: info.changes || 0 });
+});
+
+app.delete('/api/comm/contacts/:contactId', requireNonGuest, (req: AuthedRequest, res) => {
+  const contactId = String(req.params.contactId || '').trim().slice(0, 64);
+  if (!contactId) {
+    return res.status(400).json({ error: 'Invalid contact ID.' });
+  }
+  const info = db
+    .prepare('DELETE FROM user_synced_contacts WHERE id = ? AND owner_user_id = ?')
+    .run(contactId, req.user!.id);
+  if (!info.changes) {
+    return res.status(404).json({ error: 'Contact not found.' });
+  }
+  res.json({ success: true, deletedId: contactId });
+});
+
+app.post('/api/comm/contacts/match', requireNonGuest, (req: AuthedRequest, res) => {
+  const rawContacts = Array.isArray(req.body?.contacts) ? req.body.contacts : [];
+  if (rawContacts.length === 0) {
+    return res.json({ matches: [], unmatched: [], totalChecked: 0, totalSaved: 0, lastSyncedAt: null });
+  }
+  const normalized = sanitizeContactInputList(rawContacts);
+  const shouldPersist = req.body?.persist !== false;
+  if (shouldPersist && normalized.length > 0) {
+    upsertOwnerSyncedContacts(req.user!.id, normalized);
+    const full = loadOwnerSyncedContactsAndMatch(req.user!.id);
+    return res.json({
+      ...full,
+      totalChecked: normalized.length
+    });
+  }
+  const resolved = resolveContactsAgainstDirectory(req.user!.id, normalized);
+  return res.json({
+    ...resolved,
+    totalSaved: 0,
+    lastSyncedAt: null
   });
 });
 

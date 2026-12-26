@@ -435,11 +435,11 @@ export const BrowserPagePane: React.FC<BrowserPagePaneProps> = ({
       className={`flex flex-col h-full min-h-0 min-w-0 max-w-full overflow-x-hidden ${
         effectiveContrast
           ? 'bg-white dark:bg-black text-black dark:text-white'
-          : 'bg-white dark:bg-[#0b111e] text-slate-900 dark:text-slate-100'
+          : 'bg-white/65 dark:bg-slate-950/45 backdrop-blur-md text-slate-900 dark:text-slate-100'
       }`}
     >
       {/* Flat Browser Navigation + Omnibox Address Bar */}
-      <div className="relative flex items-center gap-1.5 px-2.5 sm:px-4 py-2 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0d1526] shrink-0 max-w-full">
+      <div className="relative flex items-center gap-1.5 px-2.5 sm:px-4 py-2 border-b border-slate-200/80 dark:border-white/[0.1] bg-white/80 dark:bg-slate-950/60 backdrop-blur-md shrink-0 max-w-full">
         <button
           type="button"
           disabled={navIndex <= 0}
@@ -490,7 +490,7 @@ export const BrowserPagePane: React.FC<BrowserPagePaneProps> = ({
 
         {/* Address Bar accepting URLs or search queries */}
         <form onSubmit={handleAddressSubmit} className="flex-1 min-w-0 flex items-center">
-          <div className="w-full h-9 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 focus-within:border-[#1d6ef5] focus-within:ring-2 focus-within:ring-[#1d6ef5]/20 px-2.5 flex items-center gap-2 transition-colors min-w-0">
+          <div className="w-full h-9 rounded-lg border border-slate-300/90 dark:border-slate-700 bg-white/85 dark:bg-slate-900/75 focus-within:border-teal-600 focus-within:ring-2 focus-within:ring-teal-500/20 px-2.5 flex items-center gap-2 transition-colors min-w-0">
             <button
               type="button"
               onClick={() => setShowShieldPopover((v) => !v)}
@@ -533,7 +533,7 @@ export const BrowserPagePane: React.FC<BrowserPagePaneProps> = ({
             title={isSplitActive ? 'Exit split screen' : 'Open split screen'}
             className={`p-1.5 rounded-lg cursor-pointer shrink-0 hidden md:inline-flex ${
               isSplitActive
-                ? 'bg-[#1d6ef5] text-white'
+                ? 'bg-teal-700 text-white'
                 : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
             }`}
           >
@@ -600,9 +600,9 @@ export const BrowserPagePane: React.FC<BrowserPagePaneProps> = ({
       </div>
 
       {/* Flat Action & Accessibility Magnifier Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-5 py-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-[#0a1222] text-xs shrink-0 max-w-full">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-5 py-2 border-b border-slate-200/80 dark:border-white/[0.08] bg-white/55 dark:bg-slate-950/35 text-xs shrink-0 max-w-full">
         <div className="flex items-center gap-2 min-w-0">
-          <Globe size={13} className="text-[#1d6ef5] shrink-0" />
+          <Globe size={13} className="text-teal-700 dark:text-teal-400 shrink-0" />
           <span className="font-medium text-slate-700 dark:text-slate-200 truncate max-w-[160px] sm:max-w-[240px]">
             {page?.domain || tab.domain || 'Browser'}
           </span>
@@ -636,7 +636,7 @@ export const BrowserPagePane: React.FC<BrowserPagePaneProps> = ({
               disabled={effectiveZoom >= ZOOM_STEPS[ZOOM_STEPS.length - 1]}
               aria-label="Magnify text"
               title="Magnify text for easier reading"
-              className="p-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 cursor-pointer text-[#1d6ef5] dark:text-sky-400"
+              className="p-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 cursor-pointer text-teal-700 dark:text-teal-400"
             >
               <ZoomIn size={13} />
             </button>
@@ -664,7 +664,7 @@ export const BrowserPagePane: React.FC<BrowserPagePaneProps> = ({
             aria-label="Find on page"
             className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border cursor-pointer transition-colors ${
               findOpen
-                ? 'bg-[#1d6ef5] text-white border-[#1d6ef5]'
+                ? 'bg-teal-700 text-white border-teal-700'
                 : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
             }`}
           >
@@ -710,7 +710,7 @@ export const BrowserPagePane: React.FC<BrowserPagePaneProps> = ({
             }
             className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
           >
-            {isBookmarked ? <BookmarkCheck size={13} className="text-blue-500" /> : <Bookmark size={13} />}
+            {isBookmarked ? <BookmarkCheck size={13} className="text-teal-700 dark:text-teal-400" /> : <Bookmark size={13} />}
           </button>
 
           <button
@@ -742,7 +742,7 @@ export const BrowserPagePane: React.FC<BrowserPagePaneProps> = ({
                 excerpt: (page?.paragraphs || [tab.snippet || '']).slice(0, 6).join('\n\n'),
               })
             }
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#1d6ef5] hover:bg-[#1759c8] text-white font-medium cursor-pointer"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-600 text-white font-medium cursor-pointer"
           >
             <Sparkles size={12} />
             <span>Ask AI</span>
@@ -815,7 +815,7 @@ export const BrowserPagePane: React.FC<BrowserPagePaneProps> = ({
                   href={securityReport.cleanedUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 text-sm font-medium text-[#1d6ef5] dark:text-[#7ab7ff] hover:underline"
+                  className="inline-flex items-center gap-1.5 text-sm font-medium text-teal-700 dark:text-teal-400 hover:underline"
                 >
                   Open original website externally <ExternalLink size={14} />
                 </a>
@@ -923,10 +923,10 @@ export const BrowserPagePane: React.FC<BrowserPagePaneProps> = ({
                             isHistoryNavRef.current = false;
                             onNavigateInTab(tab.id, link.url, link.title);
                           }}
-                          className="w-full text-left p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-[#1d6ef5] hover:bg-blue-50/40 dark:hover:bg-sky-500/10 transition-colors cursor-pointer min-w-0"
+                          className="w-full text-left p-2.5 rounded-lg border border-slate-200/85 dark:border-slate-800 bg-white/75 dark:bg-slate-900/60 hover:border-teal-600 hover:bg-teal-50/40 dark:hover:bg-teal-500/10 transition-colors cursor-pointer min-w-0"
                         >
                           <p
-                            className="font-medium text-[#0b5ed7] dark:text-[#7ab7ff] break-words leading-snug"
+                            className="font-medium text-teal-800 dark:text-teal-300 break-words leading-snug"
                             style={{ fontSize: `${Math.max(13, scaledBodyPx - 2)}px` }}
                           >
                             {link.title}

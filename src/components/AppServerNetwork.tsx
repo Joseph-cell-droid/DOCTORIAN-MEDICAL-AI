@@ -25,8 +25,18 @@ import {
   isDeviceContactPickerSupported,
   pickDeviceContacts,
   parseVcardContacts,
+  parseCsvContacts,
   fetchGoogleContactsWithToken,
-  type DetectedContact
+  tryAutoSyncNativeDeviceContacts,
+  isNativeContactsBridgeAvailable,
+  getContactAutoSyncPreference,
+  setContactAutoSyncPreference,
+  isContactSyncBannerDismissed,
+  dismissContactSyncBanner,
+  buildContactInviteMessage,
+  type DetectedContact,
+  type MatchedRegisteredContact,
+  type UnmatchedContactItem
 } from '../utils/contactsDetector';
 import { triggerDoctorMentorCallAlarm } from '../utils/doctorMentorAlarmEngine';
 import { useArduinoContext } from '../ArduinoContext';
@@ -202,27 +212,21 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
   const [addMemberUserId, setAddMemberUserId] = useState('');
   const [memberActionBusyId, setMemberActionBusyId] = useState<string | null>(null);
 
-  // Device & Gmail Contacts Detection State
-  const [detectedContactsLoading, setDetectedContactsLoading] = useState<'device' | 'vcf' | 'gmail' | null>(null);
-  const [matchedContactUsers, setMatchedContactUsers] = useState<
-    Array<{
-      userId: string;
-      displayName: string;
-      role: string;
-      photoURL?: string | null;
-      address?: string | null;
-      interests?: string[];
-      isOnline?: boolean;
-      matchedVia: 'email' | 'phone';
-      matchedValue: string;
-      contactName?: string;
-      connectionStatus?: string;
-      connectionId?: string | null;
-    }>
-  >([]);
-  const [unmatchedContacts, setUnmatchedContacts] = useState<Array<{ name: string; phones: string[]; emails: string[] }>>([]);
+  // Device & Gmail Contacts Detection State (strictly scoped per logged-in account)
+  const [detectedContactsLoading, setDetectedContactsLoading] = useState<'device' | 'vcf' | 'csv' | 'gmail' | 'manual' | null>(null);
+  const [matchedContactUsers, setMatchedContactUsers] = useState<MatchedRegisteredContact[]>([]);
+  const [unmatchedContacts, setUnmatchedContacts] = useState<UnmatchedContactItem[]>([]);
+  const [syncedContactsTotal, setSyncedContactsTotal] = useState<number>(0);
+  const [lastContactsSyncAt, setLastContactsSyncAt] = useState<string | null>(null);
+  const [autoSyncContactsEnabled, setAutoSyncContactsEnabled] = useState<boolean>(() =>
+    getContactAutoSyncPreference(currentUser?.id || '')
+  );
+  const [syncBannerDismissed, setSyncBannerDismissed] = useState<boolean>(() =>
+    isContactSyncBannerDismissed(currentUser?.id || '')
+  );
   const [contactsNotice, setContactsNotice] = useState<string | null>(null);
   const [gmailContactsConnected, setGmailContactsConnected] = useState<boolean>(() => Boolean(getGoogleContactsAccessToken()));
+  const autoSyncedForAccountRef = useRef<string>('');
 
   // Friend Request Note & Loading
   const [requestNoteMap, setRequestNoteMap] = useState<Record<string, string>>({});
@@ -892,26 +896,103 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
     }
   };
 
+  const applySyncedContactsResponse = useCallback(
+    (res: {
+      matches?: MatchedRegisteredContact[];
+      unmatched?: UnmatchedContactItem[];
+      totalSaved?: number;
+      lastSyncedAt?: string | null;
+    }) => {
+      setMatchedContactUsers(Array.isArray(res.matches) ? res.matches : []);
+      setUnmatchedContacts(Array.isArray(res.unmatched) ? res.unmatched : []);
+      if (typeof res.totalSaved === 'number') setSyncedContactsTotal(res.totalSaved);
+      if (res.lastSyncedAt !== undefined) setLastContactsSyncAt(res.lastSyncedAt || null);
+    },
+    []
+  );
+
+  // Automatically load & re-sync persisted device contacts for each account logged in
+  useEffect(() => {
+    const uid = currentUser?.id || '';
+    if (!uid || isGuestOrLoggedOut) {
+      setMatchedContactUsers([]);
+      setUnmatchedContacts([]);
+      setSyncedContactsTotal(0);
+      setLastContactsSyncAt(null);
+      autoSyncedForAccountRef.current = '';
+      return;
+    }
+
+    const pref = getContactAutoSyncPreference(uid);
+    setAutoSyncContactsEnabled(pref);
+    setSyncBannerDismissed(isContactSyncBannerDismissed(uid));
+
+    let cancelled = false;
+    // Clear previous account data immediately on account switch
+    setMatchedContactUsers([]);
+    setUnmatchedContacts([]);
+    setSyncedContactsTotal(0);
+    setLastContactsSyncAt(null);
+    setContactsNotice(null);
+
+    const runInitialAccountContactSync = async () => {
+      try {
+        const saved = await api.comm.getSyncedContacts();
+        if (cancelled) return;
+        applySyncedContactsResponse(saved);
+      } catch {
+        // Offline or server unavailable; keep empty gracefully
+      }
+
+      if (!pref || autoSyncedForAccountRef.current === uid) return;
+      autoSyncedForAccountRef.current = uid;
+
+      // On native Android/iOS builds with Capacitor Contacts bridge, silently auto-upload granted contacts
+      if (isNativeContactsBridgeAvailable()) {
+        try {
+          const nativeContacts = await tryAutoSyncNativeDeviceContacts(false);
+          if (!cancelled && nativeContacts && nativeContacts.length > 0) {
+            const synced = await api.comm.syncContacts(nativeContacts);
+            if (!cancelled) {
+              applySyncedContactsResponse(synced);
+              onShowToast?.(
+                `Synced ${nativeContacts.length} device contact(s) for ${currentUser?.displayName || 'your account'}.`,
+                'success'
+              );
+            }
+          }
+        } catch {}
+      }
+    };
+
+    void runInitialAccountContactSync();
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser?.id, isGuestOrLoggedOut, applySyncedContactsResponse, onShowToast, currentUser?.displayName]);
+
   const runContactMatch = async (detected: DetectedContact[], sourceLabel: string) => {
     if (detected.length === 0) {
       setContactsNotice(`No contacts with phone numbers or emails were found from ${sourceLabel}.`);
       return;
     }
-    const res = await api.comm.matchContacts(detected);
-    setMatchedContactUsers(res.matches || []);
-    setUnmatchedContacts(res.unmatched || []);
-    const msg = `Scanned ${res.totalChecked} contact(s) from ${sourceLabel}: ${res.matches.length} registered on Doctorian.`;
+    const res = await api.comm.syncContacts(detected);
+    applySyncedContactsResponse(res);
+    const msg = `Synced ${res.totalChecked} contact(s) from ${sourceLabel} · ${res.matches.length} found on Doctorian.`;
     setContactsNotice(msg);
     onShowToast?.(msg, res.matches.length > 0 ? 'success' : 'info');
   };
 
   const handleDetectDeviceContacts = async () => {
     if (isGuestOrLoggedOut) {
-      onShowToast?.('Sign in with a registered account to match contacts.', 'info');
+      onShowToast?.('Sign in with a registered account to sync contacts.', 'info');
       return;
     }
-    if (!isDeviceContactPickerSupported()) {
-      setContactsNotice('Direct Contact Picker is available on supported mobile browsers. Click "Import .VCF" to load exported contacts.');
+    if (!isNativeContactsBridgeAvailable() && !isDeviceContactPickerSupported()) {
+      setContactsNotice(
+        'Direct phonebook picker is available on supported mobile browsers. Import a .VCF or .CSV file, or sync Google Contacts instead.'
+      );
+      setOverlaySheet('contacts');
       return;
     }
     setDetectedContactsLoading('device');
@@ -922,7 +1003,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
     } catch (err: any) {
       if (err?.name !== 'AbortError') {
         setContactsNotice(err?.message || 'Could not read device contacts.');
-        onShowToast?.(err?.message || 'Device contacts read cancelled or unavailable.', 'error');
+        onShowToast?.(err?.message || 'Device contacts sync cancelled or unavailable.', 'error');
       }
     } finally {
       setDetectedContactsLoading(null);
@@ -934,7 +1015,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
     e.target.value = '';
     if (!file) return;
     if (isGuestOrLoggedOut) {
-      onShowToast?.('Sign in with a registered account to match contacts.', 'info');
+      onShowToast?.('Sign in with a registered account to sync contacts.', 'info');
       return;
     }
     setDetectedContactsLoading('vcf');
@@ -951,9 +1032,97 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
     }
   };
 
+  const handleImportCsvFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (isGuestOrLoggedOut) {
+      onShowToast?.('Sign in with a registered account to sync contacts.', 'info');
+      return;
+    }
+    setDetectedContactsLoading('csv');
+    setContactsNotice(null);
+    try {
+      const text = await file.text();
+      const parsed = parseCsvContacts(text);
+      await runContactMatch(parsed, `CSV (${file.name})`);
+    } catch (err: any) {
+      setContactsNotice(err?.message || 'Failed to parse .csv file.');
+      onShowToast?.(err?.message || 'Invalid CSV contact file.', 'error');
+    } finally {
+      setDetectedContactsLoading(null);
+    }
+  };
+
+  const handleAddManualContact = async (entry: { name: string; phone: string; email: string }) => {
+    if (isGuestOrLoggedOut) return;
+    setDetectedContactsLoading('manual');
+    setContactsNotice(null);
+    try {
+      const contact: DetectedContact = {
+        id: `manual_${Date.now()}`,
+        name: entry.name || entry.email || entry.phone,
+        phones: entry.phone ? [entry.phone] : [],
+        emails: entry.email ? [entry.email.toLowerCase()] : [],
+        source: 'manual'
+      };
+      await runContactMatch([contact], 'Manual entry');
+    } catch (err: any) {
+      setContactsNotice(err?.message || 'Could not save contact.');
+      onShowToast?.(err?.message || 'Could not save contact.', 'error');
+    } finally {
+      setDetectedContactsLoading(null);
+    }
+  };
+
+  const handleClearAllSyncedContacts = async () => {
+    if (isGuestOrLoggedOut) return;
+    try {
+      await api.comm.clearSyncedContacts();
+      setMatchedContactUsers([]);
+      setUnmatchedContacts([]);
+      setSyncedContactsTotal(0);
+      setLastContactsSyncAt(null);
+      setContactsNotice('Cleared all synced contacts for this account.');
+      onShowToast?.('Synced contacts removed for this account.', 'info');
+    } catch (err: any) {
+      onShowToast?.(err?.message || 'Could not clear synced contacts.', 'error');
+    }
+  };
+
+  const handleRemoveSyncedContact = async (contactId: string) => {
+    if (isGuestOrLoggedOut) return;
+    try {
+      await api.comm.deleteSyncedContact(contactId);
+      setUnmatchedContacts((prev) => prev.filter((c) => c.id !== contactId));
+      setSyncedContactsTotal((prev) => Math.max(0, prev - 1));
+    } catch (err: any) {
+      onShowToast?.(err?.message || 'Could not remove contact.', 'error');
+    }
+  };
+
+  const handleToggleAutoSyncContacts = (enabled: boolean) => {
+    setAutoSyncContactsEnabled(enabled);
+    if (currentUser?.id) {
+      setContactAutoSyncPreference(currentUser.id, enabled);
+    }
+    onShowToast?.(
+      enabled
+        ? 'Automatic contact sync enabled for this account.'
+        : 'Automatic contact sync paused for this account.',
+      'info'
+    );
+  };
+
+  const handleCopyInviteMessage = (contactName?: string) => {
+    const msg = buildContactInviteMessage(contactName, currentUser?.displayName);
+    void navigator.clipboard.writeText(msg);
+    onShowToast?.('Invite message copied to clipboard.', 'success');
+  };
+
   const handleConnectGoogleContacts = async () => {
     if (isGuestOrLoggedOut) {
-      onShowToast?.('Sign in with a registered account to sync Gmail Contacts.', 'info');
+      onShowToast?.('Sign in with a registered account to sync Google Contacts.', 'info');
       return;
     }
     setDetectedContactsLoading('gmail');
@@ -966,9 +1135,9 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
       }
       setGmailContactsConnected(true);
       const googleContacts = await fetchGoogleContactsWithToken(token);
-      await runContactMatch(googleContacts, 'Gmail Contacts');
+      await runContactMatch(googleContacts, 'Google Contacts');
     } catch (err: any) {
-      const errMsg = err?.message || 'Could not detect Gmail Contacts.';
+      const errMsg = err?.message || 'Could not sync Google Contacts.';
       setContactsNotice(errMsg);
       onShowToast?.(errMsg, 'error');
     } finally {
@@ -1719,19 +1888,19 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
   }, [typingBanner, selectedPeerId, myLocalId]);
 
   return (
-    <div className="w-full min-h-[calc(100dvh-124px)] font-sans flex flex-col bg-[#eae6df] dark:bg-[#0b141a]">
-      <div className="w-full max-w-[1600px] mx-auto px-0 sm:px-3 py-0 sm:py-2.5 flex-1 flex flex-col gap-2">
+    <div className="w-full min-h-[calc(100dvh-124px)] font-sans flex flex-col bg-slate-100 dark:bg-slate-950">
+      <div className="w-full max-w-[1600px] mx-auto px-0 sm:px-3 py-0 sm:py-3 flex-1 flex flex-col gap-2">
         {isGuestOrLoggedOut && (
-          <div className="mx-2 sm:mx-0 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800/60 px-3.5 py-2 flex items-center justify-between gap-2 text-xs">
+          <div className="mx-2 sm:mx-0 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800/60 px-4 py-2.5 flex items-center justify-between gap-2 text-xs">
             <span className="text-amber-900 dark:text-amber-200 flex items-center gap-2">
               <Lock size={14} className="shrink-0" />
-              <span>Sign in to sync your WhatsApp chats, contacts, and calls.</span>
+              <span>Sign in to sync your device contacts, conversations, and calls.</span>
             </span>
             {onNavigate && (
               <button
                 type="button"
                 onClick={() => onNavigate('auth')}
-                className="px-3.5 py-1.5 rounded-full bg-[#008069] hover:bg-[#017561] text-white font-semibold cursor-pointer whitespace-nowrap"
+                className="px-3.5 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white font-medium cursor-pointer whitespace-nowrap"
               >
                 Sign In
               </button>
@@ -1739,9 +1908,9 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
           </div>
         )}
 
-        {/* WHATSAPP WEB 3-PANE DESKTOP / MOBILE WORKSTATION */}
-        <div className="flex-1 flex min-w-0 min-h-[600px] lg:h-[calc(100dvh-132px)] sm:rounded-xl overflow-hidden border-y sm:border border-[#d1d7db] dark:border-[#222e35] bg-white dark:bg-[#111b21] shadow-md">
-          {/* LEFT PANE: WHATSAPP CHATS LIST */}
+        {/* MODERN 3-PANE CLINICAL MESSENGER WORKSPACE */}
+        <div className="flex-1 flex min-w-0 min-h-[600px] lg:h-[calc(100dvh-134px)] sm:rounded-2xl overflow-hidden border-y sm:border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm">
+          {/* LEFT PANE: CONVERSATIONS & CONTACTS */}
           <ChatSidebar
             mobileThreadOpen={mobileThreadOpen}
             isGuestOrLoggedOut={isGuestOrLoggedOut}
@@ -1768,6 +1937,21 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
             wsConnected={wsConnected}
             connectedP2PCount={connectedP2PCount}
             typingThreadKeys={typingThreadKeys}
+            syncedContactsCount={syncedContactsTotal}
+            lastContactsSyncAt={lastContactsSyncAt}
+            matchedContactUsers={matchedContactUsers}
+            unmatchedContacts={unmatchedContacts}
+            autoSyncEnabled={autoSyncContactsEnabled}
+            contactsSyncBusy={detectedContactsLoading !== null}
+            showSyncBanner={!isGuestOrLoggedOut && autoSyncContactsEnabled && !syncBannerDismissed && syncedContactsTotal === 0}
+            onDismissSyncBanner={() => {
+              setSyncBannerDismissed(true);
+              if (currentUser?.id) dismissContactSyncBanner(currentUser.id);
+            }}
+            onQuickSyncDeviceContacts={() => void handleDetectDeviceContacts()}
+            onSendFriendRequest={(userId) => void handleSendFriendRequest(userId)}
+            onAcceptRequest={(connId) => void handleAcceptRequest(connId)}
+            onCopyInviteMessage={handleCopyInviteMessage}
             onSelectThread={(id, tKey) => {
               setSelectedPeerId(id);
               markThreadAsRead(tKey);
@@ -1784,9 +1968,9 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
             }}
           />
 
-          {/* CENTER PANE: ACTIVE WHATSAPP CHAT */}
+          {/* CENTER PANE: ACTIVE CONVERSATION */}
           <section
-            className={`flex-1 flex flex-col relative min-w-0 min-h-0 bg-[#efeae2] dark:bg-[#0b141a] ${
+            className={`flex-1 flex flex-col relative min-w-0 min-h-0 bg-slate-50 dark:bg-slate-950 ${
               !mobileThreadOpen ? 'hidden lg:flex' : 'flex'
             }`}
           >
@@ -2221,17 +2405,17 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                 )}
               </>
             ) : (
-              <div className="flex-1 flex flex-col items-center justify-center p-8 text-center bg-[#f0f2f5] dark:bg-[#222e35] border-b-[6px] border-[#00a884] space-y-5 relative">
-                <div className="w-24 h-24 rounded-full bg-[#e9edef] dark:bg-[#2a3942] text-[#00a884] flex items-center justify-center shadow-inner">
-                  <MessageSquare size={42} />
+              <div className="flex-1 flex flex-col items-center justify-center p-8 text-center bg-slate-50 dark:bg-slate-950 space-y-5 relative">
+                <div className="w-20 h-20 rounded-2xl bg-teal-50 dark:bg-teal-950/60 border border-teal-200/70 dark:border-teal-900/60 text-teal-600 dark:text-teal-400 flex items-center justify-center">
+                  <MessageSquare size={36} />
                 </div>
                 <div className="space-y-2 max-w-md">
-                  <h2 className="text-2xl font-light text-[#41525d] dark:text-[#e9edef] tracking-tight">
-                    WhatsApp Daily Chat
+                  <h2 className="text-2xl font-semibold text-slate-900 dark:text-slate-100 tracking-tight">
+                    Doctorian Care Messenger
                   </h2>
-                  <p className="text-[13px] text-[#667781] dark:text-[#8696a0] leading-relaxed">
-                    Send and receive messages, voice notes, photos, polls, and make crisp HD voice or video calls with
-                    your care network and contacts.
+                  <p className="text-[13.5px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                    Connect with patients, clinicians, and family contacts using secure messages, voice notes, polls,
+                    and HD audio or video calls.
                   </p>
                 </div>
                 {!isGuestOrLoggedOut && (
@@ -2239,15 +2423,15 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                     <button
                       type="button"
                       onClick={() => setOverlaySheet('contacts')}
-                      className="px-4 py-2 rounded-full bg-white dark:bg-[#2a3942] border border-[#d1d7db] dark:border-[#3b4a54] text-xs font-semibold text-[#111b21] dark:text-[#e9edef] inline-flex items-center gap-1.5 cursor-pointer hover:border-[#00a884]"
+                      className="px-4 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-800 dark:text-slate-100 inline-flex items-center gap-1.5 cursor-pointer hover:border-teal-500 transition-colors"
                     >
-                      <UserPlus size={14} className="text-[#00a884]" />
-                      <span>Contacts</span>
+                      <UserPlus size={14} className="text-teal-600 dark:text-teal-400" />
+                      <span>{syncedContactsTotal > 0 ? `Contacts (${syncedContactsTotal})` : 'Sync Contacts'}</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setIsNewGroupOpen(true)}
-                      className="px-5 py-2 rounded-full bg-[#008069] hover:bg-[#017561] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shadow-sm"
+                      className="px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                     >
                       <Plus size={14} />
                       <span>New Group</span>
@@ -2258,16 +2442,16 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                         setInspectorTab('network');
                         setInspectorOpen(true);
                       }}
-                      className="px-4 py-2 rounded-full bg-white dark:bg-[#2a3942] border border-[#d1d7db] dark:border-[#3b4a54] text-xs font-semibold text-[#111b21] dark:text-[#e9edef] inline-flex items-center gap-1.5 cursor-pointer hover:border-[#00a884]"
+                      className="px-4 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-800 dark:text-slate-100 inline-flex items-center gap-1.5 cursor-pointer hover:border-teal-500 transition-colors"
                     >
-                      <PanelRight size={14} className="text-[#00a884]" />
-                      <span>Offline Sync &amp; P2P</span>
+                      <PanelRight size={14} className="text-teal-600 dark:text-teal-400" />
+                      <span>Sync &amp; Nearby</span>
                     </button>
                   </div>
                 )}
-                <div className="absolute bottom-5 flex items-center gap-1.5 text-[11px] text-[#8696a0]">
+                <div className="absolute bottom-6 flex items-center gap-1.5 text-[11.5px] text-slate-400 dark:text-slate-500">
                   <Lock size={12} />
-                  <span>Your personal messages are end-to-end encrypted</span>
+                  <span>Private conversations scoped strictly to your signed-in account</span>
                 </div>
               </div>
             )}
@@ -2303,6 +2487,11 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
             p2pAnswerCode={p2pAnswerCode}
             p2pRemoteAnswerInput={p2pRemoteAnswerInput}
             p2pBusy={p2pBusy}
+            syncedContactsCount={syncedContactsTotal}
+            lastContactsSyncAt={lastContactsSyncAt}
+            autoSyncContactsEnabled={autoSyncContactsEnabled}
+            onToggleAutoSyncContacts={handleToggleAutoSyncContacts}
+            onOpenContactsManager={() => setOverlaySheet('contacts')}
             onCopyInvite={() => {
               const shareCode = selectedRoom
                 ? `Doctorian Group: ${selectedRoom.name} (${selectedRoom.channel})`
@@ -2395,12 +2584,21 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
         overlaySheet={overlaySheet}
         onCloseOverlay={() => setOverlaySheet('none')}
         isGuestOrLoggedOut={isGuestOrLoggedOut}
+        myDisplayName={currentUser?.displayName}
         summary={summary}
         contactsSearch={contactsSearch}
         onContactsSearchChange={setContactsSearch}
         detectedContactsLoading={detectedContactsLoading}
         gmailContactsConnected={gmailContactsConnected}
         contactsNotice={contactsNotice}
+        syncedContactsTotal={syncedContactsTotal}
+        lastContactsSyncAt={lastContactsSyncAt}
+        autoSyncContactsEnabled={autoSyncContactsEnabled}
+        onToggleAutoSyncContacts={handleToggleAutoSyncContacts}
+        onClearAllSyncedContacts={() => void handleClearAllSyncedContacts()}
+        onRemoveSyncedContact={(contactId) => void handleRemoveSyncedContact(contactId)}
+        onAddManualContact={handleAddManualContact}
+        onCopyInviteMessage={handleCopyInviteMessage}
         matchedContactUsers={matchedContactUsers}
         unmatchedContacts={unmatchedContacts}
         filteredDirectory={filteredDirectory}
@@ -2409,6 +2607,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
         memberActionBusyId={memberActionBusyId}
         onDetectDeviceContacts={() => void handleDetectDeviceContacts()}
         onImportVcfFile={(e) => void handleImportVcfFile(e)}
+        onImportCsvFile={(e) => void handleImportCsvFile(e)}
         onConnectGoogleContacts={() => void handleConnectGoogleContacts()}
         onSelectPeerFromModal={(userId) => {
           setSelectedPeerId(userId);

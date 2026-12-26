@@ -391,7 +391,7 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = React.memo(({
             ref={progressBarRef}
             aria-hidden="true"
             style={{ transform: 'scaleX(0)', transformOrigin: 'left center' }}
-            className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] bg-gradient-to-r from-sky-500 via-cyan-400 to-indigo-500 opacity-85 transition-transform duration-75 ease-out will-change-transform"
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] bg-teal-600 dark:bg-teal-400 opacity-85 transition-transform duration-75 ease-out will-change-transform"
           />
 
           {/* ZONE 1: Brand Wordmark + Modern Animated Upper Tab Rail */}
@@ -482,18 +482,12 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = React.memo(({
             }`}
           >
             <span className="inline-flex items-center gap-1.5">
-              <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
-                <span
-                  className={`absolute inline-flex h-full w-full rounded-full opacity-75 animate-ping ${
-                    isSensorConnected ? 'bg-rose-400' : 'bg-emerald-400'
-                  }`}
-                />
-                <span
-                  className={`relative inline-flex rounded-full h-2 w-2 ${
-                    isSensorConnected ? 'bg-rose-500' : 'bg-emerald-500'
-                  }`}
-                />
-              </span>
+              <span
+                aria-hidden="true"
+                className={`inline-flex rounded-full h-2 w-2 shrink-0 ${
+                  isSensorConnected ? 'bg-rose-500' : 'bg-emerald-500'
+                }`}
+              />
               <HeartPulse
                 size={13.5}
                 strokeWidth={1.9}

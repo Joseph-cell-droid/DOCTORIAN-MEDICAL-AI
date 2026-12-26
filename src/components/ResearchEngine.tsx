@@ -34,7 +34,6 @@ import {
   Zap,
   CloudOff,
   Cloud,
-  Palette,
   Dices,
   ArrowRight,
   Flame,
@@ -48,7 +47,11 @@ import {
   ZoomIn,
   ZoomOut,
   Contrast,
-  Eye
+  Eye,
+  Calculator,
+  Download,
+  History,
+  SlidersHorizontal
 } from 'lucide-react';
 import { api } from '../api';
 import { applyVoiceCalibration, speechEngine } from '../utils/speechEngine';
@@ -95,20 +98,14 @@ const LocalAISetupWizard = React.lazy(() =>
   import('./LocalAISetupWizard').then((m) => ({ default: m.LocalAISetupWizard }))
 );
 
-import searchHubBackdrop from '../assets/images/search_hub_calm_backdrop_1797873227429.jpg';
-import oceanHorizonBackdrop from '../assets/images/bg_ocean_horizon_1797278776324.jpg';
-import alpineSunriseBackdrop from '../assets/images/bg_alpine_sunrise_1797278774827.jpg';
-import forestLakeBackdrop from '../assets/images/bg_forest_lake_1797278775722.jpg';
+import { evaluateInstantSearchTool, formatSearchBriefMarkdown } from '../utils/quickSearchTools';
 
 // Preserve shared exports for other modules importing from ResearchEngine
 export type { UnifiedMedicalItem } from '../data/medicalSearchCatalog';
 export { UNIFIED_MEDICAL_DATABASE } from '../data/medicalSearchCatalog';
 
-const BACKDROP_STORAGE_KEY = 'doctorian_search_backdrop_v2';
-const ADAPTIVE_BG_STORAGE_KEY = 'doctorian_search_adaptive_bg_v1';
 const CUSTOM_SITES_STORAGE_KEY = 'doctorian_search_quick_sites_v1';
-
-type BackdropPresetId = 'alpine' | 'ocean' | 'forest' | 'twilight' | 'minimal';
+const COMPACT_RESULTS_STORAGE_KEY = 'doctorian_search_compact_v1';
 
 interface QuickSiteEntry {
   id: string;
@@ -129,17 +126,11 @@ const DEFAULT_QUICK_SITES: QuickSiteEntry[] = [
   { id: 'site-bing', name: 'Bing', url: 'https://www.bing.com', brand: 'bing' },
 ];
 
-const BACKDROP_PRESETS: Array<{
-  id: BackdropPresetId;
-  label: string;
-  image?: string;
-  isLightSurface: boolean;
-}> = [
-  { id: 'alpine', label: 'Alpine Sunrise Lake', image: alpineSunriseBackdrop, isLightSurface: false },
-  { id: 'ocean', label: 'Ocean Horizon', image: oceanHorizonBackdrop, isLightSurface: false },
-  { id: 'forest', label: 'Misty Forest Lake', image: forestLakeBackdrop, isLightSurface: false },
-  { id: 'twilight', label: 'Twilight Horizon', image: searchHubBackdrop, isLightSurface: false },
-  { id: 'minimal', label: 'Clean Minimal', isLightSurface: true },
+const SEARCH_OPERATORS: Array<{ label: string; token: string; hint: string }> = [
+  { label: 'WHO', token: 'site:who.int ', hint: 'Search World Health Organization' },
+  { label: 'PubMed', token: 'site:pubmed.ncbi.nlm.nih.gov ', hint: 'Search peer-reviewed papers' },
+  { label: 'PDF', token: 'filetype:pdf ', hint: 'Find downloadable PDF documents' },
+  { label: 'Define', token: 'define: ', hint: 'Instant dictionary definition' },
 ];
 
 type SourceCategoryKey = 'web' | 'news' | 'academic' | 'books_archive' | 'tech' | 'reference' | 'clinical';
@@ -255,23 +246,6 @@ function getSourceLabel(item: SourceItem): string {
   return item.domain;
 }
 
-function getResponsiveScopeGradient(scope: SearchVertical): string {
-  switch (scope) {
-    case 'uganda':
-    case 'who':
-      return 'from-emerald-50/90 via-white/90 to-cyan-50/90 dark:from-[#06181c]/92 dark:via-[#0b1526]/92 dark:to-[#071f24]/92';
-    case 'academic':
-      return 'from-indigo-50/90 via-white/90 to-slate-50/90 dark:from-[#0c1128]/92 dark:via-[#0b1424]/92 dark:to-[#101932]/92';
-    case 'news':
-      return 'from-amber-50/88 via-white/90 to-sky-50/88 dark:from-[#19130b]/92 dark:via-[#0c1424]/92 dark:to-[#0b1829]/92';
-    case 'images':
-    case 'videos':
-      return 'from-slate-100/90 via-white/92 to-sky-50/90 dark:from-[#070b14]/94 dark:via-[#0c1220]/94 dark:to-[#091629]/94';
-    default:
-      return 'from-sky-50/90 via-white/90 to-blue-50/90 dark:from-[#071324]/92 dark:via-[#0b1528]/92 dark:to-[#0c1a30]/92';
-  }
-}
-
 const RealAppLogo: React.FC<{ className?: string }> = ({ className = 'w-9 h-9' }) => (
   <img
     src="/logo.png"
@@ -355,7 +329,7 @@ const QuickSiteIcon: React.FC<{ brand: QuickSiteEntry['brand']; name: string }> 
       );
     default:
       return (
-        <span className="font-display text-lg font-bold text-blue-600 select-none">
+        <span className="font-display text-lg font-bold text-teal-700 dark:text-teal-400 select-none">
           {name.slice(0, 2).toUpperCase()}
         </span>
       );
@@ -513,18 +487,22 @@ const SearchTurnArticle = React.memo<{
   onAskAssistant: (query: string) => void;
   onLoadMore: (turnId: string) => void;
   onOpenDictionaries?: () => void;
-}>(({ turn, isLast, isSearching, copiedTurnId, speakingTurnId, zoomPercent, highContrast, latestTurnRef, onOpenUrl, onRetry, onCopy, onSpeakToggle, onAskAssistant, onLoadMore, onOpenDictionaries }) => {
+  compact?: boolean;
+  onExportBrief?: (turn: SearchTurn) => void;
+}>(({ turn, isLast, isSearching, copiedTurnId, speakingTurnId, zoomPercent, highContrast, latestTurnRef, onOpenUrl, onRetry, onCopy, onSpeakToggle, onAskAssistant, onLoadMore, onOpenDictionaries, compact = false, onExportBrief }) => {
   const isTurnLoading = isLast && isSearching && !turn.answer && turn.images.length === 0 && !turn.error;
   const isTurnSpeaking = speakingTurnId === turn.id;
   const bodyFontPx = Math.round(15.5 * (zoomPercent / 100) * 10) / 10;
-  const titleFontPx = Math.round(22 * (zoomPercent / 100));
+  const titleFontPx = Math.round((compact ? 19 : 22) * (zoomPercent / 100));
   return (
     <article
       ref={isLast ? latestTurnRef : undefined}
-      className={`w-full max-w-full min-w-0 overflow-hidden rounded-xl border p-4 sm:p-6 break-words [overflow-wrap:anywhere] ${
+      className={`w-full max-w-full min-w-0 overflow-hidden rounded-2xl border break-words [overflow-wrap:anywhere] ${
+        compact ? 'p-3.5 sm:p-4' : 'p-4 sm:p-6'
+      } ${
         highContrast
           ? 'bg-white dark:bg-black border-slate-900 dark:border-white text-black dark:text-white'
-          : 'bg-white dark:bg-[#0d182d] border-slate-200 dark:border-white/[0.1] shadow-sm'
+          : 'bg-white/88 dark:bg-slate-900/78 backdrop-blur-md border-slate-200/80 dark:border-white/[0.1] shadow-sm'
       }`}
     >
       <div className="flex flex-wrap items-baseline justify-between gap-2 mb-4 min-w-0">
@@ -629,7 +607,7 @@ const SearchTurnArticle = React.memo<{
 
       {isTurnLoading && (
         <div className="space-y-3 py-2 max-w-[64ch]" role="status" aria-live="polite">
-          <div className="flex items-center gap-2 text-[13px] text-blue-600 dark:text-sky-400 font-semibold">
+          <div className="flex items-center gap-2 text-[13px] text-teal-700 dark:text-teal-400 font-semibold">
             <Loader2 size={14} className="animate-spin shrink-0" />
             <span>
               {turn.progressStage?.label || 'Searching worldwide web, research papers & references...'}
@@ -717,7 +695,7 @@ const SearchTurnArticle = React.memo<{
           style={{ fontSize: `${bodyFontPx}px` }}
         >
           {turn.isDraftAnswer && isSearching && (
-            <p className="text-xs font-medium text-blue-600 dark:text-sky-400 flex items-center gap-1.5">
+            <p className="text-xs font-medium text-teal-700 dark:text-teal-400 flex items-center gap-1.5">
               <Loader2 size={12} className="animate-spin shrink-0" />
               <span>
                 {turn.progressStage?.label || 'Reading live sources & synthesizing marathon brief...'}
@@ -748,10 +726,20 @@ const SearchTurnArticle = React.memo<{
                 {isTurnSpeaking ? <VolumeX size={13} /> : <Volume2 size={13} />}
                 <span>{isTurnSpeaking ? 'Stop Audio' : 'Read Aloud'}</span>
               </button>
+              {onExportBrief && (
+                <button
+                  type="button"
+                  onClick={() => onExportBrief(turn)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-white/[0.12] bg-white dark:bg-white/[0.05] hover:bg-slate-50 dark:hover:bg-white/[0.1] font-medium transition-colors cursor-pointer"
+                >
+                  <Download size={13} />
+                  <span>Export .md</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => onAskAssistant(turn.query)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#1d6ef5]/25 bg-[#1d6ef5]/8 hover:bg-[#1d6ef5]/15 text-[#1d6ef5] dark:text-sky-300 font-medium transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-teal-600/25 bg-teal-600/10 hover:bg-teal-600/15 text-teal-700 dark:text-teal-300 font-medium transition-colors cursor-pointer"
               >
                 <BookOpen size={13} />
                 <span>More details</span>
@@ -862,7 +850,7 @@ const PrimarySourcesSection = React.memo<{
       className={`mt-6 w-full max-w-full min-w-0 overflow-hidden rounded-xl border p-4 sm:p-6 break-words [overflow-wrap:anywhere] ${
         highContrast
           ? 'bg-white dark:bg-black border-slate-900 dark:border-white text-black dark:text-white'
-          : 'bg-white dark:bg-[#0d182d] border-slate-200 dark:border-white/[0.1] shadow-sm'
+          : 'bg-white/84 dark:bg-slate-900/74 backdrop-blur-md border-slate-200/80 dark:border-white/[0.1] shadow-[0_6px_24px_rgba(15,23,42,0.05)]'
       }`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2 mb-4 min-w-0">
@@ -887,7 +875,7 @@ const PrimarySourcesSection = React.memo<{
               onClick={() => setSelectedCategory(cat.id)}
               className={`px-2.5 py-1 rounded-lg font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                 active
-                  ? 'bg-[#1d6ef5]/12 text-[#1d6ef5] dark:bg-sky-500/20 dark:text-sky-300 font-semibold'
+                  ? 'bg-teal-700/12 text-teal-800 dark:bg-teal-500/20 dark:text-teal-300 font-semibold'
                   : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/[0.06]'
               }`}
             >
@@ -907,7 +895,7 @@ const PrimarySourcesSection = React.memo<{
               value={filterText}
               onChange={(e) => setFilterText(e.target.value)}
               placeholder="Filter loaded sources by title, domain, or keyword..."
-              className="w-full h-8 pl-8 pr-7 rounded-lg bg-slate-50 dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/[0.1] text-xs text-slate-800 dark:text-slate-200 placeholder-slate-400 focus:outline-none focus:border-[#1d6ef5]"
+              className="w-full h-8 pl-8 pr-7 rounded-lg bg-slate-50/90 dark:bg-white/[0.05] border border-slate-200/80 dark:border-white/[0.1] text-xs text-slate-800 dark:text-slate-200 placeholder-slate-400 focus:outline-none focus:border-teal-600"
             />
             {filterText && (
               <button
@@ -924,7 +912,7 @@ const PrimarySourcesSection = React.memo<{
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value as any)}
             aria-label="Sort sources"
-            className="h-8 px-2.5 rounded-lg bg-slate-50 dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/[0.1] text-xs font-medium text-slate-700 dark:text-slate-200 focus:outline-none focus:border-[#1d6ef5] cursor-pointer"
+            className="h-8 px-2.5 rounded-lg bg-slate-50/90 dark:bg-white/[0.05] border border-slate-200/80 dark:border-white/[0.1] text-xs font-medium text-slate-700 dark:text-slate-200 focus:outline-none focus:border-teal-600 cursor-pointer"
           >
             <option value="ranked">Sort: Best Ranked</option>
             <option value="recent">Sort: Most Recent</option>
@@ -1001,7 +989,7 @@ const PrimarySourcesSection = React.memo<{
                       type="button"
                       onClick={() => onOpenUrl(safeHref, src.title, src.snippet)}
                       style={{ fontSize: `${srcTitlePx}px` }}
-                      className="text-left leading-snug font-semibold text-[#0b5ed7] dark:text-[#7ab7ff] hover:underline cursor-pointer break-words [overflow-wrap:anywhere] min-w-0 flex-1"
+                      className="text-left leading-snug font-semibold text-teal-800 dark:text-teal-300 hover:underline cursor-pointer break-words [overflow-wrap:anywhere] min-w-0 flex-1"
                     >
                       {src.title}
                     </button>
@@ -1019,7 +1007,7 @@ const PrimarySourcesSection = React.memo<{
                         type="button"
                         onClick={() => onOpenUrl(safeHref, src.title, src.snippet)}
                         title="Browse page inside Doctorian"
-                        className="px-2 py-0.5 rounded border border-[#1d6ef5]/30 bg-[#1d6ef5]/8 hover:bg-[#1d6ef5]/15 text-[#1d6ef5] dark:text-sky-300 text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                        className="px-2 py-0.5 rounded border border-teal-600/30 bg-teal-600/8 hover:bg-teal-600/15 text-teal-800 dark:text-teal-300 text-[11px] font-semibold cursor-pointer whitespace-nowrap"
                       >
                         Browse
                       </button>
@@ -1035,9 +1023,9 @@ const PrimarySourcesSection = React.memo<{
                         type="button"
                         onClick={() => onToggleBookmark({ title: src.title, url: safeHref, domain: src.domain })}
                         title={isBookmarked ? 'Remove bookmark' : 'Bookmark'}
-                        className="p-1 rounded-md text-slate-400 hover:text-[#1d6ef5] hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
+                        className="p-1 rounded-md text-slate-400 hover:text-teal-700 dark:hover:text-teal-400 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
                       >
-                        <Bookmark size={13} className={isBookmarked ? 'fill-current text-[#1d6ef5]' : ''} />
+                        <Bookmark size={13} className={isBookmarked ? 'fill-current text-teal-700 dark:text-teal-400' : ''} />
                       </button>
                       <a
                         href={safeHref}
@@ -1088,7 +1076,7 @@ const PrimarySourcesSection = React.memo<{
             type="button"
             disabled={isLoadingMore}
             onClick={() => onLoadMore(turnId)}
-            className="inline-flex items-center gap-2 px-4 py-1.5 rounded-lg bg-[#1d6ef5] hover:bg-[#175bd0] disabled:opacity-60 text-white text-[12.5px] font-semibold transition-colors cursor-pointer"
+            className="inline-flex items-center gap-2 px-4 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-600 disabled:opacity-60 text-white text-[12.5px] font-semibold transition-colors cursor-pointer"
           >
             {isLoadingMore ? <Loader2 size={13} className="animate-spin" /> : <Globe size={13} />}
             <span>{isLoadingMore ? 'Crawling more global sources...' : 'Load More World Results'}</span>
@@ -1226,29 +1214,17 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
   const [ollamaOpen, setOllamaOpen] = useState(false);
   const [shieldStatsVersion, setShieldStatsVersion] = useState(0);
 
-  const [backdropId, setBackdropId] = useState<BackdropPresetId>(() => {
-    if (typeof localStorage === 'undefined') return 'alpine';
-    const saved = localStorage.getItem(BACKDROP_STORAGE_KEY) as BackdropPresetId | null;
-    return BACKDROP_PRESETS.some((b) => b.id === saved) && saved ? saved : 'alpine';
+  const [compactResults, setCompactResults] = useState<boolean>(() => {
+    if (typeof localStorage === 'undefined') return false;
+    return localStorage.getItem(COMPACT_RESULTS_STORAGE_KEY) === 'true';
   });
-  const [adaptiveResultsBg, setAdaptiveResultsBg] = useState<boolean>(() => {
-    if (typeof localStorage === 'undefined') return true;
-    return localStorage.getItem(ADAPTIVE_BG_STORAGE_KEY) !== 'false';
-  });
+  const [copiedInstantTool, setCopiedInstantTool] = useState(false);
 
-  const selectBackdrop = (id: BackdropPresetId) => {
-    setBackdropId(id);
-    setShowCustomizeMenu(false);
-    try {
-      localStorage.setItem(BACKDROP_STORAGE_KEY, id);
-    } catch {}
-  };
-
-  const toggleAdaptiveResultsBg = () => {
-    setAdaptiveResultsBg((prev) => {
+  const toggleCompactResults = () => {
+    setCompactResults((prev) => {
       const next = !prev;
       try {
-        localStorage.setItem(ADAPTIVE_BG_STORAGE_KEY, String(next));
+        localStorage.setItem(COMPACT_RESULTS_STORAGE_KEY, String(next));
       } catch {}
       return next;
     });
@@ -2670,7 +2646,66 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
     } catch {}
   };
 
-  const activeBackdrop = BACKDROP_PRESETS.find((b) => b.id === backdropId) || BACKDROP_PRESETS[0];
+  const handleExportSearchBrief = useCallback((turn: SearchTurn) => {
+    const md = formatSearchBriefMarkdown({
+      query: turn.query,
+      answer: turn.answer,
+      sources: turn.sources.map((s) => ({ title: s.title, url: s.url, domain: s.domain })),
+      timestamp: turn.timestamp,
+    });
+    const slug = turn.query
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 48) || 'search-brief';
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `doctorian-brief-${slug}.md`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }, []);
+
+  const instantToolResult = useMemo(
+    () => evaluateInstantSearchTool(queryInput),
+    [queryInput]
+  );
+
+  const recentSearchQueries = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const h of workspace.history) {
+      if (h.kind !== 'search') continue;
+      const clean = String(h.title || '').trim();
+      const key = clean.toLowerCase();
+      if (!clean || seen.has(key)) continue;
+      seen.add(key);
+      list.push(clean);
+      if (list.length >= 4) break;
+    }
+    return list;
+  }, [workspace.history]);
+
+  const handleCopyInstantResult = async () => {
+    if (!instantToolResult) return;
+    try {
+      await navigator.clipboard.writeText(instantToolResult.result);
+      setCopiedInstantTool(true);
+      setTimeout(() => setCopiedInstantTool(false), 1500);
+    } catch {}
+  };
+
+  const insertSearchOperator = (token: string) => {
+    setQueryInput((prev) => {
+      if (prev.includes(token.trim())) return prev;
+      const sep = prev && !prev.endsWith(' ') ? ' ' : '';
+      return `${prev}${sep}${token}`;
+    });
+    heroInputRef.current?.focus();
+  };
 
   const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Tab' && inlineGhostText) {
@@ -2718,7 +2753,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
       >
         {isPredicting && (
           <div className="px-3.5 py-1 text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5 border-b border-slate-100 dark:border-white/[0.06]">
-            <Loader2 size={11} className="animate-spin text-[#1d6ef5]" />
+            <Loader2 size={11} className="animate-spin text-teal-700 dark:text-teal-400" />
             <span>Predicting live searches…</span>
           </div>
         )}
@@ -2745,7 +2780,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
               aria-selected={isSelected}
               className={`w-full px-3 py-2 flex items-center justify-between gap-2 transition-colors ${
                 isSelected
-                  ? 'bg-blue-50 dark:bg-sky-500/20 text-blue-800 dark:text-sky-200'
+                  ? 'bg-teal-50 dark:bg-teal-500/20 text-teal-900 dark:text-teal-200'
                   : 'text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-white/[0.07]'
               }`}
             >
@@ -2764,7 +2799,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                 className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer"
               >
                 {item.kind === 'url' ? (
-                  <Globe size={15} className="text-[#1d6ef5] shrink-0" />
+                  <Globe size={15} className="text-teal-700 dark:text-teal-400 shrink-0" />
                 ) : item.kind === 'wiki' ? (
                   <BookOpen size={14} className="text-indigo-500 shrink-0" />
                 ) : item.kind === 'guideline' ? (
@@ -2816,7 +2851,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
   };
 
   const renderTopNavHeader = () => (
-    <header className="sticky top-0 z-30 h-13 px-3 sm:px-5 bg-white/95 dark:bg-[#0d1526]/95 backdrop-blur-md border-b border-slate-200/85 dark:border-white/[0.08] flex items-center justify-between gap-4 shrink-0">
+    <header className="sticky top-0 z-30 h-13 px-3 sm:px-5 bg-white/65 dark:bg-slate-950/40 backdrop-blur-md border-b border-slate-200/70 dark:border-white/[0.08] flex items-center justify-between gap-4 shrink-0">
       {/* Zone 1: Brand Lockup */}
       <button
         type="button"
@@ -2825,12 +2860,12 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
       >
         <RealAppLogo className="w-7 h-7 transition-transform duration-150 group-hover:scale-105" />
         <span className="font-display text-[15.5px] font-bold tracking-tight whitespace-nowrap">
-          <span className="text-[#1d6ef5] dark:text-sky-400">Doctorian</span>{' '}
+          <span className="text-teal-700 dark:text-teal-400">Doctorian</span>{' '}
           <span className="text-slate-900 dark:text-white">Search</span>
         </span>
       </button>
 
-      {/* Zone 2: Horizontal Navigation Bar matching mockup */}
+      {/* Zone 2: Horizontal Navigation Bar */}
       <nav aria-label="Search navigation" className="flex items-center gap-1 sm:gap-2 overflow-x-auto no-scrollbar py-1">
         {TOP_NAV_ITEMS.map((item) => {
           const Icon = item.icon;
@@ -2864,16 +2899,16 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
               }}
               className={`relative inline-flex items-center gap-1.5 px-2.5 py-2 text-[13px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                 active
-                  ? 'text-[#1d6ef5] dark:text-sky-400 font-semibold'
+                  ? 'text-teal-700 dark:text-teal-300 font-semibold'
                   : 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
               }`}
             >
-              <Icon size={14} className={active ? 'text-[#1d6ef5] dark:text-sky-400' : 'text-slate-500 dark:text-slate-400'} />
+              <Icon size={14} className={active ? 'text-teal-700 dark:text-teal-300' : 'text-slate-500 dark:text-slate-400'} />
               <span>{item.label}</span>
               {active && (
                 <span
                   aria-hidden="true"
-                  className="absolute inset-x-2 bottom-0 h-[2.5px] rounded-full bg-[#1d6ef5] dark:bg-sky-400"
+                  className="absolute inset-x-2 bottom-0 h-[2px] rounded-full bg-teal-600 dark:bg-teal-400"
                 />
               )}
             </button>
@@ -2918,7 +2953,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                 }}
                 className="w-full px-3 py-2 rounded-xl hover:bg-slate-100 dark:hover:bg-white/[0.06] flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
               >
-                <Bot size={14} className="text-blue-600 dark:text-sky-400" />
+                <Bot size={14} className="text-teal-700 dark:text-teal-400" />
                 <span>Autonomous Browsing Agent</span>
               </button>
               <button
@@ -2930,7 +2965,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                 }}
                 className="w-full px-3 py-2 rounded-xl hover:bg-slate-100 dark:hover:bg-white/[0.06] flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
               >
-                <Bookmark size={14} className="text-blue-600 dark:text-sky-400" />
+                <Bookmark size={14} className="text-teal-700 dark:text-teal-400" />
                 <span>Bookmarks &amp; History</span>
               </button>
               <button
@@ -2958,7 +2993,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
           aria-label="Open magnifier and zoom controls"
           className={`h-8 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer shrink-0 ${
             zoomPercent > 100 || highContrast || readingGuide
-              ? 'bg-[#1d6ef5] text-white border-[#1d6ef5]'
+              ? 'bg-teal-700 text-white border-teal-700'
               : 'bg-slate-100/90 dark:bg-white/[0.08] border-slate-200 dark:border-white/[0.1] hover:bg-slate-200 dark:hover:bg-white/[0.15] text-slate-700 dark:text-slate-200'
           }`}
         >
@@ -2967,10 +3002,10 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
         </button>
 
         {magnifierMenuOpen && (
-          <div className="absolute right-0 top-10 w-72 max-w-[calc(100vw-1.5rem)] p-3.5 rounded-xl bg-white dark:bg-[#0f1b33] border border-slate-300 dark:border-white/[0.16] shadow-2xl z-50 text-left space-y-3">
+          <div className="absolute right-0 top-10 w-72 max-w-[calc(100vw-1.5rem)] p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-white/[0.16] shadow-2xl z-50 text-left space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 text-sm font-bold text-slate-900 dark:text-white">
-                <Eye size={15} className="text-[#1d6ef5]" />
+                <Eye size={15} className="text-teal-700 dark:text-teal-400" />
                 <span>Visual Magnifier</span>
               </div>
               <button
@@ -2996,7 +3031,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                 <ZoomOut size={15} />
                 <span>Smaller</span>
               </button>
-              <span className="font-mono font-bold text-sm tabular-nums text-[#1d6ef5] dark:text-sky-400 w-12 text-center">
+              <span className="font-mono font-bold text-sm tabular-nums text-teal-700 dark:text-teal-400 w-12 text-center">
                 {zoomPercent}%
               </span>
               <button
@@ -3004,7 +3039,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                 onClick={() => stepZoom(1)}
                 disabled={zoomPercent >= 175}
                 aria-label="Zoom in"
-                className="flex-1 h-9 rounded-lg bg-[#1d6ef5] hover:bg-[#1759c8] text-white flex items-center justify-center gap-1 text-xs font-semibold disabled:opacity-35 cursor-pointer"
+                className="flex-1 h-9 rounded-lg bg-teal-700 hover:bg-teal-600 text-white flex items-center justify-center gap-1 text-xs font-semibold disabled:opacity-35 cursor-pointer"
               >
                 <ZoomIn size={15} />
                 <span>Larger</span>
@@ -3018,7 +3053,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                   onClick={() => handleSetZoom(lvl)}
                   className={`py-1.5 rounded text-[11px] font-mono font-semibold cursor-pointer border ${
                     zoomPercent === lvl
-                      ? 'bg-[#1d6ef5] text-white border-[#1d6ef5]'
+                      ? 'bg-teal-700 text-white border-teal-700'
                       : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                   }`}
                 >
@@ -3135,64 +3170,38 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
 
   const renderSearchView = () => {
     if (!hasResults) {
-      const isMinimalSurface = activeBackdrop.isLightSurface;
       return (
         <section
-          className={`relative w-full flex-1 min-h-[calc(100dvh-116px)] flex flex-col items-center justify-between overflow-x-hidden px-4 sm:px-8 pt-8 sm:pt-12 pb-6 transition-colors duration-300 ${
-            isMinimalSurface
-              ? 'bg-gradient-to-br from-[#eef4fc] via-[#ffffff] to-[#e6f0fc] dark:from-[#091120] dark:via-[#0e172a] dark:to-[#07101f] text-slate-900 dark:text-white'
-              : 'bg-slate-950 text-white'
+          className={`relative w-full flex-1 min-h-[calc(100dvh-116px)] flex flex-col items-center justify-between overflow-x-hidden px-4 sm:px-8 pt-8 sm:pt-12 pb-8 transition-colors duration-300 ${
+            highContrast
+              ? 'bg-white dark:bg-black text-black dark:text-white'
+              : 'bg-transparent text-slate-900 dark:text-white'
           }`}
         >
-          {/* Full-Bleed Scenic Background matching mockup */}
-          {activeBackdrop.image ? (
-            <>
-              <img
-                src={activeBackdrop.image}
-                alt={activeBackdrop.label}
-                referrerPolicy="no-referrer"
-                className="absolute inset-0 w-full h-full object-cover object-center select-none pointer-events-none"
-              />
-              <div
-                aria-hidden="true"
-                className="absolute inset-0 bg-gradient-to-b from-blue-950/28 via-slate-950/15 to-slate-950/55"
-              />
-            </>
-          ) : (
-            <div
-              aria-hidden="true"
-              className="absolute inset-0 pointer-events-none bg-[radial-gradient(ellipse_at_top,rgba(29,110,245,0.12),transparent_60%)]"
-            />
-          )}
-
-          {/* Main Centered Hero Stack */}
+          {/* Main Centered Hero Stack — sits cleanly on the permanent app background */}
           <div className="relative z-10 w-full max-w-5xl flex flex-col items-center text-center my-auto py-4">
-            {/* Hero Brand Lockup matching picture */}
+            {/* Hero Brand Lockup */}
             <div className="mb-6 flex flex-col sm:flex-row items-center gap-3 sm:gap-4 select-none">
-              <RealAppLogo className="w-14 h-14 sm:w-16 sm:h-16 drop-shadow-[0_10px_22px_rgba(0,0,0,0.28)] shrink-0" />
+              <RealAppLogo className="w-13 h-13 sm:w-15 sm:h-15 drop-shadow-[0_6px_16px_rgba(15,23,42,0.16)] shrink-0" />
               <div className="text-center sm:text-left">
                 <h1
                   className="font-display text-3xl sm:text-[42px] font-bold tracking-[-0.025em] leading-none"
                   style={{ textWrap: 'balance' }}
                 >
-                  <span className={isMinimalSurface ? 'text-[#1d6ef5]' : 'text-[#6fd0ff] drop-shadow-sm'}>
+                  <span className="text-teal-700 dark:text-teal-400">
                     Doctorian
                   </span>{' '}
-                  <span className={isMinimalSurface ? 'text-slate-900 dark:text-white' : 'text-white drop-shadow-sm'}>
+                  <span className="text-slate-900 dark:text-white">
                     Search
                   </span>
                 </h1>
-                <p
-                  className={`mt-1.5 text-sm sm:text-[15.5px] font-medium ${
-                    isMinimalSurface ? 'text-slate-600 dark:text-slate-300' : 'text-white/95 drop-shadow'
-                  }`}
-                >
-                  Search Smarter. Explore More.
+                <p className="mt-1.5 text-sm sm:text-[15px] font-medium text-slate-600 dark:text-slate-300">
+                  Fast research, safe web reading, and instant workplace tools.
                 </p>
               </div>
             </div>
 
-            {/* Clean Plane Search Bar with Inline Ghost Prediction & Magnifier */}
+            {/* Clean Search Bar with Inline Ghost Prediction, Instant Tool & Magnifier */}
             <div className="relative w-full max-w-[48rem] min-w-0">
               <form
                 onSubmit={(e) => {
@@ -3202,10 +3211,10 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                 className="w-full"
               >
                 <div
-                  className={`group flex items-center w-full h-14 sm:h-[58px] rounded-xl border focus-within:border-[#1d6ef5] focus-within:ring-2 focus-within:ring-[#1d6ef5]/25 transition-all duration-150 pl-4 pr-2 ${
+                  className={`group flex items-center w-full h-14 sm:h-[58px] rounded-2xl border focus-within:border-teal-600 focus-within:ring-2 focus-within:ring-teal-500/20 transition-all duration-150 pl-4 pr-2 ${
                     highContrast
                       ? 'bg-white dark:bg-black border-slate-900 dark:border-white shadow-lg'
-                      : 'bg-white dark:bg-[#101c31] border-slate-300/90 dark:border-white/20 shadow-[0_12px_32px_rgba(8,22,48,0.18)]'
+                      : 'bg-white/92 dark:bg-slate-900/86 backdrop-blur-md border-slate-200/90 dark:border-white/[0.14] shadow-[0_10px_28px_rgba(15,23,42,0.08)] dark:shadow-[0_12px_32px_rgba(2,6,23,0.45)]'
                   }`}
                 >
                   <button
@@ -3213,7 +3222,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                     onClick={() => stepZoom(zoomPercent >= 175 ? -4 : 1)}
                     title={`Magnify text (currently ${zoomPercent}%)`}
                     aria-label={`Magnify text, currently ${zoomPercent} percent`}
-                    className="p-1.5 rounded-lg text-[#1d6ef5] dark:text-sky-400 hover:bg-blue-50 dark:hover:bg-sky-500/15 shrink-0 mr-2 cursor-pointer"
+                    className="p-1.5 rounded-lg text-teal-700 dark:text-teal-400 hover:bg-teal-50 dark:hover:bg-teal-500/15 shrink-0 mr-2 cursor-pointer"
                   >
                     <ZoomIn size={20} />
                   </button>
@@ -3298,25 +3307,69 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                     type="submit"
                     disabled={!queryInput.trim()}
                     aria-label="Search"
-                    className="h-10 px-4 sm:px-5 rounded-lg bg-[#1d6ef5] hover:bg-[#1759c8] disabled:opacity-55 text-white text-[14px] font-semibold flex items-center justify-center transition-colors shrink-0 cursor-pointer disabled:cursor-default whitespace-nowrap"
+                    className="h-10 px-4 sm:px-5 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-[14px] font-medium flex items-center justify-center transition-colors shrink-0 cursor-pointer disabled:cursor-default whitespace-nowrap"
                   >
                     Search
                   </button>
                 </div>
               </form>
 
-              {/* Predictive Instant Suggestions (Live Web + Wiki + URL + Offline Cache) */}
+              {/* Predictive Instant Suggestions */}
               {renderAutocompleteDropdown('absolute left-0 right-0 top-[62px]')}
             </div>
 
+            {/* Instant Safe Calculator / Unit Converter Card */}
+            {instantToolResult && (
+              <div className="mt-3 w-full max-w-[48rem] rounded-xl border border-teal-200/80 dark:border-teal-800/70 bg-white/92 dark:bg-slate-900/88 backdrop-blur-md px-4 py-3 flex items-center justify-between gap-3 text-left shadow-sm">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-lg bg-teal-50 dark:bg-teal-950/70 text-teal-700 dark:text-teal-300 flex items-center justify-center shrink-0">
+                    <Calculator size={17} />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-medium text-teal-700 dark:text-teal-400">
+                      {instantToolResult.label}
+                      {instantToolResult.detail ? ` · ${instantToolResult.detail}` : ''}
+                    </p>
+                    <p className="text-sm sm:text-base font-semibold text-slate-900 dark:text-white font-mono tabular-nums truncate">
+                      {instantToolResult.expression} = {instantToolResult.result}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyInstantResult()}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                >
+                  {copiedInstantTool ? <Check size={12} className="text-emerald-600" /> : <Copy size={12} />}
+                  <span>{copiedInstantTool ? 'Copied' : 'Copy'}</span>
+                </button>
+              </div>
+            )}
+
+            {/* Quick Research Operators */}
+            <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5 text-[11.5px]">
+              <span className="text-slate-500 dark:text-slate-400 mr-1">Filter:</span>
+              {SEARCH_OPERATORS.map((op) => (
+                <button
+                  key={op.token}
+                  type="button"
+                  title={op.hint}
+                  onClick={() => insertSearchOperator(op.token)}
+                  className="px-2.5 py-1 rounded-lg bg-white/75 dark:bg-slate-900/65 hover:bg-white dark:hover:bg-slate-800 border border-slate-200/80 dark:border-white/[0.1] text-slate-700 dark:text-slate-200 font-mono text-[11px] transition-colors cursor-pointer"
+                >
+                  {op.token.trim()}
+                </button>
+              ))}
+            </div>
+
             {voiceError && (
-              <p className="mt-2.5 text-xs font-medium text-rose-200 bg-rose-950/60 px-3 py-1 rounded-lg">
+              <p className="mt-2.5 text-xs font-medium text-rose-700 dark:text-rose-200 bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800/60 px-3 py-1.5 rounded-lg">
                 {voiceError}
               </p>
             )}
 
-            {/* Focused Marathon Research, Daily Work & Discovery Actions */}
-            <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
+            {/* Focused Action Row */}
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
               <button
                 type="button"
                 onClick={() => {
@@ -3331,10 +3384,10 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                     });
                   }
                 }}
-                className="h-10 px-4 rounded-xl bg-white/24 hover:bg-white/34 dark:bg-white/15 dark:hover:bg-white/25 backdrop-blur-md border border-white/45 text-white text-[13px] font-medium inline-flex items-center gap-2 shadow-sm transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                className="h-9 px-3.5 rounded-xl bg-white/80 hover:bg-white dark:bg-slate-900/70 dark:hover:bg-slate-800/90 backdrop-blur-md border border-slate-200/85 dark:border-white/[0.12] text-slate-800 dark:text-slate-100 text-[12.5px] font-medium inline-flex items-center gap-2 shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
-                <BookOpen size={14} className="text-sky-200" />
-                <span>Marathon Research</span>
+                <BookOpen size={14} className="text-teal-700 dark:text-teal-400" />
+                <span>Deep Research</span>
               </button>
 
               <button
@@ -3348,10 +3401,10 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                     setAgentOpen(true);
                   }
                 }}
-                className="h-10 px-4 rounded-xl bg-white/24 hover:bg-white/34 dark:bg-white/15 dark:hover:bg-white/25 backdrop-blur-md border border-white/45 text-white text-[13px] font-medium inline-flex items-center gap-2 shadow-sm transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                className="h-9 px-3.5 rounded-xl bg-white/80 hover:bg-white dark:bg-slate-900/70 dark:hover:bg-slate-800/90 backdrop-blur-md border border-slate-200/85 dark:border-white/[0.12] text-slate-800 dark:text-slate-100 text-[12.5px] font-medium inline-flex items-center gap-2 shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
-                <Bot size={14} className="text-amber-200" />
-                <span>Browsing Tasks</span>
+                <Bot size={14} className="text-slate-600 dark:text-slate-300" />
+                <span>Task Agent</span>
               </button>
 
               <button
@@ -3366,19 +3419,19 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                     });
                   }
                 }}
-                className="h-10 px-4 rounded-xl bg-white/24 hover:bg-white/34 dark:bg-white/15 dark:hover:bg-white/25 backdrop-blur-md border border-white/45 text-white text-[13px] font-medium inline-flex items-center gap-2 shadow-sm transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                className="h-9 px-3.5 rounded-xl bg-white/80 hover:bg-white dark:bg-slate-900/70 dark:hover:bg-slate-800/90 backdrop-blur-md border border-slate-200/85 dark:border-white/[0.12] text-slate-800 dark:text-slate-100 text-[12.5px] font-medium inline-flex items-center gap-2 shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
-                <ShieldCheck size={14} className="text-emerald-200" />
+                <ShieldCheck size={14} className="text-emerald-600 dark:text-emerald-400" />
                 <span>Clinical Guidelines</span>
               </button>
 
               <button
                 type="button"
                 onClick={handleLuckySearch}
-                className="h-10 px-4 rounded-xl bg-white/24 hover:bg-white/34 dark:bg-white/15 dark:hover:bg-white/25 backdrop-blur-md border border-white/45 text-white text-[13px] font-medium inline-flex items-center gap-2 shadow-sm transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                className="h-9 px-3.5 rounded-xl bg-white/80 hover:bg-white dark:bg-slate-900/70 dark:hover:bg-slate-800/90 backdrop-blur-md border border-slate-200/85 dark:border-white/[0.12] text-slate-800 dark:text-slate-100 text-[12.5px] font-medium inline-flex items-center gap-2 shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
-                <Dices size={14} className="text-white" />
-                <span>I&apos;m Feeling Lucky</span>
+                <Dices size={14} className="text-slate-600 dark:text-slate-300" />
+                <span>Discover</span>
               </button>
             </div>
 
@@ -3389,7 +3442,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                   <button
                     type="button"
                     onClick={() => openUrlInTab(site.url, site.name, `${site.name} web portal`)}
-                    className="w-14 h-14 sm:w-[58px] sm:h-[58px] rounded-2xl bg-white/95 hover:bg-white shadow-[0_10px_24px_rgba(15,23,42,0.18)] flex items-center justify-center transition-transform duration-150 group-hover:-translate-y-0.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300"
+                    className="w-13 h-13 sm:w-14 sm:h-14 rounded-2xl bg-white/90 hover:bg-white dark:bg-slate-900/82 dark:hover:bg-slate-800 border border-slate-200/80 dark:border-white/[0.12] shadow-sm flex items-center justify-center transition-transform duration-150 group-hover:-translate-y-0.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500/40"
                     title={`Open ${site.name}`}
                   >
                     <QuickSiteIcon brand={site.brand} name={site.name} />
@@ -3402,16 +3455,12 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                         handleRemoveQuickSite(site.id);
                       }}
                       aria-label={`Remove ${site.name}`}
-                      className="absolute -top-1.5 -right-0.5 w-5 h-5 rounded-full bg-slate-900/85 text-white opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity cursor-pointer"
+                      className="absolute -top-1.5 -right-0.5 w-5 h-5 rounded-full bg-slate-900 text-white opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity cursor-pointer"
                     >
                       <X size={11} />
                     </button>
                   )}
-                  <span
-                    className={`mt-1.5 text-[12px] font-medium truncate max-w-full ${
-                      isMinimalSurface ? 'text-slate-700 dark:text-slate-200' : 'text-white drop-shadow'
-                    }`}
-                  >
+                  <span className="mt-1.5 text-[12px] font-medium truncate max-w-full text-slate-700 dark:text-slate-200">
                     {site.name}
                   </span>
                 </div>
@@ -3422,25 +3471,41 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                 <button
                   type="button"
                   onClick={() => setShowAddSiteModal(true)}
-                  className="w-14 h-14 sm:w-[58px] sm:h-[58px] rounded-2xl bg-white/92 hover:bg-white shadow-[0_10px_24px_rgba(15,23,42,0.18)] text-slate-700 flex items-center justify-center transition-transform duration-150 hover:-translate-y-0.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300"
+                  className="w-13 h-13 sm:w-14 sm:h-14 rounded-2xl bg-white/75 hover:bg-white dark:bg-slate-900/65 dark:hover:bg-slate-800 border border-dashed border-slate-300 dark:border-white/[0.2] text-slate-600 dark:text-slate-300 flex items-center justify-center transition-transform duration-150 hover:-translate-y-0.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500/40"
                   title="Add custom site shortcut"
                 >
-                  <Plus size={22} />
+                  <Plus size={20} />
                 </button>
-                <span
-                  className={`mt-1.5 text-[12px] font-medium ${
-                    isMinimalSurface ? 'text-slate-700 dark:text-slate-200' : 'text-white drop-shadow'
-                  }`}
-                >
+                <span className="mt-1.5 text-[12px] font-medium text-slate-700 dark:text-slate-200">
                   Add Site
                 </span>
               </div>
             </div>
 
-            {/* Clean Un-Nested Trending Discovery Strip */}
-            <div className="mt-6 w-full max-w-4xl px-4 py-2 rounded-2xl bg-white/75 dark:bg-[#0d192f]/80 backdrop-blur-md border border-white/65 dark:border-white/[0.12] shadow-md flex items-center justify-start sm:justify-center gap-x-4 gap-y-1.5 overflow-x-auto no-scrollbar">
-              <span className="inline-flex items-center gap-1.5 text-[12px] font-bold text-slate-900 dark:text-white whitespace-nowrap shrink-0">
-                <Flame size={13} className="text-orange-500 fill-current" />
+            {/* Recent Searches Strip */}
+            {recentSearchQueries.length > 0 && (
+              <div className="mt-5 w-full max-w-3xl flex flex-wrap items-center justify-center gap-2 text-[12px]">
+                <span className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400 font-medium">
+                  <History size={12} />
+                  <span>Recent:</span>
+                </span>
+                {recentSearchQueries.map((rq) => (
+                  <button
+                    key={rq}
+                    type="button"
+                    onClick={() => void executeSearch(rq, { isFollowUp: false })}
+                    className="px-2.5 py-1 rounded-lg bg-white/70 hover:bg-white dark:bg-slate-900/65 dark:hover:bg-slate-800 border border-slate-200/75 dark:border-white/[0.1] text-slate-700 dark:text-slate-200 max-w-[200px] truncate cursor-pointer transition-colors"
+                  >
+                    {rq}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Clean Trending Discovery Strip */}
+            <div className="mt-5 w-full max-w-4xl px-4 py-2.5 rounded-2xl bg-white/75 dark:bg-slate-900/65 backdrop-blur-md border border-slate-200/80 dark:border-white/[0.1] shadow-xs flex items-center justify-start sm:justify-center gap-x-4 gap-y-1.5 overflow-x-auto no-scrollbar">
+              <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-slate-900 dark:text-white whitespace-nowrap shrink-0">
+                <Flame size={13} className="text-amber-500 fill-current" />
                 <span>Trending:</span>
               </span>
               {TRENDING_SEARCHES.map((term, tIdx) => (
@@ -3455,7 +3520,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                     onMouseEnter={() => scheduleHoverPrefetch(term)}
                     onMouseLeave={cancelHoverPrefetch}
                     onClick={() => void executeSearch(term, { isFollowUp: false })}
-                    className="text-[12.5px] font-medium text-slate-800 dark:text-slate-200 hover:text-[#1d6ef5] dark:hover:text-sky-300 hover:underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                    className="text-[12.5px] font-medium text-slate-700 dark:text-slate-200 hover:text-teal-700 dark:hover:text-teal-300 hover:underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
                   >
                     {term}
                   </button>
@@ -3463,7 +3528,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
               ))}
             </div>
 
-            {/* 4 Core Browser Capability Cards (Spacious Anchor Deck) */}
+            {/* 4 Core Capability Cards */}
             <div className="mt-5 w-full grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 text-left">
               <button
                 type="button"
@@ -3471,21 +3536,21 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                   setSearchMode('research');
                   heroInputRef.current?.focus();
                 }}
-                className="group p-4 rounded-2xl bg-white/85 hover:bg-white/95 dark:bg-[#0e1b33]/85 dark:hover:bg-[#132442]/94 backdrop-blur-md border border-white/75 dark:border-white/[0.12] shadow-[0_10px_28px_rgba(15,23,42,0.12)] transition-all cursor-pointer flex items-start gap-3"
+                className="group p-4 rounded-2xl bg-white/82 hover:bg-white dark:bg-slate-900/72 dark:hover:bg-slate-900/90 backdrop-blur-md border border-slate-200/80 dark:border-white/[0.1] shadow-sm transition-colors cursor-pointer flex items-start gap-3"
               >
-                <div className="w-9 h-9 rounded-xl bg-blue-500/15 text-blue-600 dark:text-sky-400 flex items-center justify-center shrink-0 mt-0.5">
-                  <Sparkles size={19} />
+                <div className="w-9 h-9 rounded-xl bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 flex items-center justify-center shrink-0 mt-0.5">
+                  <Sparkles size={18} />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <h2 className="font-display text-[15px] font-bold text-slate-900 dark:text-white leading-tight">
-                    Marathon Research
+                  <h2 className="font-display text-[14.5px] font-semibold text-slate-900 dark:text-white leading-tight">
+                    Deep Research
                   </h2>
                   <p className="text-[12px] text-slate-600 dark:text-slate-300 mt-1 leading-snug">
                     {lastSearchMetric
                       ? `Last multi-source run: ${(lastSearchMetric.ms / 1000).toFixed(1)}s`
-                      : 'Reads live web pages, compares papers, and verifies facts.'}
+                      : 'Reads live pages, compares sources, and exports briefs.'}
                   </p>
-                  <span className="mt-2 inline-flex items-center gap-1 text-[12px] font-semibold text-blue-600 dark:text-sky-400 group-hover:underline">
+                  <span className="mt-2 inline-flex items-center gap-1 text-[12px] font-medium text-teal-700 dark:text-teal-400 group-hover:underline">
                     <span>Start Research</span>
                     <ArrowRight size={12} />
                   </span>
@@ -3498,22 +3563,22 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                   setDrawerSection('privacy');
                   setDrawerOpen(true);
                 }}
-                className="group p-4 rounded-2xl bg-white/85 hover:bg-white/95 dark:bg-[#0e1b33]/85 dark:hover:bg-[#132442]/94 backdrop-blur-md border border-white/75 dark:border-white/[0.12] shadow-[0_10px_28px_rgba(15,23,42,0.12)] transition-all cursor-pointer flex items-start gap-3"
+                className="group p-4 rounded-2xl bg-white/82 hover:bg-white dark:bg-slate-900/72 dark:hover:bg-slate-900/90 backdrop-blur-md border border-slate-200/80 dark:border-white/[0.1] shadow-sm transition-colors cursor-pointer flex items-start gap-3"
               >
-                <div className="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0 mt-0.5">
-                  <ShieldCheck size={19} />
+                <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0 mt-0.5">
+                  <ShieldCheck size={18} />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <h2 className="font-display text-[15px] font-bold text-slate-900 dark:text-white leading-tight">
-                    Maximum Security
+                  <h2 className="font-display text-[14.5px] font-semibold text-slate-900 dark:text-white leading-tight">
+                    Privacy Shield
                   </h2>
                   <p className="text-[12px] text-slate-600 dark:text-slate-300 mt-1 leading-snug">
                     {shieldStats.paramsStripped > 0 || shieldStats.trackersBlocked > 0
                       ? `${shieldStats.paramsStripped} trackers stripped across ${shieldStats.pagesScanned} pages.`
-                      : 'Private browsing and tracker protection active.'}
+                      : 'SSRF-safe reading and tracker stripping active.'}
                   </p>
-                  <span className="mt-2 inline-flex items-center gap-1 text-[12px] font-semibold text-blue-600 dark:text-sky-400 group-hover:underline">
-                    <span>Privacy Shield</span>
+                  <span className="mt-2 inline-flex items-center gap-1 text-[12px] font-medium text-teal-700 dark:text-teal-400 group-hover:underline">
+                    <span>Inspect Shield</span>
                     <ArrowRight size={12} />
                   </span>
                 </div>
@@ -3525,20 +3590,20 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                   setAgentMode('agent');
                   setAgentOpen(true);
                 }}
-                className="group p-4 rounded-2xl bg-white/85 hover:bg-white/95 dark:bg-[#0e1b33]/85 dark:hover:bg-[#132442]/94 backdrop-blur-md border border-white/75 dark:border-white/[0.12] shadow-[0_10px_28px_rgba(15,23,42,0.12)] transition-all cursor-pointer flex items-start gap-3"
+                className="group p-4 rounded-2xl bg-white/82 hover:bg-white dark:bg-slate-900/72 dark:hover:bg-slate-900/90 backdrop-blur-md border border-slate-200/80 dark:border-white/[0.1] shadow-sm transition-colors cursor-pointer flex items-start gap-3"
               >
-                <div className="w-9 h-9 rounded-xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0 mt-0.5">
-                  <Bot size={19} />
+                <div className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0 mt-0.5">
+                  <Bot size={18} />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <h2 className="font-display text-[15px] font-bold text-slate-900 dark:text-white leading-tight">
-                    Autonomous Task Agent
+                  <h2 className="font-display text-[14.5px] font-semibold text-slate-900 dark:text-white leading-tight">
+                    Task Agent
                   </h2>
                   <p className="text-[12px] text-slate-600 dark:text-slate-300 mt-1 leading-snug">
-                    Chain live searches, open top URLs, read tabs, and compare findings.
+                    Chain live searches, open top URLs, and compare findings.
                   </p>
-                  <span className="mt-2 inline-flex items-center gap-1 text-[12px] font-semibold text-blue-600 dark:text-sky-400 group-hover:underline">
-                    <span>Open Task Agent</span>
+                  <span className="mt-2 inline-flex items-center gap-1 text-[12px] font-medium text-teal-700 dark:text-teal-400 group-hover:underline">
+                    <span>Open Agent</span>
                     <ArrowRight size={12} />
                   </span>
                 </div>
@@ -3550,21 +3615,21 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                   setDrawerSection('dictionaries');
                   setDrawerOpen(true);
                 }}
-                className="group p-4 rounded-2xl bg-white/85 hover:bg-white/95 dark:bg-[#0e1b33]/85 dark:hover:bg-[#132442]/94 backdrop-blur-md border border-white/75 dark:border-white/[0.12] shadow-[0_10px_28px_rgba(15,23,42,0.12)] transition-all cursor-pointer flex items-start gap-3"
+                className="group p-4 rounded-2xl bg-white/82 hover:bg-white dark:bg-slate-900/72 dark:hover:bg-slate-900/90 backdrop-blur-md border border-slate-200/80 dark:border-white/[0.1] shadow-sm transition-colors cursor-pointer flex items-start gap-3"
               >
-                <div className="w-9 h-9 rounded-xl bg-sky-500/15 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0 mt-0.5">
-                  <BookOpen size={19} />
+                <div className="w-9 h-9 rounded-xl bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 flex items-center justify-center shrink-0 mt-0.5">
+                  <BookOpen size={18} />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <h2 className="font-display text-[15px] font-bold text-slate-900 dark:text-white leading-tight">
+                  <h2 className="font-display text-[14.5px] font-semibold text-slate-900 dark:text-white leading-tight">
                     Offline &amp; Dictionaries
                   </h2>
                   <p className="text-[12px] text-slate-600 dark:text-slate-300 mt-1 leading-snug">
                     {isOnline
-                      ? 'Auto-saved searches, reader pages, and 16 downloadable language dictionaries.'
+                      ? 'Saved pages and 16 downloadable language packs.'
                       : 'Offline archive and downloaded dictionaries active.'}
                   </p>
-                  <span className="mt-2 inline-flex items-center gap-1 text-[12px] font-semibold text-blue-600 dark:text-sky-400 group-hover:underline">
+                  <span className="mt-2 inline-flex items-center gap-1 text-[12px] font-medium text-teal-700 dark:text-teal-400 group-hover:underline">
                     <span>Open Dictionaries</span>
                     <ArrowRight size={12} />
                   </span>
@@ -3573,48 +3638,75 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
             </div>
           </div>
 
-          {/* Clean Bottom-Right Customize Dock */}
+          {/* Bottom-Right Preferences Dock (Permanent App Background — no wallpaper swapper) */}
           <div className="relative z-20 mt-4 w-full max-w-5xl flex items-center justify-end">
             <div className="relative shrink-0">
               <button
                 type="button"
                 onClick={() => setShowCustomizeMenu((v) => !v)}
-                className="h-10 px-4 rounded-xl bg-white/90 dark:bg-[#0d192f]/90 hover:bg-white dark:hover:bg-[#13223d] backdrop-blur-md border border-white/80 dark:border-white/[0.14] text-slate-800 dark:text-white text-[13px] font-semibold shadow-md inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+                className="h-9 px-3.5 rounded-xl bg-white/85 dark:bg-slate-900/80 hover:bg-white dark:hover:bg-slate-800 backdrop-blur-md border border-slate-200/85 dark:border-white/[0.12] text-slate-800 dark:text-white text-[12.5px] font-medium shadow-xs inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
               >
-                <Palette size={14} className="text-blue-600 dark:text-sky-400" />
-                <span>Customize</span>
+                <SlidersHorizontal size={14} className="text-teal-700 dark:text-teal-400" />
+                <span>Preferences</span>
               </button>
 
               {showCustomizeMenu && (
-                <div className="absolute right-0 bottom-12 w-60 p-2 rounded-2xl bg-white dark:bg-[#101c33] border border-slate-200 dark:border-white/[0.12] shadow-2xl text-left z-40 space-y-1">
-                  <p className="px-2.5 pt-1 pb-1 text-[11px] font-semibold text-slate-400 uppercase tracking-wide">
-                    Search Backdrop
+                <div className="absolute right-0 bottom-11 w-64 p-2 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl text-left z-40 space-y-1">
+                  <p className="px-2.5 pt-1 pb-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    Search Preferences
                   </p>
-                  {BACKDROP_PRESETS.map((preset) => (
+                  <button
+                    type="button"
+                    onClick={toggleCompactResults}
+                    className="w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-[12.5px] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <span>Compact Result Cards</span>
+                    <span className={`font-medium ${compactResults ? 'text-teal-700 dark:text-teal-400' : 'text-slate-400'}`}>
+                      {compactResults ? 'On' : 'Off'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setHighContrast((v) => !v)}
+                    className="w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-[12.5px] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <span>High-Contrast Mode</span>
+                    <span className={`font-medium ${highContrast ? 'text-teal-700 dark:text-teal-400' : 'text-slate-400'}`}>
+                      {highContrast ? 'On' : 'Off'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReadingGuide((v) => !v)}
+                    className="w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-[12.5px] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <span>Reading Guide Strip</span>
+                    <span className={`font-medium ${readingGuide ? 'text-teal-700 dark:text-teal-400' : 'text-slate-400'}`}>
+                      {readingGuide ? 'On' : 'Off'}
+                    </span>
+                  </button>
+                  <div className="pt-1 mt-1 border-t border-slate-100 dark:border-slate-800 space-y-1">
                     <button
-                      key={preset.id}
                       type="button"
-                      onClick={() => selectBackdrop(preset.id)}
-                      className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-xl text-[12.5px] cursor-pointer transition-colors ${
-                        backdropId === preset.id
-                          ? 'bg-blue-50 dark:bg-sky-500/15 text-blue-700 dark:text-sky-300 font-semibold'
-                          : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.06]'
-                      }`}
+                      onClick={() => {
+                        setShowCustomizeMenu(false);
+                        setDrawerSection('privacy');
+                        setDrawerOpen(true);
+                      }}
+                      className="w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-[12px] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                     >
-                      <span>{preset.label}</span>
-                      {backdropId === preset.id && <Check size={13} />}
+                      <span>Privacy Shield Stats</span>
+                      <span className="font-mono text-[11px] text-slate-400 tabular-nums">{shieldStats.paramsStripped}</span>
                     </button>
-                  ))}
-                  <div className="pt-1.5 mt-1.5 border-t border-slate-100 dark:border-white/[0.08]">
                     <button
                       type="button"
-                      onClick={toggleAdaptiveResultsBg}
-                      className="w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-[12px] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.06] cursor-pointer"
+                      onClick={() => {
+                        setWorkspace((prev) => ({ ...prev, history: [] }));
+                        setShowCustomizeMenu(false);
+                      }}
+                      className="w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-[12px] text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
                     >
-                      <span>Responsive Results Backdrop</span>
-                      <span className={`font-semibold ${adaptiveResultsBg ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'}`}>
-                        {adaptiveResultsBg ? 'On' : 'Off'}
-                      </span>
+                      <span>Clear Local History</span>
                     </button>
                   </div>
                 </div>
@@ -3628,7 +3720,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
               <div className="fixed inset-0" onClick={() => setShowAddSiteModal(false)} />
               <form
                 onSubmit={handleAddQuickSite}
-                className="relative z-10 w-full max-w-sm rounded-2xl bg-white dark:bg-[#0d182d] border border-slate-200 dark:border-white/[0.1] p-5 shadow-2xl text-left space-y-4"
+                className="relative z-10 w-full max-w-sm rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/[0.1] p-5 shadow-2xl text-left space-y-4"
               >
                 <div className="flex items-center justify-between">
                   <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">Add Quick Shortcut</h3>
@@ -3648,7 +3740,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                     value={newSiteName}
                     onChange={(e) => setNewSiteName(e.target.value)}
                     placeholder="e.g. PubMed"
-                    className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-white/[0.05] border border-slate-200 dark:border-white/[0.12] text-sm text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
+                    className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-white/[0.05] border border-slate-200 dark:border-white/[0.12] text-sm text-slate-900 dark:text-white focus:outline-none focus:border-teal-600"
                   />
                 </div>
                 <div>
@@ -3659,7 +3751,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                     value={newSiteUrl}
                     onChange={(e) => setNewSiteUrl(e.target.value)}
                     placeholder="https://pubmed.ncbi.nlm.nih.gov"
-                    className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-white/[0.05] border border-slate-200 dark:border-white/[0.12] text-sm text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
+                    className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-white/[0.05] border border-slate-200 dark:border-white/[0.12] text-sm text-slate-900 dark:text-white focus:outline-none focus:border-teal-600"
                   />
                 </div>
                 <div className="flex justify-end gap-2 pt-1">
@@ -3672,7 +3764,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                   </button>
                   <button
                     type="submit"
-                    className="h-9 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer"
+                    className="h-9 px-4 rounded-xl bg-teal-700 hover:bg-teal-600 text-white text-xs font-semibold cursor-pointer"
                   >
                     Add Site
                   </button>
@@ -3684,38 +3776,20 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
       );
     }
 
-    // RESULTS STATE: Responsive Translucent Web Canvas Reacting to Search Vertical & Scenic Backdrop
-    const responsiveWash = getResponsiveScopeGradient(activeScope);
-
+    // RESULTS STATE: Transparent canvas sitting directly on the permanent app background
     return (
-      <div ref={resultsScrollRef} className="relative flex-1 min-h-0 overflow-y-auto text-slate-900 dark:text-slate-100">
-        {/* Responding Ambient Web Backdrop Layer */}
-        {adaptiveResultsBg && activeBackdrop.image ? (
-          <>
-            <img
-              src={activeBackdrop.image}
-              alt=""
-              aria-hidden="true"
-              className="fixed inset-0 w-full h-full object-cover object-center blur-sm opacity-22 dark:opacity-16 transform-gpu pointer-events-none select-none"
-            />
-            <div
-              aria-hidden="true"
-              className={`fixed inset-0 bg-gradient-to-br ${responsiveWash} pointer-events-none`}
-            />
-          </>
-        ) : (
-          <div
-            aria-hidden="true"
-            className="fixed inset-0 bg-[#f8fafd] dark:bg-[#0a101d] pointer-events-none"
-          />
-        )}
-
-        {/* Sticky Plane Results Command Bar with Live Predictions & Magnifier */}
+      <div
+        ref={resultsScrollRef}
+        className={`relative flex-1 min-h-0 overflow-y-auto text-slate-900 dark:text-slate-100 ${
+          highContrast ? 'bg-white dark:bg-black' : 'bg-transparent'
+        }`}
+      >
+        {/* Sticky Results Command Bar */}
         <div
           className={`sticky top-0 z-20 border-b ${
             highContrast
               ? 'bg-white dark:bg-black border-slate-900 dark:border-white'
-              : 'bg-white/95 dark:bg-[#0b1322]/95 backdrop-blur-md border-slate-200 dark:border-white/[0.08]'
+              : 'bg-white/80 dark:bg-slate-950/60 backdrop-blur-md border-slate-200/80 dark:border-white/[0.08]'
           }`}
         >
           <div className="w-full max-w-6xl mx-auto px-3 sm:px-6 pt-2.5 pb-2 space-y-2 min-w-0">
@@ -3739,13 +3813,13 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                   className="w-full"
                 >
                   <div
-                    className={`flex items-center h-10 rounded-lg border focus-within:border-[#1d6ef5] focus-within:ring-2 focus-within:ring-[#1d6ef5]/20 pl-3 pr-1.5 transition-all min-w-0 ${
+                    className={`flex items-center h-10 rounded-xl border focus-within:border-teal-600 focus-within:ring-2 focus-within:ring-teal-500/20 pl-3 pr-1.5 transition-all min-w-0 ${
                       highContrast
                         ? 'bg-white dark:bg-black border-slate-900 dark:border-white'
-                        : 'bg-white dark:bg-[#0f1c33] border-slate-300 dark:border-white/[0.16]'
+                        : 'bg-white/90 dark:bg-slate-900/80 border-slate-300/90 dark:border-white/[0.14]'
                     }`}
                   >
-                    <Search size={15} className="text-[#1d6ef5] dark:text-sky-400 shrink-0 mr-2" aria-hidden="true" />
+                    <Search size={15} className="text-teal-700 dark:text-teal-400 shrink-0 mr-2" aria-hidden="true" />
                     <div className="relative flex-1 min-w-0 flex items-center h-full overflow-hidden">
                       {inlineGhostText && autocompleteOpen && (
                         <div
@@ -3807,7 +3881,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                     <button
                       type="submit"
                       disabled={!queryInput.trim()}
-                      className="h-7 px-3 rounded-md bg-[#1d6ef5] hover:bg-[#1759c8] disabled:opacity-45 text-white text-[12px] font-semibold transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                      className="h-7 px-3 rounded-lg bg-teal-700 hover:bg-teal-600 disabled:opacity-45 text-white text-[12px] font-semibold transition-colors cursor-pointer shrink-0 whitespace-nowrap"
                     >
                       Search
                     </button>
@@ -3818,7 +3892,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
               </div>
 
               {/* Inline Magnifier Stepper for Eye Defects */}
-              <div className="hidden md:inline-flex items-center border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-[#0f1c33] shrink-0 overflow-hidden">
+              <div className="hidden md:inline-flex items-center border border-slate-200/90 dark:border-slate-700 rounded-xl bg-white/85 dark:bg-slate-900/75 shrink-0 overflow-hidden">
                 <button
                   type="button"
                   onClick={() => stepZoom(-1)}
@@ -3838,7 +3912,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                   disabled={zoomPercent >= 175}
                   aria-label="Larger text"
                   title="Magnify text for easier reading"
-                  className="p-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 cursor-pointer text-[#1d6ef5] dark:text-sky-400"
+                  className="p-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 cursor-pointer text-teal-700 dark:text-teal-400"
                 >
                   <ZoomIn size={14} />
                 </button>
@@ -3866,7 +3940,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                       onClick={() => handleScopeChange(tabItem.id)}
                       className={`px-3 py-1 rounded-lg font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                         selected
-                          ? 'bg-[#1d6ef5]/10 text-[#1d6ef5] dark:bg-sky-500/20 dark:text-sky-300 font-semibold'
+                          ? 'bg-teal-700/12 text-teal-800 dark:bg-teal-500/20 dark:text-teal-300 font-semibold'
                           : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100/80 dark:hover:bg-white/[0.06]'
                       }`}
                     >
@@ -3887,7 +3961,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                       void executeSearch(latestTurn.query, { mode: nextMode, targetScope: activeScope, isFollowUp: false });
                     }
                   }}
-                  className="h-7 px-2.5 rounded-lg border border-slate-200 dark:border-white/[0.12] bg-white/90 dark:bg-white/[0.05] text-[12px] font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+                  className="h-7 px-2.5 rounded-lg border border-slate-200 dark:border-white/[0.12] bg-white/85 dark:bg-slate-900/75 text-[12px] font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
                 >
                   <option value="research" className="text-slate-900">Marathon Research</option>
                   <option value="daily" className="text-slate-900">Daily Work &amp; Tasks</option>
@@ -3900,7 +3974,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                     setAgentMode('agent');
                     setAgentOpen(true);
                   }}
-                  className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg border border-blue-200 dark:border-sky-500/30 bg-blue-50 dark:bg-sky-500/15 text-blue-700 dark:text-sky-300 text-[12px] font-medium whitespace-nowrap shrink-0 cursor-pointer hover:bg-blue-100 dark:hover:bg-sky-500/25"
+                  className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg border border-teal-200 dark:border-teal-500/30 bg-teal-50/90 dark:bg-teal-500/15 text-teal-800 dark:text-teal-300 text-[12px] font-medium whitespace-nowrap shrink-0 cursor-pointer hover:bg-teal-100 dark:hover:bg-teal-500/25"
                 >
                   <Bot size={12} />
                   <span>Task Agent</span>
@@ -3911,9 +3985,9 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                     setDrawerSection('dictionaries');
                     setDrawerOpen(true);
                   }}
-                  className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 text-[12px] font-medium whitespace-nowrap shrink-0 cursor-pointer hover:bg-indigo-100 dark:hover:bg-indigo-500/25"
+                  className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg border border-slate-200 dark:border-white/[0.14] bg-white/80 dark:bg-slate-900/70 text-slate-700 dark:text-slate-200 text-[12px] font-medium whitespace-nowrap shrink-0 cursor-pointer hover:bg-white dark:hover:bg-slate-800"
                 >
-                  <BookOpen size={12} />
+                  <BookOpen size={12} className="text-teal-700 dark:text-teal-400" />
                   <span>Dictionaries</span>
                 </button>
               </div>
@@ -3923,6 +3997,32 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
 
         {/* Balanced 2-Column Desktop Results Layout — strictly contained within page boundaries */}
         <main className="relative z-10 w-full max-w-6xl mx-auto px-3 sm:px-6 pt-5 pb-24 min-w-0 overflow-x-hidden">
+          {instantToolResult && (
+            <div className="mb-4 max-w-3xl rounded-xl border border-teal-200/80 dark:border-teal-800/70 bg-white/90 dark:bg-slate-900/85 backdrop-blur-md px-4 py-2.5 flex items-center justify-between gap-3 shadow-xs">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-lg bg-teal-50 dark:bg-teal-950/70 text-teal-700 dark:text-teal-300 flex items-center justify-center shrink-0">
+                  <Calculator size={15} />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[11px] font-medium text-teal-700 dark:text-teal-400">
+                    {instantToolResult.label}
+                    {instantToolResult.detail ? ` · ${instantToolResult.detail}` : ''}
+                  </p>
+                  <p className="text-sm font-semibold text-slate-900 dark:text-white font-mono tabular-nums truncate">
+                    {instantToolResult.expression} = {instantToolResult.result}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleCopyInstantResult()}
+                className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 shrink-0 cursor-pointer"
+              >
+                {copiedInstantTool ? <Check size={12} className="text-emerald-600" /> : <Copy size={12} />}
+                <span>{copiedInstantTool ? 'Copied' : 'Copy'}</span>
+              </button>
+            </div>
+          )}
           <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_300px] gap-5 items-start min-w-0">
             {/* Primary Answer & Sources Column */}
             <div className="min-w-0 max-w-full">
@@ -3952,6 +4052,8 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                       setAgentInitialPrompt(`Expand on "${q}" with practical next steps.`);
                       setAgentOpen(true);
                     }}
+                    compact={compactResults}
+                    onExportBrief={handleExportSearchBrief}
                   />
                 ))}
               </div>
@@ -3965,7 +4067,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                   }}
                   className="mt-5"
                 >
-                  <div className="flex items-center h-12 rounded-xl bg-white dark:bg-[#0d182d] border border-slate-300 dark:border-white/[0.14] focus-within:border-[#1d6ef5] focus-within:ring-2 focus-within:ring-[#1d6ef5]/20 pl-4 pr-2 shadow-sm transition-all">
+                  <div className="flex items-center h-12 rounded-xl bg-white/88 dark:bg-slate-900/78 backdrop-blur-md border border-slate-300/90 dark:border-white/[0.14] focus-within:border-teal-600 focus-within:ring-2 focus-within:ring-teal-500/20 pl-4 pr-2 shadow-sm transition-all">
                     <input
                       type="text"
                       value={followUpInput}
@@ -3978,7 +4080,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                     <button
                       type="submit"
                       disabled={!followUpInput.trim()}
-                      className="h-8 px-4 rounded-lg bg-[#1d6ef5] hover:bg-[#1759c8] disabled:opacity-45 text-white text-xs font-semibold flex items-center gap-1 transition-all shrink-0 ml-2 cursor-pointer disabled:cursor-default"
+                      className="h-8 px-4 rounded-lg bg-teal-700 hover:bg-teal-600 disabled:opacity-45 text-white text-xs font-semibold flex items-center gap-1 transition-all shrink-0 ml-2 cursor-pointer disabled:cursor-default"
                     >
                       <span>Ask</span>
                       <ArrowUp size={13} strokeWidth={2.25} />
@@ -4012,7 +4114,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
             {latestTurn && (
               <aside className="lg:sticky lg:top-28 space-y-4">
                 {latestTurn.sourceBreakdown.length > 0 && (
-                  <div className="rounded-2xl bg-white/88 dark:bg-[#0d182d]/88 backdrop-blur-md border border-slate-200/80 dark:border-white/[0.09] p-4 shadow-[0_6px_24px_rgba(15,23,42,0.05)]">
+                  <div className="rounded-2xl bg-white/82 dark:bg-slate-900/72 backdrop-blur-md border border-slate-200/80 dark:border-white/[0.1] p-4 shadow-[0_6px_24px_rgba(15,23,42,0.05)]">
                     <h3 className="text-[12.5px] font-semibold text-slate-900 dark:text-white mb-2.5">
                       Source Coverage
                     </h3>
@@ -4028,7 +4130,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                 )}
 
                 {latestTurn.scope !== 'images' && !isSearching && (
-                  <div className="rounded-2xl bg-white/88 dark:bg-[#0d182d]/88 backdrop-blur-md border border-slate-200/80 dark:border-white/[0.09] p-4 shadow-[0_6px_24px_rgba(15,23,42,0.05)]">
+                  <div className="rounded-2xl bg-white/82 dark:bg-slate-900/72 backdrop-blur-md border border-slate-200/80 dark:border-white/[0.1] p-4 shadow-[0_6px_24px_rgba(15,23,42,0.05)]">
                     <h3 className="text-[12.5px] font-semibold text-slate-900 dark:text-white mb-2.5">
                       Explore Deeper
                     </h3>
@@ -4048,7 +4150,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                   </div>
                 )}
 
-                <div className="rounded-2xl bg-white/88 dark:bg-[#0d182d]/88 backdrop-blur-md border border-slate-200/80 dark:border-white/[0.09] p-4 shadow-[0_6px_24px_rgba(15,23,42,0.05)] space-y-2">
+                <div className="rounded-2xl bg-white/82 dark:bg-slate-900/72 backdrop-blur-md border border-slate-200/80 dark:border-white/[0.1] p-4 shadow-[0_6px_24px_rgba(15,23,42,0.05)] space-y-2">
                   <h3 className="text-[12.5px] font-semibold text-slate-900 dark:text-white mb-1">
                     Browser Workspace
                   </h3>
@@ -4061,7 +4163,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                     }}
                     className="w-full px-3 py-2 rounded-xl hover:bg-slate-100/80 dark:hover:bg-white/[0.06] text-[12.5px] font-medium text-slate-700 dark:text-slate-200 flex items-center gap-2 transition-colors cursor-pointer"
                   >
-                    <BookOpen size={14} className="text-blue-600 dark:text-sky-400" />
+                    <BookOpen size={14} className="text-teal-700 dark:text-teal-400" />
                     <span>Deep Dive &amp; Summary</span>
                   </button>
                   <button
@@ -4137,7 +4239,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
         if (readingGuide && e.touches[0]) setReadingGuideY(e.touches[0].clientY);
       }}
       className={`w-full max-w-full min-h-[calc(100dvh-68px)] flex flex-col overflow-x-hidden ${
-        highContrast ? 'bg-white dark:bg-black text-black dark:text-white' : 'bg-[#eef3f8] dark:bg-[#0a101d] text-slate-900 dark:text-slate-100'
+        highContrast ? 'bg-white dark:bg-black text-black dark:text-white' : 'bg-transparent text-slate-900 dark:text-slate-100'
       }`}
     >
       {readingGuide && readingGuideY !== null && (
@@ -4148,7 +4250,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
         />
       )}
       {/* Compact Browser Tab & Split-Workspace Bar */}
-      <div className="h-9 px-2.5 sm:px-3.5 bg-[#e6edf6] dark:bg-[#080e19] border-b border-slate-200/80 dark:border-white/[0.07] flex items-center justify-between gap-2 shrink-0 select-none">
+      <div className="h-9 px-2.5 sm:px-3.5 bg-white/45 dark:bg-slate-950/30 backdrop-blur-md border-b border-slate-200/70 dark:border-white/[0.07] flex items-center justify-between gap-2 shrink-0 select-none">
         <div className="flex items-end gap-1 overflow-x-auto no-scrollbar min-w-0 flex-1 h-full pt-1">
           {workspace.tabs.map((tab) => {
             const isActive = tab.id === activeTab?.id;
@@ -4177,7 +4279,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                 {tab.suspended ? (
                   <Moon size={11} className="shrink-0 text-amber-500 dark:text-amber-300/80" />
                 ) : tab.kind === 'page' ? (
-                  <Globe size={11} className="shrink-0 text-[#1d6ef5] dark:text-sky-400" />
+                  <Globe size={11} className="shrink-0 text-teal-700 dark:text-teal-400" />
                 ) : (
                   <Search size={11} className="shrink-0 opacity-70" />
                 )}
@@ -4228,7 +4330,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
             aria-label="Toggle split screen"
             className={`hidden md:inline-flex w-6.5 h-6.5 items-center justify-center rounded-md cursor-pointer transition-colors ${
               secondaryTab
-                ? 'bg-[#1d6ef5] text-white'
+                ? 'bg-teal-700 text-white'
                 : 'text-slate-600 dark:text-slate-300 hover:bg-white/75 dark:hover:bg-white/10'
             }`}
           >
@@ -4385,7 +4487,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                 className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
                   isListening
                     ? 'bg-rose-500 text-white shadow-md shadow-rose-500/30'
-                    : 'bg-[#1d6ef5] text-white hover:bg-[#175bd0]'
+                    : 'bg-teal-700 text-white hover:bg-teal-600'
                 }`}
               >
                 {isListening ? <MicOff size={17} /> : <Mic size={17} />}
@@ -4409,7 +4511,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                       {[0.4, 0.85, 0.6, 1.0, 0.7, 0.9, 0.5, 0.8].map((weight, bIdx) => (
                         <span
                           key={bIdx}
-                          className="w-[2.5px] rounded-full bg-[#1d6ef5] dark:bg-sky-400 transition-all duration-75"
+                          className="w-[2.5px] rounded-full bg-teal-600 dark:bg-teal-400 transition-all duration-75"
                           style={{ height: `${Math.max(3, Math.round(3 + weight * 11 * (0.25 + voiceLevel * 1.25)))}px` }}
                         />
                       ))}

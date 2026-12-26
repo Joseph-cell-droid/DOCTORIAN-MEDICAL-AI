@@ -11,133 +11,21 @@ export interface BubbleDensityProfile {
   description: string;
 }
 
+const PERMANENT_BACKGROUND_PROFILE: BubbleDensityProfile = {
+  targetCount: 44,
+  maxAlpha: 0.42,
+  speedMultiplier: 0.65,
+  level: 'balanced',
+  category: 'clinical_focus',
+  description: 'Permanent unified Doctorian background profile'
+};
+
 /**
- * Dynamically determines the particle bubble density profile based on the active view.
- * Dense data views (telemetry, lab analyzers, clinical monitors) get minimal density
- * to reduce visual noise, while overview and presentation screens receive full dynamic ambiance.
+ * Returns the permanent unified Doctorian background profile so the app background
+ * stays completely consistent across every page and workflow.
  */
-export function getViewBubbleDensity(view?: string, override?: BubbleDensityLevel | number): BubbleDensityProfile {
-  if (typeof override === 'number') {
-    const clamped = Math.max(16, Math.min(96, override));
-    return {
-      targetCount: clamped,
-      maxAlpha: clamped < 36 ? 0.35 : clamped < 64 ? 0.5 : 0.7,
-      speedMultiplier: clamped < 36 ? 0.5 : 0.85,
-      level: clamped < 36 ? 'minimal' : clamped < 64 ? 'balanced' : 'dynamic',
-      category: clamped < 36 ? 'dense_dashboard' : clamped < 64 ? 'clinical_focus' : 'ambient_presentation',
-      description: `Custom density override (${clamped} nodes)`
-    };
-  }
-
-  if (override === 'minimal') {
-    return {
-      targetCount: 24,
-      maxAlpha: 0.28,
-      speedMultiplier: 0.45,
-      level: 'minimal',
-      category: 'dense_dashboard',
-      description: 'Ultra-clean minimal density for dense medical data'
-    };
-  }
-
-  if (override === 'low') {
-    return {
-      targetCount: 40,
-      maxAlpha: 0.4,
-      speedMultiplier: 0.6,
-      level: 'low',
-      category: 'dense_dashboard',
-      description: 'Low density for telemetry and reports'
-    };
-  }
-
-  if (override === 'balanced') {
-    return {
-      targetCount: 64,
-      maxAlpha: 0.52,
-      speedMultiplier: 0.75,
-      level: 'balanced',
-      category: 'clinical_focus',
-      description: 'Balanced ambient density for clinical interaction'
-    };
-  }
-
-  if (override === 'dynamic') {
-    return {
-      targetCount: 96,
-      maxAlpha: 0.72,
-      speedMultiplier: 1.0,
-      level: 'dynamic',
-      category: 'ambient_presentation',
-      description: 'Full dynamic Antigravity particle ambiance'
-    };
-  }
-
-  const v = (view || '').toLowerCase().trim();
-
-  // 1. High-Density Medical Dashboards, Lab Workstations & Real-Time Telemetry
-  const denseDashboardViews = [
-    'monitor',
-    'vitality',
-    'diagnostic_lab',
-    'doctors_dashboard',
-    'admin',
-    'health_matrix',
-    'dev_portal',
-    'biosecurity',
-    'training',
-    'records',
-    'anomaly_detail',
-    'autonomous_sync'
-  ];
-
-  if (denseDashboardViews.includes(v)) {
-    return {
-      targetCount: 24,
-      maxAlpha: 0.3,
-      speedMultiplier: 0.48,
-      level: 'minimal',
-      category: 'dense_dashboard',
-      description: 'Clean low-noise background for high-density clinical charts'
-    };
-  }
-
-  // 2. Focused Clinical Chat, Forms & Interactive Workflow Views
-  const clinicalFocusViews = [
-    'ai_nexus',
-    'symptoms',
-    'specialist',
-    'neuro',
-    'clinical_roadmap',
-    'tasks',
-    'meds',
-    'fitness',
-    'billing',
-    'gsm_sms_gateway',
-    'health_trace',
-    'profile'
-  ];
-
-  if (clinicalFocusViews.includes(v)) {
-    return {
-      targetCount: 48,
-      maxAlpha: 0.48,
-      speedMultiplier: 0.72,
-      level: 'balanced',
-      category: 'clinical_focus',
-      description: 'Serene balanced density for interactive clinical tools'
-    };
-  }
-
-  // 3. Overview, Explorer, Visualizer & Home Presentations (Default Dynamic)
-  return {
-    targetCount: 84,
-    maxAlpha: 0.68,
-    speedMultiplier: 0.95,
-    level: 'dynamic',
-    category: 'ambient_presentation',
-    description: 'Dynamic Antigravity particle matrix'
-  };
+export function getViewBubbleDensity(_view?: string, _override?: BubbleDensityLevel | number): BubbleDensityProfile {
+  return PERMANENT_BACKGROUND_PROFILE;
 }
 
 interface AmbientBubbleBackgroundProps {

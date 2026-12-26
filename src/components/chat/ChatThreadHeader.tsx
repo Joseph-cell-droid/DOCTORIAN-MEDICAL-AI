@@ -97,23 +97,23 @@ export const ChatThreadHeader: React.FC<ChatThreadHeaderProps> = ({
       ? `${typingSenderName || 'Participant'} is typing...`
       : 'typing...'
     : selectedRoom
-    ? `${selectedRoom.memberCount || selectedRoom.members?.length || 1} participants · click here for group info`
+    ? `${selectedRoom.memberCount || selectedRoom.members?.length || 1} members · Group details`
     : selectedPeer?.connectionStatus === 'accepted'
     ? peerOnline
-      ? 'online'
-      : selectedPeer.address || selectedPeer.role || 'tap here for contact info'
-    : 'Send or accept contact request to chat';
+      ? [selectedPeer.role, 'Online'].filter(Boolean).join(' · ')
+      : [selectedPeer.role, selectedPeer.address].filter(Boolean).join(' · ') || 'Contact info'
+    : 'Connect to start messaging';
 
   return (
-    <header className="relative z-30 h-16 px-3 sm:px-4 bg-[#f0f2f5] dark:bg-[#202c33] border-b border-[#d1d7db] dark:border-[#222e35] flex items-center justify-between gap-2 shrink-0">
+    <header className="relative z-30 h-16 px-3 sm:px-5 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
       <div className="flex items-center gap-2.5 min-w-0">
         <button
           type="button"
           onClick={onMobileBack}
-          className="lg:hidden w-9 h-9 rounded-full hover:bg-black/[0.06] dark:hover:bg-white/[0.08] text-[#54656f] dark:text-[#aebac1] flex items-center justify-center cursor-pointer shrink-0"
-          aria-label="Back to chats"
+          className="lg:hidden w-9 h-9 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer shrink-0"
+          aria-label="Back to messages"
         >
-          <ArrowLeft size={20} />
+          <ArrowLeft size={19} />
         </button>
 
         <button
@@ -121,9 +121,15 @@ export const ChatThreadHeader: React.FC<ChatThreadHeaderProps> = ({
           onClick={onToggleInspector}
           className="flex items-center gap-3 min-w-0 text-left cursor-pointer group"
         >
-          <div className="relative w-10 h-10 rounded-full bg-[#dfe5e7] dark:bg-[#6b7c85]/35 text-[#111b21] dark:text-[#e9edef] flex items-center justify-center shrink-0 font-semibold text-xs overflow-hidden">
+          <div
+            className={`relative w-10 h-10 flex items-center justify-center shrink-0 font-semibold text-xs overflow-hidden ${
+              selectedRoom
+                ? 'rounded-xl bg-teal-100/80 dark:bg-teal-900/40 text-teal-700 dark:text-teal-300'
+                : 'rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+            }`}
+          >
             {selectedRoom ? (
-              <Users size={19} className="text-[#008069] dark:text-[#aebac1]" />
+              <Users size={18} />
             ) : selectedPeer?.photoURL ? (
               <img
                 src={selectedPeer.photoURL}
@@ -135,22 +141,22 @@ export const ChatThreadHeader: React.FC<ChatThreadHeaderProps> = ({
               (selectedPeer?.displayName || 'U').slice(0, 2).toUpperCase()
             )}
             {!selectedRoom && peerOnline && (
-              <span className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-[#25d366] ring-2 ring-[#f0f2f5] dark:ring-[#202c33]" />
+              <span className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-slate-900" />
             )}
           </div>
 
           <div className="min-w-0">
             <div className="flex items-center gap-1.5 min-w-0">
-              <h2 className="text-[15.5px] font-semibold text-[#111b21] dark:text-[#e9edef] truncate">
+              <h2 className="text-[15px] font-semibold text-slate-900 dark:text-slate-100 truncate">
                 {selectedRoom ? selectedRoom.name : selectedPeer?.displayName}
               </h2>
-              {isMutedThread && <BellOff size={13} className="text-[#8696a0] shrink-0" />}
+              {isMutedThread && <BellOff size={13} className="text-slate-400 shrink-0" />}
             </div>
             <p
               className={`text-xs truncate ${
                 isTypingInCurrentThread || (!selectedRoom && peerOnline)
-                  ? 'text-[#008069] dark:text-[#00a884] font-medium'
-                  : 'text-[#667781] dark:text-[#8696a0]'
+                  ? 'text-teal-600 dark:text-teal-400 font-medium'
+                  : 'text-slate-500 dark:text-slate-400'
               }`}
             >
               {subtitle}
@@ -159,26 +165,26 @@ export const ChatThreadHeader: React.FC<ChatThreadHeaderProps> = ({
         </button>
       </div>
 
-      {/* WhatsApp Header Controls: Video Call · Voice Call · Search · Menu */}
+      {/* Header Controls */}
       <div className="flex items-center gap-1 shrink-0 relative">
         <button
           type="button"
           onClick={onVideoCall}
-          title="WhatsApp Video Call"
-          aria-label="Video Call"
-          className="w-9 h-9 rounded-full hover:bg-black/[0.06] dark:hover:bg-white/[0.08] text-[#54656f] dark:text-[#aebac1] flex items-center justify-center cursor-pointer transition-colors"
+          title="Video call"
+          aria-label="Video call"
+          className="w-9 h-9 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer transition-colors"
         >
-          <Video size={19} />
+          <Video size={18} />
         </button>
 
         <button
           type="button"
           onClick={onVoiceCall}
-          title="WhatsApp Voice Call"
-          aria-label="Voice Call"
-          className="w-9 h-9 rounded-full hover:bg-black/[0.06] dark:hover:bg-white/[0.08] text-[#54656f] dark:text-[#aebac1] flex items-center justify-center cursor-pointer transition-colors"
+          title="Voice call"
+          aria-label="Voice call"
+          className="w-9 h-9 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer transition-colors"
         >
-          <Phone size={18} />
+          <Phone size={17} />
         </button>
 
         <button
@@ -186,37 +192,37 @@ export const ChatThreadHeader: React.FC<ChatThreadHeaderProps> = ({
           onClick={onToggleThreadSearch}
           title="Search messages"
           aria-label="Search messages"
-          className={`w-9 h-9 rounded-full flex items-center justify-center cursor-pointer transition-colors ${
+          className={`w-9 h-9 rounded-lg flex items-center justify-center cursor-pointer transition-colors ${
             threadSearchOpen
-              ? 'bg-[#00a884] text-white'
-              : 'hover:bg-black/[0.06] dark:hover:bg-white/[0.08] text-[#54656f] dark:text-[#aebac1]'
+              ? 'bg-teal-600 text-white'
+              : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300'
           }`}
         >
-          <Search size={18} />
+          <Search size={17} />
         </button>
 
         <button
           type="button"
           onClick={onToggleMoreMenu}
-          title="Menu"
-          aria-label="Chat menu"
-          className="w-9 h-9 rounded-full hover:bg-black/[0.06] dark:hover:bg-white/[0.08] text-[#54656f] dark:text-[#aebac1] flex items-center justify-center cursor-pointer transition-colors"
+          title="More options"
+          aria-label="More options"
+          className="w-9 h-9 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer transition-colors"
         >
-          <MoreVertical size={19} />
+          <MoreVertical size={18} />
         </button>
 
         {moreMenuOpen && (
-          <div className="absolute right-0 top-12 w-56 rounded-xl bg-white dark:bg-[#233138] border border-[#e9edef] dark:border-[#2a3942] shadow-xl py-1.5 text-[13px] z-50">
+          <div className="absolute right-0 top-12 w-56 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-lg py-1.5 text-[13px] z-50">
             <button
               type="button"
               onClick={() => {
                 onCloseMoreMenu();
                 onToggleInspector();
               }}
-              className="w-full px-4 py-2.5 text-left text-[#111b21] dark:text-[#d1d7db] hover:bg-[#f5f6f6] dark:hover:bg-[#182229] flex items-center gap-3 cursor-pointer"
+              className="w-full px-3.5 py-2 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700/60 flex items-center gap-2.5 cursor-pointer"
             >
-              <Info size={15} className="text-[#54656f] dark:text-[#8696a0]" />
-              <span>{selectedRoom ? 'Group info' : 'Contact info'}</span>
+              <Info size={15} className="text-slate-400" />
+              <span>{selectedRoom ? 'Group details' : 'Contact details'}</span>
             </button>
 
             {selectedRoom && !isGuestOrLoggedOut && (
@@ -226,14 +232,12 @@ export const ChatThreadHeader: React.FC<ChatThreadHeaderProps> = ({
                   onCloseMoreMenu();
                   onToggleAudienceBar();
                 }}
-                className="w-full px-4 py-2.5 text-left text-[#111b21] dark:text-[#d1d7db] hover:bg-[#f5f6f6] dark:hover:bg-[#182229] flex items-center gap-3 cursor-pointer"
+                className="w-full px-3.5 py-2 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700/60 flex items-center gap-2.5 cursor-pointer"
               >
                 <MapPin
                   size={15}
                   className={
-                    audienceBarOpen || audienceMode !== 'channel_all'
-                      ? 'text-[#00a884]'
-                      : 'text-[#54656f] dark:text-[#8696a0]'
+                    audienceBarOpen || audienceMode !== 'channel_all' ? 'text-teal-600 dark:text-teal-400' : 'text-slate-400'
                   }
                 />
                 <span>Audience filter</span>
@@ -246,9 +250,9 @@ export const ChatThreadHeader: React.FC<ChatThreadHeaderProps> = ({
                 onCloseMoreMenu();
                 onToggleStarredOnly();
               }}
-              className="w-full px-4 py-2.5 text-left text-[#111b21] dark:text-[#d1d7db] hover:bg-[#f5f6f6] dark:hover:bg-[#182229] flex items-center gap-3 cursor-pointer"
+              className="w-full px-3.5 py-2 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700/60 flex items-center gap-2.5 cursor-pointer"
             >
-              <Star size={15} className={starredOnlyFilter ? 'text-amber-500 fill-amber-400' : 'text-[#54656f] dark:text-[#8696a0]'} />
+              <Star size={15} className={starredOnlyFilter ? 'text-amber-500 fill-amber-400' : 'text-slate-400'} />
               <span>{starredOnlyFilter ? 'Show all messages' : 'Starred messages'}</span>
             </button>
 
@@ -258,14 +262,10 @@ export const ChatThreadHeader: React.FC<ChatThreadHeaderProps> = ({
                 onCloseMoreMenu();
                 onToggleMuteThread();
               }}
-              className="w-full px-4 py-2.5 text-left text-[#111b21] dark:text-[#d1d7db] hover:bg-[#f5f6f6] dark:hover:bg-[#182229] flex items-center gap-3 cursor-pointer"
+              className="w-full px-3.5 py-2 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700/60 flex items-center gap-2.5 cursor-pointer"
             >
-              {isMutedThread ? (
-                <Bell size={15} className="text-[#54656f] dark:text-[#8696a0]" />
-              ) : (
-                <BellOff size={15} className="text-[#54656f] dark:text-[#8696a0]" />
-              )}
-              <span>{isMutedThread ? 'Unmute notifications' : 'Mute notifications'}</span>
+              {isMutedThread ? <Bell size={15} className="text-slate-400" /> : <BellOff size={15} className="text-slate-400" />}
+              <span>{isMutedThread ? 'Unmute chat' : 'Mute chat'}</span>
             </button>
 
             <button
@@ -274,13 +274,9 @@ export const ChatThreadHeader: React.FC<ChatThreadHeaderProps> = ({
                 onCloseMoreMenu();
                 onTogglePinThread();
               }}
-              className="w-full px-4 py-2.5 text-left text-[#111b21] dark:text-[#d1d7db] hover:bg-[#f5f6f6] dark:hover:bg-[#182229] flex items-center gap-3 cursor-pointer"
+              className="w-full px-3.5 py-2 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700/60 flex items-center gap-2.5 cursor-pointer"
             >
-              {isPinnedThread ? (
-                <PinOff size={15} className="text-[#54656f] dark:text-[#8696a0]" />
-              ) : (
-                <Pin size={15} className="text-[#54656f] dark:text-[#8696a0]" />
-              )}
+              {isPinnedThread ? <PinOff size={15} className="text-slate-400" /> : <Pin size={15} className="text-slate-400" />}
               <span>{isPinnedThread ? 'Unpin chat' : 'Pin chat'}</span>
             </button>
 
@@ -291,10 +287,10 @@ export const ChatThreadHeader: React.FC<ChatThreadHeaderProps> = ({
                 onCloseMoreMenu();
                 onSummarizeThread();
               }}
-              className="w-full px-4 py-2.5 text-left text-[#111b21] dark:text-[#d1d7db] hover:bg-[#f5f6f6] dark:hover:bg-[#182229] flex items-center gap-3 cursor-pointer"
+              className="w-full px-3.5 py-2 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700/60 flex items-center gap-2.5 cursor-pointer"
             >
-              <Sparkles size={15} className="text-[#00a884]" />
-              <span>Summarize chat</span>
+              <Sparkles size={15} className="text-teal-600 dark:text-teal-400" />
+              <span>Summarize thread</span>
             </button>
 
             <button
@@ -303,10 +299,10 @@ export const ChatThreadHeader: React.FC<ChatThreadHeaderProps> = ({
                 onCloseMoreMenu();
                 onExportTranscript();
               }}
-              className="w-full px-4 py-2.5 text-left text-[#111b21] dark:text-[#d1d7db] hover:bg-[#f5f6f6] dark:hover:bg-[#182229] flex items-center gap-3 cursor-pointer"
+              className="w-full px-3.5 py-2 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700/60 flex items-center gap-2.5 cursor-pointer"
             >
-              <Download size={15} className="text-[#54656f] dark:text-[#8696a0]" />
-              <span>Export chat (.txt)</span>
+              <Download size={15} className="text-slate-400" />
+              <span>Export transcript</span>
             </button>
 
             <button
@@ -315,10 +311,10 @@ export const ChatThreadHeader: React.FC<ChatThreadHeaderProps> = ({
                 onCloseMoreMenu();
                 onOpenContacts();
               }}
-              className="w-full px-4 py-2.5 text-left text-[#111b21] dark:text-[#d1d7db] hover:bg-[#f5f6f6] dark:hover:bg-[#182229] flex items-center gap-3 cursor-pointer"
+              className="w-full px-3.5 py-2 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700/60 flex items-center gap-2.5 cursor-pointer"
             >
-              <UserPlus size={15} className="text-[#54656f] dark:text-[#8696a0]" />
-              <span>Contacts &amp; requests</span>
+              <UserPlus size={15} className="text-slate-400" />
+              <span>Sync contacts</span>
             </button>
 
             {!isGuestOrLoggedOut && (
@@ -328,10 +324,10 @@ export const ChatThreadHeader: React.FC<ChatThreadHeaderProps> = ({
                   onCloseMoreMenu();
                   onPrivateAlarm();
                 }}
-                className="w-full px-4 py-2.5 text-left text-rose-600 dark:text-rose-400 hover:bg-[#f5f6f6] dark:hover:bg-[#182229] flex items-center gap-3 cursor-pointer"
+                className="w-full px-3.5 py-2 text-left text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center gap-2.5 cursor-pointer"
               >
                 <PhoneCall size={15} />
-                <span>Alert Doctor &amp; Mentor</span>
+                <span>Alert doctor &amp; mentor</span>
               </button>
             )}
 
@@ -342,7 +338,7 @@ export const ChatThreadHeader: React.FC<ChatThreadHeaderProps> = ({
                   onCloseMoreMenu();
                   onBlockPeer();
                 }}
-                className="w-full px-4 py-2.5 text-left text-rose-600 dark:text-rose-400 hover:bg-[#f5f6f6] dark:hover:bg-[#182229] flex items-center gap-3 cursor-pointer"
+                className="w-full px-3.5 py-2 text-left text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center gap-2.5 cursor-pointer"
               >
                 <Ban size={15} />
                 <span>Block contact</span>

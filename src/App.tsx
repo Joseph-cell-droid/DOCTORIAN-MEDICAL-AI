@@ -2619,7 +2619,7 @@ export default function App() {
   };
 
   const handleLogout = async () => {
-    const logoutScope = String(user?.uid || user?.id || '').trim() || undefined;
+    const logoutScope = String(user?.id || '').trim() || undefined;
     try {
       await api.auth.logout();
     } catch (err) {
@@ -3322,7 +3322,7 @@ export default function App() {
         </div>
       )}
       <div id="app-root-container" className="h-screen h-[100dvh] bg-[#edf4ff] dark:bg-[#1b2d50] font-sans text-slate-900 dark:text-slate-100 selection:bg-blue-100 dark:selection:bg-blue-900 selection:text-blue-900 dark:selection:text-blue-100 transition-colors duration-300 flex flex-col overflow-hidden relative">
-        <AmbientBubbleBackground isDarkMode={isDarkMode} currentView={currentView} />
+        <AmbientBubbleBackground isDarkMode={isDarkMode} currentView="permanent" />
         <div ref={navigationContainerRef} className="fixed inset-0 z-[140] pointer-events-none" />
       <a 
         href="#main-content" 

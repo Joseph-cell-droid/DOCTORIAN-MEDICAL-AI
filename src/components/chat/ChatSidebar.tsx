@@ -12,7 +12,10 @@ import {
   WifiOff,
   Link2,
   CheckCheck,
-  MessageSquarePlus
+  MessageSquarePlus,
+  Smartphone,
+  ShieldCheck,
+  Share2
 } from 'lucide-react';
 import {
   getThreadLastMessage,
@@ -20,6 +23,12 @@ import {
   type CommRoomSummary,
   type CommOutboxItem
 } from '../../utils/offlineCommServer';
+import {
+  buildContactSmsInviteHref,
+  formatRelativeSyncTime,
+  type MatchedRegisteredContact,
+  type UnmatchedContactItem
+} from '../../utils/contactsDetector';
 import { formatWhatsAppListTime, type SidebarFilterMode } from './chatTypes';
 
 interface ChatSidebarProps {
@@ -53,6 +62,18 @@ interface ChatSidebarProps {
   wsConnected: boolean;
   connectedP2PCount: number;
   typingThreadKeys?: string[];
+  syncedContactsCount?: number;
+  lastContactsSyncAt?: string | null;
+  matchedContactUsers?: MatchedRegisteredContact[];
+  unmatchedContacts?: UnmatchedContactItem[];
+  autoSyncEnabled?: boolean;
+  contactsSyncBusy?: boolean;
+  showSyncBanner?: boolean;
+  onDismissSyncBanner?: () => void;
+  onQuickSyncDeviceContacts?: () => void;
+  onSendFriendRequest?: (userId: string) => void;
+  onAcceptRequest?: (connId: string) => void;
+  onCopyInviteMessage?: (contactName?: string) => void;
   onSelectThread: (id: string, threadKey: string) => void;
   onOpenBroadcast: () => void;
   onOpenContacts: () => void;
@@ -85,6 +106,17 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
   wsConnected,
   connectedP2PCount,
   typingThreadKeys = [],
+  syncedContactsCount = 0,
+  lastContactsSyncAt = null,
+  matchedContactUsers = [],
+  unmatchedContacts = [],
+  contactsSyncBusy = false,
+  showSyncBanner = false,
+  onDismissSyncBanner,
+  onQuickSyncDeviceContacts,
+  onSendFriendRequest,
+  onAcceptRequest,
+  onCopyInviteMessage,
   onSelectThread,
   onOpenBroadcast,
   onOpenContacts,
@@ -110,11 +142,36 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
         })
       : filteredAccounts;
 
+  const qLower = searchQuery.toLowerCase().trim();
+  const visibleMatchedContacts =
+    sidebarFilter === 'contacts'
+      ? matchedContactUsers.filter(
+          (m) =>
+            !qLower ||
+            m.displayName.toLowerCase().includes(qLower) ||
+            (m.contactName || '').toLowerCase().includes(qLower) ||
+            (m.matchedValue || '').toLowerCase().includes(qLower)
+        )
+      : [];
+
+  const visibleUnmatchedContacts =
+    sidebarFilter === 'contacts'
+      ? unmatchedContacts.filter(
+          (c) =>
+            !qLower ||
+            c.name.toLowerCase().includes(qLower) ||
+            c.phones.some((p) => p.toLowerCase().includes(qLower)) ||
+            c.emails.some((e) => e.toLowerCase().includes(qLower))
+        )
+      : [];
+
+  const matchedUserIdSet = new Set(matchedContactUsers.map((m) => m.userId || m.id));
+
   const filterTabs: Array<{ id: SidebarFilterMode; label: string }> = [
     { id: 'all', label: 'All' },
-    { id: 'unread', label: totalUnread > 0 ? `Unread (${totalUnread})` : 'Unread' },
+    { id: 'unread', label: totalUnread > 0 ? `Unread ${totalUnread}` : 'Unread' },
     { id: 'groups', label: 'Groups' },
-    { id: 'contacts', label: 'Contacts' },
+    { id: 'contacts', label: syncedContactsCount > 0 ? `Contacts ${syncedContactsCount}` : 'Contacts' },
     { id: 'nearby', label: 'Nearby' }
   ];
 
@@ -122,14 +179,14 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
 
   return (
     <aside
-      className={`w-full lg:w-[340px] xl:w-[380px] flex flex-col border-r border-[#d1d7db] dark:border-[#222e35] bg-white dark:bg-[#111b21] shrink-0 min-w-0 ${
+      className={`w-full lg:w-[348px] xl:w-[388px] flex flex-col border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shrink-0 min-w-0 ${
         mobileThreadOpen ? 'hidden lg:flex' : 'flex'
       }`}
     >
-      {/* WhatsApp Top Bar */}
-      <div className="h-16 px-4 bg-[#f0f2f5] dark:bg-[#202c33] border-b border-[#e9edef] dark:border-[#222e35] flex items-center justify-between gap-2 shrink-0">
+      {/* Top Bar */}
+      <div className="h-16 px-4 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
-          <div className="relative w-10 h-10 rounded-full bg-[#dfe5e7] dark:bg-[#2a3942] text-[#008069] dark:text-[#00a884] font-bold text-xs flex items-center justify-center shrink-0 overflow-hidden">
+          <div className="relative w-10 h-10 rounded-full bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 font-semibold text-xs flex items-center justify-center shrink-0 overflow-hidden ring-1 ring-slate-200 dark:ring-slate-700">
             {myPhotoURL ? (
               <img
                 src={myPhotoURL}
@@ -141,17 +198,17 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
               myInitials
             )}
             <span
-              title={wsConnected ? 'Online' : 'Reconnecting'}
-              className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full ring-2 ring-[#f0f2f5] dark:ring-[#202c33] ${
-                wsConnected ? 'bg-[#25d366]' : 'bg-amber-400'
+              title={wsConnected ? 'Connected' : 'Reconnecting'}
+              className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full ring-2 ring-white dark:ring-slate-900 ${
+                wsConnected ? 'bg-emerald-500' : 'bg-amber-400'
               }`}
             />
           </div>
           <div className="min-w-0">
-            <h1 className="text-[17px] font-bold tracking-tight text-[#111b21] dark:text-[#e9edef] leading-tight">
-              Chats
+            <h1 className="text-[16px] font-semibold tracking-tight text-slate-900 dark:text-slate-100 leading-tight">
+              Messages
             </h1>
-            <p className="text-[11px] text-[#667781] dark:text-[#8696a0] truncate">
+            <p className="text-[11.5px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
               {summary.connectedCount} contacts · {filteredRooms.length} groups
             </p>
           </div>
@@ -164,7 +221,7 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
               disabled={isSyncingOutbox}
               onClick={onSyncOutbox}
               title="Sync pending messages"
-              className="h-8 px-2.5 mr-1 rounded-full bg-[#00a884]/15 text-[#008069] dark:text-[#25d366] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer tabular-nums whitespace-nowrap shrink-0"
+              className="h-8 px-2.5 mr-1 rounded-lg bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 text-xs font-medium inline-flex items-center gap-1 cursor-pointer tabular-nums whitespace-nowrap shrink-0 hover:bg-teal-100 dark:hover:bg-teal-900/60 transition-colors"
             >
               <RefreshCw size={13} className={isSyncingOutbox ? 'animate-spin' : ''} />
               <span>{outboxItems.length}</span>
@@ -173,31 +230,31 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
           <button
             type="button"
             onClick={onOpenBroadcast}
-            title="New Broadcast / Status Update"
+            title="New Broadcast"
             aria-label="New Broadcast"
-            className="w-9 h-9 rounded-full hover:bg-black/[0.06] dark:hover:bg-white/[0.08] text-[#54656f] dark:text-[#aebac1] flex items-center justify-center cursor-pointer transition-colors"
+            className="w-9 h-9 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer transition-colors"
           >
-            <Megaphone size={18} />
+            <Megaphone size={17} />
           </button>
           <button
             type="button"
             onClick={onOpenNewGroup}
             title="New Group"
             aria-label="New Group"
-            className="w-9 h-9 rounded-full hover:bg-black/[0.06] dark:hover:bg-white/[0.08] text-[#54656f] dark:text-[#aebac1] flex items-center justify-center cursor-pointer transition-colors"
+            className="w-9 h-9 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer transition-colors"
           >
-            <Users size={18} />
+            <Users size={17} />
           </button>
           <button
             type="button"
             onClick={onOpenContacts}
-            title="New Chat & Contacts"
-            aria-label="New Chat and Contacts"
-            className="relative w-9 h-9 rounded-full hover:bg-black/[0.06] dark:hover:bg-white/[0.08] text-[#54656f] dark:text-[#aebac1] flex items-center justify-center cursor-pointer transition-colors"
+            title="New Chat & Sync Contacts"
+            aria-label="New Chat and Sync Contacts"
+            className="relative w-9 h-9 rounded-lg bg-teal-600 hover:bg-teal-700 text-white flex items-center justify-center cursor-pointer transition-colors ml-0.5"
           >
-            <MessageSquarePlus size={19} />
+            <MessageSquarePlus size={17} />
             {summary.pendingIncoming > 0 && (
-              <span className="absolute top-0.5 right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-[#25d366] text-[#111b21] text-[10px] font-bold flex items-center justify-center tabular-nums">
+              <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[10px] font-semibold flex items-center justify-center tabular-nums ring-2 ring-white dark:ring-slate-900">
                 {summary.pendingIncoming}
               </span>
             )}
@@ -205,30 +262,30 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
         </div>
       </div>
 
-      {/* WhatsApp Search Input & Filter Chips */}
-      <div className="px-3 py-2 space-y-2 border-b border-[#e9edef] dark:border-[#222e35] bg-white dark:bg-[#111b21] shrink-0">
+      {/* Search & Segmented Filter Tabs */}
+      <div className="px-3.5 py-2.5 space-y-2.5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shrink-0">
         <div className="relative">
-          <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#54656f] dark:text-[#8696a0]" />
+          <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="Search or start new chat"
-            className="w-full h-9 pl-10 pr-9 rounded-lg bg-[#f0f2f5] dark:bg-[#202c33] text-[13px] text-[#111b21] dark:text-[#e9edef] placeholder:text-[#667781] dark:placeholder:text-[#8696a0] focus:outline-none"
+            placeholder="Search chats, contacts, or groups"
+            className="w-full h-9 pl-9 pr-8 rounded-lg bg-slate-100 dark:bg-slate-800 text-[13px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-500/40 transition-shadow"
           />
           {searchQuery && (
             <button
               type="button"
               onClick={() => onSearchChange('')}
               aria-label="Clear search"
-              className="absolute right-3 top-1/2 -translate-y-1/2 text-[#667781] hover:text-[#111b21] dark:hover:text-white cursor-pointer"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
             >
               <X size={14} />
             </button>
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+        <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800/80 overflow-x-auto no-scrollbar">
           {filterTabs.map((tab) => {
             const active = sidebarFilter === tab.id;
             return (
@@ -236,10 +293,10 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
                 key={tab.id}
                 type="button"
                 onClick={() => onFilterChange(tab.id)}
-                className={`px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors tabular-nums ${
                   active
-                    ? 'bg-[#e7fce3] dark:bg-[#0a332c] text-[#008069] dark:text-[#00a884] font-semibold'
-                    : 'bg-[#f0f2f5] dark:bg-[#202c33] text-[#54656f] dark:text-[#8696a0] hover:bg-[#e9edef] dark:hover:bg-[#2a3942]'
+                    ? 'bg-white dark:bg-slate-700 text-teal-700 dark:text-teal-300 shadow-2xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                 }`}
               >
                 {tab.label}
@@ -249,8 +306,71 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
         </div>
       </div>
 
-      {/* WhatsApp Chat List */}
-      <div className="flex-1 overflow-y-auto bg-white dark:bg-[#111b21]">
+      {/* Per-Account Auto Contact Sync Banner */}
+      {!isGuestOrLoggedOut && showSyncBanner && (
+        <div className="px-3.5 py-2.5 bg-teal-50/70 dark:bg-teal-950/30 border-b border-teal-200/70 dark:border-teal-900/60 flex items-start justify-between gap-2.5 shrink-0">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <Smartphone size={16} className="text-teal-700 dark:text-teal-400 mt-0.5 shrink-0" />
+            <div className="min-w-0 space-y-1">
+              <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 leading-snug">
+                Sync device contacts for this account
+              </p>
+              <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-snug">
+                {syncedContactsCount > 0
+                  ? `${syncedContactsCount} synced · ${formatRelativeSyncTime(lastContactsSyncAt)}.`
+                  : 'Upload your phonebook to find care contacts on Doctorian.'}
+              </p>
+              <div className="flex items-center gap-2 pt-0.5">
+                <button
+                  type="button"
+                  disabled={contactsSyncBusy}
+                  onClick={onQuickSyncDeviceContacts || onOpenContacts}
+                  className="px-2.5 py-1 rounded-md bg-teal-600 hover:bg-teal-700 disabled:opacity-60 text-white text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap"
+                >
+                  {contactsSyncBusy ? 'Syncing...' : 'Sync now'}
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenContacts}
+                  className="text-[11px] font-medium text-teal-700 dark:text-teal-300 hover:underline cursor-pointer whitespace-nowrap"
+                >
+                  Import file
+                </button>
+              </div>
+            </div>
+          </div>
+          {onDismissSyncBanner && (
+            <button
+              type="button"
+              onClick={onDismissSyncBanner}
+              aria-label="Dismiss contact sync prompt"
+              className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer shrink-0"
+            >
+              <X size={14} />
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Conversations & Synced Contacts List */}
+      <div className="flex-1 overflow-y-auto bg-white dark:bg-slate-900">
+        {/* Synced Contacts Header Bar when viewing Contacts tab */}
+        {!isGuestOrLoggedOut && sidebarFilter === 'contacts' && (
+          <div className="px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800/40 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
+            <span className="text-slate-600 dark:text-slate-300 truncate tabular-nums">
+              {syncedContactsCount} saved · {formatRelativeSyncTime(lastContactsSyncAt)}
+            </span>
+            <button
+              type="button"
+              onClick={onOpenContacts}
+              className="text-teal-700 dark:text-teal-400 font-medium hover:underline cursor-pointer whitespace-nowrap shrink-0"
+            >
+              Manage sync
+            </button>
+          </div>
+        )}
+
+        {/* Group Rooms */}
         {visibleRooms.map((rm) => {
           const isSelected = selectedPeerId === rm.id;
           const tKey = resolveThreadKeyForPeerOrRoom(rm.id, myLocalId);
@@ -267,26 +387,24 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
               key={rm.id}
               type="button"
               onClick={() => onSelectThread(rm.id, tKey)}
-              className={`w-full px-3.5 py-3 text-left cursor-pointer flex items-center gap-3 border-b border-[#f0f2f5] dark:border-[#222e35]/80 transition-colors ${
+              className={`w-full px-3.5 py-3 text-left cursor-pointer flex items-center gap-3 border-b border-slate-100 dark:border-slate-800/80 transition-colors ${
                 isSelected
-                  ? 'bg-[#f0f2f5] dark:bg-[#2a3942]'
-                  : 'hover:bg-[#f5f6f6] dark:hover:bg-[#202c33]'
+                  ? 'bg-teal-50/80 dark:bg-teal-950/35'
+                  : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
               }`}
             >
-              <div className="w-12 h-12 rounded-full bg-[#dfe5e7] dark:bg-[#6b7c85]/35 text-[#008069] dark:text-[#aebac1] flex items-center justify-center shrink-0">
-                <Users size={22} />
+              <div className="w-11 h-11 rounded-xl bg-teal-100/80 dark:bg-teal-900/40 text-teal-700 dark:text-teal-300 flex items-center justify-center shrink-0">
+                <Users size={20} />
               </div>
 
               <div className="flex-1 min-w-0">
                 <div className="flex items-center justify-between gap-2">
-                  <p className="text-[15.5px] font-medium text-[#111b21] dark:text-[#e9edef] truncate">
+                  <p className="text-[14px] font-semibold text-slate-900 dark:text-slate-100 truncate">
                     {rm.name}
                   </p>
                   <span
                     className={`text-[11px] shrink-0 tabular-nums ${
-                      unread > 0
-                        ? 'text-[#008069] dark:text-[#00a884] font-semibold'
-                        : 'text-[#667781] dark:text-[#8696a0]'
+                      unread > 0 ? 'text-teal-700 dark:text-teal-400 font-semibold' : 'text-slate-400 dark:text-slate-500'
                     }`}
                   >
                     {lastMsg ? formatWhatsAppListTime(lastMsg.createdAt) : ''}
@@ -295,30 +413,28 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
 
                 <div className="flex items-center justify-between gap-2 mt-0.5">
                   {isTyping ? (
-                    <p className="text-[13px] text-[#00a884] font-medium truncate">typing...</p>
+                    <p className="text-[12.5px] text-teal-600 dark:text-teal-400 font-medium truncate">typing...</p>
                   ) : draft ? (
-                    <p className="text-[13px] text-[#667781] dark:text-[#8696a0] truncate">
-                      <span className="text-[#008069] dark:text-[#00a884] font-medium">Draft: </span>
+                    <p className="text-[12.5px] text-slate-500 dark:text-slate-400 truncate">
+                      <span className="text-teal-700 dark:text-teal-400 font-medium">Draft: </span>
                       {draft}
                     </p>
                   ) : (
-                    <p className="text-[13px] text-[#667781] dark:text-[#8696a0] truncate flex items-center gap-1">
-                      {sentByMe && lastMsg && (
-                        <CheckCheck size={14} className="text-[#53bdeb] shrink-0" />
-                      )}
+                    <p className="text-[12.5px] text-slate-500 dark:text-slate-400 truncate flex items-center gap-1">
+                      {sentByMe && lastMsg && <CheckCheck size={14} className="text-sky-500 shrink-0" />}
                       <span className="truncate">
                         {lastMsg
                           ? `${lastMsg.senderName}: ${lastMsg.content}`
-                          : `${rm.memberCount || rm.members?.length || 1} participants · ${rm.description || 'Group'}`}
+                          : `${rm.memberCount || rm.members?.length || 1} members · ${rm.description || 'Group chat'}`}
                       </span>
                     </p>
                   )}
 
                   <div className="flex items-center gap-1.5 shrink-0">
-                    {isMuted && <BellOff size={13} className="text-[#8696a0]" />}
-                    {isPinned && <Pin size={13} className="text-[#8696a0] rotate-45" />}
+                    {isMuted && <BellOff size={12} className="text-slate-400" />}
+                    {isPinned && <Pin size={12} className="text-slate-400 rotate-45" />}
                     {unread > 0 && (
-                      <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-[#25d366] text-[#111b21] text-[11px] font-bold flex items-center justify-center tabular-nums">
+                      <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-teal-600 text-white text-[10.5px] font-semibold flex items-center justify-center tabular-nums">
                         {unread}
                       </span>
                     )}
@@ -329,169 +445,298 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
           );
         })}
 
+        {/* Empty state for Groups tab */}
         {sidebarFilter === 'groups' && visibleRooms.length === 0 && (
-          <div className="px-4 py-12 text-center space-y-2.5">
-            <div className="w-12 h-12 mx-auto rounded-full bg-[#f0f2f5] dark:bg-[#202c33] text-[#008069] dark:text-[#00a884] flex items-center justify-center">
-              <Users size={22} />
+          <div className="px-5 py-12 text-center space-y-2.5">
+            <div className="w-11 h-11 mx-auto rounded-xl bg-slate-100 dark:bg-slate-800 text-teal-600 dark:text-teal-400 flex items-center justify-center">
+              <Users size={20} />
             </div>
-            <p className="text-sm font-medium text-[#111b21] dark:text-[#e9edef]">No groups yet</p>
-            <p className="text-xs text-[#667781] dark:text-[#8696a0] max-w-[240px] mx-auto">
-              Start a WhatsApp-style group to message family, clinics, or team members together.
+            <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">No groups yet</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 max-w-[240px] mx-auto leading-relaxed">
+              Create a care team, family, or community group to coordinate messages together.
             </p>
             {!isGuestOrLoggedOut && (
               <button
                 type="button"
                 onClick={onOpenNewGroup}
-                className="px-4 py-2 rounded-full bg-[#00a884] hover:bg-[#008f6f] text-white text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5"
+                className="px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-medium cursor-pointer inline-flex items-center gap-1.5"
               >
                 <Users size={14} />
-                <span>New Group</span>
+                <span>Create Group</span>
               </button>
             )}
           </div>
         )}
 
-        {!isGuestOrLoggedOut &&
-          visibleAccounts.map((acc) => {
-            const isSelected = selectedPeerId === acc.id;
-            const peerLiveOnline = Boolean(acc.isOnline || onlineUserIds.includes(acc.id));
-            const tKey = resolveThreadKeyForPeerOrRoom(acc.id, myLocalId);
-            const lastMsg = getThreadLastMessage(tKey);
-            const unread = isSelected ? 0 : Number(unreadCounts[tKey] || 0);
-            const isPinned = pinnedIds.includes(acc.id);
-            const isMuted = mutedIds.includes(acc.id);
-            const draft = draftsMap[tKey];
-            const isTyping = typingThreadKeys.includes(tKey);
-            const sentByMe = lastMsg?.senderId === myLocalId;
-            const accSubtitle = lastMsg
-              ? lastMsg.content
-              : [acc.role, acc.address || acc.facility].filter(Boolean).join(' · ') || 'Tap to chat';
-
-            return (
-              <button
-                key={acc.id}
-                type="button"
-                onClick={() => onSelectThread(acc.id, tKey)}
-                className={`w-full px-3.5 py-3 text-left cursor-pointer flex items-center gap-3 border-b border-[#f0f2f5] dark:border-[#222e35]/80 transition-colors ${
-                  isSelected
-                    ? 'bg-[#f0f2f5] dark:bg-[#2a3942]'
-                    : 'hover:bg-[#f5f6f6] dark:hover:bg-[#202c33]'
-                }`}
-              >
-                <div className="relative w-12 h-12 rounded-full bg-[#dfe5e7] dark:bg-[#6b7c85]/35 text-[#111b21] dark:text-[#e9edef] font-semibold text-sm flex items-center justify-center shrink-0 overflow-hidden">
-                  {acc.photoURL ? (
-                    <img
-                      src={acc.photoURL}
-                      alt={acc.displayName}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    (acc.displayName || 'U').slice(0, 2).toUpperCase()
-                  )}
-                  {peerLiveOnline && (
-                    <span
-                      title="Online"
-                      className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-[#25d366] ring-2 ring-white dark:ring-[#111b21]"
-                    />
-                  )}
-                </div>
-
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="text-[15.5px] font-medium text-[#111b21] dark:text-[#e9edef] truncate">
-                      {acc.displayName}
-                    </p>
-                    <span
-                      className={`text-[11px] shrink-0 tabular-nums ${
-                        unread > 0
-                          ? 'text-[#008069] dark:text-[#00a884] font-semibold'
-                          : 'text-[#667781] dark:text-[#8696a0]'
-                      }`}
-                    >
-                      {lastMsg ? formatWhatsAppListTime(lastMsg.createdAt) : peerLiveOnline ? 'online' : ''}
-                    </span>
-                  </div>
-
-                  <div className="flex items-center justify-between gap-2 mt-0.5">
-                    {isTyping ? (
-                      <p className="text-[13px] text-[#00a884] font-medium truncate">typing...</p>
-                    ) : draft ? (
-                      <p className="text-[13px] text-[#667781] dark:text-[#8696a0] truncate">
-                        <span className="text-[#008069] dark:text-[#00a884] font-medium">Draft: </span>
-                        {draft}
-                      </p>
-                    ) : (
-                      <p className="text-[13px] text-[#667781] dark:text-[#8696a0] truncate flex items-center gap-1">
-                        {sentByMe && lastMsg && (
-                          <CheckCheck size={14} className="text-[#53bdeb] shrink-0" />
-                        )}
-                        <span className="truncate">{accSubtitle}</span>
-                      </p>
-                    )}
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {isMuted && <BellOff size={13} className="text-[#8696a0]" />}
-                      {isPinned && <Pin size={13} className="text-[#8696a0] rotate-45" />}
-                      {unread > 0 && (
-                        <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-[#25d366] text-[#111b21] text-[11px] font-bold flex items-center justify-center tabular-nums">
-                          {unread}
-                        </span>
+        {/* Synced Matches Section inside Contacts Tab */}
+        {!isGuestOrLoggedOut && sidebarFilter === 'contacts' && visibleMatchedContacts.length > 0 && (
+          <div>
+            <div className="px-3.5 py-2 text-[11px] font-semibold text-slate-500 dark:text-slate-400 bg-slate-50/70 dark:bg-slate-800/30 border-b border-slate-100 dark:border-slate-800">
+              From Your Contacts · {visibleMatchedContacts.length}
+            </div>
+            {visibleMatchedContacts.map((m) => {
+              const uid = m.userId || m.id;
+              return (
+                <div
+                  key={`sc-${uid}`}
+                  className="px-3.5 py-2.5 border-b border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2.5 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onSelectThread(uid, resolveThreadKeyForPeerOrRoom(uid, myLocalId))}
+                    className="flex items-center gap-3 min-w-0 text-left cursor-pointer flex-1"
+                  >
+                    <div className="w-10 h-10 rounded-full bg-teal-100 dark:bg-teal-900/50 text-teal-800 dark:text-teal-200 font-semibold text-xs flex items-center justify-center shrink-0 overflow-hidden">
+                      {m.photoURL ? (
+                        <img src={m.photoURL} alt={m.displayName} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
+                      ) : (
+                        (m.displayName || 'U').slice(0, 2).toUpperCase()
                       )}
                     </div>
+                    <div className="min-w-0">
+                      <p className="text-[13.5px] font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        {m.contactName || m.displayName}
+                      </p>
+                      <p className="text-[11.5px] text-slate-500 dark:text-slate-400 truncate">
+                        {m.role} · via {m.matchedVia}
+                      </p>
+                    </div>
+                  </button>
+                  <div className="shrink-0">
+                    {m.connectionStatus === 'accepted' ? (
+                      <button
+                        type="button"
+                        onClick={() => onSelectThread(uid, resolveThreadKeyForPeerOrRoom(uid, myLocalId))}
+                        className="px-3 py-1 rounded-md bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-medium cursor-pointer"
+                      >
+                        Chat
+                      </button>
+                    ) : m.connectionStatus === 'pending_incoming' && m.connectionId && onAcceptRequest ? (
+                      <button
+                        type="button"
+                        onClick={() => onAcceptRequest(m.connectionId!)}
+                        className="px-3 py-1 rounded-md bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-medium cursor-pointer"
+                      >
+                        Accept
+                      </button>
+                    ) : m.connectionStatus === 'pending_outgoing' || m.connectionStatus === 'pending' ? (
+                      <span className="text-[11px] text-amber-600 dark:text-amber-400 font-medium">Pending</span>
+                    ) : onSendFriendRequest ? (
+                      <button
+                        type="button"
+                        onClick={() => onSendFriendRequest(uid)}
+                        className="px-3 py-1 rounded-md bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-[11px] font-medium cursor-pointer"
+                      >
+                        Add
+                      </button>
+                    ) : null}
                   </div>
                 </div>
-              </button>
-            );
-          })}
-
-        {sidebarFilter !== 'groups' && visibleRooms.length === 0 && (isGuestOrLoggedOut || visibleAccounts.length === 0) && (
-          <div className="px-4 py-12 text-center space-y-2 text-xs text-[#667781] dark:text-[#8696a0]">
-            <p className="font-medium text-[#111b21] dark:text-[#e9edef]">
-              {sidebarFilter === 'unread'
-                ? 'No unread chats'
-                : isGuestOrLoggedOut
-                ? 'Sign in to view your chats'
-                : 'No matching chats'}
-            </p>
-            <p className="text-[11px]">
-              {sidebarFilter === 'unread'
-                ? 'All your conversations are up to date.'
-                : 'Add contacts or start a new group chat.'}
-            </p>
-            {!isGuestOrLoggedOut && sidebarFilter !== 'unread' && (
-              <button
-                type="button"
-                onClick={onOpenContacts}
-                className="mt-2 px-4 py-1.5 rounded-full bg-[#00a884] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <UserPlus size={13} />
-                <span>Find Contacts</span>
-              </button>
-            )}
+              );
+            })}
           </div>
         )}
+
+        {/* Direct Accounts */}
+        {!isGuestOrLoggedOut &&
+          visibleAccounts
+            .filter((acc) => !(sidebarFilter === 'contacts' && matchedUserIdSet.has(acc.id)))
+            .map((acc) => {
+              const isSelected = selectedPeerId === acc.id;
+              const peerLiveOnline = Boolean(acc.isOnline || onlineUserIds.includes(acc.id));
+              const tKey = resolveThreadKeyForPeerOrRoom(acc.id, myLocalId);
+              const lastMsg = getThreadLastMessage(tKey);
+              const unread = isSelected ? 0 : Number(unreadCounts[tKey] || 0);
+              const isPinned = pinnedIds.includes(acc.id);
+              const isMuted = mutedIds.includes(acc.id);
+              const draft = draftsMap[tKey];
+              const isTyping = typingThreadKeys.includes(tKey);
+              const sentByMe = lastMsg?.senderId === myLocalId;
+              const accSubtitle = lastMsg
+                ? lastMsg.content
+                : [acc.role, acc.address || acc.facility].filter(Boolean).join(' · ') || 'Start a conversation';
+
+              return (
+                <button
+                  key={acc.id}
+                  type="button"
+                  onClick={() => onSelectThread(acc.id, tKey)}
+                  className={`w-full px-3.5 py-3 text-left cursor-pointer flex items-center gap-3 border-b border-slate-100 dark:border-slate-800/80 transition-colors ${
+                    isSelected
+                      ? 'bg-teal-50/80 dark:bg-teal-950/35'
+                      : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                  }`}
+                >
+                  <div className="relative w-11 h-11 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold text-xs flex items-center justify-center shrink-0 overflow-hidden">
+                    {acc.photoURL ? (
+                      <img
+                        src={acc.photoURL}
+                        alt={acc.displayName}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      (acc.displayName || 'U').slice(0, 2).toUpperCase()
+                    )}
+                    {peerLiveOnline && (
+                      <span
+                        title="Online"
+                        className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-slate-900"
+                      />
+                    )}
+                  </div>
+
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-[14px] font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        {acc.displayName}
+                      </p>
+                      <span
+                        className={`text-[11px] shrink-0 tabular-nums ${
+                          unread > 0 ? 'text-teal-700 dark:text-teal-400 font-semibold' : 'text-slate-400 dark:text-slate-500'
+                        }`}
+                      >
+                        {lastMsg ? formatWhatsAppListTime(lastMsg.createdAt) : peerLiveOnline ? 'Online' : ''}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 mt-0.5">
+                      {isTyping ? (
+                        <p className="text-[12.5px] text-teal-600 dark:text-teal-400 font-medium truncate">typing...</p>
+                      ) : draft ? (
+                        <p className="text-[12.5px] text-slate-500 dark:text-slate-400 truncate">
+                          <span className="text-teal-700 dark:text-teal-400 font-medium">Draft: </span>
+                          {draft}
+                        </p>
+                      ) : (
+                        <p className="text-[12.5px] text-slate-500 dark:text-slate-400 truncate flex items-center gap-1">
+                          {sentByMe && lastMsg && <CheckCheck size={14} className="text-sky-500 shrink-0" />}
+                          <span className="truncate">{accSubtitle}</span>
+                        </p>
+                      )}
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {isMuted && <BellOff size={12} className="text-slate-400" />}
+                        {isPinned && <Pin size={12} className="text-slate-400 rotate-45" />}
+                        {unread > 0 && (
+                          <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-teal-600 text-white text-[10.5px] font-semibold flex items-center justify-center tabular-nums">
+                            {unread}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+
+        {/* Invite Unmatched Device Contacts inside Contacts Tab */}
+        {!isGuestOrLoggedOut && sidebarFilter === 'contacts' && visibleUnmatchedContacts.length > 0 && (
+          <div>
+            <div className="px-3.5 py-2 text-[11px] font-semibold text-slate-500 dark:text-slate-400 bg-slate-50/70 dark:bg-slate-800/30 border-b border-slate-100 dark:border-slate-800">
+              Invite to Doctorian · {visibleUnmatchedContacts.length}
+            </div>
+            {visibleUnmatchedContacts.slice(0, 40).map((c, idx) => {
+              const primaryPhone = c.phones[0] || '';
+              const primaryEmail = c.emails[0] || '';
+              return (
+                <div
+                  key={c.id || `unm-${idx}-${c.name}`}
+                  className="px-3.5 py-2.5 border-b border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2.5"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 font-semibold text-xs flex items-center justify-center shrink-0">
+                      {(c.name || '?').slice(0, 2).toUpperCase()}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-[13px] font-medium text-slate-900 dark:text-slate-100 truncate">{c.name}</p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
+                        {primaryPhone || primaryEmail}
+                      </p>
+                    </div>
+                  </div>
+                  {primaryPhone ? (
+                    <a
+                      href={buildContactSmsInviteHref(primaryPhone, c.name, myDisplayName)}
+                      className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-700 dark:text-slate-300 hover:border-teal-500 hover:text-teal-700 dark:hover:text-teal-300 whitespace-nowrap shrink-0"
+                    >
+                      Invite
+                    </a>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onCopyInviteMessage?.(c.name)}
+                      className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-700 dark:text-slate-300 hover:border-teal-500 hover:text-teal-700 dark:hover:text-teal-300 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Share2 size={11} />
+                      <span>Invite</span>
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Empty State */}
+        {sidebarFilter !== 'groups' &&
+          visibleRooms.length === 0 &&
+          visibleMatchedContacts.length === 0 &&
+          visibleUnmatchedContacts.length === 0 &&
+          (isGuestOrLoggedOut || visibleAccounts.length === 0) && (
+            <div className="px-5 py-12 text-center space-y-2.5 text-xs text-slate-500 dark:text-slate-400">
+              <p className="font-semibold text-sm text-slate-900 dark:text-slate-100">
+                {sidebarFilter === 'unread'
+                  ? 'All caught up'
+                  : isGuestOrLoggedOut
+                  ? 'Sign in to view your messages'
+                  : 'No matching conversations'}
+              </p>
+              <p className="text-xs leading-relaxed">
+                {sidebarFilter === 'unread'
+                  ? 'No unread messages in your inbox.'
+                  : 'Sync your device contacts or start a new group chat.'}
+              </p>
+              {!isGuestOrLoggedOut && sidebarFilter !== 'unread' && (
+                <button
+                  type="button"
+                  onClick={onOpenContacts}
+                  className="mt-2 px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <UserPlus size={14} />
+                  <span>Sync Contacts</span>
+                </button>
+              )}
+            </div>
+          )}
       </div>
 
-      {/* Subtle WhatsApp Encryption / Offline Sync Footer */}
-      <div className="px-3.5 py-2 border-t border-[#e9edef] dark:border-[#222e35] bg-[#f0f2f5] dark:bg-[#202c33] flex items-center justify-between gap-2 text-[11px] shrink-0">
-        <span className="text-[#667781] dark:text-[#8696a0] flex items-center gap-1.5 truncate">
+      {/* Footer Status & Offline Mesh Link */}
+      <div className="px-3.5 py-2.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/90 flex items-center justify-between gap-2 text-[11px] shrink-0">
+        <span className="text-slate-500 dark:text-slate-400 flex items-center gap-1.5 truncate">
           {wsConnected ? (
-            <Wifi size={12} className="text-[#00a884] shrink-0" />
+            <ShieldCheck size={13} className="text-teal-600 dark:text-teal-400 shrink-0" />
           ) : (
-            <WifiOff size={12} className="text-amber-500 shrink-0" />
+            <WifiOff size={13} className="text-amber-500 shrink-0" />
           )}
-          <span className="truncate">
-            {wsConnected ? 'End-to-end encrypted' : 'Offline Store & Forward'}
+          <span className="truncate flex items-center gap-1">
+            {wsConnected ? (
+              <>
+                <Wifi size={11} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span>Private &amp; encrypted</span>
+              </>
+            ) : (
+              'Offline queue active'
+            )}
           </span>
         </span>
         <button
           type="button"
           onClick={onOpenNetworkInspector}
-          className="inline-flex items-center gap-1 text-[#008069] dark:text-[#00a884] font-semibold hover:underline cursor-pointer whitespace-nowrap shrink-0 tabular-nums"
+          className="inline-flex items-center gap-1 text-teal-700 dark:text-teal-400 font-medium hover:underline cursor-pointer whitespace-nowrap shrink-0 tabular-nums"
         >
           <Link2 size={12} />
-          <span>Nearby ({connectedP2PCount})</span>
+          <span>Nearby · {connectedP2PCount}</span>
         </button>
       </div>
     </aside>

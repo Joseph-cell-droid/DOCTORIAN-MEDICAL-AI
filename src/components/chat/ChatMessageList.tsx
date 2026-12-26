@@ -34,11 +34,7 @@ import {
   parsePollMessage,
   type PinnedMessageEntry
 } from '../../utils/groupChatSmartFeatures';
-import {
-  formatFileSize,
-  WHATSAPP_WALLPAPER_SVG_URI,
-  type ChatFileAttachment
-} from './chatTypes';
+import { formatFileSize, type ChatFileAttachment } from './chatTypes';
 
 interface ChatMessageListProps {
   selectedRoom: CommRoomSummary | null;
@@ -84,11 +80,11 @@ interface ChatMessageListProps {
 }
 
 const SENDER_NAME_COLORS = [
-  'text-[#008069] dark:text-[#25d366]',
-  'text-[#027eb5] dark:text-[#53bdeb]',
-  'text-[#9b4dca] dark:text-[#c78cff]',
-  'text-[#d96b27] dark:text-[#ffa97a]',
-  'text-[#b4236c] dark:text-[#ff7bb8]'
+  'text-teal-700 dark:text-teal-400',
+  'text-sky-700 dark:text-sky-400',
+  'text-indigo-700 dark:text-indigo-400',
+  'text-amber-700 dark:text-amber-400',
+  'text-rose-700 dark:text-rose-400'
 ];
 
 function getSenderColorClass(senderName: string): string {
@@ -155,54 +151,50 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
     <div
       ref={scrollContainerRef}
       onScroll={handleScroll}
-      className="relative z-10 flex-1 py-4 px-3 sm:px-6 lg:px-10 overflow-y-auto min-h-[260px] space-y-1.5 bg-[#efeae2] dark:bg-[#0b141a]"
-      style={{
-        backgroundImage: WHATSAPP_WALLPAPER_SVG_URI,
-        backgroundRepeat: 'repeat'
-      }}
+      className="relative z-10 flex-1 py-5 px-3 sm:px-6 lg:px-10 overflow-y-auto min-h-[260px] space-y-2 bg-slate-50 dark:bg-slate-950"
     >
-      {/* WhatsApp End-to-End Encryption Notice */}
+      {/* Privacy Notice */}
       {displayedMessages.length > 0 && (
         <div className="flex justify-center pb-2">
-          <div className="max-w-md px-3.5 py-1.5 rounded-lg bg-[#ffeecd]/95 dark:bg-[#182229]/95 text-[#54656f] dark:text-[#ffd279] text-[11px] text-center shadow-2xs inline-flex items-center gap-1.5">
-            <Lock size={11} className="shrink-0" />
-            <span>Messages and calls are end-to-end encrypted. No one outside this chat can read them.</span>
+          <div className="max-w-md px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-slate-500 dark:text-slate-400 text-[11px] text-center inline-flex items-center gap-1.5">
+            <Lock size={11} className="text-teal-600 dark:text-teal-400 shrink-0" />
+            <span>Messages in this thread are private to participants.</span>
           </div>
         </div>
       )}
 
       {selectedPeer && (threadBlockedInfo.blocked || selectedPeer.connectionStatus.startsWith('blocked')) ? (
-        <div className="p-6 rounded-2xl bg-white dark:bg-[#202c33] border border-[#e9edef] dark:border-[#2a3942] text-center space-y-2.5 my-8 max-w-sm mx-auto shadow-sm">
+        <div className="p-6 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center space-y-2.5 my-8 max-w-sm mx-auto">
           <ShieldAlert className="w-8 h-8 text-rose-500 mx-auto" />
-          <h4 className="text-sm font-bold text-[#111b21] dark:text-[#e9edef]">You blocked this contact</h4>
-          <p className="text-xs text-[#667781] dark:text-[#8696a0]">
-            {selectedPeer.blockReason || threadBlockedInfo.reason || 'Tap Unblock to message or call again.'}
+          <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Contact blocked</h4>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            {selectedPeer.blockReason || threadBlockedInfo.reason || 'Unblock to resume messaging or calling.'}
           </p>
           {selectedPeer.canUnblock && selectedPeer.connectionId && (
             <button
               type="button"
               onClick={() => onUnblockPeer(selectedPeer.connectionId)}
-              className="mt-2 px-5 py-2 rounded-full bg-[#00a884] hover:bg-[#008f6f] text-white text-xs font-semibold cursor-pointer"
+              className="mt-2 px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-medium cursor-pointer"
             >
               Unblock Contact
             </button>
           )}
         </div>
       ) : selectedPeer && selectedPeer.connectionStatus !== 'accepted' ? (
-        <div className="p-6 rounded-2xl bg-white dark:bg-[#202c33] border border-[#e9edef] dark:border-[#2a3942] text-center space-y-3 my-8 max-w-sm mx-auto shadow-sm">
-          <Lock className="w-8 h-8 text-[#00a884] mx-auto" />
-          <h4 className="text-sm font-bold text-[#111b21] dark:text-[#e9edef]">
+        <div className="p-6 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center space-y-3 my-8 max-w-sm mx-auto">
+          <Lock className="w-8 h-8 text-teal-600 dark:text-teal-400 mx-auto" />
+          <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
             {selectedPeer.connectionStatus === 'pending_outgoing' ||
             (selectedPeer.connectionStatus === 'pending' && selectedPeer.initiatedByMe)
               ? 'Request Sent'
               : selectedPeer.connectionStatus === 'pending_incoming' ||
                 (selectedPeer.connectionStatus === 'pending' && !selectedPeer.initiatedByMe)
               ? 'Contact Request'
-              : `Add ${selectedPeer.displayName} to chat`}
+              : `Connect with ${selectedPeer.displayName}`}
           </h4>
-          <p className="text-xs text-[#667781] dark:text-[#8696a0]">
+          <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
             {selectedPeer.address ? `${selectedPeer.address} · ` : ''}
-            Connect to start WhatsApp messaging, voice notes, and calls.
+            Accept or send a request to start secure messages, voice notes, and calls.
           </p>
           {selectedPeer.connectionStatus === 'pending_incoming' ||
           (selectedPeer.connectionStatus === 'pending' && !selectedPeer.initiatedByMe) ? (
@@ -210,14 +202,14 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
               <button
                 type="button"
                 onClick={() => onAcceptRequest(selectedPeer.connectionId)}
-                className="px-5 py-2 rounded-full bg-[#00a884] hover:bg-[#008f6f] text-white text-xs font-semibold cursor-pointer"
+                className="px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-medium cursor-pointer"
               >
                 Accept
               </button>
               <button
                 type="button"
                 onClick={() => onDeclineRequest(selectedPeer.connectionId)}
-                className="px-5 py-2 rounded-full bg-[#f0f2f5] dark:bg-[#2a3942] text-[#111b21] dark:text-[#e9edef] text-xs font-semibold cursor-pointer"
+                className="px-4 py-2 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium cursor-pointer"
               >
                 Decline
               </button>
@@ -228,33 +220,33 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                 type="text"
                 value={requestNoteMap[selectedPeer.id] || ''}
                 onChange={(e) => onRequestNoteChange(selectedPeer.id, e.target.value)}
-                placeholder="Say hello (optional)"
-                className="w-full px-3.5 py-2 rounded-lg bg-[#f0f2f5] dark:bg-[#2a3942] text-xs text-[#111b21] dark:text-[#e9edef] focus:outline-none"
+                placeholder="Add a short note (optional)"
+                className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-500/40"
               />
               <button
                 type="button"
                 disabled={actionLoadingId === selectedPeer.id}
                 onClick={() => onSendFriendRequest(selectedPeer.id)}
-                className="px-5 py-2 rounded-full bg-[#00a884] hover:bg-[#008f6f] text-white text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5"
+                className="px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-medium cursor-pointer inline-flex items-center gap-1.5"
               >
                 <UserPlus size={14} />
-                <span>Send Chat Request</span>
+                <span>Send Request</span>
               </button>
             </div>
           ) : null}
         </div>
       ) : displayedMessages.length === 0 ? (
-        <div className="max-w-md mx-auto my-10 px-5 py-3.5 rounded-xl bg-[#ffeecd]/95 dark:bg-[#182229]/95 text-center text-xs text-[#54656f] dark:text-[#ffd279] shadow-2xs space-y-1">
-          <p className="inline-flex items-center gap-1.5 font-medium">
-            <Lock size={12} />
+        <div className="max-w-md mx-auto my-10 px-5 py-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center text-xs text-slate-500 dark:text-slate-400">
+          <p className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-200">
+            <Lock size={12} className="text-teal-600 dark:text-teal-400" />
             <span>
               {starredOnlyFilter
-                ? 'No starred messages in this chat.'
+                ? 'No starred messages in this conversation.'
                 : threadSearchQuery
                 ? `No messages matching "${threadSearchQuery}".`
                 : selectedRoom
-                ? `Messages in "${selectedRoom.name}" are private to participants.`
-                : `Say hi to ${selectedPeer?.displayName}!`}
+                ? `Start the conversation in "${selectedRoom.name}".`
+                : `Send your first message to ${selectedPeer?.displayName}.`}
             </span>
           </p>
         </div>
@@ -270,7 +262,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
           const dayLabel = formatChatDayDivider(m.createdAt);
           const prevDayLabel = prevMsg ? formatChatDayDivider(prevMsg.createdAt) : '';
           const showDayDivider = idx === 0 || dayLabel !== prevDayLabel;
-          const showTail = idx === 0 || showDayDivider || prevMsg?.senderId !== m.senderId;
+          const isFirstInRun = idx === 0 || showDayDivider || prevMsg?.senderId !== m.senderId;
           const parsedPoll = parsePollMessage(m.content);
           const msgReactions = reactionsMap[m.id] || {};
           const hasReactions = Object.keys(msgReactions).length > 0;
@@ -289,8 +281,8 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
           return (
             <React.Fragment key={m.id}>
               {showDayDivider && (
-                <div className="flex justify-center py-2.5">
-                  <span className="px-3 py-1 rounded-lg bg-white/95 dark:bg-[#182229] text-[#54656f] dark:text-[#8696a0] text-[11px] font-medium shadow-2xs whitespace-nowrap">
+                <div className="flex justify-center py-3">
+                  <span className="px-3 py-1 rounded-md bg-slate-200/70 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 text-[11px] font-medium whitespace-nowrap">
                     {dayLabel}
                   </span>
                 </div>
@@ -299,59 +291,45 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
               <div
                 id={`chat-msg-${m.id}`}
                 className={`flex flex-col ${isMine ? 'items-end' : 'items-start'} group relative ${
-                  hasReactions ? 'mb-3' : ''
+                  hasReactions ? 'mb-3' : isFirstInRun ? 'pt-1' : ''
                 }`}
               >
-                <div className={`flex items-end gap-1.5 max-w-[90%] sm:max-w-[70%] ${isMine ? 'flex-row-reverse' : 'flex-row'}`}>
-                  {/* WhatsApp Bubble */}
+                <div className={`flex items-end gap-1.5 max-w-[90%] sm:max-w-[72%] ${isMine ? 'flex-row-reverse' : 'flex-row'}`}>
+                  {/* Modern Message Bubble */}
                   <div
                     onClick={() => onSetActiveMessageActionsId((curr) => (curr === m.id ? null : m.id))}
-                    className={`px-3 pt-1.5 pb-1.5 text-[14px] leading-[1.42] relative cursor-pointer shadow-2xs ${
+                    className={`px-3.5 py-2 text-[14px] leading-[1.45] relative cursor-pointer ${
                       isMine
-                        ? `bg-[#d9fdd3] dark:bg-[#005c4b] text-[#111b21] dark:text-[#e9edef] rounded-lg ${
-                            showTail ? 'rounded-tr-none' : ''
-                          }`
-                        : `bg-white dark:bg-[#202c33] text-[#111b21] dark:text-[#e9edef] rounded-lg ${
-                            showTail ? 'rounded-tl-none' : ''
+                        ? `bg-teal-700 text-white rounded-2xl ${isFirstInRun ? 'rounded-tr-sm' : ''}`
+                        : `bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-200/80 dark:border-slate-700/80 rounded-2xl ${
+                            isFirstInRun ? 'rounded-tl-sm' : ''
                           }`
                     }`}
                   >
-                    {/* Classic WhatsApp Top-Corner Bubble Tail */}
-                    {showTail && (
-                      <span
-                        aria-hidden="true"
-                        className={`absolute top-0 w-2 h-2.5 ${
-                          isMine
-                            ? '-right-2 text-[#d9fdd3] dark:text-[#005c4b]'
-                            : '-left-2 text-white dark:text-[#202c33]'
-                        }`}
-                      >
-                        <svg viewBox="0 0 8 13" className="w-full h-full fill-current">
-                          {isMine ? (
-                            <path d="M5.188 1H0v11.193l6.467-8.625C7.526 2.156 6.958 1 5.188 1z" />
-                          ) : (
-                            <path d="M1.533 3.568L8 12.193V1H2.812C1.042 1 .474 2.156 1.533 3.568z" />
-                          )}
-                        </svg>
-                      </span>
-                    )}
-
-                    {/* Group Participant Name */}
-                    {!isMine && selectedRoom && showTail && (
-                      <p className={`text-[12.5px] font-semibold mb-0.5 ${getSenderColorClass(m.senderName || 'User')}`}>
+                    {/* Group Sender Name */}
+                    {!isMine && selectedRoom && isFirstInRun && (
+                      <p className={`text-[12px] font-semibold mb-0.5 ${getSenderColorClass(m.senderName || 'User')}`}>
                         {m.senderName}
                       </p>
                     )}
 
                     {isUrgent && (
-                      <p className="text-[11px] font-bold mb-1 flex items-center gap-1 text-rose-600 dark:text-rose-400">
+                      <p
+                        className={`text-[11px] font-semibold mb-1 flex items-center gap-1 ${
+                          isMine ? 'text-amber-200' : 'text-rose-600 dark:text-rose-400'
+                        }`}
+                      >
                         <AlertTriangle size={12} className="shrink-0" />
                         <span>{m.priority === 'stat_emergency' ? 'Urgent Alert' : 'Important'}</span>
                       </p>
                     )}
 
                     {isTargeted && (
-                      <p className="text-[11px] mb-1 flex items-center gap-1 text-[#008069] dark:text-[#00a884]">
+                      <p
+                        className={`text-[11px] mb-1 flex items-center gap-1 ${
+                          isMine ? 'text-teal-100' : 'text-teal-700 dark:text-teal-400'
+                        }`}
+                      >
                         <Tag size={11} className="shrink-0" />
                         <span>
                           Broadcast ·{' '}
@@ -367,32 +345,40 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                       </p>
                     )}
 
-                    {/* Quoted Reply Strip */}
+                    {/* Quoted Reply Box (hairline border, no thick left bar) */}
                     {quote && (
-                      <div className="mb-1.5 px-2.5 py-1.5 rounded-md border-l-4 border-[#00a884] bg-black/[0.05] dark:bg-black/25 text-[12px]">
-                        <p className="font-semibold text-[#008069] dark:text-[#00a884] truncate">
+                      <div
+                        className={`mb-1.5 px-2.5 py-1.5 rounded-lg text-[12px] border ${
+                          isMine
+                            ? 'bg-teal-800/60 border-teal-500/40 text-teal-50'
+                            : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        <p className={`font-semibold truncate ${isMine ? 'text-teal-200' : 'text-teal-700 dark:text-teal-400'}`}>
                           {quote.senderName}
                         </p>
-                        <p className="line-clamp-2 text-[#54656f] dark:text-[#aebac1]">
-                          {quote.content}
-                        </p>
+                        <p className="line-clamp-2">{quote.content}</p>
                       </div>
                     )}
 
                     {m.subject && !parsedPoll && (
-                      <p className="font-semibold text-[12.5px] mb-0.5 text-[#008069] dark:text-[#00a884]">
+                      <p
+                        className={`font-semibold text-[12.5px] mb-0.5 ${
+                          isMine ? 'text-teal-100' : 'text-teal-700 dark:text-teal-400'
+                        }`}
+                      >
                         {m.subject}
                       </p>
                     )}
 
-                    {/* Image / Audio / File Attachment */}
+                    {/* Attachments */}
                     {fileAttachment && (
                       <div className="mb-1.5" onClick={(e) => e.stopPropagation()}>
                         {fileAttachment.isImage ? (
                           <button
                             type="button"
                             onClick={() => onOpenImagePreview(fileAttachment)}
-                            className="block rounded-lg overflow-hidden cursor-zoom-in"
+                            className="block rounded-xl overflow-hidden cursor-zoom-in"
                           >
                             <img
                               src={fileAttachment.dataUrl}
@@ -408,22 +394,26 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                           <a
                             href={fileAttachment.dataUrl}
                             download={fileAttachment.name}
-                            className="flex items-center gap-2.5 px-3 py-2 rounded-lg bg-black/[0.05] dark:bg-black/25 text-xs hover:bg-black/[0.09]"
+                            className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs transition-colors ${
+                              isMine
+                                ? 'bg-teal-800/60 hover:bg-teal-800 text-white'
+                                : 'bg-slate-100 dark:bg-slate-900 hover:bg-slate-200/80 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100'
+                            }`}
                           >
-                            <FileText size={18} className="text-[#008069] dark:text-[#00a884] shrink-0" />
+                            <FileText size={18} className={isMine ? 'text-teal-200 shrink-0' : 'text-teal-600 dark:text-teal-400 shrink-0'} />
                             <div className="min-w-0 flex-1">
                               <p className="font-medium truncate">{fileAttachment.name}</p>
-                              <p className="text-[10.5px] text-[#667781] dark:text-[#8696a0] tabular-nums">
+                              <p className={`text-[10.5px] tabular-nums ${isMine ? 'text-teal-200' : 'text-slate-500 dark:text-slate-400'}`}>
                                 {formatFileSize(fileAttachment.size)}
                               </p>
                             </div>
-                            <Download size={14} className="shrink-0 text-[#54656f] dark:text-[#aebac1]" />
+                            <Download size={14} className="shrink-0 opacity-80" />
                           </a>
                         )}
                       </div>
                     )}
 
-                    {/* Poll or Message Text */}
+                    {/* Poll or Text Body */}
                     {parsedPoll ? (
                       <div className="space-y-2 min-w-[220px] py-0.5" onClick={(e) => e.stopPropagation()}>
                         <p className="font-semibold text-[14px]">{parsedPoll.question}</p>
@@ -438,13 +428,17 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                                 type="button"
                                 onClick={() => onCastPollVote(parsedPoll.pollId, optIdx)}
                                 className={`w-full relative overflow-hidden rounded-lg border px-3 py-1.5 text-left text-xs cursor-pointer ${
-                                  isSelectedOpt
-                                    ? 'border-[#00a884] font-semibold'
-                                    : 'border-black/15 dark:border-white/15 hover:bg-black/[0.04]'
+                                  isMine
+                                    ? isSelectedOpt
+                                      ? 'border-white font-semibold'
+                                      : 'border-teal-400/50 hover:bg-teal-800/50'
+                                    : isSelectedOpt
+                                    ? 'border-teal-600 font-semibold'
+                                    : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/50'
                                 }`}
                               >
                                 <div
-                                  className="absolute inset-y-0 left-0 bg-[#00a884]/25"
+                                  className={`absolute inset-y-0 left-0 ${isMine ? 'bg-white/20' : 'bg-teal-500/20'}`}
                                   style={{ width: `${pct}%` }}
                                 />
                                 <div className="relative flex items-center justify-between gap-2">
@@ -455,7 +449,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                             );
                           })}
                         </div>
-                        <p className="text-[10.5px] text-[#667781] dark:text-[#8696a0] tabular-nums">
+                        <p className={`text-[10.5px] tabular-nums ${isMine ? 'text-teal-200' : 'text-slate-500 dark:text-slate-400'}`}>
                           {totalVotes} vote{totalVotes === 1 ? '' : 's'}
                         </p>
                       </div>
@@ -463,8 +457,12 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                       <div>
                         <p className="whitespace-pre-wrap break-words">{m.content}</p>
                         {translatedMessagesMap[m.id] && (
-                          <div className="mt-1.5 pt-1.5 border-t border-black/10 dark:border-white/15 text-[12px]">
-                            <p className="text-[10px] font-semibold text-[#008069] dark:text-[#00a884] mb-0.5">
+                          <div
+                            className={`mt-1.5 pt-1.5 border-t text-[12px] ${
+                              isMine ? 'border-teal-500/40' : 'border-slate-200 dark:border-slate-700'
+                            }`}
+                          >
+                            <p className={`text-[10px] font-semibold mb-0.5 ${isMine ? 'text-teal-200' : 'text-teal-700 dark:text-teal-400'}`}>
                               Translated ({translatedMessagesMap[m.id].targetLanguage})
                             </p>
                             <p className="whitespace-pre-wrap break-words">
@@ -479,17 +477,23 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                       <a
                         href={buildNativeSmsLink(selectedPeer.phone, m.content)}
                         onClick={(e) => e.stopPropagation()}
-                        className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium underline text-[#008069] dark:text-[#00a884]"
+                        className={`mt-1 inline-flex items-center gap-1 text-[11px] font-medium underline ${
+                          isMine ? 'text-teal-100' : 'text-teal-700 dark:text-teal-400'
+                        }`}
                       >
                         <Smartphone size={11} />
                         <span>Send via SMS</span>
                       </a>
                     )}
 
-                    {/* WhatsApp Inline Timestamp + Blue Double Checkmark Ticks */}
-                    <div className="flex items-center justify-end gap-1 mt-0.5 text-[10.5px] text-[#667781] dark:text-[#ffffff99] tabular-nums">
-                      {isStarred && <Star size={10} className="fill-amber-400 text-amber-500" />}
-                      {isMsgPinned && <Pin size={10} className="text-[#008069] dark:text-[#00a884]" />}
+                    {/* Timestamp & Read Receipts */}
+                    <div
+                      className={`flex items-center justify-end gap-1 mt-1 text-[10.5px] tabular-nums ${
+                        isMine ? 'text-teal-100/85' : 'text-slate-400 dark:text-slate-500'
+                      }`}
+                    >
+                      {isStarred && <Star size={10} className="fill-amber-400 text-amber-400" />}
+                      {isMsgPinned && <Pin size={10} className={isMine ? 'text-teal-200' : 'text-teal-600 dark:text-teal-400'} />}
                       <span>
                         {new Date(m.createdAt).toLocaleTimeString([], {
                           hour: '2-digit',
@@ -498,18 +502,18 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                       </span>
                       {isMine &&
                         (isQueuedOffline ? (
-                          <Clock size={12} className="text-[#667781] dark:text-[#8696a0]" />
+                          <Clock size={12} className="text-teal-200" />
                         ) : isLocalP2P ? (
-                          <Check size={13} className="text-[#667781] dark:text-[#8696a0]" />
+                          <Check size={13} className="text-teal-200" />
                         ) : (
-                          <CheckCheck size={14} className="text-[#53bdeb]" />
+                          <CheckCheck size={14} className="text-sky-200" />
                         ))}
                     </div>
                   </div>
 
                   {/* Quick Hover/Tap Action Bar */}
                   <div
-                    className={`flex items-center gap-0.5 px-1.5 py-1 rounded-full bg-white dark:bg-[#233138] border border-[#e9edef] dark:border-[#2a3942] shadow-md transition-opacity shrink-0 ${
+                    className={`flex items-center gap-0.5 px-1 py-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-sm transition-opacity shrink-0 ${
                       actionsVisible
                         ? 'opacity-100'
                         : 'opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto'
@@ -525,7 +529,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                           content: m.content.slice(0, 120)
                         });
                       }}
-                      className="w-6 h-6 rounded-full hover:bg-[#f0f2f5] dark:hover:bg-[#182229] text-[#54656f] dark:text-[#aebac1] flex items-center justify-center cursor-pointer"
+                      className="w-6 h-6 rounded-md hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-500 dark:text-slate-300 flex items-center justify-center cursor-pointer"
                       title="Reply"
                     >
                       <Reply size={12} />
@@ -536,7 +540,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                         e.stopPropagation();
                         onSetReactionPickerMsgId((curr) => (curr === m.id ? null : m.id));
                       }}
-                      className="w-6 h-6 rounded-full hover:bg-[#f0f2f5] dark:hover:bg-[#182229] text-[#54656f] dark:text-[#aebac1] flex items-center justify-center cursor-pointer"
+                      className="w-6 h-6 rounded-md hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-500 dark:text-slate-300 flex items-center justify-center cursor-pointer"
                       title="React"
                     >
                       <SmilePlus size={12} />
@@ -547,8 +551,8 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                         e.stopPropagation();
                         onToggleStar(m.id);
                       }}
-                      className={`w-6 h-6 rounded-full hover:bg-[#f0f2f5] dark:hover:bg-[#182229] flex items-center justify-center cursor-pointer ${
-                        isStarred ? 'text-amber-500' : 'text-[#54656f] dark:text-[#aebac1]'
+                      className={`w-6 h-6 rounded-md hover:bg-slate-100 dark:hover:bg-slate-700 flex items-center justify-center cursor-pointer ${
+                        isStarred ? 'text-amber-500' : 'text-slate-500 dark:text-slate-300'
                       }`}
                       title={isStarred ? 'Unstar' : 'Star'}
                     >
@@ -562,8 +566,8 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                           e.stopPropagation();
                           onTranslateMessage(m.id, m.content);
                         }}
-                        className={`w-6 h-6 rounded-full hover:bg-[#f0f2f5] dark:hover:bg-[#182229] flex items-center justify-center cursor-pointer ${
-                          translatedMessagesMap[m.id] ? 'text-[#00a884]' : 'text-[#54656f] dark:text-[#aebac1]'
+                        className={`w-6 h-6 rounded-md hover:bg-slate-100 dark:hover:bg-slate-700 flex items-center justify-center cursor-pointer ${
+                          translatedMessagesMap[m.id] ? 'text-teal-600 dark:text-teal-400' : 'text-slate-500 dark:text-slate-300'
                         }`}
                         title={`Translate to ${chatVoiceTargetLang}`}
                       >
@@ -577,10 +581,10 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                           e.stopPropagation();
                           onSpeakMessage(m.id, translatedMessagesMap[m.id]?.translatedText || m.content);
                         }}
-                        className={`w-6 h-6 rounded-full hover:bg-[#f0f2f5] dark:hover:bg-[#182229] flex items-center justify-center cursor-pointer ${
-                          isSpeaking ? 'text-[#00a884]' : 'text-[#54656f] dark:text-[#aebac1]'
+                        className={`w-6 h-6 rounded-md hover:bg-slate-100 dark:hover:bg-slate-700 flex items-center justify-center cursor-pointer ${
+                          isSpeaking ? 'text-teal-600 dark:text-teal-400' : 'text-slate-500 dark:text-slate-300'
                         }`}
-                        title={isSpeaking ? 'Stop listening' : 'Listen aloud'}
+                        title={isSpeaking ? 'Stop audio' : 'Read aloud'}
                       >
                         {isSpeaking ? <VolumeX size={12} /> : <Volume2 size={12} />}
                       </button>
@@ -591,7 +595,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                         e.stopPropagation();
                         onCopyMessage(m.content);
                       }}
-                      className="w-6 h-6 rounded-full hover:bg-[#f0f2f5] dark:hover:bg-[#182229] text-[#54656f] dark:text-[#aebac1] flex items-center justify-center cursor-pointer"
+                      className="w-6 h-6 rounded-md hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-500 dark:text-slate-300 flex items-center justify-center cursor-pointer"
                       title="Copy"
                     >
                       <Copy size={12} />
@@ -608,7 +612,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                             pinnedAt: new Date().toISOString()
                           });
                         }}
-                        className="w-6 h-6 rounded-full hover:bg-[#f0f2f5] dark:hover:bg-[#182229] text-[#54656f] dark:text-[#aebac1] flex items-center justify-center cursor-pointer"
+                        className="w-6 h-6 rounded-md hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-500 dark:text-slate-300 flex items-center justify-center cursor-pointer"
                         title={isMsgPinned ? 'Unpin' : 'Pin'}
                       >
                         <Pin size={12} />
@@ -620,8 +624,8 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                         e.stopPropagation();
                         onHideMessageLocally(m.id);
                       }}
-                      className="w-6 h-6 rounded-full hover:bg-rose-50 dark:hover:bg-rose-950/40 text-[#54656f] hover:text-rose-600 flex items-center justify-center cursor-pointer"
-                      title="Delete for me"
+                      className="w-6 h-6 rounded-md hover:bg-rose-50 dark:hover:bg-rose-950/40 text-slate-500 hover:text-rose-600 flex items-center justify-center cursor-pointer"
+                      title="Hide for me"
                     >
                       <Trash2 size={12} />
                     </button>
@@ -629,13 +633,13 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                 </div>
 
                 {reactionPickerMsgId === m.id && (
-                  <div className="mt-1 px-1.5 py-1 rounded-full bg-white dark:bg-[#233138] border border-[#e9edef] dark:border-[#2a3942] shadow-lg inline-flex items-center gap-0.5 z-20">
+                  <div className="mt-1 px-1.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-lg inline-flex items-center gap-0.5 z-20">
                     {SMART_REACTION_EMOJIS.map((emoji) => (
                       <button
                         key={emoji}
                         type="button"
                         onClick={() => onToggleReaction(m.id, emoji)}
-                        className="w-7 h-7 rounded-full hover:bg-[#f0f2f5] dark:hover:bg-[#182229] flex items-center justify-center text-base cursor-pointer transition-transform hover:scale-125"
+                        className="w-7 h-7 rounded-md hover:bg-slate-100 dark:hover:bg-slate-700 flex items-center justify-center text-base cursor-pointer transition-transform hover:scale-125"
                       >
                         {emoji}
                       </button>
@@ -650,11 +654,11 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                         key={emoji}
                         type="button"
                         onClick={() => onToggleReaction(m.id, emoji)}
-                        className="px-2 py-0.5 rounded-full bg-white dark:bg-[#202c33] border border-[#e9edef] dark:border-[#2a3942] shadow-2xs text-[11px] inline-flex items-center gap-1 cursor-pointer hover:border-[#00a884]"
+                        className="px-2 py-0.5 rounded-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] inline-flex items-center gap-1 cursor-pointer hover:border-teal-500"
                       >
                         <span>{emoji}</span>
                         {users.length > 1 && (
-                          <span className="text-[10px] text-[#667781] dark:text-[#8696a0] tabular-nums">
+                          <span className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
                             {users.length}
                           </span>
                         )}
@@ -670,12 +674,12 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
 
       {isTypingInCurrentThread && (
         <div className="flex items-start pt-1">
-          <div className="px-3.5 py-2 rounded-lg rounded-tl-none bg-white dark:bg-[#202c33] text-xs text-[#00a884] font-medium shadow-2xs flex items-center gap-1.5">
+          <div className="px-3.5 py-2 rounded-2xl rounded-tl-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-teal-600 dark:text-teal-400 font-medium flex items-center gap-1.5">
             <span>{typingSenderName ? `${typingSenderName} is typing` : 'typing'}</span>
             <span className="flex gap-0.5">
-              <span className="w-1 h-1 rounded-full bg-[#00a884] animate-bounce" />
-              <span className="w-1 h-1 rounded-full bg-[#00a884] animate-bounce [animation-delay:0.15s]" />
-              <span className="w-1 h-1 rounded-full bg-[#00a884] animate-bounce [animation-delay:0.3s]" />
+              <span className="w-1 h-1 rounded-full bg-teal-500 animate-bounce" />
+              <span className="w-1 h-1 rounded-full bg-teal-500 animate-bounce [animation-delay:0.15s]" />
+              <span className="w-1 h-1 rounded-full bg-teal-500 animate-bounce [animation-delay:0.3s]" />
             </span>
           </div>
         </div>
@@ -683,15 +687,15 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
 
       <div ref={messagesEndRef} />
 
-      {/* WhatsApp Scroll-to-Bottom Floating Button */}
+      {/* Scroll to Bottom Button */}
       {showScrollBottom && (
         <button
           type="button"
           onClick={() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })}
           aria-label="Scroll to latest messages"
-          className="sticky bottom-3 left-full ml-auto w-10 h-10 rounded-full bg-white dark:bg-[#202c33] border border-[#e9edef] dark:border-[#2a3942] shadow-lg text-[#54656f] dark:text-[#aebac1] hover:text-[#111b21] dark:hover:text-white flex items-center justify-center cursor-pointer transition-transform hover:scale-105"
+          className="sticky bottom-3 left-full ml-auto w-9 h-9 rounded-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-md text-slate-600 dark:text-slate-300 hover:text-teal-600 dark:hover:text-teal-400 flex items-center justify-center cursor-pointer transition-transform hover:scale-105"
         >
-          <ChevronDown size={20} />
+          <ChevronDown size={19} />
         </button>
       )}
     </div>

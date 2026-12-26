@@ -773,33 +773,40 @@ export const About: React.FC<AboutProps> = ({ onStartSession }) => {
                 </dl>
               </div>
 
-              <div className="p-6 rounded-2xl bg-slate-50 dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/[0.08] flex flex-col justify-between gap-5">
+              <div className="p-6 rounded-2xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 flex flex-col justify-between gap-5">
                 <div className="space-y-2.5">
-                  <h3 className="text-lg font-bold text-slate-900 dark:text-white">
-                    Documentation &amp; Technical Papers
+                  <p className="text-xs font-mono font-medium text-teal-700 dark:text-teal-400">
+                    {UNIVERSITY_PAPERS.length} Verified Documents · Updated Dec 2026
+                  </p>
+                  <h3 className="text-lg font-semibold text-slate-900 dark:text-white">
+                    Documentation &amp; Quality Papers
                   </h3>
                   <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                    Review the architecture papers, safety methodology, and evaluation records maintained for clinicians, academic reviewers, and platform administrators.
+                    Browse architecture monographs, EHR schema specs, security verification records, and the daily Operations Runbook SOP — with printable PDFs, Markdown export, and interactive checklists.
                   </p>
                 </div>
-                <div className="flex flex-wrap gap-3">
+                <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
                     onClick={() => openPaperDocumentation(selectedPaperId)}
-                    className="px-5 py-2.5 rounded-xl bg-slate-900 dark:bg-cyan-400 text-white dark:text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 hover:opacity-90 transition-opacity cursor-pointer"
+                    className="px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                   >
                     <ExternalLink size={13} />
-                    <span>Open Documentation</span>
+                    <span>Open Library</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      if (onStartSession) onStartSession();
-                      else window.scrollTo({ top: 0, behavior: 'smooth' });
-                    }}
-                    className="px-5 py-2.5 rounded-xl bg-white dark:bg-white/[0.08] border border-slate-200 dark:border-white/[0.12] text-slate-900 dark:text-white text-xs font-bold hover:bg-slate-100 dark:hover:bg-white/[0.14] transition-colors cursor-pointer"
+                    onClick={() => openPaperDocumentation('operations-runbook')}
+                    className="px-3.5 py-2 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer"
                   >
-                    Start Session
+                    Operations SOP
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openPaperDocumentation('security-specification')}
+                    className="px-3.5 py-2 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                  >
+                    Security Spec
                   </button>
                 </div>
               </div>
@@ -809,30 +816,30 @@ export const About: React.FC<AboutProps> = ({ onStartSession }) => {
       </section>
 
       {/* ========================================================================= */}
-      {/* MEDIUM FEATURE CARD: APP DEVELOPMENT & ENGINEERING HIGHLIGHTS             */}
+      {/* ENGINEERING & REAL-WORLD DOCUMENTATION SUMMARY                            */}
       {/* ========================================================================= */}
       <section
         aria-labelledby="about-development-title"
-        className="max-w-5xl mx-auto p-6 sm:p-8 rounded-3xl bg-white dark:bg-[#081529] border border-slate-200/90 dark:border-cyan-400/20 shadow-[0_16px_40px_-20px_rgba(15,23,42,0.14)] space-y-6"
+        className="max-w-5xl mx-auto p-6 sm:p-8 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-6"
       >
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-200/80 dark:border-white/[0.08]">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-200 dark:border-slate-800">
           <div className="space-y-1.5 max-w-2xl">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.14em] text-sky-700 dark:text-cyan-300">
+            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-700 dark:text-teal-400">
               <Layers size={14} className="shrink-0" />
-              App Development &amp; Platform Engineering
+              Platform Engineering &amp; Documentation
             </span>
             <h2
               id="about-development-title"
-              className="font-display text-2xl sm:text-3xl font-black text-slate-900 dark:text-white tracking-tight"
+              className="font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white tracking-tight"
             >
-              How Doctorian Was Built for Real-World Care
+              Built for Reliable Everyday Work
             </h2>
             <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-              Engineered through iterative field testing across clinics, smartphones, and low-bandwidth networks — full technical monographs are inside View Documentation below.
+              Verified architecture papers, security rules, and workplace standard operating procedures are available directly inside the documentation library below.
             </p>
           </div>
-          <div className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-white/[0.06] border border-slate-200 dark:border-white/[0.1] text-xs font-bold text-slate-800 dark:text-slate-200 self-start sm:self-center shrink-0">
-            Release v3.5 · Active Build
+          <div className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono font-medium text-slate-700 dark:text-slate-200 self-start sm:self-center shrink-0">
+            v3.5.0 · {UNIVERSITY_PAPERS.length} Papers
           </div>
         </div>
 
@@ -841,29 +848,29 @@ export const About: React.FC<AboutProps> = ({ onStartSession }) => {
             {
               icon: Database,
               title: 'Local-First Storage & Auto-Sync',
-              desc: 'Consultations, prescriptions, and triage notes write cleanly to local storage first and reconcile automatically with the clinic server when connectivity returns.'
+              desc: 'Consultations, prescriptions, and triage notes save to the encrypted local vault when signal drops and reconcile cleanly upon reconnection.'
             },
             {
               icon: ShieldCheck,
-              title: 'Cryptographic Safety & RBAC',
-              desc: 'Patient, clinician, and executive workspaces enforce strict role verification, biometric passkeys, two-way email checks, and tamper-evident audit chains.'
+              title: 'Owner-Only Privacy & RBAC',
+              desc: 'Strict 10–128 char password rules, owner-isolated Firestore records, per-account contact syncing, and tamper-evident audit chains.'
             },
             {
               icon: Stethoscope,
               title: 'Hardware & Clinical Bridges',
-              desc: 'Built directly with USB/BLE vitals streaming, diagnostic imaging analyzers, GSM SMS fallback relays, and voice-assisted consultation workflows.'
+              desc: 'Supports BLE/USB vitals streaming, Care Messenger coordination, FHIR R4 export, SMS fallback alerts, and multilingual dictionaries.'
             }
           ].map((item) => {
             const Icon = item.icon;
             return (
               <div
                 key={item.title}
-                className="p-5 rounded-2xl bg-slate-50 dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/[0.08] space-y-2.5"
+                className="p-5 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 space-y-2.5"
               >
-                <div className="w-9 h-9 rounded-xl bg-sky-500/10 border border-sky-500/20 text-sky-700 dark:text-cyan-300 flex items-center justify-center">
+                <div className="w-9 h-9 rounded-lg bg-teal-50 dark:bg-teal-950/60 border border-teal-200/70 dark:border-teal-800/70 text-teal-700 dark:text-teal-300 flex items-center justify-center">
                   <Icon size={17} />
                 </div>
-                <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                <h3 className="text-sm sm:text-base font-semibold text-slate-900 dark:text-white">
                   {item.title}
                 </h3>
                 <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
@@ -876,9 +883,11 @@ export const About: React.FC<AboutProps> = ({ onStartSession }) => {
       </section>
 
       {/* Final CTA */}
-      <section className="text-center py-20">
-         <h2 className="text-4xl font-black text-slate-900 dark:text-white mb-8">Ready to sync with your health?</h2>
-         <div className="flex flex-col sm:flex-row items-center justify-center gap-6">
+      <section className="text-center py-12">
+         <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white mb-6 tracking-tight">
+           Ready to get started?
+         </h2>
+         <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
             <button
               type="button"
               onClick={() => {
@@ -888,17 +897,17 @@ export const About: React.FC<AboutProps> = ({ onStartSession }) => {
                   window.scrollTo({ top: 0, behavior: 'smooth' });
                 }
               }}
-              className="px-10 py-5 bg-blue-600 text-white rounded-full font-black text-lg shadow-2xl shadow-blue-600/30 hover:scale-105 active:scale-95 transition-all cursor-pointer"
+              className="w-full sm:w-auto px-7 py-3 bg-teal-700 hover:bg-teal-800 text-white rounded-xl font-medium text-sm shadow-sm transition-colors cursor-pointer"
             >
-               Initialize Session
+               Open Workspace
             </button>
             <button
               type="button"
               onClick={() => openPaperDocumentation(activePreviewPaper.id)}
-              className="px-10 py-5 bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white rounded-full font-black text-lg hover:bg-slate-200 dark:hover:bg-slate-700 transition-all cursor-pointer inline-flex items-center gap-2.5"
+              className="w-full sm:w-auto px-7 py-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white rounded-xl font-medium text-sm hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer inline-flex items-center justify-center gap-2"
             >
-               <BookOpen size={20} />
-               <span>View Documentation</span>
+               <BookOpen size={16} className="text-teal-700 dark:text-teal-400" />
+               <span>Read Documentation ({UNIVERSITY_PAPERS.length})</span>
             </button>
          </div>
       </section>

@@ -55,10 +55,6 @@ service cloud.firestore {
       return !(key in data) || isValidTimestampOrIso(data[key]);
     }
 
-    function userExists(userId) {
-      return exists(/databases/$(database)/documents/users/$(userId));
-    }
-
     // ===============================================================
     // Domain Validators (Blueprint Synchronized)
     // ===============================================================
@@ -153,6 +149,21 @@ service cloud.firestore {
         isOptionalTimestampOrIso(data, 'updatedAt');
     }
 
+    function isValidShareGrant(data) {
+      return data.keys().hasAll(['id', 'userId', 'recipientLabel', 'scope', 'tokenHash', 'revoked', 'expiresAt', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'userId', 'recipientLabel', 'scope', 'tokenHash', 'revoked', 'expiresAt', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.userId) &&
+        data.recipientLabel is string && data.recipientLabel.size() >= 1 && data.recipientLabel.size() <= 120 &&
+        data.scope in ['summary', 'medications', 'vitals', 'full_readonly'] &&
+        data.tokenHash is string && data.tokenHash.size() >= 32 && data.tokenHash.size() <= 128 &&
+        data.tokenHash.matches('^[a-fA-F0-9]+$') &&
+        data.revoked is bool &&
+        isValidTimestampOrIso(data.expiresAt) &&
+        isValidTimestampOrIso(data.createdAt) &&
+        isOptionalTimestampOrIso(data, 'updatedAt');
+    }
+
     // ===============================================================
     // Collection Rules (Strict Owner-Only Isolation)
     // ===============================================================
@@ -207,8 +218,7 @@ service cloud.firestore {
           isValidId(recordId) &&
           isValidHealthRecord(incoming()) &&
           incoming().uid == userId &&
-          incoming().id == recordId &&
-          userExists(userId);
+          incoming().id == recordId;
 
         allow update: if isVerifiedOwner(userId) &&
           isValidId(userId) &&
@@ -217,8 +227,7 @@ service cloud.firestore {
           incoming().uid == existing().uid &&
           incoming().id == existing().id &&
           incoming().updatedAt == request.time &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['type', 'value', 'unit', 'date', 'notes', 'updatedAt']) &&
-          userExists(userId);
+          incoming().diff(existing()).affectedKeys().hasOnly(['type', 'value', 'unit', 'date', 'notes', 'updatedAt']);
 
         allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(recordId);
       }
@@ -232,8 +241,7 @@ service cloud.firestore {
           isValidId(workoutId) &&
           isValidWorkout(incoming()) &&
           incoming().userId == userId &&
-          incoming().id == workoutId &&
-          userExists(userId);
+          incoming().id == workoutId;
 
         allow update: if isVerifiedOwner(userId) &&
           isValidId(userId) &&
@@ -242,8 +250,7 @@ service cloud.firestore {
           incoming().userId == existing().userId &&
           incoming().id == existing().id &&
           incoming().updatedAt == request.time &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['type', 'duration', 'calories', 'intensity', 'date', 'notes', 'updatedAt']) &&
-          userExists(userId);
+          incoming().diff(existing()).affectedKeys().hasOnly(['type', 'duration', 'calories', 'intensity', 'date', 'notes', 'updatedAt']);
 
         allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(workoutId);
       }
@@ -258,8 +265,7 @@ service cloud.firestore {
           isValidMedication(incoming()) &&
           incoming().userId == userId &&
           incoming().id == medicationId &&
-          incoming().createdAt == request.time &&
-          userExists(userId);
+          incoming().createdAt == request.time;
 
         allow update: if isVerifiedOwner(userId) &&
           isValidId(userId) &&
@@ -269,8 +275,7 @@ service cloud.firestore {
           incoming().id == existing().id &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'dosage', 'frequency', 'time', 'category', 'remindersEnabled', 'updatedAt']) &&
-          userExists(userId);
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'dosage', 'frequency', 'time', 'category', 'remindersEnabled', 'updatedAt']);
 
         allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(medicationId);
       }
@@ -285,8 +290,7 @@ service cloud.firestore {
           isValidTask(incoming()) &&
           incoming().userId == userId &&
           incoming().id == taskId &&
-          incoming().createdAt == request.time &&
-          userExists(userId);
+          incoming().createdAt == request.time;
 
         allow update: if isVerifiedOwner(userId) &&
           isValidId(userId) &&
@@ -299,10 +303,36 @@ service cloud.firestore {
           (
             incoming().diff(existing()).affectedKeys().hasOnly(['completed', 'updatedAt']) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'deadline', 'priority', 'completed', 'updatedAt'])
-          ) &&
-          userExists(userId);
+          );
 
         allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(taskId);
+      }
+
+      match /shareGrants/{grantId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(grantId);
+        allow list: if isOwner(userId) && existing().userId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(grantId) &&
+          isValidShareGrant(incoming()) &&
+          incoming().userId == userId &&
+          incoming().id == grantId &&
+          incoming().revoked == false &&
+          incoming().createdAt == request.time;
+
+        allow update: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(grantId) &&
+          isValidShareGrant(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().id == existing().id &&
+          incoming().tokenHash == existing().tokenHash &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['revoked', 'expiresAt', 'recipientLabel', 'updatedAt']);
+
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(grantId);
       }
     }
   }

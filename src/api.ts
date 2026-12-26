@@ -204,9 +204,15 @@ function decryptText(encryptedHex: string, key: string = SHARED_CRYPT_KEY): stri
 // --- JWT AND AUTHORIZATION INTERCEPTOR ---
 // Session JWTs are held exclusively in-memory (never persisted to localStorage) alongside HttpOnly cookies.
 let inMemoryAuthToken: string | null = null;
+let inMemoryAdminStage1Token: string | null = null;
+let inMemoryAdminClearanceToken: string | null = null;
 
 export function setInMemoryAuthToken(token: string | null) {
   inMemoryAuthToken = token;
+  if (!token) {
+    inMemoryAdminStage1Token = null;
+    inMemoryAdminClearanceToken = null;
+  }
   notifyNeuralAuthChanged(token);
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('doctorian-auth-updated', { detail: { token } }));
@@ -317,6 +323,12 @@ const customFetch = async function (input: RequestInfo | URL, init?: RequestInit
     
     if (inMemoryAuthToken && !headers.has("Authorization")) {
       headers.set("Authorization", `Bearer ${inMemoryAuthToken}`);
+    }
+    if (inMemoryAdminStage1Token && !headers.has("X-Admin-Stage1")) {
+      headers.set("X-Admin-Stage1", inMemoryAdminStage1Token);
+    }
+    if (inMemoryAdminClearanceToken && !headers.has("X-Admin-Clearance")) {
+      headers.set("X-Admin-Clearance", inMemoryAdminClearanceToken);
     }
 
     // Read CSRF Token from cookie
@@ -2109,7 +2121,250 @@ export const api = {
       return data;
     },
   },
+  adminAuth: {
+    async sessionStatus() {
+      const res = await fetch(`${API_BASE}/admin/auth/session-status`, {
+        credentials: "include",
+        cache: "no-store",
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to load admin session status");
+      return data as {
+        exclusiveAdminEmail: string;
+        currentUserEmail: string | null;
+        isExclusiveAdminEmail: boolean;
+        twoWayVerified: boolean;
+        stage1ChallengeId: string | null;
+        passkeyVerified: boolean;
+        clearanceActive: boolean;
+        passkeysRegisteredCount: number;
+        passkeys: Array<{
+          id: string;
+          credential_id: string;
+          device_name?: string | null;
+          created_at?: string;
+          last_used_at?: string | null;
+        }>;
+        masterPasskeyConfigured: boolean;
+        smtpConfigured: boolean;
+      };
+    },
+    async initiate2FA(email: string, password?: string) {
+      const res = await fetch(`${API_BASE}/admin/auth/initiate-2fa`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, ...(password ? { password } : {}) }),
+        credentials: "include",
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to initiate admin verification");
+      return data as {
+        ok: boolean;
+        challengeId: string;
+        targetEmail: string;
+        deviceLabel: string;
+        expiresInSeconds: number;
+        smtpConfigured: boolean;
+        emailSentViaSmtp: boolean;
+        deliveryMessage: string;
+        previewCode?: string;
+        previewVerifyUrl?: string;
+      };
+    },
+    async get2FAStatus(challengeId: string) {
+      const res = await fetch(`${API_BASE}/admin/auth/2fa-status/${encodeURIComponent(challengeId)}`, {
+        credentials: "include",
+        cache: "no-store",
+      });
+      const data = await res.json();
+      if (data?.stage1Token) {
+        inMemoryAdminStage1Token = String(data.stage1Token);
+      }
+      return data as {
+        status: 'pending' | 'email_verified' | 'denied' | 'expired' | 'consumed' | 'invalid';
+        challengeId?: string;
+        stage1Token?: string;
+        error?: string;
+      };
+    },
+    async verify2FA(challengeId: string, code: string) {
+      const res = await fetch(`${API_BASE}/admin/auth/verify-2fa`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ challengeId, code }),
+        credentials: "include",
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Verification code rejected");
+      if (data?.stage1Token) {
+        inMemoryAdminStage1Token = String(data.stage1Token);
+      }
+      return data as { ok: boolean; status: string; challengeId: string; stage1Token?: string };
+    },
+    async verifyLink(token: string) {
+      const res = await fetch(`${API_BASE}/admin/auth/verify-link`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token }),
+        credentials: "include",
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.ok) {
+        throw new Error(data?.error || "Admin verification link is invalid or expired");
+      }
+      if (data?.stage1Token) {
+        inMemoryAdminStage1Token = String(data.stage1Token);
+      }
+      return data as { ok: boolean; status: string; challengeId?: string; stage1Token?: string };
+    },
+    async getPasskeyRegisterOptions() {
+      const res = await fetch(`${API_BASE}/admin/passkey/register-options`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+        credentials: "include",
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Could not prepare passkey registration");
+      return data as { options: any; regChallengeId: string };
+    },
+    async verifyPasskeyRegister(regChallengeId: string, credential: any, deviceName?: string) {
+      const res = await fetch(`${API_BASE}/admin/passkey/register-verify`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ regChallengeId, credential, deviceName }),
+        credentials: "include",
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Passkey registration failed");
+      if (data?.token) setInMemoryAuthToken(String(data.token));
+      if (data?.clearanceToken) inMemoryAdminClearanceToken = String(data.clearanceToken);
+      if (data?.user) {
+        setStorageItem("medical_user", data.user);
+        saveRememberedAccount(data.user);
+      }
+      return data as { verified: boolean; credentialId: string; user: User; token?: string; clearanceToken?: string };
+    },
+    async getPasskeyAuthOptions() {
+      const res = await fetch(`${API_BASE}/admin/passkey/auth-options`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+        credentials: "include",
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Could not start passkey authentication");
+      return data as { options: any; authChallengeId: string };
+    },
+    async verifyPasskeyAuth(authChallengeId: string, credential: any) {
+      const res = await fetch(`${API_BASE}/admin/passkey/auth-verify`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ authChallengeId, credential }),
+        credentials: "include",
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Passkey verification failed");
+      if (data?.token) setInMemoryAuthToken(String(data.token));
+      if (data?.clearanceToken) inMemoryAdminClearanceToken = String(data.clearanceToken);
+      if (data?.user) {
+        setStorageItem("medical_user", data.user);
+        saveRememberedAccount(data.user);
+      }
+      return data as { verified: boolean; user: User; token?: string; clearanceToken?: string };
+    },
+    async claimMasterPasskey(secretKey: string) {
+      const res = await fetch(`${API_BASE}/admin/passkey/claim-master`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ secretKey }),
+        credentials: "include",
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to initialize Admin Master Passkey");
+      if (data?.token) setInMemoryAuthToken(String(data.token));
+      if (data?.clearanceToken) inMemoryAdminClearanceToken = String(data.clearanceToken);
+      if (data?.user) {
+        setStorageItem("medical_user", data.user);
+        saveRememberedAccount(data.user);
+      }
+      return data as { verified: boolean; user: User; token?: string; clearanceToken?: string };
+    },
+    async verifyMasterPasskey(secretKey: string) {
+      const res = await fetch(`${API_BASE}/admin/passkey/master-verify`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ secretKey }),
+        credentials: "include",
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Invalid Admin Master Passkey");
+      if (data?.token) setInMemoryAuthToken(String(data.token));
+      if (data?.clearanceToken) inMemoryAdminClearanceToken = String(data.clearanceToken);
+      if (data?.user) {
+        setStorageItem("medical_user", data.user);
+        saveRememberedAccount(data.user);
+      }
+      return data as { verified: boolean; user: User; token?: string; clearanceToken?: string };
+    },
+    async deletePasskey(id: string) {
+      const res = await fetch(`${API_BASE}/admin/passkey/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        credentials: "include",
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to remove passkey");
+      return data as { ok: boolean };
+    },
+    async lock() {
+      inMemoryAdminStage1Token = null;
+      inMemoryAdminClearanceToken = null;
+      const res = await fetch(`${API_BASE}/admin/auth/lock`, {
+        method: "POST",
+        credentials: "include",
+      });
+      return res.json().catch(() => ({ ok: true }));
+    },
+  },
   admin: {
+    async analytics() {
+      const res = await fetch(`${API_BASE}/admin/analytics`, { credentials: "include" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to load admin analytics");
+      return data as {
+        generatedAt: string;
+        dailyActivity: Array<{
+          date: string;
+          label: string;
+          encounters: number;
+          prescriptions: number;
+          labs: number;
+          audits: number;
+          messages: number;
+        }>;
+        roleDistribution: Array<{ name: string; count: number }>;
+        statusDistribution: Array<{ name: string; count: number }>;
+        labInterpretations: Array<{ name: string; count: number }>;
+        bedOccupancy: Array<{ name: string; count: number }>;
+        securitySeverity: Array<{ name: string; count: number }>;
+        telemetryHistory: Array<{
+          ts: string;
+          rssMb: number;
+          heapUsedMb: number;
+          dbPingMs: number;
+          connectedSockets: number;
+          activeSessions: number;
+        }>;
+        chainIntegrity: { valid: boolean; totalEvents: number; brokenAtId: string | null };
+        revenueSummary: {
+          totalRevenueUgx: number;
+          transactionCount: number;
+          pharmacyOrdersCount: number;
+          smsDispatchesCount: number;
+          appointmentsCompleted: number;
+        };
+      };
+    },
     async overview() {
       const res = await fetch(`${API_BASE}/admin/overview`, { credentials: "include" });
       const data = await res.json();
@@ -5185,7 +5440,8 @@ export const api = {
         conversationHistory?: Array<{ role: 'user' | 'assistant'; text: string }>;
         signal?: AbortSignal;
         onStage?: (stage: {
-          phase: 'instant' | 'delta' | 'sources';
+          phase: 'instant' | 'delta' | 'sources' | 'progress';
+          progress?: string;
           ucgItems?: any[];
           draftAnswer?: string;
           deltaText?: string;

@@ -5,8 +5,9 @@ import {
   User, 
   Edit3, 
   Mail, 
-  Phone, 
-  MapPin, 
+  Phone,
+  PhoneCall,
+  MapPin,
   Crown, 
   MessageSquare, 
   FlaskConical, 
@@ -487,18 +488,18 @@ export const AppSettingsPage: React.FC<AppSettingsPageProps> = ({
                 </div>
               </motion.div>
 
-              {/* Tool 3: Telemedicine */}
+              {/* Tool 3: Voice Consultation */}
               <motion.div
                 whileHover={{ y: -2 }}
                 onClick={() => (onOpenTelemedicine ? onOpenTelemedicine() : handleNav('telemedicine'))}
                 className="p-3 rounded-2xl bg-gradient-to-br from-emerald-50 to-teal-50 dark:from-emerald-950/40 dark:to-teal-950/30 border border-emerald-200/80 dark:border-emerald-800/60 cursor-pointer flex flex-col justify-between space-y-2 group"
               >
                 <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shadow-md shadow-emerald-600/30">
-                  <Video size={16} />
+                  <PhoneCall size={16} />
                 </div>
                 <div>
-                  <h5 className="text-xs font-black text-slate-900 dark:text-white leading-tight">Telemedicine</h5>
-                  <p className="text-[9px] text-slate-500 dark:text-slate-400 mt-0.5 leading-tight">Talk to a doctor online</p>
+                  <h5 className="text-xs font-black text-slate-900 dark:text-white leading-tight">Voice Consult</h5>
+                  <p className="text-[9px] text-slate-500 dark:text-slate-400 mt-0.5 leading-tight">Talk to a doctor via voice</p>
                 </div>
                 <div className="text-[10px] text-emerald-600 dark:text-emerald-400 font-black flex items-center justify-end">
                   <span>→</span>

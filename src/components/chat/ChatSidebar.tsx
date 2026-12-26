@@ -4,14 +4,15 @@ import {
   RefreshCw,
   Megaphone,
   UserPlus,
-  Plus,
   Users,
   Pin,
   BellOff,
   X,
   Wifi,
   WifiOff,
-  Link2
+  Link2,
+  CheckCheck,
+  MessageSquarePlus
 } from 'lucide-react';
 import {
   getThreadLastMessage,
@@ -19,12 +20,14 @@ import {
   type CommRoomSummary,
   type CommOutboxItem
 } from '../../utils/offlineCommServer';
-import type { SidebarFilterMode } from './chatTypes';
+import { formatWhatsAppListTime, type SidebarFilterMode } from './chatTypes';
 
 interface ChatSidebarProps {
   mobileThreadOpen: boolean;
   isGuestOrLoggedOut: boolean;
   myLocalId: string;
+  myDisplayName?: string;
+  myPhotoURL?: string;
   myAddress: string;
   myInterests: string[];
   selectedPeerId: string;
@@ -49,6 +52,7 @@ interface ChatSidebarProps {
   };
   wsConnected: boolean;
   connectedP2PCount: number;
+  typingThreadKeys?: string[];
   onSelectThread: (id: string, threadKey: string) => void;
   onOpenBroadcast: () => void;
   onOpenContacts: () => void;
@@ -61,8 +65,8 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
   mobileThreadOpen,
   isGuestOrLoggedOut,
   myLocalId,
-  myAddress,
-  myInterests,
+  myDisplayName,
+  myPhotoURL,
   selectedPeerId,
   searchQuery,
   onSearchChange,
@@ -80,6 +84,7 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
   summary,
   wsConnected,
   connectedP2PCount,
+  typingThreadKeys = [],
   onSelectThread,
   onOpenBroadcast,
   onOpenContacts,
@@ -109,37 +114,57 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
     { id: 'all', label: 'All' },
     { id: 'unread', label: totalUnread > 0 ? `Unread (${totalUnread})` : 'Unread' },
     { id: 'groups', label: 'Groups' },
-    { id: 'contacts', label: 'Direct' },
+    { id: 'contacts', label: 'Contacts' },
     { id: 'nearby', label: 'Nearby' }
   ];
 
+  const myInitials = (myDisplayName || 'Me').slice(0, 2).toUpperCase();
+
   return (
     <aside
-      className={`w-full lg:w-[320px] xl:w-[348px] flex flex-col border-r border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0F1629] shrink-0 min-w-0 ${
+      className={`w-full lg:w-[340px] xl:w-[380px] flex flex-col border-r border-[#d1d7db] dark:border-[#222e35] bg-white dark:bg-[#111b21] shrink-0 min-w-0 ${
         mobileThreadOpen ? 'hidden lg:flex' : 'flex'
       }`}
     >
-      {/* Top Workspace Header */}
-      <div className="h-16 px-4 border-b border-slate-200/90 dark:border-slate-800/90 flex items-center justify-between gap-2 shrink-0">
-        <div className="min-w-0">
-          <h1 className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 leading-tight">
-            Messages
-          </h1>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-            {myAddress
-              ? `${myAddress}${myInterests.length > 0 ? ` · ${myInterests[0]}` : ''}`
-              : `${summary.connectedCount} connected · ${filteredRooms.length} group(s)`}
-          </p>
+      {/* WhatsApp Top Bar */}
+      <div className="h-16 px-4 bg-[#f0f2f5] dark:bg-[#202c33] border-b border-[#e9edef] dark:border-[#222e35] flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="relative w-10 h-10 rounded-full bg-[#dfe5e7] dark:bg-[#2a3942] text-[#008069] dark:text-[#00a884] font-bold text-xs flex items-center justify-center shrink-0 overflow-hidden">
+            {myPhotoURL ? (
+              <img
+                src={myPhotoURL}
+                alt={myDisplayName || 'Profile'}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover"
+              />
+            ) : (
+              myInitials
+            )}
+            <span
+              title={wsConnected ? 'Online' : 'Reconnecting'}
+              className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full ring-2 ring-[#f0f2f5] dark:ring-[#202c33] ${
+                wsConnected ? 'bg-[#25d366]' : 'bg-amber-400'
+              }`}
+            />
+          </div>
+          <div className="min-w-0">
+            <h1 className="text-[17px] font-bold tracking-tight text-[#111b21] dark:text-[#e9edef] leading-tight">
+              Chats
+            </h1>
+            <p className="text-[11px] text-[#667781] dark:text-[#8696a0] truncate">
+              {summary.connectedCount} contacts · {filteredRooms.length} groups
+            </p>
+          </div>
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-0.5 shrink-0">
           {outboxItems.length > 0 && (
             <button
               type="button"
               disabled={isSyncingOutbox}
               onClick={onSyncOutbox}
-              title="Sync pending queued messages"
-              className="h-8 px-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-200/80 dark:border-amber-800/60 text-amber-700 dark:text-amber-300 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer tabular-nums whitespace-nowrap shrink-0"
+              title="Sync pending messages"
+              className="h-8 px-2.5 mr-1 rounded-full bg-[#00a884]/15 text-[#008069] dark:text-[#25d366] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer tabular-nums whitespace-nowrap shrink-0"
             >
               <RefreshCw size={13} className={isSyncingOutbox ? 'animate-spin' : ''} />
               <span>{outboxItems.length}</span>
@@ -148,59 +173,62 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
           <button
             type="button"
             onClick={onOpenBroadcast}
-            title="Targeted Broadcast by Address & Interest"
-            className="w-8 h-8 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer transition-colors"
+            title="New Broadcast / Status Update"
+            aria-label="New Broadcast"
+            className="w-9 h-9 rounded-full hover:bg-black/[0.06] dark:hover:bg-white/[0.08] text-[#54656f] dark:text-[#aebac1] flex items-center justify-center cursor-pointer transition-colors"
           >
-            <Megaphone size={16} />
-          </button>
-          <button
-            type="button"
-            onClick={onOpenContacts}
-            title="Contacts & Requests"
-            className="relative w-8 h-8 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer transition-colors"
-          >
-            <UserPlus size={16} />
-            {summary.pendingIncoming > 0 && (
-              <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-[#2563EB] text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
-                {summary.pendingIncoming}
-              </span>
-            )}
+            <Megaphone size={18} />
           </button>
           <button
             type="button"
             onClick={onOpenNewGroup}
-            title="Create New Group"
-            className="w-8 h-8 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white flex items-center justify-center cursor-pointer transition-colors"
+            title="New Group"
+            aria-label="New Group"
+            className="w-9 h-9 rounded-full hover:bg-black/[0.06] dark:hover:bg-white/[0.08] text-[#54656f] dark:text-[#aebac1] flex items-center justify-center cursor-pointer transition-colors"
           >
-            <Plus size={17} />
+            <Users size={18} />
+          </button>
+          <button
+            type="button"
+            onClick={onOpenContacts}
+            title="New Chat & Contacts"
+            aria-label="New Chat and Contacts"
+            className="relative w-9 h-9 rounded-full hover:bg-black/[0.06] dark:hover:bg-white/[0.08] text-[#54656f] dark:text-[#aebac1] flex items-center justify-center cursor-pointer transition-colors"
+          >
+            <MessageSquarePlus size={19} />
+            {summary.pendingIncoming > 0 && (
+              <span className="absolute top-0.5 right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-[#25d366] text-[#111b21] text-[10px] font-bold flex items-center justify-center tabular-nums">
+                {summary.pendingIncoming}
+              </span>
+            )}
           </button>
         </div>
       </div>
 
-      {/* Search & Single-Line Filter Bar */}
-      <div className="px-3 py-2.5 space-y-2 border-b border-slate-100 dark:border-slate-800/80 shrink-0">
+      {/* WhatsApp Search Input & Filter Chips */}
+      <div className="px-3 py-2 space-y-2 border-b border-[#e9edef] dark:border-[#222e35] bg-white dark:bg-[#111b21] shrink-0">
         <div className="relative">
-          <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+          <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#54656f] dark:text-[#8696a0]" />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="Search people, groups, or district..."
-            className="w-full h-9 pl-8 pr-8 rounded-lg bg-slate-100 dark:bg-[#162036] border border-transparent focus:border-[#2563EB]/50 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none transition-colors"
+            placeholder="Search or start new chat"
+            className="w-full h-9 pl-10 pr-9 rounded-lg bg-[#f0f2f5] dark:bg-[#202c33] text-[13px] text-[#111b21] dark:text-[#e9edef] placeholder:text-[#667781] dark:placeholder:text-[#8696a0] focus:outline-none"
           />
           {searchQuery && (
             <button
               type="button"
               onClick={() => onSearchChange('')}
               aria-label="Clear search"
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-[#667781] hover:text-[#111b21] dark:hover:text-white cursor-pointer"
             >
-              <X size={13} />
+              <X size={14} />
             </button>
           )}
         </div>
 
-        <div className="flex items-center gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-[#162036] overflow-x-auto no-scrollbar">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
           {filterTabs.map((tab) => {
             const active = sidebarFilter === tab.id;
             return (
@@ -208,10 +236,10 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
                 key={tab.id}
                 type="button"
                 onClick={() => onFilterChange(tab.id)}
-                className={`flex-1 px-2 py-1.5 rounded-md text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                className={`px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                   active
-                    ? 'bg-white dark:bg-[#2563EB] text-[#2563EB] dark:text-white shadow-2xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                    ? 'bg-[#e7fce3] dark:bg-[#0a332c] text-[#008069] dark:text-[#00a884] font-semibold'
+                    : 'bg-[#f0f2f5] dark:bg-[#202c33] text-[#54656f] dark:text-[#8696a0] hover:bg-[#e9edef] dark:hover:bg-[#2a3942]'
                 }`}
               >
                 {tab.label}
@@ -221,8 +249,8 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
         </div>
       </div>
 
-      {/* Thread List */}
-      <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/60">
+      {/* WhatsApp Chat List */}
+      <div className="flex-1 overflow-y-auto bg-white dark:bg-[#111b21]">
         {visibleRooms.map((rm) => {
           const isSelected = selectedPeerId === rm.id;
           const tKey = resolveThreadKeyForPeerOrRoom(rm.id, myLocalId);
@@ -231,62 +259,66 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
           const isPinned = pinnedIds.includes(rm.id);
           const isMuted = mutedIds.includes(rm.id);
           const draft = draftsMap[tKey];
+          const isTyping = typingThreadKeys.includes(tKey);
+          const sentByMe = lastMsg?.senderId === myLocalId;
 
           return (
             <button
               key={rm.id}
               type="button"
               onClick={() => onSelectThread(rm.id, tKey)}
-              className={`w-full px-3.5 py-3 text-left cursor-pointer flex items-center gap-3 transition-colors ${
+              className={`w-full px-3.5 py-3 text-left cursor-pointer flex items-center gap-3 border-b border-[#f0f2f5] dark:border-[#222e35]/80 transition-colors ${
                 isSelected
-                  ? 'bg-[#EFF6FF] dark:bg-[#2563EB]/15'
-                  : 'hover:bg-slate-50 dark:hover:bg-[#162036]/70'
+                  ? 'bg-[#f0f2f5] dark:bg-[#2a3942]'
+                  : 'hover:bg-[#f5f6f6] dark:hover:bg-[#202c33]'
               }`}
             >
-              <div
-                className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
-                  isSelected
-                    ? 'bg-[#2563EB] text-white'
-                    : 'bg-slate-100 dark:bg-[#162036] text-[#2563EB] dark:text-blue-400 border border-slate-200/70 dark:border-slate-700/70'
-                }`}
-              >
-                <Users size={18} />
+              <div className="w-12 h-12 rounded-full bg-[#dfe5e7] dark:bg-[#6b7c85]/35 text-[#008069] dark:text-[#aebac1] flex items-center justify-center shrink-0">
+                <Users size={22} />
               </div>
 
               <div className="flex-1 min-w-0">
                 <div className="flex items-center justify-between gap-2">
-                  <p
-                    className={`text-[13.5px] font-semibold truncate ${
-                      isSelected ? 'text-[#1D4ED8] dark:text-white' : 'text-slate-900 dark:text-slate-100'
-                    }`}
-                  >
+                  <p className="text-[15.5px] font-medium text-[#111b21] dark:text-[#e9edef] truncate">
                     {rm.name}
                   </p>
-                  <span className="text-[11px] text-slate-400 dark:text-slate-500 shrink-0 tabular-nums">
-                    {lastMsg
-                      ? new Date(lastMsg.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-                      : ''}
+                  <span
+                    className={`text-[11px] shrink-0 tabular-nums ${
+                      unread > 0
+                        ? 'text-[#008069] dark:text-[#00a884] font-semibold'
+                        : 'text-[#667781] dark:text-[#8696a0]'
+                    }`}
+                  >
+                    {lastMsg ? formatWhatsAppListTime(lastMsg.createdAt) : ''}
                   </span>
                 </div>
 
                 <div className="flex items-center justify-between gap-2 mt-0.5">
-                  {draft ? (
-                    <p className="text-xs text-[#2563EB] dark:text-blue-400 truncate">
-                      <span className="font-semibold">Draft:</span> {draft}
+                  {isTyping ? (
+                    <p className="text-[13px] text-[#00a884] font-medium truncate">typing...</p>
+                  ) : draft ? (
+                    <p className="text-[13px] text-[#667781] dark:text-[#8696a0] truncate">
+                      <span className="text-[#008069] dark:text-[#00a884] font-medium">Draft: </span>
+                      {draft}
                     </p>
                   ) : (
-                    <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                      {lastMsg
-                        ? `${lastMsg.senderName}: ${lastMsg.content}`
-                        : `${rm.memberCount || rm.members?.length || 1} member(s) · ${rm.description || 'Private group'}`}
+                    <p className="text-[13px] text-[#667781] dark:text-[#8696a0] truncate flex items-center gap-1">
+                      {sentByMe && lastMsg && (
+                        <CheckCheck size={14} className="text-[#53bdeb] shrink-0" />
+                      )}
+                      <span className="truncate">
+                        {lastMsg
+                          ? `${lastMsg.senderName}: ${lastMsg.content}`
+                          : `${rm.memberCount || rm.members?.length || 1} participants · ${rm.description || 'Group'}`}
+                      </span>
                     </p>
                   )}
 
                   <div className="flex items-center gap-1.5 shrink-0">
-                    {isMuted && <BellOff size={12} className="text-slate-400" />}
-                    {isPinned && <Pin size={12} className="text-slate-400" />}
+                    {isMuted && <BellOff size={13} className="text-[#8696a0]" />}
+                    {isPinned && <Pin size={13} className="text-[#8696a0] rotate-45" />}
                     {unread > 0 && (
-                      <span className="min-w-[18px] h-[18px] px-1.5 rounded-md bg-[#2563EB] text-white text-[10.5px] font-bold flex items-center justify-center tabular-nums">
+                      <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-[#25d366] text-[#111b21] text-[11px] font-bold flex items-center justify-center tabular-nums">
                         {unread}
                       </span>
                     )}
@@ -298,22 +330,22 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
         })}
 
         {sidebarFilter === 'groups' && visibleRooms.length === 0 && (
-          <div className="px-4 py-10 text-center space-y-2.5">
-            <div className="w-10 h-10 mx-auto rounded-xl bg-slate-100 dark:bg-[#162036] text-slate-500 dark:text-slate-300 flex items-center justify-center">
-              <Users size={18} />
+          <div className="px-4 py-12 text-center space-y-2.5">
+            <div className="w-12 h-12 mx-auto rounded-full bg-[#f0f2f5] dark:bg-[#202c33] text-[#008069] dark:text-[#00a884] flex items-center justify-center">
+              <Users size={22} />
             </div>
-            <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">No groups yet</p>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 max-w-[230px] mx-auto">
-              Create a private care group and add registered contacts or colleagues.
+            <p className="text-sm font-medium text-[#111b21] dark:text-[#e9edef]">No groups yet</p>
+            <p className="text-xs text-[#667781] dark:text-[#8696a0] max-w-[240px] mx-auto">
+              Start a WhatsApp-style group to message family, clinics, or team members together.
             </p>
             {!isGuestOrLoggedOut && (
               <button
                 type="button"
                 onClick={onOpenNewGroup}
-                className="px-3.5 py-1.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5"
+                className="px-4 py-2 rounded-full bg-[#00a884] hover:bg-[#008f6f] text-white text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5"
               >
-                <Plus size={14} />
-                <span>Create Group</span>
+                <Users size={14} />
+                <span>New Group</span>
               </button>
             )}
           </div>
@@ -329,24 +361,24 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
             const isPinned = pinnedIds.includes(acc.id);
             const isMuted = mutedIds.includes(acc.id);
             const draft = draftsMap[tKey];
+            const isTyping = typingThreadKeys.includes(tKey);
+            const sentByMe = lastMsg?.senderId === myLocalId;
             const accSubtitle = lastMsg
               ? lastMsg.content
-              : [acc.address || acc.facility, Array.isArray(acc.interests) && acc.interests[0], acc.role]
-                  .filter(Boolean)
-                  .join(' · ');
+              : [acc.role, acc.address || acc.facility].filter(Boolean).join(' · ') || 'Tap to chat';
 
             return (
               <button
                 key={acc.id}
                 type="button"
                 onClick={() => onSelectThread(acc.id, tKey)}
-                className={`w-full px-3.5 py-3 text-left cursor-pointer flex items-center gap-3 transition-colors ${
+                className={`w-full px-3.5 py-3 text-left cursor-pointer flex items-center gap-3 border-b border-[#f0f2f5] dark:border-[#222e35]/80 transition-colors ${
                   isSelected
-                    ? 'bg-[#EFF6FF] dark:bg-[#2563EB]/15'
-                    : 'hover:bg-slate-50 dark:hover:bg-[#162036]/70'
+                    ? 'bg-[#f0f2f5] dark:bg-[#2a3942]'
+                    : 'hover:bg-[#f5f6f6] dark:hover:bg-[#202c33]'
                 }`}
               >
-                <div className="relative w-10 h-10 rounded-xl bg-slate-100 dark:bg-[#162036] border border-slate-200/70 dark:border-slate-700/70 text-slate-700 dark:text-slate-100 font-semibold text-xs flex items-center justify-center shrink-0 overflow-hidden">
+                <div className="relative w-12 h-12 rounded-full bg-[#dfe5e7] dark:bg-[#6b7c85]/35 text-[#111b21] dark:text-[#e9edef] font-semibold text-sm flex items-center justify-center shrink-0 overflow-hidden">
                   {acc.photoURL ? (
                     <img
                       src={acc.photoURL}
@@ -360,43 +392,49 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
                   {peerLiveOnline && (
                     <span
                       title="Online"
-                      className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-[#0F1629]"
+                      className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-[#25d366] ring-2 ring-white dark:ring-[#111b21]"
                     />
                   )}
                 </div>
 
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center justify-between gap-2">
-                    <p
-                      className={`text-[13.5px] font-semibold truncate ${
-                        isSelected ? 'text-[#1D4ED8] dark:text-white' : 'text-slate-900 dark:text-slate-100'
-                      }`}
-                    >
+                    <p className="text-[15.5px] font-medium text-[#111b21] dark:text-[#e9edef] truncate">
                       {acc.displayName}
                     </p>
-                    <span className="text-[11px] text-slate-400 dark:text-slate-500 shrink-0 tabular-nums">
-                      {lastMsg
-                        ? new Date(lastMsg.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-                        : peerLiveOnline
-                        ? 'Online'
-                        : ''}
+                    <span
+                      className={`text-[11px] shrink-0 tabular-nums ${
+                        unread > 0
+                          ? 'text-[#008069] dark:text-[#00a884] font-semibold'
+                          : 'text-[#667781] dark:text-[#8696a0]'
+                      }`}
+                    >
+                      {lastMsg ? formatWhatsAppListTime(lastMsg.createdAt) : peerLiveOnline ? 'online' : ''}
                     </span>
                   </div>
 
                   <div className="flex items-center justify-between gap-2 mt-0.5">
-                    {draft ? (
-                      <p className="text-xs text-[#2563EB] dark:text-blue-400 truncate">
-                        <span className="font-semibold">Draft:</span> {draft}
+                    {isTyping ? (
+                      <p className="text-[13px] text-[#00a884] font-medium truncate">typing...</p>
+                    ) : draft ? (
+                      <p className="text-[13px] text-[#667781] dark:text-[#8696a0] truncate">
+                        <span className="text-[#008069] dark:text-[#00a884] font-medium">Draft: </span>
+                        {draft}
                       </p>
                     ) : (
-                      <p className="text-xs text-slate-500 dark:text-slate-400 truncate">{accSubtitle}</p>
+                      <p className="text-[13px] text-[#667781] dark:text-[#8696a0] truncate flex items-center gap-1">
+                        {sentByMe && lastMsg && (
+                          <CheckCheck size={14} className="text-[#53bdeb] shrink-0" />
+                        )}
+                        <span className="truncate">{accSubtitle}</span>
+                      </p>
                     )}
 
                     <div className="flex items-center gap-1.5 shrink-0">
-                      {isMuted && <BellOff size={12} className="text-slate-400" />}
-                      {isPinned && <Pin size={12} className="text-slate-400" />}
+                      {isMuted && <BellOff size={13} className="text-[#8696a0]" />}
+                      {isPinned && <Pin size={13} className="text-[#8696a0] rotate-45" />}
                       {unread > 0 && (
-                        <span className="min-w-[18px] h-[18px] px-1.5 rounded-md bg-[#2563EB] text-white text-[10.5px] font-bold flex items-center justify-center tabular-nums">
+                        <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-[#25d366] text-[#111b21] text-[11px] font-bold flex items-center justify-center tabular-nums">
                           {unread}
                         </span>
                       )}
@@ -408,42 +446,52 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
           })}
 
         {sidebarFilter !== 'groups' && visibleRooms.length === 0 && (isGuestOrLoggedOut || visibleAccounts.length === 0) && (
-          <div className="px-4 py-12 text-center space-y-2 text-xs text-slate-500 dark:text-slate-400">
-            <p className="font-medium text-slate-700 dark:text-slate-300">
+          <div className="px-4 py-12 text-center space-y-2 text-xs text-[#667781] dark:text-[#8696a0]">
+            <p className="font-medium text-[#111b21] dark:text-[#e9edef]">
               {sidebarFilter === 'unread'
-                ? 'All caught up'
+                ? 'No unread chats'
                 : isGuestOrLoggedOut
-                ? 'Sign in to view chats'
+                ? 'Sign in to view your chats'
                 : 'No matching chats'}
             </p>
             <p className="text-[11px]">
               {sidebarFilter === 'unread'
-                ? 'No unread messages waiting right now.'
-                : 'Detect contacts or create a group to start messaging.'}
+                ? 'All your conversations are up to date.'
+                : 'Add contacts or start a new group chat.'}
             </p>
+            {!isGuestOrLoggedOut && sidebarFilter !== 'unread' && (
+              <button
+                type="button"
+                onClick={onOpenContacts}
+                className="mt-2 px-4 py-1.5 rounded-full bg-[#00a884] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <UserPlus size={13} />
+                <span>Find Contacts</span>
+              </button>
+            )}
           </div>
         )}
       </div>
 
-      {/* Compact Connection & LAN P2P Footer Strip */}
-      <div className="px-3.5 py-2.5 border-t border-slate-200/80 dark:border-slate-800/90 bg-slate-50/70 dark:bg-[#0B1120] flex items-center justify-between gap-2 text-[11px] shrink-0">
-        <span className="text-slate-500 dark:text-slate-400 flex items-center gap-1.5 truncate">
+      {/* Subtle WhatsApp Encryption / Offline Sync Footer */}
+      <div className="px-3.5 py-2 border-t border-[#e9edef] dark:border-[#222e35] bg-[#f0f2f5] dark:bg-[#202c33] flex items-center justify-between gap-2 text-[11px] shrink-0">
+        <span className="text-[#667781] dark:text-[#8696a0] flex items-center gap-1.5 truncate">
           {wsConnected ? (
-            <Wifi size={12} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <Wifi size={12} className="text-[#00a884] shrink-0" />
           ) : (
-            <WifiOff size={12} className="text-amber-600 dark:text-amber-400 shrink-0" />
+            <WifiOff size={12} className="text-amber-500 shrink-0" />
           )}
           <span className="truncate">
-            {wsConnected ? 'Live Mesh Connected' : 'Offline Store & Forward'}
+            {wsConnected ? 'End-to-end encrypted' : 'Offline Store & Forward'}
           </span>
         </span>
         <button
           type="button"
           onClick={onOpenNetworkInspector}
-          className="inline-flex items-center gap-1 text-[#2563EB] dark:text-blue-400 font-semibold hover:underline cursor-pointer whitespace-nowrap shrink-0 tabular-nums"
+          className="inline-flex items-center gap-1 text-[#008069] dark:text-[#00a884] font-semibold hover:underline cursor-pointer whitespace-nowrap shrink-0 tabular-nums"
         >
           <Link2 size={12} />
-          <span>P2P ({connectedP2PCount})</span>
+          <span>Nearby ({connectedP2PCount})</span>
         </button>
       </div>
     </aside>

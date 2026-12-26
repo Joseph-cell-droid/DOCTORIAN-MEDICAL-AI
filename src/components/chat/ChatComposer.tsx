@@ -1,7 +1,6 @@
 import React, { useRef, useState } from 'react';
 import {
   Send,
-  Paperclip,
   Smile,
   Mic,
   MicOff,
@@ -123,12 +122,12 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   return (
     <form
       onSubmit={onSubmit}
-      className="relative z-20 px-3 sm:px-5 py-3 bg-white dark:bg-[#0F1629] border-t border-slate-200/90 dark:border-slate-800/90 space-y-2.5 shrink-0"
+      className="relative z-20 px-3 sm:px-4 py-2.5 bg-[#f0f2f5] dark:bg-[#202c33] border-t border-[#d1d7db] dark:border-[#222e35] space-y-2 shrink-0"
     >
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/*,.pdf,.txt,.csv,.json,.doc,.docx"
+        accept="image/*,audio/*,.pdf,.txt,.csv,.json,.doc,.docx"
         onChange={(e) => {
           const f = e.target.files?.[0];
           e.target.value = '';
@@ -139,42 +138,42 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
 
       {/* Quoted Reply Banner */}
       {replyingTo && (
-        <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#162036] border border-slate-200 dark:border-slate-700/80 text-xs">
+        <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border-l-4 border-[#00a884] bg-white dark:bg-[#111b21] text-xs shadow-2xs">
           <div className="min-w-0">
-            <p className="font-semibold text-[#2563EB] dark:text-blue-400 truncate">
-              Replying to {replyingTo.senderName}
+            <p className="font-semibold text-[#008069] dark:text-[#00a884] truncate">
+              {replyingTo.senderName}
             </p>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">{replyingTo.content}</p>
+            <p className="text-[11px] text-[#54656f] dark:text-[#8696a0] truncate">{replyingTo.content}</p>
           </div>
           <button
             type="button"
             onClick={onClearReply}
-            className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer shrink-0"
+            className="p-1 text-[#667781] hover:text-[#111b21] dark:hover:text-white cursor-pointer shrink-0"
             aria-label="Cancel reply"
           >
-            <X size={14} />
+            <X size={15} />
           </button>
         </div>
       )}
 
       {/* Pending File / Image Attachment Preview */}
       {pendingAttachment && (
-        <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-xl bg-[#EFF6FF] dark:bg-[#162036] border border-blue-200 dark:border-slate-700 text-xs">
+        <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-white dark:bg-[#111b21] border border-[#e9edef] dark:border-[#2a3942] text-xs shadow-2xs">
           <div className="flex items-center gap-2.5 min-w-0">
             {pendingAttachment.isImage ? (
               <img
                 src={pendingAttachment.dataUrl}
                 alt={pendingAttachment.name}
-                className="w-11 h-11 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                className="w-11 h-11 rounded-lg object-cover shrink-0"
               />
             ) : (
-              <div className="w-10 h-10 rounded-lg bg-white dark:bg-[#0F1629] text-[#2563EB] flex items-center justify-center shrink-0">
+              <div className="w-10 h-10 rounded-lg bg-[#e7fce3] dark:bg-[#0a332c] text-[#008069] dark:text-[#00a884] flex items-center justify-center shrink-0">
                 <FileText size={18} />
               </div>
             )}
             <div className="min-w-0">
-              <p className="font-semibold text-slate-800 dark:text-slate-100 truncate">{pendingAttachment.name}</p>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+              <p className="font-semibold text-[#111b21] dark:text-[#e9edef] truncate">{pendingAttachment.name}</p>
+              <p className="text-[11px] text-[#667781] dark:text-[#8696a0] tabular-nums">
                 {formatFileSize(pendingAttachment.size)} · Ready to send
               </p>
             </div>
@@ -182,33 +181,33 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
           <button
             type="button"
             onClick={onClearPendingAttachment}
-            className="p-1.5 rounded-lg hover:bg-white/70 dark:hover:bg-slate-800 text-slate-500 cursor-pointer shrink-0"
+            className="p-1.5 rounded-full hover:bg-[#f0f2f5] dark:hover:bg-[#2a3942] text-[#667781] cursor-pointer shrink-0"
             aria-label="Remove attachment"
           >
-            <X size={14} />
+            <X size={15} />
           </button>
         </div>
       )}
 
       {/* Inline Poll Creator */}
       {showPollComposer && (
-        <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#131C31] border border-slate-200 dark:border-slate-700/80 space-y-2.5">
+        <div className="p-3.5 rounded-xl bg-white dark:bg-[#111b21] border border-[#e9edef] dark:border-[#2a3942] space-y-2.5 shadow-sm">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-slate-900 dark:text-white">Create Group Poll</span>
+            <span className="text-xs font-bold text-[#111b21] dark:text-[#e9edef]">Create Poll</span>
             <button
               type="button"
               onClick={onTogglePollComposer}
-              className="text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+              className="text-[#667781] hover:text-[#111b21] dark:hover:text-white cursor-pointer"
             >
-              <X size={14} />
+              <X size={15} />
             </button>
           </div>
           <input
             type="text"
             value={pollQuestion}
             onChange={(e) => onPollQuestionChange(e.target.value)}
-            placeholder="Ask a question..."
-            className="w-full px-3 py-2 rounded-lg bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#2563EB]"
+            placeholder="Ask question..."
+            className="w-full px-3 py-2 rounded-lg bg-[#f0f2f5] dark:bg-[#202c33] text-xs text-[#111b21] dark:text-[#e9edef] focus:outline-none focus:ring-1 focus:ring-[#00a884]"
           />
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             {pollOptions.map((opt, idx) => (
@@ -222,13 +221,13 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
                     onPollOptionsChange(next);
                   }}
                   placeholder={`Option ${idx + 1}`}
-                  className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#2563EB]"
+                  className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-[#f0f2f5] dark:bg-[#202c33] text-xs text-[#111b21] dark:text-[#e9edef] focus:outline-none focus:ring-1 focus:ring-[#00a884]"
                 />
                 {pollOptions.length > 2 && (
                   <button
                     type="button"
                     onClick={() => onPollOptionsChange(pollOptions.filter((_, i) => i !== idx))}
-                    className="p-1 text-slate-400 hover:text-rose-500 cursor-pointer"
+                    className="p-1 text-[#667781] hover:text-rose-500 cursor-pointer"
                   >
                     <X size={13} />
                   </button>
@@ -241,7 +240,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
               <button
                 type="button"
                 onClick={() => onPollOptionsChange([...pollOptions, ''])}
-                className="text-xs font-semibold text-[#2563EB] dark:text-blue-400 inline-flex items-center gap-1 cursor-pointer"
+                className="text-xs font-semibold text-[#008069] dark:text-[#00a884] inline-flex items-center gap-1 cursor-pointer"
               >
                 <Plus size={13} />
                 <span>Add Option</span>
@@ -253,7 +252,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
               type="button"
               disabled={isSending || !pollQuestion.trim()}
               onClick={onPublishPoll}
-              className="px-4 py-1.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+              className="px-4 py-1.5 rounded-full bg-[#00a884] hover:bg-[#008f6f] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
             >
               Send Poll
             </button>
@@ -261,110 +260,158 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
         </div>
       )}
 
-      {/* Rich Attachment & Clinical Tools Bar */}
+      {/* WhatsApp Attach Sheet */}
       {attachMenuOpen && (
-        <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#131C31] border border-slate-200 dark:border-slate-700/80 flex flex-wrap items-center gap-1.5 text-xs">
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="px-3 py-1.5 rounded-lg bg-white dark:bg-[#162036] border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer hover:border-[#2563EB]/50 whitespace-nowrap shrink-0"
-          >
-            <ImageIcon size={13} className="text-[#2563EB]" />
-            <span>Photo / Document</span>
-          </button>
-          <button
-            type="button"
-            onClick={onQuickSharePrescription}
-            className="px-3 py-1.5 rounded-lg bg-white dark:bg-[#162036] border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer hover:border-[#2563EB]/50 whitespace-nowrap shrink-0"
-          >
-            <Pill size={13} className="text-[#2563EB]" />
-            <span>Prescription</span>
-          </button>
-          <button
-            type="button"
-            onClick={onQuickShareVitals}
-            className="px-3 py-1.5 rounded-lg bg-white dark:bg-[#162036] border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer hover:border-[#2563EB]/50 whitespace-nowrap shrink-0"
-          >
-            <HeartPulse size={13} className="text-rose-500" />
-            <span>Conditions &amp; Vitals</span>
-          </button>
-          <button
-            type="button"
-            onClick={onTogglePollComposer}
-            className="px-3 py-1.5 rounded-lg bg-white dark:bg-[#162036] border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer hover:border-[#2563EB]/50 whitespace-nowrap shrink-0"
-          >
-            <BarChart2 size={13} className="text-[#2563EB]" />
-            <span>Poll</span>
-          </button>
-          <button
-            type="button"
-            onClick={onQuickCheckIn}
-            className="px-3 py-1.5 rounded-lg bg-white dark:bg-[#162036] border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer hover:border-[#2563EB]/50 whitespace-nowrap shrink-0"
-          >
-            <Activity size={13} className="text-emerald-600" />
-            <span>Check-in</span>
-          </button>
-          {!isGuestOrLoggedOut && (
+        <div className="p-3 rounded-xl bg-white dark:bg-[#233138] border border-[#e9edef] dark:border-[#2a3942] shadow-md space-y-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={onPrivateAlarm}
-              className="px-3 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-900/60 text-rose-700 dark:text-rose-300 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              onClick={() => fileInputRef.current?.click()}
+              className="px-3 py-2 rounded-xl bg-[#f0f2f5] dark:bg-[#111b21] hover:bg-[#e9edef] dark:hover:bg-[#182229] text-[#111b21] dark:text-[#e9edef] inline-flex items-center gap-2 cursor-pointer font-medium"
             >
-              <PhoneCall size={13} />
-              <span>Alert Doctor &amp; Mentor</span>
-            </button>
-          )}
-          {!selectedRoom && (
-            <button
-              type="button"
-              onClick={onCycleDeliveryChannel}
-              className="px-3 py-1.5 rounded-lg bg-white dark:bg-[#162036] border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Smartphone size={13} />
-              <span>
-                {deliveryChannel === 'mesh_only'
-                  ? 'Mode: Mesh Chat'
-                  : deliveryChannel === 'mesh_and_sms'
-                  ? `Mode: Mesh + SMS (${estSegments * 150} UGX)`
-                  : 'Mode: SMS Only'}
+              <span className="w-6 h-6 rounded-full bg-[#7f66ff] text-white flex items-center justify-center">
+                <ImageIcon size={13} />
               </span>
+              <span>Photos &amp; Files</span>
             </button>
-          )}
-          <button
-            type="button"
-            onClick={onCyclePriority}
-            className={`px-3 py-1.5 rounded-lg font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
-              messagePriority === 'stat_emergency'
-                ? 'bg-rose-600 text-white'
-                : messagePriority === 'urgent'
-                ? 'bg-amber-500 text-slate-950'
-                : 'bg-white dark:bg-[#162036] border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
-            }`}
-          >
-            <span>
-              Priority: {messagePriority === 'stat_emergency' ? 'Urgent Alarm' : messagePriority === 'urgent' ? 'High' : 'Normal'}
-            </span>
-          </button>
 
-          <input
-            type="text"
-            value={messageSubject}
-            onChange={(e) => onMessageSubjectChange(e.target.value)}
-            placeholder="Optional subject..."
-            className="flex-1 min-w-[150px] px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#2563EB]"
-          />
+            <button
+              type="button"
+              onClick={onTogglePollComposer}
+              className="px-3 py-2 rounded-xl bg-[#f0f2f5] dark:bg-[#111b21] hover:bg-[#e9edef] dark:hover:bg-[#182229] text-[#111b21] dark:text-[#e9edef] inline-flex items-center gap-2 cursor-pointer font-medium"
+            >
+              <span className="w-6 h-6 rounded-full bg-[#ffbc38] text-slate-950 flex items-center justify-center">
+                <BarChart2 size={13} />
+              </span>
+              <span>Poll</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onQuickShareVitals}
+              className="px-3 py-2 rounded-xl bg-[#f0f2f5] dark:bg-[#111b21] hover:bg-[#e9edef] dark:hover:bg-[#182229] text-[#111b21] dark:text-[#e9edef] inline-flex items-center gap-2 cursor-pointer font-medium"
+            >
+              <span className="w-6 h-6 rounded-full bg-[#ff2e74] text-white flex items-center justify-center">
+                <HeartPulse size={13} />
+              </span>
+              <span>Vitals</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onQuickSharePrescription}
+              className="px-3 py-2 rounded-xl bg-[#f0f2f5] dark:bg-[#111b21] hover:bg-[#e9edef] dark:hover:bg-[#182229] text-[#111b21] dark:text-[#e9edef] inline-flex items-center gap-2 cursor-pointer font-medium"
+            >
+              <span className="w-6 h-6 rounded-full bg-[#007bfc] text-white flex items-center justify-center">
+                <Pill size={13} />
+              </span>
+              <span>Prescription</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onQuickCheckIn}
+              className="px-3 py-2 rounded-xl bg-[#f0f2f5] dark:bg-[#111b21] hover:bg-[#e9edef] dark:hover:bg-[#182229] text-[#111b21] dark:text-[#e9edef] inline-flex items-center gap-2 cursor-pointer font-medium"
+            >
+              <span className="w-6 h-6 rounded-full bg-[#00a884] text-white flex items-center justify-center">
+                <Activity size={13} />
+              </span>
+              <span>Check-in</span>
+            </button>
+
+            {!isGuestOrLoggedOut && (
+              <button
+                type="button"
+                onClick={onPrivateAlarm}
+                className="px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-300 inline-flex items-center gap-1.5 cursor-pointer font-medium"
+              >
+                <PhoneCall size={13} />
+                <span>Urgent Alert</span>
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#e9edef] dark:border-[#2a3942]">
+            {!selectedRoom && (
+              <button
+                type="button"
+                onClick={onCycleDeliveryChannel}
+                className="px-2.5 py-1.5 rounded-lg bg-[#f0f2f5] dark:bg-[#111b21] text-[#54656f] dark:text-[#aebac1] inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Smartphone size={12} />
+                <span>
+                  {deliveryChannel === 'mesh_only'
+                    ? 'Online Chat'
+                    : deliveryChannel === 'mesh_and_sms'
+                    ? `Chat + SMS (${estSegments * 150} UGX)`
+                    : 'SMS Only'}
+                </span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={onCyclePriority}
+              className={`px-2.5 py-1.5 rounded-lg font-medium cursor-pointer ${
+                messagePriority === 'stat_emergency'
+                  ? 'bg-rose-600 text-white'
+                  : messagePriority === 'urgent'
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'bg-[#f0f2f5] dark:bg-[#111b21] text-[#54656f] dark:text-[#aebac1]'
+              }`}
+            >
+              Priority: {messagePriority === 'stat_emergency' ? 'Urgent' : messagePriority === 'urgent' ? 'High' : 'Normal'}
+            </button>
+
+            <div className="flex items-center gap-1.5">
+              <select
+                value={chatVoiceTargetLang}
+                onChange={(e) => onVoiceLangChange(e.target.value)}
+                aria-label="Chat voice and translation language"
+                className="px-2 py-1.5 rounded-lg bg-[#f0f2f5] dark:bg-[#111b21] text-[#111b21] dark:text-[#e9edef] focus:outline-none cursor-pointer"
+              >
+                {SUPPORTED_LANGUAGES.map((lang) => (
+                  <option key={lang.code} value={lang.code}>
+                    {lang.nativeLabel}
+                  </option>
+                ))}
+              </select>
+              {chatVoiceTargetLang !== 'English' && (
+                <button
+                  type="button"
+                  onClick={onToggleAutoTranslateVoice}
+                  className={`px-2 py-1.5 rounded-lg font-medium inline-flex items-center gap-1 cursor-pointer ${
+                    autoTranslateVoiceInput
+                      ? 'bg-[#e7fce3] dark:bg-[#0a332c] text-[#008069] dark:text-[#00a884]'
+                      : 'bg-[#f0f2f5] dark:bg-[#111b21] text-[#667781]'
+                  }`}
+                >
+                  <Languages size={11} />
+                  <span>{autoTranslateVoiceInput ? 'Auto-Translate' : 'Translate Off'}</span>
+                </button>
+              )}
+            </div>
+
+            <input
+              type="text"
+              value={messageSubject}
+              onChange={(e) => onMessageSubjectChange(e.target.value)}
+              placeholder="Optional caption / subject..."
+              className="flex-1 min-w-[140px] px-2.5 py-1.5 rounded-lg bg-[#f0f2f5] dark:bg-[#111b21] text-xs text-[#111b21] dark:text-[#e9edef] focus:outline-none"
+            />
+          </div>
         </div>
       )}
 
-      {/* Emoji Picker Strip */}
+      {/* Emoji Picker Popover */}
       {emojiOpen && (
-        <div className="p-2 rounded-xl bg-slate-50 dark:bg-[#131C31] border border-slate-200 dark:border-slate-700/80 flex flex-wrap items-center gap-1">
+        <div className="p-2 rounded-xl bg-white dark:bg-[#233138] border border-[#e9edef] dark:border-[#2a3942] flex flex-wrap items-center gap-1 shadow-md">
           {COMPOSER_EMOJIS.map((em) => (
             <button
               key={em}
               type="button"
               onClick={() => handleInsertEmoji(em)}
-              className="w-8 h-8 rounded-lg hover:bg-white dark:hover:bg-[#162036] text-base flex items-center justify-center cursor-pointer transition-transform hover:scale-110"
+              className="w-8 h-8 rounded-lg hover:bg-[#f0f2f5] dark:hover:bg-[#182229] text-lg flex items-center justify-center cursor-pointer transition-transform hover:scale-110"
             >
               {em}
             </button>
@@ -372,93 +419,65 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
         </div>
       )}
 
-      {/* Smart Reply Chips + Voice Language Row */}
-      <div className="flex items-center justify-between gap-2 flex-wrap">
-        {smartReplyChips.length > 0 && !messageText ? (
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar flex-1 min-w-0">
-            {smartReplyChips.map((chip) => (
+      {/* Quick Replies / Dictation Status Banner (only when active) */}
+      {(isDictating || isClipTranscribing || (smartReplyChips.length > 0 && !messageText)) && (
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+          {isDictating ? (
+            <span className="px-3 py-1 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-400 text-[11px] font-medium flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
+              Listening ({chatVoiceTargetLang}) — tap Mic again to finish
+            </span>
+          ) : isClipTranscribing ? (
+            <span className="px-3 py-1 rounded-full bg-[#00a884]/15 text-[#008069] dark:text-[#00a884] text-[11px] font-medium flex items-center gap-1.5">
+              <RefreshCw size={11} className="animate-spin" />
+              Transcribing voice message...
+            </span>
+          ) : (
+            smartReplyChips.map((chip) => (
               <button
                 key={chip}
                 type="button"
                 onClick={() => onSelectSmartReply(chip)}
-                className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-[#162036] hover:bg-[#EFF6FF] dark:hover:bg-[#2563EB]/20 border border-slate-200/70 dark:border-slate-700/70 text-[11px] font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                className="px-3 py-1 rounded-full bg-white dark:bg-[#2a3942] hover:bg-[#e7fce3] dark:hover:bg-[#0a332c] text-[11.5px] text-[#54656f] dark:text-[#e9edef] border border-[#e9edef] dark:border-[#374854] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
               >
                 {chip}
               </button>
-            ))}
-          </div>
-        ) : (
-          <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-            {isDictating
-              ? 'Listening — tap mic to complete voice dictation'
-              : isClipTranscribing
-              ? 'Transcribing & translating audio clip...'
-              : messageSubject
-              ? `Subject: ${messageSubject}`
-              : 'Enter to send · Shift+Enter for new line'}
-          </span>
-        )}
-
-        <div className="flex items-center gap-1.5 shrink-0">
-          <select
-            value={chatVoiceTargetLang}
-            onChange={(e) => onVoiceLangChange(e.target.value)}
-            aria-label="Chat voice and translation language"
-            className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-[#162036] border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
-          >
-            {SUPPORTED_LANGUAGES.map((lang) => (
-              <option key={lang.code} value={lang.code}>
-                {lang.nativeLabel}
-              </option>
-            ))}
-          </select>
-          {chatVoiceTargetLang !== 'English' && (
-            <button
-              type="button"
-              onClick={onToggleAutoTranslateVoice}
-              className={`px-2 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
-                autoTranslateVoiceInput
-                  ? 'bg-[#EFF6FF] dark:bg-[#2563EB]/25 text-[#2563EB] dark:text-blue-300'
-                  : 'bg-slate-100 dark:bg-[#162036] text-slate-500 dark:text-slate-400'
-              }`}
-              title="Automatically translate dictated voice into selected language"
-            >
-              <Languages size={11} />
-              <span>{autoTranslateVoiceInput ? 'Translate ON' : 'Translate OFF'}</span>
-            </button>
+            ))
           )}
         </div>
-      </div>
+      )}
 
-      {/* Main Input Dock */}
+      {/* WhatsApp Bottom Input Bar: Emoji · Attach (+) · Rounded Pill Input · Mic or Send Circle */}
       <div className="flex items-end gap-2">
         <button
           type="button"
-          onClick={onToggleAttachMenu}
-          title="Attach files, clinical cards, or polls"
-          className={`w-10 h-10 rounded-xl flex items-center justify-center cursor-pointer shrink-0 transition-colors ${
-            attachMenuOpen
-              ? 'bg-[#2563EB] text-white'
-              : 'bg-slate-100 dark:bg-[#162036] hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300'
+          onClick={() => setEmojiOpen((v) => !v)}
+          title="Emojis"
+          aria-label="Open emojis"
+          className={`w-10 h-10 rounded-full flex items-center justify-center cursor-pointer shrink-0 transition-colors ${
+            emojiOpen
+              ? 'bg-[#e7fce3] dark:bg-[#0a332c] text-[#008069] dark:text-[#00a884]'
+              : 'text-[#54656f] dark:text-[#8696a0] hover:bg-black/[0.06] dark:hover:bg-white/[0.08]'
           }`}
         >
-          <Paperclip size={18} />
+          <Smile size={22} />
         </button>
 
         <button
           type="button"
-          onClick={() => setEmojiOpen((v) => !v)}
-          title="Insert emoji"
-          className={`w-10 h-10 rounded-xl flex items-center justify-center cursor-pointer shrink-0 transition-colors ${
-            emojiOpen
-              ? 'bg-[#EFF6FF] dark:bg-[#2563EB]/25 text-[#2563EB] dark:text-blue-300'
-              : 'bg-slate-100 dark:bg-[#162036] hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300'
+          onClick={onToggleAttachMenu}
+          title="Attach"
+          aria-label="Attach files or media"
+          className={`w-10 h-10 rounded-full flex items-center justify-center cursor-pointer shrink-0 transition-transform ${
+            attachMenuOpen
+              ? 'bg-[#e7fce3] dark:bg-[#0a332c] text-[#008069] dark:text-[#00a884] rotate-45'
+              : 'text-[#54656f] dark:text-[#8696a0] hover:bg-black/[0.06] dark:hover:bg-white/[0.08]'
           }`}
         >
-          <Smile size={18} />
+          <Plus size={23} />
         </button>
 
-        <div className="flex-1 min-w-0 flex items-end gap-2 px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-[#162036] border border-transparent focus-within:border-[#2563EB]/50 transition-colors">
+        <div className="flex-1 min-w-0 flex items-center px-4 py-2 rounded-3xl bg-white dark:bg-[#2a3942] shadow-2xs">
           <textarea
             ref={textareaRef}
             rows={1}
@@ -475,42 +494,41 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
                 onClearReply();
               }
             }}
-            placeholder="Write a message, or click mic to dictate..."
-            className="flex-1 min-w-0 max-h-28 resize-none bg-transparent text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none leading-snug"
+            placeholder="Type a message"
+            className="flex-1 min-w-0 max-h-28 resize-none bg-transparent text-[14.5px] text-[#111b21] dark:text-[#e9edef] placeholder:text-[#667781] dark:placeholder:text-[#8696a0] focus:outline-none leading-snug"
           />
+        </div>
 
+        {canSubmit ? (
+          <button
+            type="submit"
+            aria-label="Send message"
+            className="w-10 h-10 rounded-full bg-[#00a884] hover:bg-[#008f6f] text-white flex items-center justify-center cursor-pointer shrink-0 shadow-sm transition-transform active:scale-95"
+          >
+            <Send size={18} />
+          </button>
+        ) : (
           <button
             type="button"
             disabled={isClipTranscribing}
             onClick={onToggleDictation}
-            title={isDictating ? 'Stop voice dictation' : `Voice dictation (${chatVoiceTargetLang})`}
-            className={`w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer shrink-0 transition-colors ${
+            title={isDictating ? 'Stop voice note' : 'Record voice message'}
+            aria-label={isDictating ? 'Stop voice recording' : 'Record voice message'}
+            className={`w-10 h-10 rounded-full flex items-center justify-center cursor-pointer shrink-0 shadow-sm transition-transform active:scale-95 ${
               isDictating
-                ? 'bg-rose-500 text-white'
-                : isClipTranscribing
-                ? 'text-[#2563EB]'
-                : 'text-slate-500 dark:text-slate-300 hover:text-[#2563EB]'
+                ? 'bg-rose-500 text-white animate-pulse'
+                : 'bg-[#00a884] hover:bg-[#008f6f] text-white'
             }`}
           >
             {isClipTranscribing ? (
-              <RefreshCw size={15} className="animate-spin" />
+              <RefreshCw size={18} className="animate-spin" />
             ) : isDictating ? (
-              <MicOff size={15} />
+              <MicOff size={18} />
             ) : (
-              <Mic size={16} />
+              <Mic size={19} />
             )}
           </button>
-        </div>
-
-        <button
-          type="submit"
-          disabled={!canSubmit}
-          aria-label="Send message"
-          className="h-10 px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-45 text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition-colors whitespace-nowrap"
-        >
-          <Send size={15} />
-          <span className="hidden sm:inline">Send</span>
-        </button>
+        )}
       </div>
     </form>
   );

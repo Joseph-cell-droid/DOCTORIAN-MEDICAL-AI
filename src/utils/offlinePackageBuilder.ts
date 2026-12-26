@@ -464,9 +464,10 @@ export async function syncCompleteOfflineApp(
 
   if (typeof window !== 'undefined' && 'caches' in window) {
     try {
-      const shellCache = await caches.open('doctorian-shell-v11');
-      const runtimeCache = await caches.open('doctorian-runtime-v11');
-      const apiCache = await caches.open('doctorian-api-v11');
+      const shellCache = await caches.open('doctorian-shell-v13');
+      const runtimeCache = await caches.open('doctorian-runtime-v13');
+      const apiCache = await caches.open('doctorian-public-api-v13');
+      const PUBLIC_API_PREFIXES = ['/api/guidelines', '/api/billing/plans', '/api/hospitals', '/api/offline-assets', '/api/ai/status'];
 
       const total = Math.max(1, urls.length);
       let completed = 0;
@@ -477,6 +478,9 @@ export async function syncCompleteOfflineApp(
         await Promise.all(
           batch.map(async (url) => {
             try {
+              if (url.startsWith('/api/') && !PUBLIC_API_PREFIXES.some((p) => url.startsWith(p))) {
+                return;
+              }
               const existing = await caches.match(url);
               if (existing && !url.startsWith('/api/')) {
                 return;
@@ -484,8 +488,12 @@ export async function syncCompleteOfflineApp(
               if (typeof navigator !== 'undefined' && !navigator.onLine) {
                 return;
               }
-              const response = await fetch(url, { credentials: 'include' });
+              const response = await fetch(url, { credentials: url.startsWith('/api/') ? 'omit' : 'same-origin' });
               if (response.ok) {
+                const cc = (response.headers.get('cache-control') || '').toLowerCase();
+                if (url.startsWith('/api/') && (cc.includes('private') || cc.includes('no-store'))) {
+                  return;
+                }
                 const targetCache = url.startsWith('/api/')
                   ? apiCache
                   : url.startsWith('/assets/') || url.startsWith('/portraits/')

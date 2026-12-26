@@ -196,6 +196,7 @@ interface SearchTurn {
   dictionaryEntry?: DictionaryLookupResult | null;
   embeddedLinkPreview?: { url: string; domain: string; title: string; snippet: string } | null;
   searchMode?: 'digest' | 'research' | 'daily' | 'education';
+  progressStage?: { step: string; label: string; detail?: string; pagesRead?: number } | null;
 }
 
 const TRENDING_SEARCHES = [
@@ -628,9 +629,17 @@ const SearchTurnArticle = React.memo<{
 
       {isTurnLoading && (
         <div className="space-y-3 py-2 max-w-[64ch]" role="status" aria-live="polite">
-          <p className="text-[13px] text-blue-600 dark:text-sky-400 font-medium">
-            Searching worldwide web, news, research papers &amp; references...
-          </p>
+          <div className="flex items-center gap-2 text-[13px] text-blue-600 dark:text-sky-400 font-semibold">
+            <Loader2 size={14} className="animate-spin shrink-0" />
+            <span>
+              {turn.progressStage?.label || 'Searching worldwide web, research papers & references...'}
+            </span>
+          </div>
+          {turn.progressStage?.detail && (
+            <p className="text-[12px] text-slate-500 dark:text-slate-400">
+              {turn.progressStage.detail}
+            </p>
+          )}
           <div className="h-3.5 w-[92%] rounded bg-slate-200/75 dark:bg-white/10 animate-pulse" />
           <div className="h-3.5 w-[84%] rounded bg-slate-200/65 dark:bg-white/10 animate-pulse" />
           <div className="h-3.5 w-[68%] rounded bg-slate-200/55 dark:bg-white/10 animate-pulse" />
@@ -708,8 +717,11 @@ const SearchTurnArticle = React.memo<{
           style={{ fontSize: `${bodyFontPx}px` }}
         >
           {turn.isDraftAnswer && isSearching && (
-            <p className="text-xs font-medium text-blue-600 dark:text-sky-400">
-              Updating results...
+            <p className="text-xs font-medium text-blue-600 dark:text-sky-400 flex items-center gap-1.5">
+              <Loader2 size={12} className="animate-spin shrink-0" />
+              <span>
+                {turn.progressStage?.label || 'Reading live sources & synthesizing marathon brief...'}
+              </span>
             </p>
           )}
           <SearchAnswerMarkdown answer={turn.answer} onOpenUrl={onOpenUrl} />
@@ -1104,7 +1116,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
   const [isSearching, setIsSearching] = useState(false);
   const [copiedTurnId, setCopiedTurnId] = useState<string | null>(null);
   const [showAllSources, setShowAllSources] = useState(false);
-  const [searchMode, setSearchMode] = useState<'digest' | 'research' | 'daily' | 'education'>('digest');
+  const [searchMode, setSearchMode] = useState<'digest' | 'research' | 'daily' | 'education'>('research');
 
   // Speed & Predictive Autocomplete
   const deferredQueryInput = useDeferredValue(queryInput);
@@ -1265,7 +1277,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
         api.ai.prefetchSearch(term, activeScope);
       }, 260);
     },
-    [activeScope]
+    [activeScope, searchMode]
   );
 
   const cancelHoverPrefetch = useCallback(() => {
@@ -1347,7 +1359,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
         });
     }, 120);
 
-    // Silent background warm-up for typed queries so submitting returns accurate results almost instantly
+    // Silent background warm-up for typed queries so submitting enters marathon synthesis faster
     const prefetchTimer =
       raw.length >= 4 && !/^(https?:\/\/)?[a-z0-9-]+(\.[a-z0-9-]+)+(\/\S*)?$/i.test(raw)
         ? window.setTimeout(() => {
@@ -1359,7 +1371,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
       window.clearTimeout(timer);
       if (prefetchTimer !== null) window.clearTimeout(prefetchTimer);
     };
-  }, [queryInput, activeScope, isOnline]);
+  }, [queryInput, activeScope, searchMode, isOnline]);
 
   // Non-blocking predictive autocomplete (URL shortcut + history + cached + live web/wiki + guidelines + trending)
   const autocompleteSuggestions = useMemo(() => {
@@ -1759,9 +1771,9 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
     async (
       rawQuery: string,
       opts?: { targetScope?: SearchVertical; isFollowUp?: boolean; targetTabId?: string; mode?: 'digest' | 'ai' | 'research' | 'daily' | 'education'; readAloud?: boolean }
-    ) => {
+    ): Promise<SearchTurn | null> => {
       const clean = rawQuery.trim();
-      if (!clean) return;
+      if (!clean) return null;
 
       // Cancel any slower in-flight search immediately so rapid queries stay responsive
       if (searchAbortRef.current) {
@@ -1776,7 +1788,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
       if (!opts?.isFollowUp && /^(https?:\/\/)?[a-z0-9-]+(\.[a-z0-9-]+)+(\/\S*)?$/i.test(clean) && !clean.includes(' ')) {
         const targetUrl = /^https?:\/\//i.test(clean) ? clean : `https://${clean}`;
         openUrlInTab(targetUrl, clean);
-        return;
+        return null;
       }
 
       const tabId =
@@ -1792,7 +1804,10 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
           ])
         : undefined;
 
-      const requestedMode = (opts?.mode as 'digest' | 'research' | 'daily' | 'education') || searchMode;
+      const requestedMode: 'digest' | 'research' | 'daily' | 'education' =
+        opts?.mode === 'ai'
+          ? 'research'
+          : (opts?.mode as 'digest' | 'research' | 'daily' | 'education') || searchMode;
       const dictIntent = !isFollowUp ? detectDictionaryIntent(clean) : { isDictionary: false, term: '' };
       if (dictIntent.isDictionary && dictIntent.term) {
         void api.dictionary
@@ -1829,6 +1844,8 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
           totalResults: cachedHit.totalResults || cachedHit.searchResults?.length || 0,
           hasMore: Boolean(cachedHit.hasMore),
           categoryCounts: cachedHit.categoryCounts,
+          searchMode: requestedMode,
+          progressStage: null,
         };
         setIsSearching(false);
         setShowAllSources(false);
@@ -1857,7 +1874,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
         setTimeout(() => {
           latestTurnRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
         }, 30);
-        return;
+        return instantTurn;
       }
 
       const localSeed =
@@ -1879,6 +1896,11 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
         scope: scopeToUse,
         timestamp: new Date().toISOString(),
         page: 1,
+        searchMode: requestedMode,
+        progressStage: {
+          step: 'retrieving',
+          label: requestedMode === 'digest' ? 'Searching web & references...' : 'Launching marathon multi-source search & page reading...',
+        },
       };
 
       searchStartRef.current = performance.now();
@@ -1921,6 +1943,16 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
               ...prev,
               [tabId]: (prev[tabId] || []).map((t) => {
                 if (t.id !== turnId) return t;
+                if (stage.phase === 'progress') {
+                  const stageObj =
+                    typeof stage.progress === 'string'
+                      ? { step: 'running', label: stage.progress }
+                      : (stage.progress as any) || t.progressStage;
+                  return {
+                    ...t,
+                    progressStage: stageObj,
+                  };
+                }
                 if (stage.phase === 'instant') {
                   return {
                     ...t,
@@ -1948,7 +1980,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
           },
         });
 
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted) return null;
         const clientElapsed = Math.max(1, Math.round(performance.now() - searchStartRef.current));
         const finalMs = res.cachedResult ? clientElapsed : res.elapsedMs || clientElapsed;
         setLastSearchMetric({ ms: finalMs, cached: Boolean(res.cachedResult) });
@@ -1973,6 +2005,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
           categoryCounts: res.categoryCounts,
           embeddedLinkPreview: res.embeddedLinkPreview || null,
           searchMode: requestedMode,
+          progressStage: null,
         };
 
         setTabTurns((prev) => ({
@@ -1983,16 +2016,18 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
         if ((opts?.readAloud || voiceAutoReadRef.current) && completedTurn.answer) {
           speakTurnAnswer(completedTurn);
         }
+        return completedTurn;
       } catch (err: any) {
-        if (err?.name === 'AbortError' || controller.signal.aborted) return;
+        if (err?.name === 'AbortError' || controller.signal.aborted) return null;
         setTabTurns((prev) => ({
           ...prev,
           [tabId]: (prev[tabId] || []).map((t) =>
             t.id === turnId
-              ? { ...t, error: err?.message || 'Unable to reach primary sources right now.' }
+              ? { ...t, error: err?.message || 'Unable to reach primary sources right now.', progressStage: null }
               : t
           ),
         }));
+        return null;
       } finally {
         if (!controller.signal.aborted) {
           setIsSearching(false);
@@ -2473,11 +2508,11 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
 
   const handleLuckySearch = () => {
     if (queryInput.trim()) {
-      void executeSearch(queryInput.trim(), { targetScope: 'all', mode: 'ai', isFollowUp: false });
+      void executeSearch(queryInput.trim(), { targetScope: 'all', mode: 'research', isFollowUp: false });
       return;
     }
     const pick = LUCKY_DISCOVERIES[Math.floor(Math.random() * LUCKY_DISCOVERIES.length)];
-    void executeSearch(pick, { targetScope: 'all', isFollowUp: false });
+    void executeSearch(pick, { targetScope: 'all', mode: 'research', isFollowUp: false });
   };
 
   const handleScopeChange = (nextScope: SearchVertical) => {
@@ -2585,6 +2620,46 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
       timestamp: Date.now(),
     });
   };
+
+  const readAndExtractOpenTabs = useCallback(async () => {
+    const pageTabs = workspace.tabs.filter((t) => t.kind === 'page' && t.url);
+    const extracted: Array<{ id: string; title: string; url?: string; excerpt: string }> = [];
+    await Promise.all(
+      pageTabs.map(async (tab) => {
+        if (tab.excerpt && tab.excerpt.length > 180 && !tab.suspended) {
+          extracted.push({ id: tab.id, title: tab.title, url: tab.url, excerpt: tab.excerpt });
+          return;
+        }
+        try {
+          const res = await api.ai.readUrl(tab.url!, tab.title, tab.snippet || '');
+          const combined = [
+            res.description || '',
+            ...(res.keyTakeaways || []).slice(0, 4),
+            ...(res.paragraphs || []).slice(0, 6),
+          ]
+            .filter(Boolean)
+            .join('\n')
+            .slice(0, 3500);
+          const finalExcerpt = combined || tab.snippet || tab.title;
+          updateTab(tab.id, {
+            title: res.title || tab.title,
+            excerpt: finalExcerpt,
+            suspended: false,
+            lastActiveAt: Date.now(),
+          });
+          extracted.push({ id: tab.id, title: res.title || tab.title, url: tab.url, excerpt: finalExcerpt });
+        } catch {
+          extracted.push({
+            id: tab.id,
+            title: tab.title,
+            url: tab.url,
+            excerpt: tab.excerpt || tab.snippet || tab.title,
+          });
+        }
+      })
+    );
+    return extracted;
+  }, [workspace.tabs, updateTab]);
 
   const handleCopy = async (turn: SearchTurn) => {
     if (!turn.answer) return;
@@ -2778,7 +2853,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                   handleResetActiveSearch();
                 } else if (item.id === 'assistant') {
                   if (queryInput.trim() && !hasResults) {
-                    void executeSearch(queryInput.trim(), { targetScope: 'all', mode: 'ai', isFollowUp: false });
+                    void executeSearch(queryInput.trim(), { targetScope: 'all', mode: 'research', isFollowUp: false });
                   } else {
                     setAgentMode('assistant');
                     setAgentOpen(true);
@@ -3240,11 +3315,12 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
               </p>
             )}
 
-            {/* 3 Focused Search Modes Below Search Bar (No Redundant Duplicates) */}
+            {/* Focused Marathon Research, Daily Work & Discovery Actions */}
             <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
               <button
                 type="button"
                 onClick={() => {
+                  setSearchMode('research');
                   if (queryInput.trim()) {
                     void executeSearch(queryInput.trim(), { targetScope: 'all', mode: 'research', isFollowUp: false });
                   } else {
@@ -3258,7 +3334,24 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                 className="h-10 px-4 rounded-xl bg-white/24 hover:bg-white/34 dark:bg-white/15 dark:hover:bg-white/25 backdrop-blur-md border border-white/45 text-white text-[13px] font-medium inline-flex items-center gap-2 shadow-sm transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 <BookOpen size={14} className="text-sky-200" />
-                <span>Deep Research</span>
+                <span>Marathon Research</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchMode('daily');
+                  if (queryInput.trim()) {
+                    void executeSearch(queryInput.trim(), { targetScope: 'all', mode: 'daily', isFollowUp: false });
+                  } else {
+                    setAgentMode('agent');
+                    setAgentOpen(true);
+                  }
+                }}
+                className="h-10 px-4 rounded-xl bg-white/24 hover:bg-white/34 dark:bg-white/15 dark:hover:bg-white/25 backdrop-blur-md border border-white/45 text-white text-[13px] font-medium inline-flex items-center gap-2 shadow-sm transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Bot size={14} className="text-amber-200" />
+                <span>Browsing Tasks</span>
               </button>
 
               <button
@@ -3375,26 +3468,25 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
               <button
                 type="button"
                 onClick={() => {
-                  updatePrefs({ performanceProfile: 'performance' });
-                  setDrawerSection('settings');
-                  setDrawerOpen(true);
+                  setSearchMode('research');
+                  heroInputRef.current?.focus();
                 }}
                 className="group p-4 rounded-2xl bg-white/85 hover:bg-white/95 dark:bg-[#0e1b33]/85 dark:hover:bg-[#132442]/94 backdrop-blur-md border border-white/75 dark:border-white/[0.12] shadow-[0_10px_28px_rgba(15,23,42,0.12)] transition-all cursor-pointer flex items-start gap-3"
               >
-                <div className="w-9 h-9 rounded-xl bg-amber-400/20 text-amber-500 flex items-center justify-center shrink-0 mt-0.5">
-                  <Zap size={19} className="fill-current" />
+                <div className="w-9 h-9 rounded-xl bg-blue-500/15 text-blue-600 dark:text-sky-400 flex items-center justify-center shrink-0 mt-0.5">
+                  <Sparkles size={19} />
                 </div>
                 <div className="min-w-0 flex-1">
                   <h2 className="font-display text-[15px] font-bold text-slate-900 dark:text-white leading-tight">
-                    Ultra Fast
+                    Marathon Research
                   </h2>
                   <p className="text-[12px] text-slate-600 dark:text-slate-300 mt-1 leading-snug">
                     {lastSearchMetric
-                      ? `${lastSearchMetric.cached ? 'Instant cache' : 'Streamed search'}: ${lastSearchMetric.ms}ms`
-                      : 'Real-time streaming and instant search caching.'}
+                      ? `Last multi-source run: ${(lastSearchMetric.ms / 1000).toFixed(1)}s`
+                      : 'Reads live web pages, compares papers, and verifies facts.'}
                   </p>
                   <span className="mt-2 inline-flex items-center gap-1 text-[12px] font-semibold text-blue-600 dark:text-sky-400 group-hover:underline">
-                    <span>Preferences</span>
+                    <span>Start Research</span>
                     <ArrowRight size={12} />
                   </span>
                 </div>
@@ -3430,7 +3522,7 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
               <button
                 type="button"
                 onClick={() => {
-                  setAgentMode('assistant');
+                  setAgentMode('agent');
                   setAgentOpen(true);
                 }}
                 className="group p-4 rounded-2xl bg-white/85 hover:bg-white/95 dark:bg-[#0e1b33]/85 dark:hover:bg-[#132442]/94 backdrop-blur-md border border-white/75 dark:border-white/[0.12] shadow-[0_10px_28px_rgba(15,23,42,0.12)] transition-all cursor-pointer flex items-start gap-3"
@@ -3440,13 +3532,13 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                 </div>
                 <div className="min-w-0 flex-1">
                   <h2 className="font-display text-[15px] font-bold text-slate-900 dark:text-white leading-tight">
-                    Built-in AI Assistant
+                    Autonomous Task Agent
                   </h2>
                   <p className="text-[12px] text-slate-600 dark:text-slate-300 mt-1 leading-snug">
-                    Summarize webpages, synthesize research, and automate tasks.
+                    Chain live searches, open top URLs, read tabs, and compare findings.
                   </p>
                   <span className="mt-2 inline-flex items-center gap-1 text-[12px] font-semibold text-blue-600 dark:text-sky-400 group-hover:underline">
-                    <span>Open Assistant</span>
+                    <span>Open Task Agent</span>
                     <ArrowRight size={12} />
                   </span>
                 </div>
@@ -3797,11 +3889,22 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
                   }}
                   className="h-7 px-2.5 rounded-lg border border-slate-200 dark:border-white/[0.12] bg-white/90 dark:bg-white/[0.05] text-[12px] font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
                 >
-                  <option value="digest" className="text-slate-900">Quick Web</option>
-                  <option value="research" className="text-slate-900">Deep Research</option>
-                  <option value="daily" className="text-slate-900">Daily Work</option>
-                  <option value="education" className="text-slate-900">Education</option>
+                  <option value="research" className="text-slate-900">Marathon Research</option>
+                  <option value="daily" className="text-slate-900">Daily Work &amp; Tasks</option>
+                  <option value="education" className="text-slate-900">Education &amp; Study</option>
+                  <option value="digest" className="text-slate-900">Quick Lookup</option>
                 </select>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAgentMode('agent');
+                    setAgentOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg border border-blue-200 dark:border-sky-500/30 bg-blue-50 dark:bg-sky-500/15 text-blue-700 dark:text-sky-300 text-[12px] font-medium whitespace-nowrap shrink-0 cursor-pointer hover:bg-blue-100 dark:hover:bg-sky-500/25"
+                >
+                  <Bot size={12} />
+                  <span>Task Agent</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -4233,8 +4336,16 @@ export const ResearchEngine: React.FC<ResearchEngineProps> = React.memo(({ onNav
             saveAiMemory={workspace.prefs.saveAiMemory}
             onClose={() => setAgentOpen(false)}
             onChangeModel={(modelId) => updatePrefs({ preferredModelId: modelId })}
-            onExecuteSearch={(q, sc) => void executeSearch(q, { targetScope: sc || 'all', isFollowUp: false })}
+            onExecuteSearch={async (q, sc, modeOverride) => {
+              const turn = await executeSearch(q, {
+                targetScope: sc || 'all',
+                mode: modeOverride || 'research',
+                isFollowUp: false,
+              });
+              return turn?.sources || [];
+            }}
             onOpenUrlInTab={(url, title) => openUrlInTab(url, title)}
+            onReadExtractTabs={readAndExtractOpenTabs}
             onGroupTabs={groupOpenTabs}
             onBookmarkActive={() => {
               if (activeTab?.url) {

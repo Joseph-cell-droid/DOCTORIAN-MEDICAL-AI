@@ -492,6 +492,42 @@
   will-change: transform, opacity;
 }
 
+/* Subtle horizontal light sweep along the modernized top bar edge */
+@keyframes doctorian-topbar-sheen {
+  0% { transform: translate3d(-110%, 0, 0); opacity: 0; }
+  12% { opacity: 0.9; }
+  85% { opacity: 0.9; }
+  100% { transform: translate3d(220%, 0, 0); opacity: 0; }
+}
+
+.doctorian-topbar-horizon-sheen {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  height: 1.5px;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.doctorian-topbar-horizon-sheen::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 38%;
+  height: 100%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(14, 165, 233, 0.25) 20%,
+    rgba(34, 211, 238, 0.85) 50%,
+    rgba(99, 102, 241, 0.55) 75%,
+    transparent 100%
+  );
+  animation: doctorian-topbar-sheen 7.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  will-change: transform, opacity;
+}
+
 /* Right-to-Left Smooth Clinical Advice Marquee */
 @keyframes doctorian-marquee-rtl {
   0% { transform: translate3d(0%, 0, 0); }
@@ -690,123 +726,152 @@
   animation: cyber-light-glow-pulse 3.5s ease-in-out infinite;
 }
 
-/* Compact Smart Rectangular Greetings Card with Chamfered Cyber Edges */
-.doctorian-greeting-cyber-shell {
+/* Seamless Full-Width Smart Sliding Photo Band (blends softly into app background) */
+.doctorian-greeting-band {
+  position: relative;
   width: 100%;
-  max-width: 48rem;
-  margin-inline: auto;
-  filter:
-    drop-shadow(0 14px 28px rgba(14, 116, 204, 0.22))
-    drop-shadow(0 0 16px rgba(6, 182, 212, 0.26));
-  transform: translateZ(0);
+  overflow: hidden;
+  border-radius: 1.75rem;
+  background-color: transparent;
+  box-shadow:
+    0 18px 44px -26px rgba(2, 6, 23, 0.42),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.18);
+  isolation: isolate;
 }
 
-.dark .doctorian-greeting-cyber-shell {
+@media (min-width: 640px) {
+  .doctorian-greeting-band {
+    border-radius: 2rem;
+  }
+}
+
+.dark .doctorian-greeting-band {
+  box-shadow:
+    0 22px 54px -28px rgba(2, 6, 23, 0.72),
+    inset 0 0 0 1px rgba(186, 230, 253, 0.14);
+}
+
+/* Soft edge feathering so the photo reads as part of the background, not a heavy box */
+.doctorian-greeting-band-feather {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+  background:
+    linear-gradient(90deg, rgba(2, 6, 23, 0.28) 0%, transparent 12%, transparent 88%, rgba(2, 6, 23, 0.28) 100%),
+    linear-gradient(180deg, rgba(2, 6, 23, 0.16) 0%, rgba(2, 6, 23, 0.14) 44%, rgba(2, 6, 23, 0.62) 100%);
+}
+
+/* Running Cyber Light Sweep Over Greeting Headline Text */
+@keyframes doctorian-cyber-light-run {
+  0% {
+    background-position: 220% 50%;
+  }
+  100% {
+    background-position: -40% 50%;
+  }
+}
+
+.doctorian-greeting-cyber-run {
+  display: inline-block;
+  color: #f8fafc;
+  background-image: linear-gradient(
+    105deg,
+    #f8fafc 0%,
+    #e2f4ff 26%,
+    #67e8f9 40%,
+    #ffffff 49%,
+    #38bdf8 58%,
+    #a78bfa 68%,
+    #e2f4ff 78%,
+    #f8fafc 100%
+  );
+  background-size: 260% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
   filter:
-    drop-shadow(0 18px 34px rgba(2, 6, 23, 0.6))
-    drop-shadow(0 0 22px rgba(34, 211, 238, 0.32));
+    drop-shadow(0 2px 10px rgba(2, 6, 23, 0.94))
+    drop-shadow(0 0 14px rgba(56, 189, 248, 0.38));
+  animation: doctorian-cyber-light-run 4.6s linear infinite;
+  will-change: background-position;
+}
+
+.doctorian-greeting-cyber-run-name {
+  display: inline-block;
+  color: #a5f3fc;
+  background-image: linear-gradient(
+    105deg,
+    #e0f2fe 0%,
+    #67e8f9 24%,
+    #ffffff 38%,
+    #34d399 52%,
+    #38bdf8 66%,
+    #c4b5fd 78%,
+    #e0f2fe 100%
+  );
+  background-size: 260% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  filter:
+    drop-shadow(0 2px 12px rgba(2, 6, 23, 0.96))
+    drop-shadow(0 0 18px rgba(34, 211, 238, 0.5));
+  animation: doctorian-cyber-light-run 4.6s linear infinite;
+  animation-delay: -0.55s;
+  will-change: background-position;
+}
+
+/* Subtle cyber glint for the time-window eyebrow label */
+.doctorian-greeting-eyebrow-run {
+  background-image: linear-gradient(
+    100deg,
+    #e2f4ff 0%,
+    #67e8f9 45%,
+    #ffffff 55%,
+    #a5f3fc 70%,
+    #e2f4ff 100%
+  );
+  background-size: 240% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  filter: drop-shadow(0 2px 8px rgba(2, 6, 23, 0.95));
+  animation: doctorian-cyber-light-run 6.2s linear infinite;
+}
+
+/* Legacy greeting classes retained harmlessly in case any sub-view references them */
+.doctorian-greeting-cyber-shell {
+  width: 100%;
+  max-width: 100%;
+  margin-inline: auto;
 }
 
 .doctorian-greeting-cyber-card {
   position: relative;
-  padding: 2.5px;
   overflow: hidden;
-  background: linear-gradient(135deg, rgba(14, 165, 233, 0.5), rgba(16, 185, 129, 0.42), rgba(139, 92, 246, 0.45), rgba(236, 72, 153, 0.35));
-  clip-path: polygon(
-    18px 0,
-    calc(100% - 18px) 0,
-    100% 18px,
-    100% calc(100% - 18px),
-    calc(100% - 18px) 100%,
-    18px 100%,
-    0 calc(100% - 18px),
-    0 18px
-  );
+  border-radius: 1.75rem;
 }
 
-.dark .doctorian-greeting-cyber-card {
-  background: linear-gradient(135deg, rgba(34, 211, 238, 0.45), rgba(16, 185, 129, 0.35), rgba(129, 140, 248, 0.45), rgba(232, 121, 249, 0.35));
+.doctorian-greeting-cyber-inner {
+  position: relative;
+  z-index: 2;
+  overflow: hidden;
+  background-color: #071426;
 }
 
-.doctorian-greeting-cyber-beam {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: max(225%, 1200px);
-  aspect-ratio: 1 / 1;
-  pointer-events: none;
-  background: conic-gradient(
-    from 0deg,
-    transparent 0deg 14deg,
-    #22d3ee 42deg,
-    #38bdf8 62deg,
-    #e0f2fe 74deg,
-    #6366f1 98deg,
-    #d946ef 118deg,
-    transparent 148deg 196deg,
-    #10b981 224deg,
-    #22d3ee 250deg,
-    #f0f9ff 264deg,
-    #8b5cf6 288deg,
-    #f43f5e 310deg,
-    transparent 338deg 360deg
-  );
-  animation: cyber-light-flow 4.4s linear infinite;
-  will-change: transform;
-  z-index: 0;
+.doctorian-greeting-phrase-breathe {
+  display: inline-block;
+  transform-origin: center center;
 }
 
-.doctorian-greeting-cyber-halo {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: max(225%, 1200px);
-  aspect-ratio: 1 / 1;
-  pointer-events: none;
-  background: conic-gradient(
-    from 0deg,
-    transparent 0deg 34deg,
-    rgba(34, 211, 238, 0.65) 68deg,
-    rgba(139, 92, 246, 0.55) 104deg,
-    rgba(232, 121, 249, 0.45) 126deg,
-    transparent 158deg 210deg,
-    rgba(16, 185, 129, 0.58) 244deg,
-    rgba(34, 211, 238, 0.62) 276deg,
-    rgba(244, 63, 94, 0.35) 308deg,
-    transparent 336deg 360deg
-  );
-  filter: blur(8px);
-  opacity: 0.72;
-  animation: cyber-light-flow 4.4s linear infinite;
-  will-change: transform;
-  z-index: 1;
-}
-
-@keyframes doctorian-inner-breath {
-  0%, 100% {
-    opacity: 0.48;
-    transform: scale(0.96) translate3d(-1.5%, -1%, 0);
-  }
-  33% {
-    opacity: 0.85;
-    transform: scale(1.06) translate3d(2%, 1.5%, 0);
-  }
-  66% {
-    opacity: 0.68;
-    transform: scale(1.02) translate3d(-1%, 2%, 0);
-  }
-}
-
-@keyframes doctorian-cyber-text-shift {
-  0% {
-    background-position: 0% 50%;
-  }
-  50% {
-    background-position: 100% 50%;
-  }
-  100% {
-    background-position: 0% 50%;
-  }
+.doctorian-cyber-breathing-text {
+  background-image: linear-gradient(100deg, #ffffff 0%, #bae6fd 28%, #67e8f9 54%, #a7f3d0 78%, #ffffff 100%);
+  background-size: 240% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: doctorian-cyber-light-run 6.5s linear infinite;
 }
 
 @keyframes doctorian-advice-scroll {
@@ -816,67 +881,6 @@
   100% {
     transform: translate3d(-50%, 0, 0);
   }
-}
-
-@keyframes doctorian-text-breathe {
-  0%, 100% {
-    transform: scale(0.99);
-    opacity: 0.9;
-    filter:
-      drop-shadow(0 2px 8px rgba(2, 6, 23, 0.78))
-      drop-shadow(0 0 10px rgba(56, 189, 248, 0.25));
-  }
-  50% {
-    transform: scale(1.022);
-    opacity: 1;
-    filter:
-      drop-shadow(0 3px 14px rgba(2, 6, 23, 0.88))
-      drop-shadow(0 0 22px rgba(103, 232, 249, 0.65));
-  }
-}
-
-.doctorian-greeting-cyber-inner {
-  position: relative;
-  z-index: 2;
-  overflow: hidden;
-  background-color: #071426;
-  clip-path: polygon(
-    16.5px 0,
-    calc(100% - 16.5px) 0,
-    100% 16.5px,
-    100% calc(100% - 16.5px),
-    calc(100% - 16.5px) 100%,
-    16.5px 100%,
-    0 calc(100% - 16.5px),
-    0 16.5px
-  );
-}
-
-/* Clear, Unobstructed Real Photo Presentation (no foggy screen haze) */
-.doctorian-greeting-cyber-inner::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  z-index: 2;
-  background: none;
-}
-
-/* Live Breathing Smart Greeting Headline Text Over Natural Photo */
-.doctorian-greeting-phrase-breathe {
-  display: inline-block;
-  transform-origin: center center;
-  will-change: transform, opacity, filter;
-  animation: doctorian-text-breathe 4.4s ease-in-out infinite;
-}
-
-.doctorian-cyber-breathing-text {
-  background-image: linear-gradient(100deg, #ffffff 0%, #bae6fd 28%, #67e8f9 54%, #a7f3d0 78%, #ffffff 100%);
-  background-size: 240% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: doctorian-cyber-text-shift 7.5s ease-in-out infinite;
 }
 
 /* Bold, Smart Cyber-Colored Slowly Moving Daily Advice Text */
@@ -937,6 +941,7 @@
   .doctorian-alarm-ring,
   .doctorian-logo-spin,
   .doctorian-topbar-border-beam,
+  .doctorian-topbar-horizon-sheen::after,
   .doctorian-marquee-track,
   .doctorian-orbital-spin,
   .doctorian-orbital-spin-reverse,
@@ -945,14 +950,18 @@
   .doctorian-smart-icon-pulse,
   .cyber-light-beam,
   .cyber-light-glow,
-  .doctorian-greeting-cyber-beam,
-  .doctorian-greeting-cyber-halo,
-  .doctorian-greeting-cyber-inner::before,
-  .doctorian-greeting-phrase-breathe,
+  .doctorian-greeting-cyber-run,
+  .doctorian-greeting-cyber-run-name,
+  .doctorian-greeting-eyebrow-run,
   .doctorian-cyber-breathing-text,
   .doctorian-advice-cyber-text,
   .doctorian-advice-marquee-track {
     animation: none !important;
+  }
+  .doctorian-greeting-cyber-run,
+  .doctorian-greeting-cyber-run-name,
+  .doctorian-greeting-eyebrow-run {
+    -webkit-text-fill-color: currentColor;
   }
 }
 

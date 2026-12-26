@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   HeartPulse,
@@ -20,7 +20,11 @@ import {
   Radio,
   MessageSquare,
   Settings,
-  Activity
+  Activity,
+  Compass,
+  Info,
+  FileText,
+  LayoutDashboard
 } from 'lucide-react';
 import type { NextGenTechTab } from './NextGenTechSuiteModal';
 import { VoiceCommandToggle } from './VoiceCommandToggle';
@@ -30,13 +34,6 @@ import { getInstalledPackageSummary } from '../utils/offlinePackageBuilder';
 import { useAppLanguage } from '../utils/translations';
 import { SmartInstallButton } from './SmartInstallButton';
 import { getCommOutbox, getTotalUnreadCommCount } from '../utils/offlineCommServer';
-import {
-  DEFAULT_TOPBAR_SCROLL_CONFIG,
-  createInitialTopBarScrollState,
-  stepSmoothOffset,
-  updateTopBarScrollState,
-  type TopBarScrollState
-} from '../utils/topBarScrollPhysics';
 
 export interface SmartAppTopBarProps {
   currentView: string;
@@ -136,7 +133,7 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = React.memo(({
 }) => {
   const [, , t] = useAppLanguage();
   const [openPopover, setOpenPopover] = useState<'telemetry' | 'clinical_lab' | null>(null);
-  const [isBarOffscreen, setIsBarOffscreen] = useState(false);
+  const [isScrolled, setIsScrolled] = useState(false);
 
   const [labSection, setLabSection] = useState<'qr' | 'calc' | 'edge'>('qr');
   const [sbp, setSbp] = useState<number>(118);
@@ -151,13 +148,8 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = React.memo(({
   });
 
   const barRef = useRef<HTMLDivElement>(null);
-  const headerRef = useRef<HTMLElement>(null);
-  const scrollStateRef = useRef<TopBarScrollState>(createInitialTopBarScrollState(0));
-  const renderedOffsetRef = useRef<number>(0);
-  const animRafRef = useRef<number | null>(null);
-  const lastFrameTsRef = useRef<number>(0);
-  const openPopoverRef = useRef<'telemetry' | 'clinical_lab' | null>(null);
-  const isBarOffscreenRef = useRef<boolean>(false);
+  const progressBarRef = useRef<HTMLSpanElement>(null);
+  const isScrolledRef = useRef<boolean>(false);
 
   const {
     connection: wirelessConnection,
@@ -207,10 +199,6 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = React.memo(({
   }, []);
 
   useEffect(() => {
-    openPopoverRef.current = openPopover;
-  }, [openPopover]);
-
-  useEffect(() => {
     if (isOffline) {
       setCloudAiStatus((prev) => ({ ...prev, connected: false }));
       return;
@@ -236,98 +224,49 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = React.memo(({
     };
   }, [isOffline, openPopover]);
 
-  const applyHeaderVisuals = useCallback((offsetPx: number) => {
-    const headerEl = headerRef.current;
-    const maxHide = DEFAULT_TOPBAR_SCROLL_CONFIG.maxHidePx;
-    const hiddenRatio = Math.min(1, Math.max(0, -offsetPx / maxHide));
-    const opacity = hiddenRatio < 0.35 ? 1 : Math.max(0, 1 - (hiddenRatio - 0.35) / 0.65);
-
-    if (headerEl) {
-      headerEl.style.transform = `translate3d(0, ${offsetPx.toFixed(2)}px, 0)`;
-      headerEl.style.opacity = opacity.toFixed(3);
-    }
-
-    const nowOffscreen = offsetPx <= -maxHide + 3;
-    if (nowOffscreen !== isBarOffscreenRef.current) {
-      isBarOffscreenRef.current = nowOffscreen;
-      setIsBarOffscreen(nowOffscreen);
-    }
-  }, []);
-
-  const ensureSmoothingLoop = useCallback(() => {
-    if (animRafRef.current !== null) return;
-    lastFrameTsRef.current = performance.now();
-
-    const stepFrame = (now: number) => {
-      const dt = (now - lastFrameTsRef.current) / 1000;
-      lastFrameTsRef.current = now;
-
-      const target = scrollStateRef.current.targetOffset;
-      const next = stepSmoothOffset(renderedOffsetRef.current, target, dt, 15);
-      renderedOffsetRef.current = next;
-      applyHeaderVisuals(next);
-
-      if (Math.abs(target - next) > 0.25) {
-        animRafRef.current = requestAnimationFrame(stepFrame);
-      } else {
-        renderedOffsetRef.current = target;
-        applyHeaderVisuals(target);
-        animRafRef.current = null;
-      }
-    };
-
-    animRafRef.current = requestAnimationFrame(stepFrame);
-  }, [applyHeaderVisuals]);
-
   useEffect(() => {
-    if (currentView === 'ai_nexus') {
-      if (animRafRef.current !== null) {
-        cancelAnimationFrame(animRafRef.current);
-        animRafRef.current = null;
-      }
-      return;
-    }
+    if (currentView === 'ai_nexus') return;
 
     const scrollEl = document.getElementById('app-scroll-viewport');
-    const initialTop = scrollEl ? scrollEl.scrollTop : window.scrollY;
-    scrollStateRef.current = createInitialTopBarScrollState(initialTop);
-    renderedOffsetRef.current = 0;
-    applyHeaderVisuals(0);
-
     const target: EventTarget = scrollEl || window;
+    let rafId: number | null = null;
 
-    const handleScroll = () => {
+    const updateScrollDockedState = () => {
+      rafId = null;
       const currentTop = scrollEl ? scrollEl.scrollTop : window.scrollY;
       const scrollHeight = scrollEl ? scrollEl.scrollHeight : document.documentElement.scrollHeight;
       const clientHeight = scrollEl ? scrollEl.clientHeight : window.innerHeight;
+      const maxScrollable = Math.max(1, scrollHeight - clientHeight);
+      const progress = Math.min(1, Math.max(0, currentTop / maxScrollable));
 
-      const { state, shouldClosePopover } = updateTopBarScrollState(
-        scrollStateRef.current,
-        currentTop,
-        scrollHeight,
-        clientHeight,
-        openPopoverRef.current !== null
-      );
-
-      scrollStateRef.current = state;
-      if (shouldClosePopover) {
-        setOpenPopover(null);
+      if (progressBarRef.current) {
+        progressBarRef.current.style.transform = `scaleX(${progress.toFixed(4)})`;
       }
 
-      if (Math.abs(state.targetOffset - renderedOffsetRef.current) > 0.25) {
-        ensureSmoothingLoop();
+      const scrolledNow = currentTop > 12;
+      if (scrolledNow !== isScrolledRef.current) {
+        isScrolledRef.current = scrolledNow;
+        setIsScrolled(scrolledNow);
       }
+    };
+
+    updateScrollDockedState();
+
+    const handleScroll = () => {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(updateScrollDockedState);
     };
 
     target.addEventListener('scroll', handleScroll, { passive: true });
+    window.addEventListener('resize', handleScroll, { passive: true });
     return () => {
       target.removeEventListener('scroll', handleScroll);
-      if (animRafRef.current !== null) {
-        cancelAnimationFrame(animRafRef.current);
-        animRafRef.current = null;
+      window.removeEventListener('resize', handleScroll);
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
       }
     };
-  }, [currentView, applyHeaderVisuals, ensureSmoothingLoop]);
+  }, [currentView]);
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
@@ -415,69 +354,149 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = React.memo(({
   const amoxicillinDailyMg = Math.round(weightKg * 45);
   const viewTitle = t(VIEW_TITLES[currentView] || 'Clinical Suite');
 
+  const upperBarTabs = [
+    { id: 'home', label: t('Dashboard'), icon: LayoutDashboard },
+    { id: 'symptoms', label: t('Triage'), icon: Stethoscope },
+    { id: 'records', label: t('Records'), icon: FileText },
+    { id: 'biomatic', label: t('Search'), icon: Compass },
+    { id: 'about', label: t('About'), icon: Info }
+  ];
+
   return (
     <div
       ref={barRef}
-      className="relative z-[58] w-full pt-[env(safe-area-inset-top,0px)] px-0 sm:pt-2.5 sm:px-5 lg:px-7 pointer-events-none shrink-0 flex items-start"
+      className={`relative z-[58] w-full pt-[env(safe-area-inset-top,0px)] px-0 sm:px-5 lg:px-7 pointer-events-none shrink-0 flex items-start transition-colors duration-300 ${
+        isScrolled
+          ? 'sm:pt-1.5 bg-gradient-to-b from-slate-50/75 via-slate-50/35 to-transparent dark:from-[#040a17]/82 dark:via-[#040a17]/40 dark:to-transparent'
+          : 'sm:pt-2.5'
+      }`}
     >
       <div className="w-full max-w-[1640px] mx-auto flex justify-center items-center">
         <header
-          ref={headerRef}
           aria-label="Smart Clinical Top Bar"
-          aria-hidden={isBarOffscreen}
-          className={`${
-            isBarOffscreen ? 'pointer-events-none' : 'pointer-events-auto'
-          } relative w-full h-[52px] sm:h-[58px] px-3 sm:px-4 rounded-none sm:rounded-[18px] bg-white/88 dark:bg-[#0d182d]/88 backdrop-blur-2xl border-b border-slate-200/85 dark:border-white/[0.09] sm:border sm:border-slate-200/85 sm:dark:border-white/[0.1] shadow-[0_1px_2px_rgba(15,23,42,0.04),0_8px_28px_-6px_rgba(15,23,42,0.08),inset_0_1px_0_rgba(255,255,255,0.95)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_12px_36px_-8px_rgba(2,6,23,0.62)] flex items-center justify-between gap-2 sm:gap-4 will-change-[transform,opacity]`}
+          className={`pointer-events-auto relative overflow-hidden w-full h-[56px] sm:h-[60px] px-3 sm:px-4 rounded-none sm:rounded-[20px] backdrop-blur-2xl saturate-150 flex items-center justify-between gap-2 sm:gap-3 transition-all duration-200 ${
+            isScrolled
+              ? 'bg-white/94 dark:bg-[#071124]/92 border-b border-slate-900/12 dark:border-cyan-400/20 sm:border sm:border-slate-900/12 sm:dark:border-cyan-400/22 shadow-[0_14px_38px_-12px_rgba(15,23,42,0.22),inset_0_1px_0_rgba(255,255,255,0.96)] dark:shadow-[inset_0_1px_0_rgba(186,230,253,0.12),0_18px_46px_-14px_rgba(2,6,23,0.85)]'
+              : 'bg-white/84 dark:bg-[#081224]/78 border-b border-slate-900/[0.08] dark:border-white/[0.09] sm:border sm:border-slate-900/[0.08] sm:dark:border-white/[0.1] shadow-[0_1px_2px_rgba(15,23,42,0.03),0_12px_34px_-12px_rgba(15,23,42,0.12),inset_0_1px_0_rgba(255,255,255,0.92)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.07),0_16px_42px_-14px_rgba(2,6,23,0.68)]'
+          }`}
         >
-          {/* Subtle top edge specular sheen */}
+          {/* Crisp top specular edge & subtle bottom horizon sheen */}
           <span
             aria-hidden="true"
-            className="hidden sm:block pointer-events-none absolute inset-x-8 top-0 h-px bg-gradient-to-r from-transparent via-cyan-500/45 dark:via-cyan-400/40 to-transparent"
+            className="hidden sm:block pointer-events-none absolute inset-x-10 top-0 h-px bg-gradient-to-r from-transparent via-white/90 dark:via-cyan-300/40 to-transparent"
+          />
+          <span aria-hidden="true" className="doctorian-topbar-horizon-sheen" />
+          {/* Live Scroll-Depth Progress Track at Upper Bar Bottom Edge */}
+          <span
+            ref={progressBarRef}
+            aria-hidden="true"
+            style={{ transform: 'scaleX(0)', transformOrigin: 'left center' }}
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] bg-gradient-to-r from-sky-500 via-cyan-400 to-indigo-500 opacity-85 transition-transform duration-75 ease-out will-change-transform"
           />
 
-          {/* ZONE 1: Brand Emblem & Clean View Context */}
-          <div className="flex items-center gap-2.5 min-w-0 shrink-0">
+          {/* ZONE 1: Brand Wordmark + Modern Animated Upper Tab Rail */}
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0 shrink-0">
             <button
               type="button"
               onClick={() => onNavigate('home')}
-              className="min-h-[38px] flex items-center gap-2.5 text-left cursor-pointer whitespace-nowrap shrink-0 group rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 dark:focus-visible:ring-cyan-400/40"
+              className="min-h-[38px] flex items-center gap-2 text-left cursor-pointer whitespace-nowrap shrink-0 group rounded-xl pr-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40 dark:focus-visible:ring-cyan-400/40"
             >
-              <span className="w-7 h-7 sm:w-8 sm:h-8 rounded-[10px] p-[2px] bg-white dark:bg-white/[0.06] ring-1 ring-slate-200/90 dark:ring-white/[0.14] shadow-[0_1px_3px_rgba(15,23,42,0.06)] flex items-center justify-center shrink-0 overflow-hidden transition-transform duration-150 group-hover:scale-[1.04]">
+              <span className="relative w-8 h-8 sm:w-[34px] sm:h-[34px] rounded-[11px] p-[2px] bg-gradient-to-br from-sky-500/20 via-white to-cyan-400/20 dark:from-cyan-400/25 dark:via-slate-900 dark:to-indigo-500/20 ring-1 ring-slate-200/90 dark:ring-white/[0.15] shadow-[0_2px_8px_rgba(14,165,233,0.12)] flex items-center justify-center shrink-0 overflow-hidden transition-transform duration-200 group-hover:scale-[1.04]">
                 <img
                   src="/logo-48.png"
                   alt="Doctorian"
-                  className="w-full h-full rounded-[8px] object-cover"
+                  className="w-full h-full rounded-[9px] object-cover"
                 />
               </span>
-              <span className="hidden min-[380px]:inline font-display text-[14px] sm:text-[15.5px] font-bold tracking-[-0.025em] text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-cyan-300 transition-colors">
+              <span className="hidden min-[380px]:inline font-display text-[14.5px] sm:text-[16px] font-bold tracking-[-0.03em] text-slate-900 dark:text-white group-hover:text-sky-600 dark:group-hover:text-cyan-300 transition-colors">
                 Doctorian
               </span>
             </button>
 
-            <span aria-hidden="true" className="hidden md:inline text-slate-300 dark:text-slate-600 select-none text-sm font-light">
-              /
-            </span>
-            <span className="hidden md:inline text-[13px] font-medium text-slate-500 dark:text-slate-400 truncate max-w-[140px]">
+            <span
+              aria-hidden="true"
+              className="hidden md:block h-4 w-px bg-slate-200/90 dark:bg-white/[0.12]"
+            />
+
+            {/* Compact Active View Title on Tablet / Narrow Desktop */}
+            <span className="hidden md:inline-flex xl:hidden items-center h-7 px-2.5 rounded-lg bg-slate-900/[0.045] dark:bg-white/[0.06] text-[11.5px] font-semibold tracking-[0.01em] text-slate-700 dark:text-slate-200 truncate max-w-[140px] ring-1 ring-inset ring-slate-900/[0.06] dark:ring-white/[0.08]">
               {viewTitle}
             </span>
+
+            {/* Upgraded Interactive Tab Rail on Desktop */}
+            <div
+              role="tablist"
+              aria-label="Primary Clinical Views"
+              className="hidden xl:flex items-center gap-0.5 p-1 rounded-xl bg-slate-900/[0.04] dark:bg-white/[0.045] ring-1 ring-inset ring-slate-900/[0.06] dark:ring-white/[0.07]"
+            >
+              {upperBarTabs.map((tab) => {
+                const Icon = tab.icon;
+                const isActive = currentView === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    onClick={() => {
+                      setOpenPopover(null);
+                      onNavigate(tab.id);
+                    }}
+                    className={`relative px-2.5 py-1.5 rounded-lg text-[11.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40 dark:focus-visible:ring-cyan-400/40 ${
+                      isActive
+                        ? 'text-slate-950 dark:text-white'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
+                    }`}
+                  >
+                    {isActive && (
+                      <motion.span
+                        layoutId="doctorian-topbar-active-tab"
+                        transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                        className="absolute inset-0 rounded-lg bg-white dark:bg-slate-800/95 shadow-[0_1px_4px_rgba(15,23,42,0.12)] ring-1 ring-slate-900/[0.07] dark:ring-cyan-400/30"
+                      />
+                    )}
+                    <Icon
+                      size={13}
+                      strokeWidth={isActive ? 2.2 : 1.8}
+                      className={`relative z-10 shrink-0 ${
+                        isActive ? 'text-sky-600 dark:text-cyan-400' : ''
+                      }`}
+                    />
+                    <span className="relative z-10">{tab.label}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
-          {/* ZONE 2: Refined Center Live Vitals Readout */}
+          {/* ZONE 2: Sleek Centered Live Vitals Capsule */}
           <button
             type="button"
             onClick={() => setOpenPopover((prev) => (prev === 'telemetry' ? null : 'telemetry'))}
             aria-expanded={openPopover === 'telemetry'}
             title="Live Bio-Telemetry & Cloud AI Hub"
-            className={`h-8 sm:h-9 px-2.5 sm:px-3.5 rounded-xl flex items-center gap-2 sm:gap-2.5 text-xs font-medium transition-all duration-150 cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 dark:focus-visible:ring-cyan-400/40 ${
+            className={`h-8 sm:h-9 px-2.5 sm:px-3.5 rounded-full flex items-center gap-2 sm:gap-2.5 text-xs font-medium transition-all duration-200 cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40 dark:focus-visible:ring-cyan-400/40 ${
               openPopover === 'telemetry'
-                ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-950 shadow-sm'
-                : 'text-slate-700 dark:text-slate-200 hover:bg-slate-900/[0.045] dark:hover:bg-white/[0.07]'
+                ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-950 shadow-[0_6px_18px_-4px_rgba(15,23,42,0.32)] ring-1 ring-slate-900/10 dark:ring-white/20'
+                : 'bg-slate-900/[0.035] dark:bg-white/[0.05] text-slate-700 dark:text-slate-200 ring-1 ring-inset ring-slate-900/[0.06] dark:ring-white/[0.08] hover:bg-slate-900/[0.06] dark:hover:bg-white/[0.09] hover:ring-sky-500/25 dark:hover:ring-cyan-400/25'
             }`}
           >
             <span className="inline-flex items-center gap-1.5">
+              <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
+                <span
+                  className={`absolute inline-flex h-full w-full rounded-full opacity-75 animate-ping ${
+                    isSensorConnected ? 'bg-rose-400' : 'bg-emerald-400'
+                  }`}
+                />
+                <span
+                  className={`relative inline-flex rounded-full h-2 w-2 ${
+                    isSensorConnected ? 'bg-rose-500' : 'bg-emerald-500'
+                  }`}
+                />
+              </span>
               <HeartPulse
-                size={14}
-                strokeWidth={1.8}
+                size={13.5}
+                strokeWidth={1.9}
                 className={
                   openPopover === 'telemetry'
                     ? 'text-rose-400 dark:text-rose-500'
@@ -486,11 +505,11 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = React.memo(({
                     : 'text-sky-600 dark:text-cyan-400'
                 }
               />
-              <span className="font-mono tabular-nums font-semibold text-[11.5px] sm:text-xs">
+              <span className="font-mono tabular-nums font-bold text-[11.5px] sm:text-xs">
                 {hrValue}
               </span>
               <span
-                className={`hidden min-[420px]:inline text-[11px] font-normal ${
+                className={`hidden min-[420px]:inline text-[10.5px] font-medium ${
                   openPopover === 'telemetry' ? 'opacity-70' : 'text-slate-400 dark:text-slate-500'
                 }`}
               >
@@ -501,20 +520,20 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = React.memo(({
             <span
               aria-hidden="true"
               className={`hidden sm:block h-3.5 w-px ${
-                openPopover === 'telemetry' ? 'bg-white/25 dark:bg-slate-950/20' : 'bg-slate-200/90 dark:bg-white/[0.12]'
+                openPopover === 'telemetry' ? 'bg-white/25 dark:bg-slate-950/20' : 'bg-slate-300/80 dark:bg-white/[0.12]'
               }`}
             />
 
             <span className="hidden sm:inline-flex items-center gap-1">
               <span
-                className={`hidden lg:inline text-[11px] ${
+                className={`hidden lg:inline text-[10.5px] font-medium ${
                   openPopover === 'telemetry' ? 'opacity-70' : 'text-slate-400 dark:text-slate-500'
                 }`}
               >
                 SpO₂
               </span>
               <span
-                className={`font-mono tabular-nums font-semibold text-xs ${
+                className={`font-mono tabular-nums font-bold text-xs ${
                   openPopover === 'telemetry' ? 'text-emerald-300 dark:text-emerald-600' : 'text-emerald-600 dark:text-emerald-400'
                 }`}
               >
@@ -525,12 +544,12 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = React.memo(({
             <span
               aria-hidden="true"
               className={`hidden lg:block h-3.5 w-px ${
-                openPopover === 'telemetry' ? 'bg-white/25 dark:bg-slate-950/20' : 'bg-slate-200/90 dark:bg-white/[0.12]'
+                openPopover === 'telemetry' ? 'bg-white/25 dark:bg-slate-950/20' : 'bg-slate-300/80 dark:bg-white/[0.12]'
               }`}
             />
 
             <span
-              className={`hidden lg:inline-flex items-center gap-1.5 text-[11.5px] font-medium ${
+              className={`hidden lg:inline-flex items-center gap-1.5 text-[11px] font-semibold ${
                 openPopover === 'telemetry'
                   ? 'text-cyan-200 dark:text-blue-700'
                   : cloudAiStatus.connected && !isOffline
@@ -538,15 +557,15 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = React.memo(({
                   : 'text-amber-600 dark:text-amber-400'
               }`}
             >
-              <Activity size={13} strokeWidth={1.75} className={openPopover === 'telemetry' ? '' : cloudAiStatus.connected && !isOffline ? 'text-blue-600 dark:text-cyan-400' : 'text-amber-500'} />
+              <Activity size={12.5} strokeWidth={1.85} className={openPopover === 'telemetry' ? '' : cloudAiStatus.connected && !isOffline ? 'text-sky-600 dark:text-cyan-400' : 'text-amber-500'} />
               <span>{cloudAiStatus.connected && !isOffline ? 'Cloud Sync' : 'Edge Mode'}</span>
             </span>
           </button>
 
-          {/* ZONE 3: Unified Precision Action Controls */}
+          {/* ZONE 3: Unified Precision Action Dock */}
           <nav
             aria-label="Upper Bar Quick Actions"
-            className="flex items-center gap-0.5 sm:gap-1 shrink-0"
+            className="flex items-center gap-1 shrink-0"
           >
             {/* Quiet Connectivity & Latency Test */}
             <button
@@ -557,18 +576,18 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = React.memo(({
               }}
               aria-label="Network Signal & Latency Test"
               title={isOffline ? 'Offline Mode — click to recheck' : `Connected (${edgeLatencyMs !== null ? edgeLatencyMs + ' ms' : 'Click to test latency'})`}
-              className={`hidden md:inline-flex h-9 px-2.5 rounded-xl items-center gap-1.5 text-[11.5px] font-medium transition-all duration-150 cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 dark:focus-visible:ring-cyan-400/40 ${
+              className={`hidden md:inline-flex h-8.5 px-2.5 rounded-xl items-center gap-1.5 text-[11px] font-semibold transition-all duration-150 cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40 dark:focus-visible:ring-cyan-400/40 ${
                 isOffline
-                  ? 'text-amber-600 dark:text-amber-400 hover:bg-amber-500/10'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-900/[0.06] dark:hover:bg-white/[0.09] hover:text-slate-950 dark:hover:text-white'
+                  ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 ring-1 ring-amber-500/20 hover:bg-amber-500/15'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-900/[0.055] dark:hover:bg-white/[0.09] hover:text-slate-950 dark:hover:text-white'
               }`}
             >
               {isOffline ? (
-                <WifiOff size={14} strokeWidth={1.75} className="shrink-0" />
+                <WifiOff size={13.5} strokeWidth={1.85} className="shrink-0" />
               ) : (
-                <Wifi size={14} strokeWidth={1.75} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <Wifi size={13.5} strokeWidth={1.85} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
               )}
-              <span className="font-mono tabular-nums text-[11px]">
+              <span className="font-mono tabular-nums">
                 {isOffline ? 'Offline' : edgeLatencyMs !== null ? `${edgeLatencyMs}ms` : 'Online'}
               </span>
             </button>
@@ -583,13 +602,16 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = React.memo(({
               }}
               aria-label="App Settings"
               title="System & Clinical Settings"
-              className={`relative h-8 w-8 sm:h-9 sm:w-9 rounded-xl flex items-center justify-center transition-all duration-150 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 dark:focus-visible:ring-cyan-400/40 ${
+              className={`relative h-8 w-8 sm:h-9 sm:w-9 rounded-xl flex items-center justify-center transition-all duration-150 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40 dark:focus-visible:ring-cyan-400/40 ${
                 currentView === 'settings'
-                  ? 'bg-blue-600/12 dark:bg-cyan-400/15 text-blue-600 dark:text-cyan-300 ring-1 ring-blue-500/20 dark:ring-cyan-400/25'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-900/[0.06] dark:hover:bg-white/[0.09] hover:text-slate-950 dark:hover:text-white'
+                  ? 'bg-sky-500/12 dark:bg-cyan-400/15 text-sky-700 dark:text-cyan-300 ring-1 ring-inset ring-sky-500/25 dark:ring-cyan-400/25'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-900/[0.055] dark:hover:bg-white/[0.09] hover:text-slate-950 dark:hover:text-white'
               }`}
             >
-              <Settings size={16} strokeWidth={1.7} />
+              <Settings size={15.5} strokeWidth={1.75} />
+              {currentView === 'settings' && (
+                <span aria-hidden="true" className="absolute bottom-1 h-[2px] w-3 rounded-full bg-sky-500 dark:bg-cyan-400" />
+              )}
             </button>
 
             <button
@@ -600,15 +622,18 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = React.memo(({
               }}
               aria-label={t('Chat')}
               title="Chat (Online & Offline)"
-              className={`relative h-8 w-8 sm:h-9 sm:w-9 rounded-xl flex items-center justify-center transition-all duration-150 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 dark:focus-visible:ring-cyan-400/40 ${
+              className={`relative h-8 w-8 sm:h-9 sm:w-9 rounded-xl flex items-center justify-center transition-all duration-150 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40 dark:focus-visible:ring-cyan-400/40 ${
                 currentView === 'server_network'
-                  ? 'bg-blue-600/12 dark:bg-cyan-400/15 text-blue-600 dark:text-cyan-300 ring-1 ring-blue-500/20 dark:ring-cyan-400/25'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-900/[0.06] dark:hover:bg-white/[0.09] hover:text-slate-950 dark:hover:text-white'
+                  ? 'bg-sky-500/12 dark:bg-cyan-400/15 text-sky-700 dark:text-cyan-300 ring-1 ring-inset ring-sky-500/25 dark:ring-cyan-400/25'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-900/[0.055] dark:hover:bg-white/[0.09] hover:text-slate-950 dark:hover:text-white'
               }`}
             >
-              <MessageSquare size={16} strokeWidth={1.7} />
+              <MessageSquare size={15.5} strokeWidth={1.75} />
+              {currentView === 'server_network' && (
+                <span aria-hidden="true" className="absolute bottom-1 h-[2px] w-3 rounded-full bg-sky-500 dark:bg-cyan-400" />
+              )}
               {(queuedGroupCount > 0 || unreadGroupCount > 0) && (
-                <span className="absolute top-0.5 right-0.5 min-w-[14px] h-[14px] px-1 rounded-full bg-emerald-600 text-white font-mono tabular-nums text-[9px] font-bold flex items-center justify-center ring-2 ring-white dark:ring-[#0d182d]">
+                <span className="absolute top-0.5 right-0.5 min-w-[14px] h-[14px] px-1 rounded-full bg-emerald-600 text-white font-mono tabular-nums text-[9px] font-bold flex items-center justify-center ring-2 ring-white dark:ring-[#081224]">
                   {unreadGroupCount > 0 ? unreadGroupCount : queuedGroupCount}
                 </span>
               )}
@@ -622,9 +647,9 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = React.memo(({
               }}
               aria-label={t('Optical Scan')}
               title="Contactless Camera rPPG Pulse Scan"
-              className="h-8 w-8 sm:h-9 sm:w-9 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-900/[0.06] dark:hover:bg-white/[0.09] hover:text-slate-950 dark:hover:text-white flex items-center justify-center transition-all duration-150 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 dark:focus-visible:ring-cyan-400/40"
+              className="h-8 w-8 sm:h-9 sm:w-9 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-900/[0.055] dark:hover:bg-white/[0.09] hover:text-slate-950 dark:hover:text-white flex items-center justify-center transition-all duration-150 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40 dark:focus-visible:ring-cyan-400/40"
             >
-              <ScanLine size={16} strokeWidth={1.7} />
+              <ScanLine size={15.5} strokeWidth={1.75} />
             </button>
 
             <button
@@ -633,13 +658,13 @@ export const SmartAppTopBar: React.FC<SmartAppTopBarProps> = React.memo(({
               aria-expanded={openPopover === 'clinical_lab'}
               aria-label={t('QR & Edge Lab')}
               title="Emergency QR Pass & Clinical Edge Lab"
-              className={`h-8 w-8 sm:h-9 sm:w-9 rounded-xl flex items-center justify-center transition-all duration-150 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 dark:focus-visible:ring-cyan-400/40 ${
+              className={`h-8 w-8 sm:h-9 sm:w-9 rounded-xl flex items-center justify-center transition-all duration-150 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40 dark:focus-visible:ring-cyan-400/40 ${
                 openPopover === 'clinical_lab'
                   ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-950 shadow-sm'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-900/[0.06] dark:hover:bg-white/[0.09] hover:text-slate-950 dark:hover:text-white'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-900/[0.055] dark:hover:bg-white/[0.09] hover:text-slate-950 dark:hover:text-white'
               }`}
             >
-              <QrCode size={16} strokeWidth={1.7} />
+              <QrCode size={15.5} strokeWidth={1.75} />
             </button>
 
             <span

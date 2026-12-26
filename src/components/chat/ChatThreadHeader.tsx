@@ -9,7 +9,7 @@ import {
   PhoneCall,
   Search,
   MoreVertical,
-  PanelRight,
+  Info,
   Star,
   Pin,
   PinOff,
@@ -67,11 +67,8 @@ export const ChatThreadHeader: React.FC<ChatThreadHeaderProps> = ({
   onlineUserIds,
   audienceBarOpen,
   audienceMode,
-  targetAddress,
-  targetInterests,
   isSummarizingThread,
   threadSearchOpen,
-  inspectorOpen,
   moreMenuOpen,
   starredOnlyFilter,
   isPinnedThread,
@@ -96,37 +93,27 @@ export const ChatThreadHeader: React.FC<ChatThreadHeaderProps> = ({
   const peerOnline = Boolean(selectedPeer && (selectedPeer.isOnline || onlineUserIds.includes(selectedPeer.id)));
 
   const subtitle = isTypingInCurrentThread
-    ? `${typingSenderName || 'Participant'} is typing...`
+    ? selectedRoom
+      ? `${typingSenderName || 'Participant'} is typing...`
+      : 'typing...'
     : selectedRoom
-    ? `${selectedRoom.memberCount || selectedRoom.members?.length || 1} member(s) · ${
-        audienceMode === 'channel_all'
-          ? 'All members'
-          : audienceMode === 'address_match'
-          ? `Address: ${targetAddress || 'Any'}`
-          : audienceMode === 'interest_match'
-          ? `Interest: ${targetInterests.slice(0, 2).join(', ')}`
-          : `${targetAddress || 'Local'} · ${targetInterests.slice(0, 2).join(', ')}`
-      }`
+    ? `${selectedRoom.memberCount || selectedRoom.members?.length || 1} participants · click here for group info`
     : selectedPeer?.connectionStatus === 'accepted'
-    ? [
-        peerOnline ? 'Online' : 'Offline',
-        selectedPeer.role,
-        selectedPeer.address
-      ]
-        .filter(Boolean)
-        .join(' · ')
-    : 'Connection required to message directly';
+    ? peerOnline
+      ? 'online'
+      : selectedPeer.address || selectedPeer.role || 'tap here for contact info'
+    : 'Send or accept contact request to chat';
 
   return (
-    <header className="relative z-30 h-16 px-3 sm:px-5 bg-white dark:bg-[#0F1629] border-b border-slate-200/90 dark:border-slate-800/90 flex items-center justify-between gap-2 shrink-0">
+    <header className="relative z-30 h-16 px-3 sm:px-4 bg-[#f0f2f5] dark:bg-[#202c33] border-b border-[#d1d7db] dark:border-[#222e35] flex items-center justify-between gap-2 shrink-0">
       <div className="flex items-center gap-2.5 min-w-0">
         <button
           type="button"
           onClick={onMobileBack}
-          className="lg:hidden w-9 h-9 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center cursor-pointer shrink-0"
+          className="lg:hidden w-9 h-9 rounded-full hover:bg-black/[0.06] dark:hover:bg-white/[0.08] text-[#54656f] dark:text-[#aebac1] flex items-center justify-center cursor-pointer shrink-0"
           aria-label="Back to chats"
         >
-          <ArrowLeft size={18} />
+          <ArrowLeft size={20} />
         </button>
 
         <button
@@ -134,9 +121,9 @@ export const ChatThreadHeader: React.FC<ChatThreadHeaderProps> = ({
           onClick={onToggleInspector}
           className="flex items-center gap-3 min-w-0 text-left cursor-pointer group"
         >
-          <div className="relative w-10 h-10 rounded-xl bg-[#EFF6FF] dark:bg-[#162036] border border-blue-200/70 dark:border-slate-700/70 text-[#2563EB] dark:text-blue-400 flex items-center justify-center shrink-0 font-semibold text-xs overflow-hidden">
+          <div className="relative w-10 h-10 rounded-full bg-[#dfe5e7] dark:bg-[#6b7c85]/35 text-[#111b21] dark:text-[#e9edef] flex items-center justify-center shrink-0 font-semibold text-xs overflow-hidden">
             {selectedRoom ? (
-              <Users size={18} />
+              <Users size={19} className="text-[#008069] dark:text-[#aebac1]" />
             ) : selectedPeer?.photoURL ? (
               <img
                 src={selectedPeer.photoURL}
@@ -148,22 +135,22 @@ export const ChatThreadHeader: React.FC<ChatThreadHeaderProps> = ({
               (selectedPeer?.displayName || 'U').slice(0, 2).toUpperCase()
             )}
             {!selectedRoom && peerOnline && (
-              <span className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-[#0F1629]" />
+              <span className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-[#25d366] ring-2 ring-[#f0f2f5] dark:ring-[#202c33]" />
             )}
           </div>
 
           <div className="min-w-0">
             <div className="flex items-center gap-1.5 min-w-0">
-              <h2 className="font-display text-sm sm:text-[15px] font-bold text-slate-900 dark:text-slate-100 truncate group-hover:text-[#2563EB] dark:group-hover:text-blue-400 transition-colors">
+              <h2 className="text-[15.5px] font-semibold text-[#111b21] dark:text-[#e9edef] truncate">
                 {selectedRoom ? selectedRoom.name : selectedPeer?.displayName}
               </h2>
-              {isMutedThread && <BellOff size={13} className="text-slate-400 shrink-0" />}
+              {isMutedThread && <BellOff size={13} className="text-[#8696a0] shrink-0" />}
             </div>
             <p
-              className={`text-[11.5px] truncate ${
-                isTypingInCurrentThread
-                  ? 'text-[#2563EB] dark:text-blue-400 font-semibold'
-                  : 'text-slate-500 dark:text-slate-400'
+              className={`text-xs truncate ${
+                isTypingInCurrentThread || (!selectedRoom && peerOnline)
+                  ? 'text-[#008069] dark:text-[#00a884] font-medium'
+                  : 'text-[#667781] dark:text-[#8696a0]'
               }`}
             >
               {subtitle}
@@ -172,176 +159,182 @@ export const ChatThreadHeader: React.FC<ChatThreadHeaderProps> = ({
         </button>
       </div>
 
-      {/* Action Controls */}
+      {/* WhatsApp Header Controls: Video Call · Voice Call · Search · Menu */}
       <div className="flex items-center gap-1 shrink-0 relative">
-        {selectedRoom && !isGuestOrLoggedOut && (
-          <button
-            type="button"
-            onClick={onToggleAudienceBar}
-            title="Target Audience by Address & Interest"
-            className={`w-9 h-9 rounded-lg flex items-center justify-center cursor-pointer transition-colors ${
-              audienceBarOpen || audienceMode !== 'channel_all'
-                ? 'bg-[#EFF6FF] dark:bg-[#2563EB]/20 text-[#2563EB] dark:text-blue-400'
-                : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300'
-            }`}
-          >
-            <MapPin size={17} />
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={onVideoCall}
+          title="WhatsApp Video Call"
+          aria-label="Video Call"
+          className="w-9 h-9 rounded-full hover:bg-black/[0.06] dark:hover:bg-white/[0.08] text-[#54656f] dark:text-[#aebac1] flex items-center justify-center cursor-pointer transition-colors"
+        >
+          <Video size={19} />
+        </button>
 
         <button
           type="button"
           onClick={onVoiceCall}
-          title="Voice Call"
-          className="w-9 h-9 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer transition-colors"
+          title="WhatsApp Voice Call"
+          aria-label="Voice Call"
+          className="w-9 h-9 rounded-full hover:bg-black/[0.06] dark:hover:bg-white/[0.08] text-[#54656f] dark:text-[#aebac1] flex items-center justify-center cursor-pointer transition-colors"
         >
-          <Phone size={17} />
+          <Phone size={18} />
         </button>
-
-        <button
-          type="button"
-          onClick={onVideoCall}
-          title="Video Call"
-          className="w-9 h-9 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer transition-colors"
-        >
-          <Video size={17} />
-        </button>
-
-        <button
-          type="button"
-          onClick={onSummarizeThread}
-          disabled={isSummarizingThread}
-          title="Smart Thread Summary"
-          className="hidden sm:flex w-9 h-9 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 items-center justify-center cursor-pointer transition-colors"
-        >
-          <Sparkles size={16} className={isSummarizingThread ? 'animate-pulse text-[#2563EB]' : ''} />
-        </button>
-
-        {!isGuestOrLoggedOut && (
-          <button
-            type="button"
-            onClick={onPrivateAlarm}
-            title="Privately Alert On-Duty Doctor & Mentor"
-            className="w-9 h-9 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/50 text-rose-600 dark:text-rose-400 flex items-center justify-center cursor-pointer transition-colors"
-          >
-            <PhoneCall size={16} />
-          </button>
-        )}
 
         <button
           type="button"
           onClick={onToggleThreadSearch}
-          title="Search messages in thread"
-          className={`w-9 h-9 rounded-lg flex items-center justify-center cursor-pointer transition-colors ${
+          title="Search messages"
+          aria-label="Search messages"
+          className={`w-9 h-9 rounded-full flex items-center justify-center cursor-pointer transition-colors ${
             threadSearchOpen
-              ? 'bg-[#2563EB] text-white'
-              : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300'
+              ? 'bg-[#00a884] text-white'
+              : 'hover:bg-black/[0.06] dark:hover:bg-white/[0.08] text-[#54656f] dark:text-[#aebac1]'
           }`}
         >
-          <Search size={16} />
-        </button>
-
-        <button
-          type="button"
-          onClick={onToggleInspector}
-          title={inspectorOpen ? 'Hide thread details' : 'Show thread details'}
-          className={`w-9 h-9 rounded-lg flex items-center justify-center cursor-pointer transition-colors ${
-            inspectorOpen
-              ? 'bg-[#EFF6FF] dark:bg-[#2563EB]/20 text-[#2563EB] dark:text-blue-400'
-              : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300'
-          }`}
-        >
-          <PanelRight size={17} />
+          <Search size={18} />
         </button>
 
         <button
           type="button"
           onClick={onToggleMoreMenu}
-          title="Thread options"
-          className="w-9 h-9 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer transition-colors"
+          title="Menu"
+          aria-label="Chat menu"
+          className="w-9 h-9 rounded-full hover:bg-black/[0.06] dark:hover:bg-white/[0.08] text-[#54656f] dark:text-[#aebac1] flex items-center justify-center cursor-pointer transition-colors"
         >
-          <MoreVertical size={17} />
+          <MoreVertical size={19} />
         </button>
 
         {moreMenuOpen && (
-          <div className="absolute right-0 top-11 w-56 rounded-xl bg-white dark:bg-[#131C31] border border-slate-200 dark:border-slate-700/80 shadow-xl py-1.5 text-xs z-50">
-            <button
-              type="button"
-              onClick={() => {
-                onCloseMoreMenu();
-                onSummarizeThread();
-              }}
-              className="w-full px-3.5 py-2 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1B2640] flex items-center gap-2.5 cursor-pointer"
-            >
-              <Sparkles size={14} className="text-[#2563EB]" />
-              <span>Summarize chat</span>
-            </button>
+          <div className="absolute right-0 top-12 w-56 rounded-xl bg-white dark:bg-[#233138] border border-[#e9edef] dark:border-[#2a3942] shadow-xl py-1.5 text-[13px] z-50">
             <button
               type="button"
               onClick={() => {
                 onCloseMoreMenu();
                 onToggleInspector();
               }}
-              className="w-full px-3.5 py-2 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1B2640] flex items-center gap-2.5 cursor-pointer"
+              className="w-full px-4 py-2.5 text-left text-[#111b21] dark:text-[#d1d7db] hover:bg-[#f5f6f6] dark:hover:bg-[#182229] flex items-center gap-3 cursor-pointer"
             >
-              <PanelRight size={14} />
-              <span>{selectedRoom ? 'Group info & sync' : 'Contact & network info'}</span>
+              <Info size={15} className="text-[#54656f] dark:text-[#8696a0]" />
+              <span>{selectedRoom ? 'Group info' : 'Contact info'}</span>
             </button>
+
+            {selectedRoom && !isGuestOrLoggedOut && (
+              <button
+                type="button"
+                onClick={() => {
+                  onCloseMoreMenu();
+                  onToggleAudienceBar();
+                }}
+                className="w-full px-4 py-2.5 text-left text-[#111b21] dark:text-[#d1d7db] hover:bg-[#f5f6f6] dark:hover:bg-[#182229] flex items-center gap-3 cursor-pointer"
+              >
+                <MapPin
+                  size={15}
+                  className={
+                    audienceBarOpen || audienceMode !== 'channel_all'
+                      ? 'text-[#00a884]'
+                      : 'text-[#54656f] dark:text-[#8696a0]'
+                  }
+                />
+                <span>Audience filter</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => {
                 onCloseMoreMenu();
                 onToggleStarredOnly();
               }}
-              className="w-full px-3.5 py-2 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1B2640] flex items-center gap-2.5 cursor-pointer"
+              className="w-full px-4 py-2.5 text-left text-[#111b21] dark:text-[#d1d7db] hover:bg-[#f5f6f6] dark:hover:bg-[#182229] flex items-center gap-3 cursor-pointer"
             >
-              <Star size={14} className={starredOnlyFilter ? 'text-amber-500 fill-amber-400' : ''} />
-              <span>{starredOnlyFilter ? 'Show all messages' : 'Starred messages only'}</span>
+              <Star size={15} className={starredOnlyFilter ? 'text-amber-500 fill-amber-400' : 'text-[#54656f] dark:text-[#8696a0]'} />
+              <span>{starredOnlyFilter ? 'Show all messages' : 'Starred messages'}</span>
             </button>
+
             <button
               type="button"
               onClick={() => {
                 onCloseMoreMenu();
                 onToggleMuteThread();
               }}
-              className="w-full px-3.5 py-2 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1B2640] flex items-center gap-2.5 cursor-pointer"
+              className="w-full px-4 py-2.5 text-left text-[#111b21] dark:text-[#d1d7db] hover:bg-[#f5f6f6] dark:hover:bg-[#182229] flex items-center gap-3 cursor-pointer"
             >
-              {isMutedThread ? <Bell size={14} /> : <BellOff size={14} />}
+              {isMutedThread ? (
+                <Bell size={15} className="text-[#54656f] dark:text-[#8696a0]" />
+              ) : (
+                <BellOff size={15} className="text-[#54656f] dark:text-[#8696a0]" />
+              )}
               <span>{isMutedThread ? 'Unmute notifications' : 'Mute notifications'}</span>
             </button>
+
             <button
               type="button"
               onClick={() => {
                 onCloseMoreMenu();
                 onTogglePinThread();
               }}
-              className="w-full px-3.5 py-2 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1B2640] flex items-center gap-2.5 cursor-pointer"
+              className="w-full px-4 py-2.5 text-left text-[#111b21] dark:text-[#d1d7db] hover:bg-[#f5f6f6] dark:hover:bg-[#182229] flex items-center gap-3 cursor-pointer"
             >
-              {isPinnedThread ? <PinOff size={14} /> : <Pin size={14} />}
+              {isPinnedThread ? (
+                <PinOff size={15} className="text-[#54656f] dark:text-[#8696a0]" />
+              ) : (
+                <Pin size={15} className="text-[#54656f] dark:text-[#8696a0]" />
+              )}
               <span>{isPinnedThread ? 'Unpin chat' : 'Pin chat'}</span>
             </button>
+
+            <button
+              type="button"
+              disabled={isSummarizingThread}
+              onClick={() => {
+                onCloseMoreMenu();
+                onSummarizeThread();
+              }}
+              className="w-full px-4 py-2.5 text-left text-[#111b21] dark:text-[#d1d7db] hover:bg-[#f5f6f6] dark:hover:bg-[#182229] flex items-center gap-3 cursor-pointer"
+            >
+              <Sparkles size={15} className="text-[#00a884]" />
+              <span>Summarize chat</span>
+            </button>
+
             <button
               type="button"
               onClick={() => {
                 onCloseMoreMenu();
                 onExportTranscript();
               }}
-              className="w-full px-3.5 py-2 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1B2640] flex items-center gap-2.5 cursor-pointer"
+              className="w-full px-4 py-2.5 text-left text-[#111b21] dark:text-[#d1d7db] hover:bg-[#f5f6f6] dark:hover:bg-[#182229] flex items-center gap-3 cursor-pointer"
             >
-              <Download size={14} />
-              <span>Export transcript (.txt)</span>
+              <Download size={15} className="text-[#54656f] dark:text-[#8696a0]" />
+              <span>Export chat (.txt)</span>
             </button>
+
             <button
               type="button"
               onClick={() => {
                 onCloseMoreMenu();
                 onOpenContacts();
               }}
-              className="w-full px-3.5 py-2 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1B2640] flex items-center gap-2.5 cursor-pointer"
+              className="w-full px-4 py-2.5 text-left text-[#111b21] dark:text-[#d1d7db] hover:bg-[#f5f6f6] dark:hover:bg-[#182229] flex items-center gap-3 cursor-pointer"
             >
-              <UserPlus size={14} />
-              <span>Contacts & requests</span>
+              <UserPlus size={15} className="text-[#54656f] dark:text-[#8696a0]" />
+              <span>Contacts &amp; requests</span>
             </button>
+
+            {!isGuestOrLoggedOut && (
+              <button
+                type="button"
+                onClick={() => {
+                  onCloseMoreMenu();
+                  onPrivateAlarm();
+                }}
+                className="w-full px-4 py-2.5 text-left text-rose-600 dark:text-rose-400 hover:bg-[#f5f6f6] dark:hover:bg-[#182229] flex items-center gap-3 cursor-pointer"
+              >
+                <PhoneCall size={15} />
+                <span>Alert Doctor &amp; Mentor</span>
+              </button>
+            )}
+
             {selectedPeer && selectedPeer.connectionStatus === 'accepted' && (
               <button
                 type="button"
@@ -349,9 +342,9 @@ export const ChatThreadHeader: React.FC<ChatThreadHeaderProps> = ({
                   onCloseMoreMenu();
                   onBlockPeer();
                 }}
-                className="w-full px-3.5 py-2 text-left text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 flex items-center gap-2.5 cursor-pointer"
+                className="w-full px-4 py-2.5 text-left text-rose-600 dark:text-rose-400 hover:bg-[#f5f6f6] dark:hover:bg-[#182229] flex items-center gap-3 cursor-pointer"
               >
-                <Ban size={14} />
+                <Ban size={15} />
                 <span>Block contact</span>
               </button>
             )}

@@ -17,7 +17,6 @@ import { DoctorianLoader } from './DoctorianLoader';
 import { generateProfessionalTitle } from '../utils/titleGenerator';
 import { MovingCloudCondensation } from './MovingCloudCondensation';
 import { DoctorianVoiceCallModal } from './DoctorianVoiceCallModal';
-import { DoctorianVideoConsultationModal } from './DoctorianVideoConsultationModal';
 import {
   runLocalCpuInference,
   recordLocalCpuFeedback,
@@ -2356,7 +2355,7 @@ Please run deep clinical mechanisms formulation and provide a structured Differe
       promptText = `Draft Medical Report: Craft a formal, highly structured [${templLabel}] report for patient ${pObj.name} (Age: ${pObj.age}, Gender: ${pObj.gender}, Bed: ${pObj.bedNumber}). Main active diagnoses: ${pObj.conditions}. Clinical allergies: ${pObj.allergies}.${vitalsPart}${mohPart}${diffPart}\nFormat clearly with Markdown headers, bold terms, and specific clinical fields.`;
     } else if (ragSubTool === 'speech_note') {
       if (!speechTranscript.trim()) {
-        alert("Please enter or simulate a speech transcript first.");
+        setTerminalLogs(prev => [...prev.slice(-3), 'WARN: Please enter or simulate a speech transcript first.']);
         return;
       }
       let finalTranscript = speechTranscript;
@@ -3992,7 +3991,7 @@ INSTRUCTIONS FOR FORMULATING LIVE RESPONSE:
                 </AnimatePresence>
               </div>
 
-              {/* AI Voice Call & Online Doctor Video Consultation Buttons */}
+              {/* AI Voice Call Button */}
               <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
@@ -4006,21 +4005,7 @@ INSTRUCTIONS FOR FORMULATING LIVE RESPONSE:
                   title="Doctorian AI Voice Call (Multilingual)"
                 >
                   <Phone size={12} className="text-blue-500" />
-                  <span>Voice AI</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCallMode('video');
-                    setShowVoiceCallModal(true);
-                    setTerminalLogs(prev => [...prev.slice(-3), 'SYS: Matching online doctor for Video Consultation.']);
-                    triggerFeatureTip('voice_call', 'Doctor Video Call');
-                  }}
-                  className="px-2.5 py-1.5 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 transition-all flex items-center justify-center gap-1 rounded-xl border border-emerald-500/30 cursor-pointer text-[9px] sm:text-[10px] font-black uppercase tracking-wider shrink-0 shadow-xs"
-                  title="Video Assessment with Online Doctor"
-                >
-                  <Video size={12} className="text-emerald-500" />
-                  <span className="hidden sm:inline">Video</span>
+                  <span>Voice Call</span>
                 </button>
               </div>
 
@@ -6728,19 +6713,11 @@ INSTRUCTIONS FOR FORMULATING LIVE RESPONSE:
       </AnimatePresence>
 
 
-        {/* Unified Doctorian AI Voice Call & Server-Connected Online Doctor Video Call */}
-        {showVoiceCallModal && callMode === 'audio' && (
+        {/* Doctorian AI Voice Call */}
+        {showVoiceCallModal && (
           <DoctorianVoiceCallModal
             isOpen={true}
             onClose={() => setShowVoiceCallModal(false)}
-            onSwitchToVideo={() => setCallMode('video')}
-          />
-        )}
-        {showVoiceCallModal && callMode === 'video' && (
-          <DoctorianVideoConsultationModal
-            isOpen={true}
-            onClose={() => setShowVoiceCallModal(false)}
-            onSwitchToVoice={() => setCallMode('audio')}
           />
         )}
 

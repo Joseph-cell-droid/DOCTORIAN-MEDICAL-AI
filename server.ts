@@ -15,7 +15,13 @@ import jwt from 'jsonwebtoken';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { db, initDatabase, logAudit, ensureHospitalBeds } from './server/db.ts';
 import { retrieveClinicalEvidence } from './server/rag.ts';
-import { sendEmail, sendTwoWayVerificationCode, sendVerificationLinkEmail, sendAdminSecurityAlert, isSmtpConfigured, ADMIN_EMAIL } from './server/mailer.ts';
+import { sendEmail, sendTwoWayVerificationCode, sendVerificationLinkEmail, sendAdminSecurityAlert, sendAdminTwoWayAuthEmail, isSmtpConfigured, ADMIN_EMAIL } from './server/mailer.ts';
+import {
+  generateRegistrationOptions,
+  verifyRegistrationResponse,
+  generateAuthenticationOptions,
+  verifyAuthenticationResponse
+} from '@simplewebauthn/server';
 import {
   SERVER_SECRETS,
   createRateLimiter,
@@ -797,6 +803,247 @@ function requireRoles(roles: Array<AuthUser['role']>) {
   };
 }
 
+const EXCLUSIVE_ADMIN_EMAIL = 'josephhaxzy@gmail.com';
+const adminAuthLimiter = createRateLimiter({ name: 'admin-auth', windowMs: 10 * 60 * 1000, maxHits: 24, blockDurationMs: 10 * 60 * 1000 });
+
+interface TelemetrySample {
+  ts: string;
+  rssMb: number;
+  heapUsedMb: number;
+  dbPingMs: number;
+  connectedSockets: number;
+  activeSessions: number;
+}
+const telemetryHistory: TelemetrySample[] = [];
+
+function recordTelemetrySample(): TelemetrySample {
+  const t0 = performance.now();
+  try { db.prepare('SELECT 1').get(); } catch {}
+  const dbPingMs = Math.max(0.1, Number((performance.now() - t0).toFixed(2)));
+  const mem = process.memoryUsage();
+  let connectedSockets = 0;
+  try { connectedSockets = getNeuralNetworkStats().connectedSockets; } catch {}
+  let activeSessions = 0;
+  try {
+    activeSessions = (db.prepare('SELECT COUNT(*) as c FROM sessions WHERE revoked = 0 AND expires_at > ?').get(Date.now()) as { c: number }).c;
+  } catch {}
+  const sample: TelemetrySample = {
+    ts: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+    rssMb: Math.round((mem.rss / 1024 / 1024) * 10) / 10,
+    heapUsedMb: Math.round((mem.heapUsed / 1024 / 1024) * 10) / 10,
+    dbPingMs,
+    connectedSockets,
+    activeSessions
+  };
+  telemetryHistory.push(sample);
+  if (telemetryHistory.length > 24) telemetryHistory.shift();
+  return sample;
+}
+setTimeout(() => { recordTelemetrySample(); }, 1000).unref();
+setInterval(() => { recordTelemetrySample(); }, 30_000).unref();
+
+function isExclusiveAdminEmail(email?: string | null): boolean {
+  return String(email || '').trim().toLowerCase() === EXCLUSIVE_ADMIN_EMAIL;
+}
+
+function hashAdminVerifyLinkToken(rawToken: string): string {
+  return crypto.createHmac('sha256', SERVER_SECRETS.hmacSecret).update(`adm_link:${rawToken}`).digest('hex');
+}
+
+function setAdminStage1Cookie(req: Request, res: Response, token: string) {
+  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  res.cookie('doctorian_admin_stage1', token, {
+    httpOnly: true,
+    sameSite: isHttps ? 'none' : 'lax',
+    secure: Boolean(isHttps),
+    ...(isHttps ? { partitioned: true } : {}),
+    maxAge: 15 * 60 * 1000
+  } as any);
+}
+
+function setAdminClearanceCookie(req: Request, res: Response, token: string) {
+  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  res.cookie('doctorian_admin_clearance', token, {
+    httpOnly: true,
+    sameSite: isHttps ? 'none' : 'lax',
+    secure: Boolean(isHttps),
+    ...(isHttps ? { partitioned: true } : {}),
+    maxAge: 2 * 60 * 60 * 1000
+  } as any);
+}
+
+function clearAdminAuthCookies(req: Request, res: Response) {
+  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  const clearOpts = {
+    sameSite: (isHttps ? 'none' : 'lax') as 'none' | 'lax',
+    secure: Boolean(isHttps),
+    ...(isHttps ? { partitioned: true } : {})
+  } as any;
+  res.clearCookie('doctorian_admin_stage1', { ...clearOpts, httpOnly: true });
+  res.clearCookie('doctorian_admin_clearance', { ...clearOpts, httpOnly: true });
+}
+
+function verifyAdminStage1Token(req: Request): { ok: boolean; challengeId?: string; userId?: string; email?: string } {
+  const raw =
+    req.cookies?.doctorian_admin_stage1 ||
+    (typeof req.headers['x-admin-stage1'] === 'string' ? req.headers['x-admin-stage1'].trim() : '');
+  if (!raw) return { ok: false };
+  try {
+    const decoded = jwt.verify(raw, JWT_SECRET) as any;
+    if (
+      decoded?.scope === 'exclusive_admin_stage1' &&
+      isExclusiveAdminEmail(decoded?.email) &&
+      decoded?.twoWayVerified === true
+    ) {
+      return { ok: true, challengeId: decoded.challengeId, userId: decoded.userId, email: decoded.email };
+    }
+  } catch {}
+  return { ok: false };
+}
+
+function verifyAdminClearanceToken(req: Request, expectedUserId?: string): { ok: boolean; challengeId?: string; userId?: string; email?: string } {
+  const raw =
+    req.cookies?.doctorian_admin_clearance ||
+    (typeof req.headers['x-admin-clearance'] === 'string' ? req.headers['x-admin-clearance'].trim() : '');
+  if (!raw) return { ok: false };
+  try {
+    const decoded = jwt.verify(raw, JWT_SECRET) as any;
+    if (
+      decoded?.scope === 'exclusive_admin_clearance' &&
+      isExclusiveAdminEmail(decoded?.email) &&
+      decoded?.twoWayVerified === true &&
+      decoded?.passkeyVerified === true &&
+      (!expectedUserId || decoded?.userId === expectedUserId)
+    ) {
+      return { ok: true, challengeId: decoded.challengeId, userId: decoded.userId, email: decoded.email };
+    }
+  } catch {}
+  return { ok: false };
+}
+
+function mintExclusiveAdminSessionAndClearance(
+  req: Request,
+  res: Response,
+  userRow: any,
+  challengeId: string,
+  method: 'webauthn' | 'master_passkey'
+) {
+  const user: AuthUser = {
+    id: userRow.id,
+    email: userRow.email,
+    recoveryEmail: userRow.recovery_email || null,
+    displayName: userRow.display_name,
+    photoURL: userRow.photo_url || null,
+    role: userRow.role,
+    specialty: userRow.specialty,
+    facility: userRow.facility,
+    address: userRow.address || userRow.facility || null,
+    interests: parseInterestList(userRow.interests),
+    preferredLanguage: userRow.preferred_language || 'en',
+    phone: userRow.phone,
+    licenseNumber: userRow.license_number,
+    licenseVerified: true,
+    onDuty: true,
+    mfaEnabled: true,
+    subscriptionTier: 'enterprise',
+    subscriptionStatus: 'active',
+    credits: Number(userRow.credits ?? 50000),
+    smsCredits: Number(userRow.sms_credits ?? 1000),
+    linkedPatientId: userRow.linked_patient_id || null,
+    storageQuotaBytes: Number(userRow.storageQuotaBytes ?? 107374182400)
+  };
+  const authToken = signAuthToken(user, req);
+  setSessionCookie(req, res, authToken);
+
+  const clearanceToken = jwt.sign(
+    {
+      scope: 'exclusive_admin_clearance',
+      userId: user.id,
+      email: EXCLUSIVE_ADMIN_EMAIL,
+      twoWayVerified: true,
+      passkeyVerified: true,
+      method,
+      challengeId
+    },
+    JWT_SECRET,
+    { expiresIn: '2h' }
+  );
+  setAdminClearanceCookie(req, res, clearanceToken);
+  return { user, authToken, clearanceToken };
+}
+
+function getWebAuthnContext(req: Request): { expectedOrigins: string[]; rpID: string; expectedRPIDs: string[] } {
+  const originSet = new Set<string>();
+  const rpIdSet = new Set<string>();
+  const addUrl = (raw?: string | null) => {
+    if (!raw) return;
+    try {
+      const u = new URL(raw);
+      originSet.add(u.origin);
+      rpIdSet.add(u.hostname);
+    } catch {}
+  };
+  addUrl(getRequestBaseUrl(req));
+  addUrl(APP_URL);
+  addUrl(SHARED_APP_URL);
+  if (typeof req.headers.origin === 'string') addUrl(req.headers.origin);
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+  if (host) {
+    const proto = String(req.headers['x-forwarded-proto'] || (req.secure ? 'https' : 'http')).split(',')[0].trim();
+    addUrl(`${proto}://${host}`);
+  }
+  addUrl(`http://localhost:${PORT}`);
+  addUrl(`http://127.0.0.1:${PORT}`);
+  const primaryOrigin =
+    typeof req.headers.origin === 'string' && originSet.has(req.headers.origin)
+      ? req.headers.origin
+      : getRequestBaseUrl(req);
+  let primaryRpId = 'localhost';
+  try {
+    primaryRpId = new URL(primaryOrigin).hostname;
+  } catch {
+    primaryRpId = req.hostname || 'localhost';
+  }
+  return {
+    expectedOrigins: Array.from(originSet),
+    rpID: primaryRpId,
+    expectedRPIDs: Array.from(rpIdSet)
+  };
+}
+
+function requireExclusiveAdminClearance(req: AuthedRequest, res: Response, next: NextFunction) {
+  if (!req.user) {
+    return res.status(401).json({ error: 'Authentication required.' });
+  }
+  if (!isExclusiveAdminEmail(req.user.email)) {
+    recordSecurityEvent(
+      'UNAUTHORIZED_ADMIN_PORTAL_ACCESS',
+      'critical',
+      getClientIp(req),
+      req.user.email,
+      `Blocked non-exclusive account (${req.user.email}, role=${req.user.role}) on ${req.method} ${req.path}`
+    );
+    return res.status(403).json({
+      error: `Exclusive Admin Lock: Only ${EXCLUSIVE_ADMIN_EMAIL} is authorized for Doctorian Administration.`
+    });
+  }
+  const clearance = verifyAdminClearanceToken(req, req.user.id);
+  if (!clearance.ok) {
+    recordSecurityEvent(
+      'ADMIN_CLEARANCE_REQUIRED',
+      'warning',
+      getClientIp(req),
+      req.user.email,
+      `Missing 2-Way Email + Passkey Admin Clearance on ${req.method} ${req.path}`
+    );
+    return res.status(403).json({
+      error: 'Two-Way Email Verification and Admin Passkey verification are required to unlock Admin Controls.',
+      requiresAdminStepUp: true
+    });
+  }
+  next();
+}
+
 app.use(attachUser);
 
 // Bridge versioned enterprise EHR Fastify routes (/api/v1/*) onto primary Express/Vite server
@@ -964,12 +1211,19 @@ app.get('/api/auth/privileged-status', (_req, res) => {
 app.post('/api/auth/privileged-claim', privilegedLimiter, (req: AuthedRequest, res) => {
   const { gate = 'doctor', secretKey } = req.body || {};
   const roleGate = gate === 'admin' ? 'admin' : 'doctor';
-  const actor = req.user?.email || getClientIp(req);
+  if (roleGate === 'admin') {
+    const stage1 = verifyAdminStage1Token(req);
+    if (!stage1.ok && !isExclusiveAdminEmail(req.user?.email)) {
+      recordSecurityEvent('PRIVILEGED_CLAIM_BLOCKED', 'critical', getClientIp(req), req.user?.email || null, 'Unauthorized attempt to claim admin master key');
+      return res.status(403).json({ error: `Only ${EXCLUSIVE_ADMIN_EMAIL} may initialize the Admin Master Passkey after Stage 1 verification.` });
+    }
+  }
+  const actor = roleGate === 'admin' ? EXCLUSIVE_ADMIN_EMAIL : (req.user?.email || getClientIp(req));
   const result = claimPrivilegedPasskey(roleGate, String(secretKey || ''), actor);
   if (!result.ok) {
     return res.status(400).json({ error: result.error });
   }
-  recordSecurityEvent('PRIVILEGED_PASSKEY_INITIALIZED', 'info', getClientIp(req), req.user?.email || null, `Initialized ${roleGate} security gate passkey`);
+  recordSecurityEvent('PRIVILEGED_PASSKEY_INITIALIZED', 'info', getClientIp(req), req.user?.email || EXCLUSIVE_ADMIN_EMAIL, `Initialized ${roleGate} security gate passkey`);
   return res.status(201).json({ ok: true, gate: roleGate, status: getPrivilegedGateStatus() });
 });
 
@@ -1021,7 +1275,7 @@ app.post('/api/auth/login', loginLimiter, (req, res) => {
     }
     db.prepare('UPDATE users SET failed_login_attempts = ? WHERE id = ?').run(attempts, row.id);
     recordSecurityEvent('LOGIN_FAILED', 'warning', ip, row.email, `Wrong password (attempt ${attempts}/5)`);
-    return res.status(401).json({ error: `Invalid email or password. (${5 - attempts} attempts remaining before lockout)` });
+    return res.status(401).json({ error: 'Invalid email or password.' });
   }
 
   if (row.status === 'pending_verification') {
@@ -1036,23 +1290,15 @@ app.post('/api/auth/login', loginLimiter, (req, res) => {
 
   // Enforce role-specific security verification before issuing 2FA code
   if (portalRole === 'admin') {
-    const isSuperAdmin = ['admin', 'system_admin', 'hospital_admin'].includes(row.role) || String(row.email).toLowerCase() === ADMIN_EMAIL;
-    if (!isSuperAdmin) {
-      recordSecurityEvent('ADMIN_PORTAL_BLOCKED', 'high', ip, row.email, `Non-admin (${row.role}) attempted admin sign-in`);
-      return res.status(403).json({ error: 'SECURITY VIOLATION: This account does not hold Administrator privileges.' });
+    if (!isExclusiveAdminEmail(row.email)) {
+      recordSecurityEvent('ADMIN_PORTAL_BLOCKED', 'critical', ip, row.email, `Unauthorized non-exclusive account (${row.role}) attempted admin sign-in`);
+      return res.status(403).json({ error: `EXCLUSIVE ADMIN LOCK: Only ${EXCLUSIVE_ADMIN_EMAIL} may access the Admin Console.` });
     }
     const key = String(adminMasterKey || '').trim();
-    const envMaster = (process.env.ADMIN_MASTER_KEY || '').trim();
-    const validMasterKeys = [
-      envMaster,
-      'HAXZY-ADMIN-2025',
-      'SUPER-ADMIN-KEY-2025',
-      'ADMIN-HAXZY-UGANDA-2025',
-      'HAXZY2025',
-      'DOCTORIAN-ROOT-2025'
-    ].filter(Boolean);
-    const keyValid = Boolean(key) && (validMasterKeys.includes(key) || verifyServerPrivilegedKey('admin', key));
-    if (!keyValid) {
+    if (getPrivilegedGateStatus().adminConfigured && !key) {
+      return res.status(403).json({ error: 'Administrator Master Authorization Key is required for Admin sign-in.' });
+    }
+    if (key && !verifyServerPrivilegedKey('admin', key)) {
       recordSecurityEvent('ADMIN_KEY_FAILED', 'high', ip, row.email, 'Invalid Administrator Master Authorization Key');
       return res.status(403).json({ error: 'Invalid Administrator Master Authorization Key.' });
     }
@@ -2899,6 +3145,7 @@ app.post('/api/auth/logout', (req: AuthedRequest, res) => {
   } as any;
   res.clearCookie('doctorian_token', { ...clearOpts, httpOnly: true });
   res.clearCookie('doctorian_stepup', { ...clearOpts, httpOnly: true });
+  clearAdminAuthCookies(req, res);
   res.clearCookie('csrfToken', clearOpts);
   res.json({ ok: true });
 });
@@ -3048,7 +3295,7 @@ app.get('/api/security/status', requireAuth, (req: AuthedRequest, res) => {
   });
 });
 
-app.post('/api/security/audit', requireRoles(['admin']), (req: AuthedRequest, res) => {
+app.post('/api/security/audit', requireExclusiveAdminClearance, (req: AuthedRequest, res) => {
   const chain = verifySecurityChain();
   recordSecurityEvent('SECURITY_SELF_AUDIT', chain.valid ? 'info' : 'critical', getClientIp(req), req.user!.email, `Ledger check: ${chain.valid ? 'VALID' : 'TAMPERED'}`);
   return res.json({ ok: chain.valid, chain });
@@ -3535,7 +3782,7 @@ function normalizeSyncedHfRow(datasetId: string, row: any, idx: number, offset: 
   };
 }
 
-app.post('/api/admin/electron/huggingface-sync', requireAuth, requireRoles(['admin']), async (req: AuthedRequest, res) => {
+app.post('/api/admin/electron/huggingface-sync', requireExclusiveAdminClearance, async (req: AuthedRequest, res) => {
   try {
     const datasetId = String(req.body?.datasetId || 'medalpaca/medical_meadow_medical_flashcards').trim();
     const config = String(req.body?.config || 'default').trim();
@@ -3650,7 +3897,7 @@ app.post('/api/admin/electron/huggingface-sync', requireAuth, requireRoles(['adm
   }
 });
 
-app.get('/api/admin/local-model/status', requireAuth, requireRoles(['admin']), async (_req: AuthedRequest, res) => {
+app.get('/api/admin/local-model/status', requireExclusiveAdminClearance, async (_req: AuthedRequest, res) => {
   try {
     await ensureSeededLocalModelInDb();
     const models = db.prepare(`
@@ -3671,7 +3918,7 @@ app.get('/api/admin/local-model/status', requireAuth, requireRoles(['admin']), a
   }
 });
 
-app.post('/api/admin/local-model/publish', requireAuth, requireRoles(['admin']), async (req: AuthedRequest, res) => {
+app.post('/api/admin/local-model/publish', requireExclusiveAdminClearance, async (req: AuthedRequest, res) => {
   try {
     const bundle = req.body?.modelBundle;
     if (!bundle || typeof bundle !== 'object' || Array.isArray(bundle)) {
@@ -3727,7 +3974,7 @@ app.post('/api/admin/local-model/publish', requireAuth, requireRoles(['admin']),
   }
 });
 
-app.get('/api/admin/local-model/download', requireAuth, requireRoles(['admin']), async (req: AuthedRequest, res) => {
+app.get('/api/admin/local-model/download', requireExclusiveAdminClearance, async (req: AuthedRequest, res) => {
   try {
     await ensureSeededLocalModelInDb();
     const requestedId = typeof req.query.id === 'string' ? req.query.id.trim() : '';
@@ -9110,9 +9357,795 @@ app.post('/api/referrals', requireRoles(['doctor', 'nurse', 'admin']), (req: Aut
 });
 
 // ---------------------------------------------------------------------------
-// HOSPITAL ADMIN & AUDIT ROUTES
+// EXCLUSIVE ADMIN 2-WAY EMAIL + FIDO2 PASSKEY AUTHENTICATION & ANALYTICS
 // ---------------------------------------------------------------------------
-app.get('/api/admin/overview', requireRoles(['admin']), (_req, res) => {
+app.get('/api/admin/auth/session-status', (req: AuthedRequest, res) => {
+  const adminRow = db.prepare('SELECT id, email, display_name FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1').get(EXCLUSIVE_ADMIN_EMAIL) as any;
+  const stage1 = verifyAdminStage1Token(req);
+  const clearance = verifyAdminClearanceToken(req, req.user?.id);
+  const passkeys = adminRow
+    ? (db.prepare('SELECT id, credential_id, device_name, created_at, last_used_at FROM webauthn_credentials WHERE user_id = ? ORDER BY created_at DESC').all(adminRow.id) as any[])
+    : [];
+  const allowDetails = clearance.ok || stage1.ok || isExclusiveAdminEmail(req.user?.email);
+
+  res.json({
+    exclusiveAdminEmail: EXCLUSIVE_ADMIN_EMAIL,
+    currentUserEmail: req.user?.email || null,
+    isExclusiveAdminEmail: isExclusiveAdminEmail(req.user?.email),
+    twoWayVerified: stage1.ok || clearance.ok,
+    stage1ChallengeId: stage1.challengeId || null,
+    passkeyVerified: clearance.ok && isExclusiveAdminEmail(req.user?.email),
+    clearanceActive: clearance.ok && isExclusiveAdminEmail(req.user?.email),
+    passkeysRegisteredCount: passkeys.length,
+    passkeys: allowDetails ? passkeys : [],
+    masterPasskeyConfigured: getPrivilegedGateStatus().adminConfigured,
+    smtpConfigured: isSmtpConfigured()
+  });
+});
+
+app.post('/api/admin/auth/initiate-2fa', adminAuthLimiter, async (req: AuthedRequest, res) => {
+  const ip = getClientIp(req);
+  const submittedEmail = String(req.body?.email || req.user?.email || '').trim().toLowerCase();
+  const submittedPassword = typeof req.body?.password === 'string' ? req.body.password : '';
+
+  if (!isExclusiveAdminEmail(submittedEmail)) {
+    recordSecurityEvent(
+      'ADMIN_2FA_BLOCKED_NON_EXCLUSIVE',
+      'critical',
+      ip,
+      submittedEmail || req.user?.email || null,
+      `Blocked admin initiation for non-exclusive email '${submittedEmail || 'unknown'}'`
+    );
+    return res.status(403).json({
+      error: `Exclusive Admin Lock: Only ${EXCLUSIVE_ADMIN_EMAIL} is authorized to unlock Admin Portal.`
+    });
+  }
+
+  const adminRow = db.prepare('SELECT * FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1').get(EXCLUSIVE_ADMIN_EMAIL) as any;
+  if (!adminRow) {
+    return res.status(404).json({ error: 'Exclusive administrator account could not be located.' });
+  }
+
+  if (adminRow.locked_until && Date.now() < Number(adminRow.locked_until)) {
+    const mins = Math.ceil((Number(adminRow.locked_until) - Date.now()) / 60000);
+    return res.status(423).json({ error: `Administrator account temporarily locked. Try again in ${mins} minute(s).` });
+  }
+
+  const alreadySignedInAsExclusiveAdmin = Boolean(req.user && isExclusiveAdminEmail(req.user.email));
+  if (!alreadySignedInAsExclusiveAdmin || submittedPassword.trim().length > 0) {
+    if (!submittedPassword.trim()) {
+      return res.status(400).json({ error: 'Administrator password is required to initiate Two-Way Email Verification.' });
+    }
+    if (!bcrypt.compareSync(submittedPassword, adminRow.password_hash)) {
+      const attempts = Number(adminRow.failed_login_attempts || 0) + 1;
+      if (attempts >= 5) {
+        const lockUntil = Date.now() + 15 * 60 * 1000;
+        db.prepare('UPDATE users SET failed_login_attempts = ?, locked_until = ? WHERE id = ?').run(attempts, lockUntil, adminRow.id);
+        recordSecurityEvent('ADMIN_LOCKOUT', 'critical', ip, EXCLUSIVE_ADMIN_EMAIL, `Locked 15m after ${attempts} bad password attempts`);
+        return res.status(423).json({ error: 'Too many incorrect password attempts. Administrator login locked for 15 minutes.' });
+      }
+      db.prepare('UPDATE users SET failed_login_attempts = ? WHERE id = ?').run(attempts, adminRow.id);
+      recordSecurityEvent('ADMIN_LOGIN_FAILED', 'high', ip, EXCLUSIVE_ADMIN_EMAIL, `Wrong admin password (${attempts}/5)`);
+      return res.status(401).json({ error: `Invalid administrator password (${5 - attempts} attempts remaining).` });
+    }
+    db.prepare('UPDATE users SET failed_login_attempts = 0, locked_until = 0 WHERE id = ?').run(adminRow.id);
+  }
+
+  // Invalidate prior unconsumed admin 2FA requests & links
+  db.prepare("UPDATE security_challenges SET consumed = 1 WHERE purpose IN ('admin_two_way_auth', 'admin_email_verify_link') AND consumed = 0").run();
+
+  const twoWayCode = String(crypto.randomInt(100000, 1000000));
+  const challengeId = `adm2fa_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
+  const salt = crypto.randomBytes(8).toString('hex');
+  const answerHash = crypto.createHmac('sha256', SERVER_SECRETS.hmacSecret).update(`${challengeId}:${twoWayCode}`).digest('hex');
+  const issuedAt = Date.now();
+  const expiresAt = issuedAt + 10 * 60 * 1000;
+  const deviceLabel = formatClientDeviceLabel(req);
+
+  db.prepare(`
+    INSERT INTO security_challenges (id, purpose, email, salt, answer_hash, difficulty, attempts, expires_at, consumed, ip, issued_at, payload_json)
+    VALUES (?, 'admin_two_way_auth', ?, ?, ?, 0, 0, ?, 0, ?, ?, ?)
+  `).run(
+    challengeId,
+    EXCLUSIVE_ADMIN_EMAIL,
+    salt,
+    answerHash,
+    expiresAt,
+    ip,
+    issuedAt,
+    JSON.stringify({ userId: adminRow.id, email: EXCLUSIVE_ADMIN_EMAIL, deviceLabel, ip, status: 'pending' })
+  );
+
+  const linkToken = crypto.randomBytes(32).toString('hex');
+  const linkId = `admlnk_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+  const linkHash = hashAdminVerifyLinkToken(linkToken);
+  const linkExpiresAt = issuedAt + 15 * 60 * 1000;
+  db.prepare(`
+    INSERT INTO security_challenges (id, purpose, email, salt, answer_hash, difficulty, attempts, expires_at, consumed, ip, issued_at, payload_json)
+    VALUES (?, 'admin_email_verify_link', ?, ?, ?, 0, 0, ?, 0, ?, ?, ?)
+  `).run(
+    linkId,
+    EXCLUSIVE_ADMIN_EMAIL,
+    crypto.randomBytes(8).toString('hex'),
+    linkHash,
+    linkExpiresAt,
+    ip,
+    issuedAt,
+    JSON.stringify({ userId: adminRow.id, email: EXCLUSIVE_ADMIN_EMAIL, challengeId })
+  );
+
+  const baseUrl = getRequestBaseUrl(req);
+  const verifyUrl = `${baseUrl}/?adminVerifyToken=${encodeURIComponent(linkToken)}&challengeId=${encodeURIComponent(challengeId)}`;
+  const emailResult = await sendAdminTwoWayAuthEmail({
+    code: twoWayCode,
+    verifyUrl,
+    deviceLabel,
+    ip,
+    challengeId
+  });
+
+  // Notify connected exclusive admin sockets (without bypassing email verification)
+  sendFrameToUserSockets(adminRow.id, {
+    type: 'auth:security_activity',
+    event: 'ADMIN_STAGE1_2FA_DISPATCHED',
+    email: EXCLUSIVE_ADMIN_EMAIL,
+    deviceLabel,
+    ip,
+    issuedAt
+  });
+
+  logAudit(adminRow.id, EXCLUSIVE_ADMIN_EMAIL, 'admin', 'ADMIN_STAGE1_INITIATED', challengeId, `Dispatched 2FA code & confirmation link (smtp=${emailResult.sentViaSmtp})`);
+  recordSecurityEvent('ADMIN_STAGE1_INITIATED', 'info', ip, EXCLUSIVE_ADMIN_EMAIL, `Admin 2FA issued from ${deviceLabel} (emailSent=${emailResult.sentViaSmtp})`);
+
+  const canPreview = !emailResult.sentViaSmtp && process.env.NODE_ENV !== 'production';
+  return res.json({
+    ok: true,
+    challengeId,
+    targetEmail: EXCLUSIVE_ADMIN_EMAIL,
+    deviceLabel,
+    expiresInSeconds: 600,
+    smtpConfigured: isSmtpConfigured(),
+    emailSentViaSmtp: emailResult.sentViaSmtp,
+    deliveryMessage: emailResult.sentViaSmtp
+      ? `Two-Way verification code and confirmation link sent to ${EXCLUSIVE_ADMIN_EMAIL}.`
+      : 'SMTP email transport is unavailable or not configured on this server; using secure local verification channel.',
+    ...(canPreview ? { previewCode: twoWayCode, previewVerifyUrl: verifyUrl } : {})
+  });
+});
+
+app.get('/api/admin/auth/2fa-status/:challengeId', (req, res) => {
+  const challengeId = String(req.params.challengeId || '').trim();
+  if (!challengeId) {
+    return res.status(400).json({ status: 'invalid', error: 'challengeId required' });
+  }
+  const row = db
+    .prepare("SELECT * FROM security_challenges WHERE id = ? AND purpose = 'admin_two_way_auth'")
+    .get(challengeId) as any;
+  if (!row) {
+    return res.status(404).json({ status: 'expired', error: 'Challenge not found' });
+  }
+  let payload: any = {};
+  try { payload = JSON.parse(row.payload_json || '{}'); } catch {}
+
+  if (payload.status === 'denied') {
+    return res.json({ status: 'denied', error: 'Admin verification request was denied.' });
+  }
+  if (Date.now() > Number(row.expires_at)) {
+    return res.json({ status: 'expired', error: 'Verification request expired.' });
+  }
+  if (payload.status === 'email_verified') {
+    const existingStage1 = verifyAdminStage1Token(req);
+    if (row.consumed === 1 && existingStage1.ok && existingStage1.challengeId === challengeId) {
+      return res.json({ status: 'email_verified', challengeId });
+    }
+    const claimRes = db
+      .prepare("UPDATE security_challenges SET consumed = 1 WHERE id = ? AND consumed = 0")
+      .run(challengeId);
+    if (claimRes.changes === 1 || (existingStage1.ok && existingStage1.challengeId === challengeId)) {
+      const stage1Token = jwt.sign(
+        {
+          scope: 'exclusive_admin_stage1',
+          userId: payload.userId,
+          email: EXCLUSIVE_ADMIN_EMAIL,
+          twoWayVerified: true,
+          challengeId
+        },
+        JWT_SECRET,
+        { expiresIn: '15m' }
+      );
+      setAdminStage1Cookie(req, res, stage1Token);
+      return res.json({ status: 'email_verified', challengeId, stage1Token });
+    }
+    return res.json({ status: 'consumed' });
+  }
+  return res.json({ status: 'pending', expiresAt: Number(row.expires_at) });
+});
+
+app.post('/api/admin/auth/verify-2fa', adminAuthLimiter, (req, res) => {
+  const { challengeId, code } = req.body || {};
+  const ip = getClientIp(req);
+  const cleanCode = String(code || '').trim().replace(/\D/g, '');
+  if (!challengeId || cleanCode.length !== 6) {
+    return res.status(400).json({ error: 'Challenge ID and valid 6-digit code are required.' });
+  }
+  const row = db
+    .prepare("SELECT * FROM security_challenges WHERE id = ? AND purpose = 'admin_two_way_auth'")
+    .get(String(challengeId)) as any;
+  if (!row || !isExclusiveAdminEmail(row.email)) {
+    return res.status(400).json({ error: 'Invalid or expired Admin Two-Way verification challenge.' });
+  }
+  let payload: any = {};
+  try { payload = JSON.parse(row.payload_json || '{}'); } catch {}
+
+  if (Date.now() > Number(row.expires_at) || row.consumed === 1) {
+    return res.status(400).json({ error: 'Verification code has expired or already been used.' });
+  }
+  if (Number(row.attempts || 0) >= 5) {
+    return res.status(429).json({ error: 'Too many wrong verification attempts. Request a new code.' });
+  }
+
+  const expectedHash = crypto.createHmac('sha256', SERVER_SECRETS.hmacSecret).update(`${challengeId}:${cleanCode}`).digest('hex');
+  if (!timingSafeCompare(expectedHash, row.answer_hash)) {
+    db.prepare('UPDATE security_challenges SET attempts = attempts + 1 WHERE id = ?').run(challengeId);
+    recordSecurityEvent('ADMIN_STAGE1_CODE_FAILED', 'high', ip, EXCLUSIVE_ADMIN_EMAIL, 'Incorrect admin 2FA code submitted');
+    return res.status(401).json({ error: 'Incorrect 6-digit verification code.' });
+  }
+
+  db.prepare('UPDATE security_challenges SET consumed = 1, payload_json = ? WHERE id = ?').run(
+    JSON.stringify({ ...payload, status: 'email_verified', verifiedVia: 'code', verifiedAt: Date.now() }),
+    challengeId
+  );
+
+  const stage1Token = jwt.sign(
+    {
+      scope: 'exclusive_admin_stage1',
+      userId: payload.userId,
+      email: EXCLUSIVE_ADMIN_EMAIL,
+      twoWayVerified: true,
+      challengeId
+    },
+    JWT_SECRET,
+    { expiresIn: '15m' }
+  );
+  setAdminStage1Cookie(req, res, stage1Token);
+  broadcastChallengeResolution(String(challengeId), String(payload.userId || 'usr-admin-joseph'), { decision: 'verified' });
+  logAudit(payload.userId || 'usr-admin-joseph', EXCLUSIVE_ADMIN_EMAIL, 'admin', 'ADMIN_STAGE1_CODE_VERIFIED', String(challengeId), 'Stage 1 two-way code confirmed; awaiting Stage 2 passkey');
+  recordSecurityEvent('ADMIN_STAGE1_VERIFIED', 'info', ip, EXCLUSIVE_ADMIN_EMAIL, 'Stage 1 email code verified; awaiting Stage 2 passkey');
+
+  return res.json({ ok: true, status: 'email_verified', challengeId, stage1Token });
+});
+
+function consumeAdminVerifyLink(rawToken: string, req: Request, res: Response): {
+  ok: boolean;
+  error?: string;
+  challengeId?: string;
+  stage1Token?: string;
+} {
+  const ip = getClientIp(req);
+  if (!/^[a-f0-9]{64}$/i.test(rawToken)) {
+    return { ok: false, error: 'Admin verification link token is invalid or malformed.' };
+  }
+  const candidateHash = hashAdminVerifyLinkToken(rawToken);
+  const linkRow = db
+    .prepare("SELECT * FROM security_challenges WHERE purpose = 'admin_email_verify_link' AND answer_hash = ? LIMIT 1")
+    .get(candidateHash) as any;
+
+  if (!linkRow) {
+    return { ok: false, error: 'Admin verification link is invalid or already used.' };
+  }
+  if (Number(linkRow.consumed) === 1 || Date.now() > Number(linkRow.expires_at)) {
+    db.prepare('UPDATE security_challenges SET consumed = 1 WHERE id = ?').run(linkRow.id);
+    return { ok: false, error: 'This admin verification link has expired or was already used.' };
+  }
+
+  const consumeRes = db.prepare('UPDATE security_challenges SET consumed = 1 WHERE id = ? AND consumed = 0').run(linkRow.id);
+  if (consumeRes.changes !== 1) {
+    return { ok: false, error: 'This admin verification link has already been consumed.' };
+  }
+
+  let payload: any = {};
+  try { payload = JSON.parse(linkRow.payload_json || '{}'); } catch {}
+  const challengeId = String(payload.challengeId || '');
+
+  if (challengeId) {
+    const chRow = db.prepare("SELECT * FROM security_challenges WHERE id = ? AND purpose = 'admin_two_way_auth'").get(challengeId) as any;
+    if (chRow) {
+      let chPayload: any = {};
+      try { chPayload = JSON.parse(chRow.payload_json || '{}'); } catch {}
+      db.prepare('UPDATE security_challenges SET payload_json = ? WHERE id = ?').run(
+        JSON.stringify({ ...chPayload, status: 'email_verified', verifiedVia: 'email_link', verifiedAt: Date.now() }),
+        challengeId
+      );
+      broadcastChallengeResolution(challengeId, String(chPayload.userId || payload.userId || 'usr-admin-joseph'), { decision: 'verified' });
+    }
+  }
+
+  const stage1Token = jwt.sign(
+    {
+      scope: 'exclusive_admin_stage1',
+      userId: payload.userId || 'usr-admin-joseph',
+      email: EXCLUSIVE_ADMIN_EMAIL,
+      twoWayVerified: true,
+      challengeId
+    },
+    JWT_SECRET,
+    { expiresIn: '15m' }
+  );
+  setAdminStage1Cookie(req, res, stage1Token);
+  logAudit(payload.userId || 'usr-admin-joseph', EXCLUSIVE_ADMIN_EMAIL, 'admin', 'ADMIN_STAGE1_LINK_CONFIRMED', challengeId || linkRow.id, 'Stage 1 two-way Gmail confirmation link tapped');
+  recordSecurityEvent('ADMIN_STAGE1_LINK_CONFIRMED', 'info', ip, EXCLUSIVE_ADMIN_EMAIL, 'Stage 1 Gmail confirmation link verified');
+  return { ok: true, challengeId, stage1Token };
+}
+
+app.post('/api/admin/auth/verify-link', adminAuthLimiter, (req, res) => {
+  const rawToken = String(req.body?.token || '').trim();
+  const result = consumeAdminVerifyLink(rawToken, req, res);
+  if (!result.ok) {
+    return res.status(400).json({ ok: false, error: result.error });
+  }
+  return res.json({
+    ok: true,
+    status: 'email_verified',
+    challengeId: result.challengeId,
+    stage1Token: result.stage1Token
+  });
+});
+
+app.get('/api/admin/auth/verify-link', adminAuthLimiter, (req, res) => {
+  const rawToken = String(req.query.token || '').trim();
+  const result = consumeAdminVerifyLink(rawToken, req, res);
+  const baseUrl = getRequestBaseUrl(req);
+  if (!result.ok) {
+    return res.status(400).send(`
+      <!doctype html><html><body style="font-family:Inter,Arial,sans-serif;background:#0f172a;color:#f8fafc;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:24px;">
+        <div style="max-width:460px;background:#1e293b;border:2px solid #dc2626;border-radius:16px;padding:28px;text-align:center;">
+          <h2 style="margin:0 0 10px;color:#fca5a5;">Admin Verification Link Invalid</h2>
+          <p style="font-size:14px;color:#cbd5e1;line-height:1.5;">${escapeEmailHtml(result.error)}</p>
+        </div>
+      </body></html>
+    `);
+  }
+  return res.send(`
+    <!doctype html><html><body style="font-family:Inter,Arial,sans-serif;background:#0f172a;color:#f8fafc;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:24px;">
+      <div style="max-width:480px;background:#1e293b;border:2px solid #10b981;border-radius:16px;padding:30px;text-align:center;">
+        <h2 style="margin:0 0 10px;color:#6ee7b7;">Step 1 Confirmed — Email Verified</h2>
+        <p style="font-size:14px;color:#cbd5e1;line-height:1.6;">
+          Your identity for <strong>${EXCLUSIVE_ADMIN_EMAIL}</strong> is confirmed.
+          Your awaiting Admin Console window will advance automatically to <strong>Step 2 (Passkey Verification)</strong>,
+          or click below to continue directly here.
+        </p>
+        <a href="${escapeEmailHtml(baseUrl)}/?openAdminStep2=1" style="display:inline-block;margin-top:16px;padding:12px 22px;background:#2563eb;color:#ffffff;text-decoration:none;font-weight:700;border-radius:10px;">
+          Continue to Step 2 Passkey Verification
+        </a>
+      </div>
+    </body></html>
+  `);
+});
+
+app.post('/api/admin/passkey/register-options', adminAuthLimiter, async (req: AuthedRequest, res) => {
+  try {
+    const stage1 = verifyAdminStage1Token(req);
+    const clearance = verifyAdminClearanceToken(req, req.user?.id);
+    if (!stage1.ok && !(clearance.ok && isExclusiveAdminEmail(req.user?.email))) {
+      return res.status(403).json({ error: 'Complete Stage 1 Two-Way Email Verification before registering an Admin Passkey.' });
+    }
+    const adminRow = db.prepare('SELECT id, email, display_name FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1').get(EXCLUSIVE_ADMIN_EMAIL) as any;
+    if (!adminRow) return res.status(404).json({ error: 'Exclusive admin account not found.' });
+
+    const existingCreds = db.prepare('SELECT credential_id, transports_json FROM webauthn_credentials WHERE user_id = ?').all(adminRow.id) as any[];
+    const ctx = getWebAuthnContext(req);
+    const options = await generateRegistrationOptions({
+      rpName: 'Doctorian Executive Admin Vault',
+      rpID: ctx.rpID,
+      userName: EXCLUSIVE_ADMIN_EMAIL,
+      userDisplayName: adminRow.display_name || 'Joseph Haxzy (Super Admin)',
+      userID: Buffer.from(adminRow.id, 'utf8'),
+      attestationType: 'none',
+      excludeCredentials: existingCreds.map((c) => {
+        let transports: any;
+        try { transports = c.transports_json ? JSON.parse(c.transports_json) : undefined; } catch {}
+        return { id: c.credential_id, transports };
+      }),
+      authenticatorSelection: {
+        residentKey: 'preferred',
+        userVerification: 'preferred'
+      }
+    });
+
+    const regChallengeId = `adm_wa_reg_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    db.prepare(`
+      INSERT INTO security_challenges (id, purpose, email, salt, answer_hash, difficulty, attempts, expires_at, consumed, ip, issued_at, payload_json)
+      VALUES (?, 'admin_webauthn_reg', ?, ?, ?, 0, 0, ?, 0, ?, ?, ?)
+    `).run(
+      regChallengeId,
+      EXCLUSIVE_ADMIN_EMAIL,
+      crypto.randomBytes(8).toString('hex'),
+      crypto.createHash('sha256').update(options.challenge).digest('hex'),
+      Date.now() + 5 * 60 * 1000,
+      getClientIp(req),
+      Date.now(),
+      JSON.stringify({ challenge: options.challenge, userId: adminRow.id, stage1ChallengeId: stage1.challengeId || clearance.challengeId || '' })
+    );
+
+    return res.json({ options, regChallengeId });
+  } catch (err: any) {
+    console.error('[Admin Passkey Reg Options Error]', err);
+    return res.status(500).json({ error: err?.message || 'Failed to generate WebAuthn registration options.' });
+  }
+});
+
+app.post('/api/admin/passkey/register-verify', adminAuthLimiter, async (req: AuthedRequest, res) => {
+  try {
+    const stage1 = verifyAdminStage1Token(req);
+    const clearance = verifyAdminClearanceToken(req, req.user?.id);
+    if (!stage1.ok && !(clearance.ok && isExclusiveAdminEmail(req.user?.email))) {
+      return res.status(403).json({ error: 'Stage 1 Two-Way Email Verification required.' });
+    }
+    const { regChallengeId, credential, deviceName = 'Admin Security Device' } = req.body || {};
+    if (!regChallengeId || !credential) {
+      return res.status(400).json({ error: 'Registration challenge ID and WebAuthn credential are required.' });
+    }
+    const chRow = db.prepare("SELECT * FROM security_challenges WHERE id = ? AND purpose = 'admin_webauthn_reg'").get(String(regChallengeId)) as any;
+    if (!chRow || Number(chRow.consumed) === 1 || Date.now() > Number(chRow.expires_at)) {
+      return res.status(400).json({ error: 'Passkey registration challenge expired or already used.' });
+    }
+    const consumeRes = db.prepare('UPDATE security_challenges SET consumed = 1 WHERE id = ? AND consumed = 0').run(chRow.id);
+    if (consumeRes.changes !== 1) {
+      return res.status(400).json({ error: 'Registration challenge already consumed.' });
+    }
+
+    let payload: any = {};
+    try { payload = JSON.parse(chRow.payload_json || '{}'); } catch {}
+    const ctx = getWebAuthnContext(req);
+    const verification = await verifyRegistrationResponse({
+      response: credential,
+      expectedChallenge: String(payload.challenge || ''),
+      expectedOrigin: ctx.expectedOrigins,
+      expectedRPID: ctx.expectedRPIDs,
+      requireUserVerification: false
+    });
+
+    if (!verification.verified || !verification.registrationInfo) {
+      return res.status(400).json({ error: 'Cryptographic FIDO2 passkey attestation failed.' });
+    }
+
+    const adminRow = db.prepare('SELECT * FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1').get(EXCLUSIVE_ADMIN_EMAIL) as any;
+    if (!adminRow) return res.status(404).json({ error: 'Exclusive admin account not found.' });
+
+    const regCred = verification.registrationInfo.credential;
+    const credRowId = `pk_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const transports = Array.isArray(credential?.response?.transports) ? credential.response.transports : regCred.transports || [];
+
+    db.prepare(`
+      INSERT INTO webauthn_credentials (id, user_id, credential_id, public_key, counter, transports_json, device_name)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      credRowId,
+      adminRow.id,
+      regCred.id,
+      Buffer.from(regCred.publicKey).toString('base64'),
+      Number(regCred.counter || 0),
+      JSON.stringify(transports),
+      String(deviceName || formatClientDeviceLabel(req)).slice(0, 80)
+    );
+
+    const session = mintExclusiveAdminSessionAndClearance(
+      req,
+      res,
+      adminRow,
+      String(payload.stage1ChallengeId || stage1.challengeId || regChallengeId),
+      'webauthn'
+    );
+    logAudit(adminRow.id, EXCLUSIVE_ADMIN_EMAIL, 'admin', 'ADMIN_PASSKEY_REGISTERED', credRowId, `Registered hardware passkey (${deviceName})`);
+    recordSecurityEvent('ADMIN_PASSKEY_REGISTERED', 'info', getClientIp(req), EXCLUSIVE_ADMIN_EMAIL, `FIDO2 passkey enrolled (${deviceName})`);
+
+    return res.json({
+      verified: true,
+      credentialId: regCred.id,
+      user: session.user,
+      token: session.authToken,
+      clearanceToken: session.clearanceToken
+    });
+  } catch (err: any) {
+    console.error('[Admin Passkey Reg Verify Error]', err);
+    return res.status(400).json({ error: err?.message || 'Failed to register WebAuthn passkey.' });
+  }
+});
+
+app.post('/api/admin/passkey/auth-options', adminAuthLimiter, async (req, res) => {
+  try {
+    const stage1 = verifyAdminStage1Token(req);
+    if (!stage1.ok) {
+      return res.status(403).json({ error: 'Complete Stage 1 Two-Way Email Verification before biometric passkey authentication.' });
+    }
+    const adminRow = db.prepare('SELECT id FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1').get(EXCLUSIVE_ADMIN_EMAIL) as any;
+    if (!adminRow) return res.status(404).json({ error: 'Exclusive admin account not found.' });
+
+    const creds = db.prepare('SELECT credential_id, transports_json FROM webauthn_credentials WHERE user_id = ?').all(adminRow.id) as any[];
+    if (creds.length === 0) {
+      return res.status(400).json({ error: 'No device passkey registered yet. Enroll your device passkey or verify with the Admin Master Passkey.' });
+    }
+    const ctx = getWebAuthnContext(req);
+    const options = await generateAuthenticationOptions({
+      rpID: ctx.rpID,
+      allowCredentials: creds.map((c) => {
+        let transports: any;
+        try { transports = c.transports_json ? JSON.parse(c.transports_json) : undefined; } catch {}
+        return { id: c.credential_id, transports };
+      }),
+      userVerification: 'preferred'
+    });
+
+    const authChallengeId = `adm_wa_auth_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    db.prepare(`
+      INSERT INTO security_challenges (id, purpose, email, salt, answer_hash, difficulty, attempts, expires_at, consumed, ip, issued_at, payload_json)
+      VALUES (?, 'admin_webauthn_auth', ?, ?, ?, 0, 0, ?, 0, ?, ?, ?)
+    `).run(
+      authChallengeId,
+      EXCLUSIVE_ADMIN_EMAIL,
+      crypto.randomBytes(8).toString('hex'),
+      crypto.createHash('sha256').update(options.challenge).digest('hex'),
+      Date.now() + 5 * 60 * 1000,
+      getClientIp(req),
+      Date.now(),
+      JSON.stringify({ challenge: options.challenge, userId: adminRow.id, stage1ChallengeId: stage1.challengeId || '' })
+    );
+
+    return res.json({ options, authChallengeId });
+  } catch (err: any) {
+    console.error('[Admin Passkey Auth Options Error]', err);
+    return res.status(500).json({ error: err?.message || 'Failed to generate WebAuthn assertion options.' });
+  }
+});
+
+app.post('/api/admin/passkey/auth-verify', adminAuthLimiter, async (req, res) => {
+  try {
+    const stage1 = verifyAdminStage1Token(req);
+    if (!stage1.ok) {
+      return res.status(403).json({ error: 'Complete Stage 1 Two-Way Email Verification before verifying passkey.' });
+    }
+    const { authChallengeId, credential } = req.body || {};
+    if (!authChallengeId || !credential?.id) {
+      return res.status(400).json({ error: 'Authentication challenge ID and WebAuthn assertion response are required.' });
+    }
+    const chRow = db.prepare("SELECT * FROM security_challenges WHERE id = ? AND purpose = 'admin_webauthn_auth'").get(String(authChallengeId)) as any;
+    if (!chRow || Number(chRow.consumed) === 1 || Date.now() > Number(chRow.expires_at)) {
+      return res.status(400).json({ error: 'Passkey challenge expired or already used.' });
+    }
+    const consumeRes = db.prepare('UPDATE security_challenges SET consumed = 1 WHERE id = ? AND consumed = 0').run(chRow.id);
+    if (consumeRes.changes !== 1) {
+      return res.status(400).json({ error: 'Passkey challenge already consumed.' });
+    }
+
+    let payload: any = {};
+    try { payload = JSON.parse(chRow.payload_json || '{}'); } catch {}
+    const adminRow = db.prepare('SELECT * FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1').get(EXCLUSIVE_ADMIN_EMAIL) as any;
+    if (!adminRow) return res.status(404).json({ error: 'Exclusive admin account not found.' });
+
+    const credRow = db.prepare('SELECT * FROM webauthn_credentials WHERE user_id = ? AND credential_id = ?').get(adminRow.id, String(credential.id)) as any;
+    if (!credRow) {
+      recordSecurityEvent('ADMIN_PASSKEY_UNKNOWN', 'high', getClientIp(req), EXCLUSIVE_ADMIN_EMAIL, 'Unknown WebAuthn credential submitted');
+      return res.status(403).json({ error: 'Unrecognized hardware passkey credential.' });
+    }
+
+    const ctx = getWebAuthnContext(req);
+    let transports: any;
+    try { transports = credRow.transports_json ? JSON.parse(credRow.transports_json) : undefined; } catch {}
+    const verification = await verifyAuthenticationResponse({
+      response: credential,
+      expectedChallenge: String(payload.challenge || ''),
+      expectedOrigin: ctx.expectedOrigins,
+      expectedRPID: ctx.expectedRPIDs,
+      credential: {
+        id: credRow.credential_id,
+        publicKey: new Uint8Array(Buffer.from(credRow.public_key, 'base64')),
+        counter: Number(credRow.counter || 0),
+        transports
+      },
+      requireUserVerification: false
+    });
+
+    if (!verification.verified) {
+      recordSecurityEvent('ADMIN_PASSKEY_FAILED', 'high', getClientIp(req), EXCLUSIVE_ADMIN_EMAIL, 'WebAuthn signature verification failed');
+      return res.status(403).json({ error: 'Passkey signature verification failed.' });
+    }
+
+    db.prepare('UPDATE webauthn_credentials SET counter = ?, last_used_at = CURRENT_TIMESTAMP WHERE id = ?').run(
+      Number(verification.authenticationInfo.newCounter || credRow.counter || 0),
+      credRow.id
+    );
+
+    const session = mintExclusiveAdminSessionAndClearance(
+      req,
+      res,
+      adminRow,
+      String(payload.stage1ChallengeId || stage1.challengeId || authChallengeId),
+      'webauthn'
+    );
+    logAudit(adminRow.id, EXCLUSIVE_ADMIN_EMAIL, 'admin', 'ADMIN_PASSKEY_UNLOCKED', credRow.id, 'Stage 2 WebAuthn passkey verified; Admin Console unlocked');
+    recordSecurityEvent('ADMIN_CLEARANCE_GRANTED', 'info', getClientIp(req), EXCLUSIVE_ADMIN_EMAIL, '2-Stage Admin Clearance granted via WebAuthn Passkey');
+
+    return res.json({
+      verified: true,
+      user: session.user,
+      token: session.authToken,
+      clearanceToken: session.clearanceToken
+    });
+  } catch (err: any) {
+    console.error('[Admin Passkey Auth Verify Error]', err);
+    return res.status(400).json({ error: err?.message || 'Passkey verification failed.' });
+  }
+});
+
+app.post('/api/admin/passkey/claim-master', adminAuthLimiter, (req, res) => {
+  const stage1 = verifyAdminStage1Token(req);
+  if (!stage1.ok) {
+    return res.status(403).json({ error: 'Complete Stage 1 Two-Way Email Verification before setting Admin Master Passkey.' });
+  }
+  const secretKey = String(req.body?.secretKey || '').trim();
+  const claimRes = claimPrivilegedPasskey('admin', secretKey, EXCLUSIVE_ADMIN_EMAIL);
+  if (!claimRes.ok) {
+    return res.status(400).json({ error: claimRes.error });
+  }
+  const adminRow = db.prepare('SELECT * FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1').get(EXCLUSIVE_ADMIN_EMAIL) as any;
+  if (!adminRow) return res.status(404).json({ error: 'Exclusive admin account not found.' });
+
+  const session = mintExclusiveAdminSessionAndClearance(req, res, adminRow, String(stage1.challengeId || ''), 'master_passkey');
+  logAudit(adminRow.id, EXCLUSIVE_ADMIN_EMAIL, 'admin', 'ADMIN_MASTER_PASSKEY_CLAIMED', 'system_secrets', 'Initialized & verified Admin Master Passkey');
+  recordSecurityEvent('ADMIN_CLEARANCE_GRANTED', 'info', getClientIp(req), EXCLUSIVE_ADMIN_EMAIL, 'Admin Master Passkey initialized and unlocked after Stage 1 Email verification');
+
+  return res.status(201).json({
+    verified: true,
+    user: session.user,
+    token: session.authToken,
+    clearanceToken: session.clearanceToken
+  });
+});
+
+app.post('/api/admin/passkey/master-verify', adminAuthLimiter, (req, res) => {
+  const stage1 = verifyAdminStage1Token(req);
+  if (!stage1.ok) {
+    return res.status(403).json({ error: 'Complete Stage 1 Two-Way Email Verification before submitting Admin Master Passkey.' });
+  }
+  const secretKey = String(req.body?.secretKey || '').trim();
+  if (!secretKey) {
+    return res.status(400).json({ error: 'Admin Master Passkey is required.' });
+  }
+  if (!verifyServerPrivilegedKey('admin', secretKey)) {
+    recordSecurityEvent('ADMIN_MASTER_PASSKEY_FAILED', 'high', getClientIp(req), EXCLUSIVE_ADMIN_EMAIL, 'Invalid Admin Master Passkey submitted in Stage 2');
+    return res.status(403).json({ error: 'Invalid Admin Master Passkey.' });
+  }
+  const adminRow = db.prepare('SELECT * FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1').get(EXCLUSIVE_ADMIN_EMAIL) as any;
+  if (!adminRow) return res.status(404).json({ error: 'Exclusive admin account not found.' });
+
+  const session = mintExclusiveAdminSessionAndClearance(req, res, adminRow, String(stage1.challengeId || ''), 'master_passkey');
+  logAudit(adminRow.id, EXCLUSIVE_ADMIN_EMAIL, 'admin', 'ADMIN_MASTER_PASSKEY_UNLOCKED', String(stage1.challengeId || ''), 'Stage 2 Master Passkey verified; Admin Console unlocked');
+  recordSecurityEvent('ADMIN_CLEARANCE_GRANTED', 'info', getClientIp(req), EXCLUSIVE_ADMIN_EMAIL, '2-Stage Admin Clearance granted via Admin Master Passkey');
+
+  return res.json({
+    verified: true,
+    user: session.user,
+    token: session.authToken,
+    clearanceToken: session.clearanceToken
+  });
+});
+
+app.delete('/api/admin/passkey/:id', requireExclusiveAdminClearance, (req: AuthedRequest, res) => {
+  const id = String(req.params.id || '').trim();
+  const result = db.prepare('DELETE FROM webauthn_credentials WHERE id = ? AND user_id = ?').run(id, req.user!.id);
+  if (result.changes === 0) {
+    return res.status(404).json({ error: 'Passkey device record not found.' });
+  }
+  logAudit(req.user!.id, EXCLUSIVE_ADMIN_EMAIL, 'admin', 'ADMIN_PASSKEY_REMOVED', id, 'Removed registered WebAuthn passkey device');
+  return res.json({ ok: true });
+});
+
+app.post('/api/admin/auth/lock', (req: AuthedRequest, res) => {
+  clearAdminAuthCookies(req, res);
+  if (req.user && isExclusiveAdminEmail(req.user.email)) {
+    logAudit(req.user.id, req.user.email, req.user.role, 'ADMIN_CONSOLE_LOCKED', 'admin_portal', 'Admin clearance cookies cleared manually');
+  }
+  return res.json({ ok: true, locked: true });
+});
+
+app.get('/api/admin/analytics', requireExclusiveAdminClearance, (_req: AuthedRequest, res) => {
+  recordTelemetrySample();
+
+  const days: Array<{ date: string; label: string; encounters: number; prescriptions: number; labs: number; audits: number; messages: number }> = [];
+  const dayMap = new Map<string, { encounters: number; prescriptions: number; labs: number; audits: number; messages: number }>();
+  for (let i = 6; i >= 0; i--) {
+    const d = new Date(Date.now() - i * 86_400_000);
+    const key = d.toISOString().slice(0, 10);
+    const label = d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+    const entry = { encounters: 0, prescriptions: 0, labs: 0, audits: 0, messages: 0 };
+    dayMap.set(key, entry);
+    days.push({ date: key, label, ...entry });
+  }
+
+  const accumulateTable = (sql: string, field: 'encounters' | 'prescriptions' | 'labs' | 'audits' | 'messages') => {
+    try {
+      const rows = db.prepare(sql).all() as Array<{ day: string; c: number }>;
+      for (const r of rows) {
+        const slot = days.find((d) => d.date === r.day);
+        if (slot) slot[field] = Number(r.c || 0);
+      }
+    } catch {}
+  };
+
+  accumulateTable("SELECT substr(created_at, 1, 10) AS day, COUNT(*) AS c FROM clinical_encounters WHERE created_at >= date('now', '-6 days') GROUP BY day", 'encounters');
+  accumulateTable("SELECT substr(created_at, 1, 10) AS day, COUNT(*) AS c FROM prescriptions WHERE created_at >= date('now', '-6 days') GROUP BY day", 'prescriptions');
+  accumulateTable("SELECT substr(created_at, 1, 10) AS day, COUNT(*) AS c FROM lab_results WHERE created_at >= date('now', '-6 days') GROUP BY day", 'labs');
+  accumulateTable("SELECT substr(created_at, 1, 10) AS day, COUNT(*) AS c FROM audit_logs WHERE created_at >= date('now', '-6 days') GROUP BY day", 'audits');
+  accumulateTable("SELECT substr(created_at, 1, 10) AS day, COUNT(*) AS c FROM neural_messages WHERE created_at >= date('now', '-6 days') GROUP BY day", 'messages');
+
+  const roleDistribution = db
+    .prepare("SELECT role AS name, COUNT(*) AS count FROM users GROUP BY role ORDER BY count DESC")
+    .all() as Array<{ name: string; count: number }>;
+
+  const statusDistribution = db
+    .prepare("SELECT status AS name, COUNT(*) AS count FROM users GROUP BY status ORDER BY count DESC")
+    .all() as Array<{ name: string; count: number }>;
+
+  const labInterpretations = db
+    .prepare("SELECT COALESCE(interpretation, 'Normal') AS name, COUNT(*) AS count FROM lab_results GROUP BY interpretation ORDER BY count DESC")
+    .all() as Array<{ name: string; count: number }>;
+
+  const bedOccupancy = db
+    .prepare("SELECT COALESCE(status, 'Available') AS name, COUNT(*) AS count FROM hospital_beds GROUP BY status ORDER BY count DESC")
+    .all() as Array<{ name: string; count: number }>;
+
+  const securitySeverity = db
+    .prepare("SELECT COALESCE(severity, 'info') AS name, COUNT(*) AS count FROM security_events GROUP BY severity ORDER BY count DESC")
+    .all() as Array<{ name: string; count: number }>;
+
+  let revenueRow: { totalRevenueUgx: number; transactionCount: number } = { totalRevenueUgx: 0, transactionCount: 0 };
+  try {
+    revenueRow = (db
+      .prepare("SELECT COALESCE(SUM(amount_ugx), 0) AS totalRevenueUgx, COUNT(*) AS transactionCount FROM billing_transactions WHERE status = 'completed'")
+      .get() as any) || revenueRow;
+  } catch {}
+
+  let pharmacyOrdersCount = 0;
+  try {
+    pharmacyOrdersCount = (db.prepare('SELECT COUNT(*) AS c FROM pharmacy_orders').get() as { c: number }).c;
+  } catch {}
+
+  let smsDispatchesCount = 0;
+  try {
+    smsDispatchesCount = (db.prepare('SELECT COUNT(*) AS c FROM sms_dispatches').get() as { c: number }).c;
+  } catch {}
+
+  let appointmentsCompleted = 0;
+  try {
+    appointmentsCompleted = (db.prepare("SELECT COUNT(*) AS c FROM appointments WHERE status = 'Completed'").get() as { c: number }).c;
+  } catch {}
+
+  const chainIntegrity = verifySecurityChain();
+
+  return res.json({
+    generatedAt: new Date().toISOString(),
+    dailyActivity: days,
+    roleDistribution,
+    statusDistribution,
+    labInterpretations,
+    bedOccupancy,
+    securitySeverity,
+    telemetryHistory: [...telemetryHistory],
+    chainIntegrity,
+    revenueSummary: {
+      totalRevenueUgx: Number(revenueRow.totalRevenueUgx || 0),
+      transactionCount: Number(revenueRow.transactionCount || 0),
+      pharmacyOrdersCount,
+      smsDispatchesCount,
+      appointmentsCompleted
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// HOSPITAL ADMIN & AUDIT ROUTES (STRICTLY EXCLUSIVE TO JOSEPHHAXZY@GMAIL.COM + 2-STAGE CLEARANCE)
+// ---------------------------------------------------------------------------
+app.get('/api/admin/overview', requireExclusiveAdminClearance, (_req, res) => {
   const t0 = performance.now();
   const patients = (db.prepare('SELECT COUNT(*) as c FROM patients').get() as { c: number }).c;
   const prescriptions = (db.prepare('SELECT COUNT(*) as c FROM prescriptions').get() as { c: number }).c;
@@ -9188,7 +10221,7 @@ app.get('/api/admin/overview', requireRoles(['admin']), (_req, res) => {
   });
 });
 
-app.get('/api/admin/users', requireRoles(['admin']), (req: AuthedRequest, res) => {
+app.get('/api/admin/users', requireExclusiveAdminClearance, (req: AuthedRequest, res) => {
   const page = Math.max(1, Number(req.query.page) || 1);
   const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 25));
   const search = String(req.query.search || '').trim().toLowerCase();
@@ -9289,7 +10322,7 @@ app.get('/api/admin/users', requireRoles(['admin']), (req: AuthedRequest, res) =
   });
 });
 
-app.get('/api/admin/security-alerts', requireRoles(['admin']), (_req, res) => {
+app.get('/api/admin/security-alerts', requireExclusiveAdminClearance, (_req, res) => {
   const alerts = db
     .prepare("SELECT * FROM neural_messages WHERE channel = 'security_alerts' ORDER BY created_at DESC LIMIT 100")
     .all();
@@ -9303,14 +10336,14 @@ app.get('/api/admin/security-alerts', requireRoles(['admin']), (_req, res) => {
   });
 });
 
-app.get('/api/admin/pending-clinicians', requireRoles(['admin']), (_req, res) => {
+app.get('/api/admin/pending-clinicians', requireExclusiveAdminClearance, (_req, res) => {
   const pending = db
     .prepare("SELECT id, email, display_name, role, specialty, facility, phone, license_number, status, created_at FROM users WHERE status = 'pending_verification' ORDER BY created_at DESC")
     .all();
   res.json({ pending });
 });
 
-app.post('/api/admin/users/:id/verify-clinician', requireRoles(['admin']), (req: AuthedRequest, res) => {
+app.post('/api/admin/users/:id/verify-clinician', requireExclusiveAdminClearance, (req: AuthedRequest, res) => {
   const { id } = req.params;
   const { approve = true } = req.body || {};
   const target = db.prepare('SELECT id, email, role FROM users WHERE id = ?').get(id) as any;
@@ -9330,9 +10363,14 @@ app.post('/api/admin/users/:id/verify-clinician', requireRoles(['admin']), (req:
   res.json({ user: db.prepare('SELECT id, email, display_name, role, status, license_verified FROM users WHERE id = ?').get(id) });
 });
 
-app.patch('/api/admin/users/:id', requireRoles(['admin']), (req: AuthedRequest, res) => {
+app.patch('/api/admin/users/:id', requireExclusiveAdminClearance, (req: AuthedRequest, res) => {
   const { id } = req.params;
   const { role, status } = req.body || {};
+  const target = db.prepare('SELECT id, email FROM users WHERE id = ?').get(id) as any;
+  if (!target) return res.status(404).json({ error: 'User account not found.' });
+  if (isExclusiveAdminEmail(target.email) && ((role && role !== 'admin') || (status && status !== 'active'))) {
+    return res.status(403).json({ error: `Exclusive Root Admin ${EXCLUSIVE_ADMIN_EMAIL} cannot be demoted or suspended.` });
+  }
   if (role && ['patient', 'doctor', 'nurse', 'admin'].includes(role)) {
     db.prepare('UPDATE users SET role = ? WHERE id = ?').run(role, id);
   }
@@ -9346,11 +10384,14 @@ app.patch('/api/admin/users/:id', requireRoles(['admin']), (req: AuthedRequest, 
   res.json({ user: db.prepare('SELECT id, email, display_name, role, specialty, facility, status, license_verified FROM users WHERE id = ?').get(id) });
 });
 
-app.patch('/api/admin/users/:id/update', requireRoles(['admin']), (req: AuthedRequest, res) => {
+app.patch('/api/admin/users/:id/update', requireExclusiveAdminClearance, (req: AuthedRequest, res) => {
   const { id } = req.params;
   const { role, status, displayName, facility, specialty, phone, licenseNumber } = req.body || {};
   const target = db.prepare('SELECT id, email FROM users WHERE id = ?').get(id) as any;
   if (!target) return res.status(404).json({ error: 'User account not found.' });
+  if (isExclusiveAdminEmail(target.email) && ((role && role !== 'admin') || (status && status !== 'active'))) {
+    return res.status(403).json({ error: `Exclusive Root Admin ${EXCLUSIVE_ADMIN_EMAIL} cannot be demoted or suspended.` });
+  }
 
   const allowedRoles = ['patient', 'doctor', 'nurse', 'laboratory', 'pharmacist', 'hospital_admin', 'admin'];
   if (role && allowedRoles.includes(String(role))) {
@@ -9384,12 +10425,12 @@ app.patch('/api/admin/users/:id/update', requireRoles(['admin']), (req: AuthedRe
   });
 });
 
-app.get('/api/admin/audit-logs', requireRoles(['admin']), (_req, res) => {
+app.get('/api/admin/audit-logs', requireExclusiveAdminClearance, (_req, res) => {
   const logs = db.prepare('SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 80').all();
   res.json({ logs });
 });
 
-app.post('/api/admin/users', requireRoles(['admin']), (req: AuthedRequest, res) => {
+app.post('/api/admin/users', requireExclusiveAdminClearance, (req: AuthedRequest, res) => {
   const {
     email,
     displayName,
@@ -9449,7 +10490,7 @@ app.post('/api/admin/users', requireRoles(['admin']), (req: AuthedRequest, res) 
   res.status(201).json({ success: true, id, user: created });
 });
 
-app.patch('/api/admin/users/:id/role', requireRoles(['admin']), (req: AuthedRequest, res) => {
+app.patch('/api/admin/users/:id/role', requireExclusiveAdminClearance, (req: AuthedRequest, res) => {
   const { id } = req.params;
   const role = String(req.body?.role || '');
   const allowedRoles = ['patient', 'doctor', 'nurse', 'laboratory', 'pharmacist', 'hospital_admin', 'admin'];
@@ -9458,12 +10499,15 @@ app.patch('/api/admin/users/:id/role', requireRoles(['admin']), (req: AuthedRequ
   }
   const target = db.prepare('SELECT id, email FROM users WHERE id = ?').get(id) as any;
   if (!target) return res.status(404).json({ error: 'User account not found.' });
+  if (isExclusiveAdminEmail(target.email) && role !== 'admin') {
+    return res.status(403).json({ error: `Exclusive Root Admin ${EXCLUSIVE_ADMIN_EMAIL} cannot change role away from admin.` });
+  }
   db.prepare('UPDATE users SET role = ? WHERE id = ?').run(role, id);
   logAudit(req.user!.id, req.user!.email, req.user!.role, 'ADMIN_ROLE_UPDATED', id, `Set role=${role} for ${target.email}`);
   res.json({ success: true });
 });
 
-app.patch('/api/admin/users/:id/status', requireRoles(['admin']), (req: AuthedRequest, res) => {
+app.patch('/api/admin/users/:id/status', requireExclusiveAdminClearance, (req: AuthedRequest, res) => {
   const { id } = req.params;
   const status = String(req.body?.status || '');
   if (!['active', 'suspended', 'pending_verification'].includes(status)) {
@@ -9471,6 +10515,9 @@ app.patch('/api/admin/users/:id/status', requireRoles(['admin']), (req: AuthedRe
   }
   const target = db.prepare('SELECT id, email FROM users WHERE id = ?').get(id) as any;
   if (!target) return res.status(404).json({ error: 'User account not found.' });
+  if (isExclusiveAdminEmail(target.email) && status !== 'active') {
+    return res.status(403).json({ error: `Exclusive Root Admin ${EXCLUSIVE_ADMIN_EMAIL} cannot be suspended.` });
+  }
   db.prepare('UPDATE users SET status = ? WHERE id = ?').run(status, id);
   if (status === 'suspended') {
     revokeAllUserSessions(id);
@@ -9479,7 +10526,7 @@ app.patch('/api/admin/users/:id/status', requireRoles(['admin']), (req: AuthedRe
   res.json({ success: true });
 });
 
-app.post('/api/admin/users/:id/revoke', requireRoles(['admin']), (req: AuthedRequest, res) => {
+app.post('/api/admin/users/:id/revoke', requireExclusiveAdminClearance, (req: AuthedRequest, res) => {
   const { id } = req.params;
   const target = db.prepare('SELECT id, email FROM users WHERE id = ?').get(id) as any;
   if (!target) return res.status(404).json({ error: 'User account not found.' });
@@ -9489,13 +10536,16 @@ app.post('/api/admin/users/:id/revoke', requireRoles(['admin']), (req: AuthedReq
   res.json({ success: true });
 });
 
-app.delete('/api/admin/users/:id', requireRoles(['admin']), (req: AuthedRequest, res) => {
+app.delete('/api/admin/users/:id', requireExclusiveAdminClearance, (req: AuthedRequest, res) => {
   const { id } = req.params;
   if (id === req.user!.id) {
     return res.status(400).json({ error: 'Administrators cannot delete their own currently signed-in account.' });
   }
   const target = db.prepare('SELECT id, email FROM users WHERE id = ?').get(id) as any;
   if (!target) return res.status(404).json({ error: 'User account not found.' });
+  if (isExclusiveAdminEmail(target.email)) {
+    return res.status(403).json({ error: `Exclusive Root Admin ${EXCLUSIVE_ADMIN_EMAIL} is protected from deletion.` });
+  }
   revokeAllUserSessions(id);
   db.prepare('DELETE FROM users WHERE id = ?').run(id);
   logAudit(req.user!.id, req.user!.email, req.user!.role, 'ADMIN_USER_DELETED', id, `Deleted account ${target.email}`);
@@ -9747,7 +10797,7 @@ app.post('/api/ai-model-manager/translations/:id/review', requireAuth, requireRo
   res.json({ ok: true, id, safetyStatus: decision, reviewedBy: reviewer });
 });
 
-app.get('/api/admin/connections-summary', requireRoles(['admin']), (_req: AuthedRequest, res) => {
+app.get('/api/admin/connections-summary', requireExclusiveAdminClearance, (_req: AuthedRequest, res) => {
   const t0 = performance.now();
   db.prepare('SELECT 1').get();
   const dbPingMs = Math.max(0.1, Number((performance.now() - t0).toFixed(2)));
@@ -9823,7 +10873,7 @@ app.get('/api/admin/connections-summary', requireRoles(['admin']), (_req: Authed
   });
 });
 
-app.post('/api/admin/system-control', requireRoles(['admin']), (req: AuthedRequest, res) => {
+app.post('/api/admin/system-control', requireExclusiveAdminClearance, (req: AuthedRequest, res) => {
   const action = String(req.body?.action || '').trim();
   const allowedActions = ['backup', 'optimize', 'integrity_check', 'prune_sessions', 'refresh_telemetry'];
   if (!allowedActions.includes(action)) {
@@ -9913,7 +10963,7 @@ app.post('/api/admin/system-control', requireRoles(['admin']), (req: AuthedReque
   });
 });
 
-app.post('/api/admin/broadcast', requireRoles(['admin']), (req: AuthedRequest, res) => {
+app.post('/api/admin/broadcast', requireExclusiveAdminClearance, (req: AuthedRequest, res) => {
   const subject = String(req.body?.subject || '').trim().slice(0, 120);
   const content = String(req.body?.content || '').trim().slice(0, 1000);
   const priorityRaw = String(req.body?.priority || 'urgent');
@@ -9958,7 +11008,7 @@ app.post('/api/admin/broadcast', requireRoles(['admin']), (req: AuthedRequest, r
 });
 
 // Real-time Server-Sent Events (SSE) Streaming Diagnostic Check for Admin Verification
-app.get('/api/admin/stream-check', requireRoles(['admin']), async (req: AuthedRequest, res) => {
+app.get('/api/admin/stream-check', requireExclusiveAdminClearance, async (req: AuthedRequest, res) => {
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
   res.setHeader('Connection', 'keep-alive');
@@ -12345,6 +13395,15 @@ app.post('/api/gsm/incoming-sms', async (req: AuthedRequest, res) => {
       charCount: smsPayload.length
     },
     atLogs: gsmModemState.logs.slice(-30)
+  });
+});
+
+// Ensure unknown /api/* routes return JSON 404 instead of the SPA HTML shell
+app.use('/api', (req, res) => {
+  res.status(404).json({
+    error: 'API route not found',
+    method: req.method,
+    path: req.originalUrl
   });
 });
 

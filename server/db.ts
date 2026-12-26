@@ -688,9 +688,21 @@ export function initDatabase() {
   ensureHospitalBeds('gulu-regional');
   ensureHospitalBeds('mbarara-regional');
 
-  // Create hot-path SQLite indexes idempotently for instant reads
+  // Create persistent FIDO2 / WebAuthn device passkey credential table and hot-path SQLite indexes
   try {
     db.exec(`
+      CREATE TABLE IF NOT EXISTS webauthn_credentials (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        credential_id TEXT UNIQUE NOT NULL,
+        public_key TEXT NOT NULL,
+        counter INTEGER NOT NULL DEFAULT 0,
+        transports_json TEXT,
+        device_name TEXT,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        last_used_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_webauthn_user ON webauthn_credentials(user_id);
       CREATE INDEX IF NOT EXISTS idx_users_role_status ON users(role, status);
       CREATE INDEX IF NOT EXISTS idx_patients_user_id ON patients(user_id);
       CREATE INDEX IF NOT EXISTS idx_patients_updated ON patients(updated_at DESC);

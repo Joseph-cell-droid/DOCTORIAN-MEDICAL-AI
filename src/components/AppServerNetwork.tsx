@@ -92,6 +92,7 @@ import { ChatMessageList } from './chat/ChatMessageList';
 import { ChatComposer } from './chat/ChatComposer';
 import { ChatDetailsDrawer } from './chat/ChatDetailsDrawer';
 import { ChatModals } from './chat/ChatModals';
+import { WhatsAppChatCallModal } from './chat/WhatsAppChatCallModal';
 
 interface AppServerNetworkProps {
   currentUser: User | null;
@@ -258,12 +259,26 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [activeMessageActionsId, setActiveMessageActionsId] = useState<string | null>(null);
   const [typingBanner, setTypingBanner] = useState<{
+    senderId?: string;
     senderName: string;
     channel: string;
     targetUserId?: string | null;
     ts: number;
   } | null>(null);
   const lastTypingEmitRef = useRef<number>(0);
+
+  // Dedicated WhatsApp Chat Voice / Video Call Modal State
+  const [chatCallSession, setChatCallSession] = useState<{
+    open: boolean;
+    mode: 'voice' | 'video';
+    roomId: string;
+    peerId?: string;
+    peerName: string;
+    peerSubtitle?: string;
+    peerAvatar?: string;
+    isGroup?: boolean;
+    isIncomingAccept?: boolean;
+  } | null>(null);
 
   // Reactions, Pinned Message, Starred Filter, Polls, Dictation
   const [reactionsMap, setReactionsMap] = useState<Record<string, Record<string, string[]>>>(() => loadMessageReactions());
@@ -598,6 +613,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
       }
       if (detail.senderId === myLocalId) return;
       setTypingBanner({
+        senderId: detail.senderId || undefined,
         senderName: detail.senderName || 'Participant',
         channel: detail.channel || 'direct',
         targetUserId: detail.targetUserId || null,
@@ -665,6 +681,31 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
     const t = window.setTimeout(() => setTypingBanner(null), 3200);
     return () => window.clearTimeout(t);
   }, [typingBanner]);
+
+  useEffect(() => {
+    const acceptFromDetail = (detail: any) => {
+      if (!detail?.roomId) return;
+      setChatCallSession({
+        open: true,
+        mode: detail.mode === 'video' ? 'video' : 'voice',
+        roomId: detail.roomId,
+        peerId: detail.peerId,
+        peerName: detail.peerName || 'WhatsApp Call',
+        peerSubtitle: detail.mode === 'video' ? 'WhatsApp Video Call' : 'WhatsApp Voice Call',
+        peerAvatar: detail.peerAvatar,
+        isGroup: Boolean(detail.isGroup),
+        isIncomingAccept: true
+      });
+    };
+    const pending = (window as any).__pendingWaChatCall;
+    if (pending?.roomId) {
+      delete (window as any).__pendingWaChatCall;
+      acceptFromDetail(pending);
+    }
+    const onAcceptIncomingChatCall = (ev: any) => acceptFromDetail(ev?.detail);
+    window.addEventListener('doctorian-chat-accept-call', onAcceptIncomingChatCall);
+    return () => window.removeEventListener('doctorian-chat-accept-call', onAcceptIncomingChatCall);
+  }, []);
 
   const currentThreadKey = selectedPeerId ? resolveThreadKeyForPeerOrRoom(selectedPeerId, myLocalId) : '';
 
@@ -1646,38 +1687,51 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
     );
   });
 
-  const triggerCallEvent = (eventName: 'doctorian-open-voice-call' | 'doctorian-open-video-call', label: string) => {
-    const roomCode = `ROOM-${selectedPeerId.replace(/[^A-Z0-9]/gi, '').slice(0, 6).toUpperCase()}`;
+  const openWhatsAppChatCall = (mode: 'voice' | 'video') => {
+    if (!selectedRoom && !selectedPeer) return;
+    const roomSuffix = selectedPeerId.replace(/[^A-Z0-9]/gi, '').slice(0, 8).toUpperCase() || 'CALL';
+    const roomCode = `WACHAT-${roomSuffix}`;
     const peerName = selectedRoom ? selectedRoom.name : selectedPeer?.displayName || 'Contact';
-    const peerSubtitle = selectedRoom ? `${onlineUserIds.length || 1} active in group` : selectedPeer?.role || label;
+    const peerSubtitle = selectedRoom
+      ? `${onlineUserIds.length || 1} active in group`
+      : selectedPeer?.role || (mode === 'video' ? 'Video Call' : 'Voice Call');
     const peerAvatar = !selectedRoom && selectedPeer?.photoURL ? selectedPeer.photoURL : undefined;
-    window.dispatchEvent(
-      new CustomEvent(eventName, {
-        detail: {
-          roomId: roomCode,
-          peerName,
-          peerSubtitle,
-          peerAvatar,
-          isGroup: Boolean(selectedRoom)
-        }
-      })
-    );
+    setChatCallSession({
+      open: true,
+      mode,
+      roomId: roomCode,
+      peerId: selectedRoom ? undefined : selectedPeer?.id,
+      peerName,
+      peerSubtitle,
+      peerAvatar,
+      isGroup: Boolean(selectedRoom),
+      isIncomingAccept: false
+    });
   };
 
+  const typingThreadKeys = useMemo(() => {
+    if (!typingBanner) return [];
+    if (typingBanner.channel === 'direct') {
+      const peerOrId = typingBanner.senderId || selectedPeerId;
+      return peerOrId ? [resolveThreadKeyForPeerOrRoom(peerOrId, myLocalId)] : [];
+    }
+    return [resolveThreadKeyForPeerOrRoom(`room:${typingBanner.channel}`, myLocalId)];
+  }, [typingBanner, selectedPeerId, myLocalId]);
+
   return (
-    <div className="w-full min-h-[calc(100dvh-124px)] font-sans flex flex-col">
-      <div className="w-full max-w-[1600px] mx-auto px-0 sm:px-4 py-0 sm:py-3 flex-1 flex flex-col gap-2">
+    <div className="w-full min-h-[calc(100dvh-124px)] font-sans flex flex-col bg-[#eae6df] dark:bg-[#0b141a]">
+      <div className="w-full max-w-[1600px] mx-auto px-0 sm:px-3 py-0 sm:py-2.5 flex-1 flex flex-col gap-2">
         {isGuestOrLoggedOut && (
-          <div className="mx-2 sm:mx-0 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800/60 px-3.5 py-2 flex items-center justify-between gap-2 text-xs">
+          <div className="mx-2 sm:mx-0 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800/60 px-3.5 py-2 flex items-center justify-between gap-2 text-xs">
             <span className="text-amber-900 dark:text-amber-200 flex items-center gap-2">
               <Lock size={14} className="shrink-0" />
-              <span>Sign in to sync your address, interests, and direct messages.</span>
+              <span>Sign in to sync your WhatsApp chats, contacts, and calls.</span>
             </span>
             {onNavigate && (
               <button
                 type="button"
                 onClick={() => onNavigate('auth')}
-                className="px-3 py-1 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-semibold cursor-pointer whitespace-nowrap"
+                className="px-3.5 py-1.5 rounded-full bg-[#008069] hover:bg-[#017561] text-white font-semibold cursor-pointer whitespace-nowrap"
               >
                 Sign In
               </button>
@@ -1685,13 +1739,15 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
           </div>
         )}
 
-        {/* MODERN 3-PANE MESSAGING WORKSTATION */}
-        <div className="flex-1 flex min-w-0 min-h-[580px] lg:h-[calc(100dvh-136px)] sm:rounded-2xl overflow-hidden border-y sm:border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#0F1629] shadow-sm">
-          {/* LEFT PANE: SIDEBAR */}
+        {/* WHATSAPP WEB 3-PANE DESKTOP / MOBILE WORKSTATION */}
+        <div className="flex-1 flex min-w-0 min-h-[600px] lg:h-[calc(100dvh-132px)] sm:rounded-xl overflow-hidden border-y sm:border border-[#d1d7db] dark:border-[#222e35] bg-white dark:bg-[#111b21] shadow-md">
+          {/* LEFT PANE: WHATSAPP CHATS LIST */}
           <ChatSidebar
             mobileThreadOpen={mobileThreadOpen}
             isGuestOrLoggedOut={isGuestOrLoggedOut}
             myLocalId={myLocalId}
+            myDisplayName={currentUser?.displayName}
+            myPhotoURL={(currentUser as any)?.photoURL}
             myAddress={myAddress}
             myInterests={myInterests}
             selectedPeerId={selectedPeerId}
@@ -1711,6 +1767,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
             summary={summary}
             wsConnected={wsConnected}
             connectedP2PCount={connectedP2PCount}
+            typingThreadKeys={typingThreadKeys}
             onSelectThread={(id, tKey) => {
               setSelectedPeerId(id);
               markThreadAsRead(tKey);
@@ -1727,9 +1784,9 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
             }}
           />
 
-          {/* CENTER PANE: ACTIVE CONVERSATION */}
+          {/* CENTER PANE: ACTIVE WHATSAPP CHAT */}
           <section
-            className={`flex-1 flex flex-col relative min-w-0 min-h-0 bg-[#F8FAFC] dark:bg-[#090E1A] ${
+            className={`flex-1 flex flex-col relative min-w-0 min-h-0 bg-[#efeae2] dark:bg-[#0b141a] ${
               !mobileThreadOpen ? 'hidden lg:flex' : 'flex'
             }`}
           >
@@ -1757,8 +1814,8 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                   onMobileBack={() => setMobileThreadOpen(false)}
                   onToggleInspector={() => setInspectorOpen((v) => !v)}
                   onToggleAudienceBar={() => setAudienceBarOpen((v) => !v)}
-                  onVoiceCall={() => triggerCallEvent('doctorian-open-voice-call', 'Voice Call')}
-                  onVideoCall={() => triggerCallEvent('doctorian-open-video-call', 'Video Call')}
+                  onVoiceCall={() => openWhatsAppChatCall('voice')}
+                  onVideoCall={() => openWhatsAppChatCall('video')}
                   onSummarizeThread={() => void handleSummarizeThread()}
                   onPrivateAlarm={() => void handlePrivateDoctorMentorEscalation()}
                   onToggleThreadSearch={() => {
@@ -1784,10 +1841,10 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
 
                 {/* Collapsible Address & Interest Delivery Bar */}
                 {selectedRoom && audienceBarOpen && !isGuestOrLoggedOut && (
-                  <div className="relative z-20 px-4 py-3 bg-white dark:bg-[#0F1629] border-b border-slate-200 dark:border-slate-800 space-y-2.5 text-xs shrink-0">
+                  <div className="relative z-20 px-4 py-3 bg-[#f0f2f5] dark:bg-[#202c33] border-b border-[#e9edef] dark:border-[#2a3942] space-y-2.5 text-xs shrink-0">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
-                        <MapPin size={14} className="text-[#2563EB]" />
+                      <span className="font-bold text-[#111b21] dark:text-[#e9edef] flex items-center gap-1.5">
+                        <MapPin size={14} className="text-[#00a884]" />
                         <span>Deliver by Address &amp; Interest</span>
                       </span>
                       <div className="flex flex-wrap items-center gap-1">
@@ -1801,10 +1858,10 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                             key={m.id}
                             type="button"
                             onClick={() => setAudienceMode(m.id)}
-                            className={`px-2.5 py-1 rounded-lg font-semibold cursor-pointer ${
+                            className={`px-2.5 py-1 rounded-full font-semibold cursor-pointer ${
                               audienceMode === m.id
-                                ? 'bg-[#2563EB] text-white'
-                                : 'bg-slate-100 dark:bg-[#162036] text-slate-600 dark:text-slate-300'
+                                ? 'bg-[#008069] text-white'
+                                : 'bg-white dark:bg-[#2a3942] text-[#54656f] dark:text-[#aebac1]'
                             }`}
                           >
                             {m.label}
@@ -1817,7 +1874,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
                         {(audienceMode === 'address_match' || audienceMode === 'address_and_interest') && (
                           <div>
-                            <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                            <label className="block text-[11px] text-[#667781] dark:text-[#8696a0] mb-1">
                               Target Address / District
                             </label>
                             <input
@@ -1825,13 +1882,13 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                               value={targetAddress}
                               onChange={(e) => setTargetAddress(e.target.value)}
                               placeholder="e.g. Kampala, Gulu, Mbale"
-                              className="w-full px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-[#162036] text-xs text-slate-900 dark:text-slate-100 focus:outline-none"
+                              className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-[#2a3942] text-xs text-[#111b21] dark:text-[#e9edef] focus:outline-none"
                             />
                           </div>
                         )}
                         {(audienceMode === 'interest_match' || audienceMode === 'address_and_interest') && (
                           <div>
-                            <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                            <label className="block text-[11px] text-[#667781] dark:text-[#8696a0] mb-1">
                               Interest Tags ({targetInterests.length} active)
                             </label>
                             <div className="flex gap-1.5">
@@ -1847,7 +1904,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                                   }
                                 }}
                                 placeholder="Add interest & press Enter"
-                                className="flex-1 px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-[#162036] text-xs text-slate-900 dark:text-slate-100 focus:outline-none"
+                                className="flex-1 px-3 py-1.5 rounded-lg bg-white dark:bg-[#2a3942] text-xs text-[#111b21] dark:text-[#e9edef] focus:outline-none"
                               />
                               <button
                                 type="button"
@@ -1857,7 +1914,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                                     setCustomInterestInput('');
                                   }
                                 }}
-                                className="px-2.5 py-1.5 rounded-lg bg-[#2563EB] text-white font-semibold cursor-pointer"
+                                className="px-2.5 py-1.5 rounded-lg bg-[#008069] text-white font-semibold cursor-pointer"
                               >
                                 Add
                               </button>
@@ -1873,10 +1930,10 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                                   key={tag}
                                   type="button"
                                   onClick={() => toggleTargetInterest(tag, targetInterests, setTargetInterests)}
-                                  className={`px-2.5 py-0.5 rounded-md text-[11px] cursor-pointer ${
+                                  className={`px-2.5 py-0.5 rounded-full text-[11px] cursor-pointer ${
                                     active
-                                      ? 'bg-[#EFF6FF] dark:bg-[#2563EB]/25 text-[#2563EB] dark:text-blue-300 font-semibold'
-                                      : 'bg-slate-100 dark:bg-[#162036] text-slate-600 dark:text-slate-400'
+                                      ? 'bg-[#d9fdd3] dark:bg-[#005c4b] text-[#008069] dark:text-[#25d366] font-semibold'
+                                      : 'bg-white dark:bg-[#2a3942] text-[#54656f] dark:text-[#aebac1]'
                                   }`}
                                 >
                                   {tag}
@@ -1885,7 +1942,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                             })}
                           </div>
                         )}
-                        <div className="sm:col-span-2 text-[11px] text-[#2563EB] dark:text-blue-400 font-semibold">
+                        <div className="sm:col-span-2 text-[11px] text-[#008069] dark:text-[#00a884] font-semibold">
                           Will reach {audiencePreview.matchedCount} registered user(s)
                           {audiencePreview.recipients.length > 0 &&
                             ` (${audiencePreview.recipients
@@ -1900,18 +1957,18 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
 
                 {/* In-Chat Search Bar */}
                 {threadSearchOpen && (
-                  <div className="relative z-10 px-4 py-2 bg-white dark:bg-[#0F1629] border-b border-slate-200 dark:border-slate-800 flex items-center gap-2 shrink-0">
-                    <Search size={14} className="text-slate-400 shrink-0" />
+                  <div className="relative z-10 px-4 py-2 bg-[#f0f2f5] dark:bg-[#202c33] border-b border-[#e9edef] dark:border-[#2a3942] flex items-center gap-2 shrink-0">
+                    <Search size={14} className="text-[#54656f] dark:text-[#aebac1] shrink-0" />
                     <input
                       type="text"
                       autoFocus
                       value={threadSearchQuery}
                       onChange={(e) => setThreadSearchQuery(e.target.value)}
-                      placeholder="Search messages, senders, or locations..."
-                      className="flex-1 text-xs bg-transparent text-slate-900 dark:text-slate-100 focus:outline-none"
+                      placeholder="Search within chat..."
+                      className="flex-1 text-xs bg-white dark:bg-[#2a3942] px-3 py-1.5 rounded-lg text-[#111b21] dark:text-[#e9edef] focus:outline-none"
                     />
                     {threadSearchQuery && (
-                      <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
+                      <span className="text-[11px] text-[#667781] dark:text-[#8696a0] tabular-nums shrink-0">
                         {displayedMessages.length} match(es)
                       </span>
                     )}
@@ -1919,7 +1976,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                       <button
                         type="button"
                         onClick={() => setThreadSearchQuery('')}
-                        className="text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+                        className="text-[#54656f] dark:text-[#aebac1] hover:text-[#111b21] dark:hover:text-white cursor-pointer"
                       >
                         <X size={14} />
                       </button>
@@ -1931,9 +1988,9 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                 {needsNewUserSetup && (
                   <form
                     onSubmit={handleSaveQuickSetup}
-                    className="relative z-10 px-4 py-2 bg-white dark:bg-[#0F1629] border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center gap-2 text-xs shrink-0"
+                    className="relative z-10 px-4 py-2 bg-[#f0f2f5] dark:bg-[#202c33] border-b border-[#e9edef] dark:border-[#2a3942] flex flex-wrap items-center gap-2 text-xs shrink-0"
                   >
-                    <span className="font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                    <span className="font-semibold text-[#111b21] dark:text-[#e9edef] whitespace-nowrap">
                       Finish setup:
                     </span>
                     <input
@@ -1941,26 +1998,26 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                       value={setupAddress}
                       onChange={(e) => setSetupAddress(e.target.value)}
                       placeholder="District / Address"
-                      className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-[#162036] text-slate-900 dark:text-white focus:outline-none w-32 sm:w-36"
+                      className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#2a3942] text-[#111b21] dark:text-[#e9edef] focus:outline-none w-32 sm:w-36"
                     />
                     <input
                       type="text"
                       value={setupMentorName}
                       onChange={(e) => setSetupMentorName(e.target.value)}
                       placeholder="Mentor name"
-                      className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-[#162036] text-slate-900 dark:text-white focus:outline-none w-32 sm:w-36"
+                      className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#2a3942] text-[#111b21] dark:text-[#e9edef] focus:outline-none w-32 sm:w-36"
                     />
                     <input
                       type="tel"
                       value={setupMentorPhone}
                       onChange={(e) => setSetupMentorPhone(e.target.value)}
                       placeholder="Mentor phone"
-                      className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-[#162036] text-slate-900 dark:text-white focus:outline-none w-32 sm:w-36"
+                      className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#2a3942] text-[#111b21] dark:text-[#e9edef] focus:outline-none w-32 sm:w-36"
                     />
                     <button
                       type="submit"
                       disabled={isSavingSetup}
-                      className="px-3 py-1 rounded-lg bg-[#2563EB] text-white font-semibold cursor-pointer whitespace-nowrap disabled:opacity-50"
+                      className="px-3 py-1 rounded-lg bg-[#008069] hover:bg-[#017561] text-white font-semibold cursor-pointer whitespace-nowrap disabled:opacity-50"
                     >
                       {isSavingSetup ? 'Saving...' : 'Save'}
                     </button>
@@ -1968,7 +2025,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                       type="button"
                       onClick={() => setSetupDismissed(true)}
                       aria-label="Dismiss setup bar"
-                      className="ml-auto p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+                      className="ml-auto p-1 text-[#54656f] hover:text-[#111b21] dark:hover:text-white cursor-pointer"
                     >
                       <X size={14} />
                     </button>
@@ -1977,15 +2034,15 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
 
                 {/* Smart Thread Summary Banner */}
                 {threadSummaryText && (
-                  <div className="relative z-10 px-4 py-2.5 bg-[#EFF6FF] dark:bg-[#131C31] border-b border-blue-200/70 dark:border-slate-800 flex items-start justify-between gap-2 text-xs shrink-0">
+                  <div className="relative z-10 px-4 py-2.5 bg-[#e7fce3] dark:bg-[#182229] border-b border-[#d1d7db] dark:border-[#2a3942] flex items-start justify-between gap-2 text-xs shrink-0">
                     <div className="flex items-start gap-2 min-w-0">
-                      <Sparkles size={14} className="text-[#2563EB] shrink-0 mt-0.5" />
-                      <p className="text-slate-700 dark:text-slate-200 leading-snug">{threadSummaryText}</p>
+                      <Sparkles size={14} className="text-[#008069] dark:text-[#00a884] shrink-0 mt-0.5" />
+                      <p className="text-[#111b21] dark:text-[#e9edef] leading-snug">{threadSummaryText}</p>
                     </div>
                     <button
                       type="button"
                       onClick={() => setThreadSummaryText(null)}
-                      className="text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer shrink-0"
+                      className="text-[#54656f] dark:text-[#aebac1] hover:text-[#111b21] dark:hover:text-white cursor-pointer shrink-0"
                     >
                       <X size={14} />
                     </button>
@@ -1994,7 +2051,7 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
 
                 {/* Pinned Message Banner */}
                 {currentPinnedMessage && (
-                  <div className="relative z-10 px-4 py-2 bg-white dark:bg-[#0F1629] border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs shrink-0">
+                  <div className="relative z-10 px-4 py-2 bg-white/95 dark:bg-[#202c33]/95 border-b border-[#e9edef] dark:border-[#2a3942] flex items-center justify-between gap-2 text-xs shrink-0">
                     <button
                       type="button"
                       onClick={() =>
@@ -2002,18 +2059,18 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                           .getElementById(`chat-msg-${currentPinnedMessage.id}`)
                           ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
                       }
-                      className="flex items-center gap-2 min-w-0 text-left cursor-pointer hover:text-[#2563EB]"
+                      className="flex items-center gap-2 min-w-0 text-left cursor-pointer hover:text-[#008069] dark:hover:text-[#00a884]"
                     >
-                      <Pin size={12} className="text-[#2563EB] shrink-0" />
-                      <span className="truncate text-slate-700 dark:text-slate-200">
-                        <strong className="mr-1">{currentPinnedMessage.senderName}:</strong>
+                      <Pin size={12} className="text-[#00a884] shrink-0" />
+                      <span className="truncate text-[#111b21] dark:text-[#e9edef]">
+                        <strong className="mr-1 text-[#008069] dark:text-[#00a884]">{currentPinnedMessage.senderName}:</strong>
                         {currentPinnedMessage.content}
                       </span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setPinnedMsgMap(togglePinnedThreadMessage(currentThreadKey, null))}
-                      className="text-[11px] font-semibold text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer shrink-0"
+                      className="text-[11px] font-semibold text-[#54656f] dark:text-[#aebac1] hover:text-[#111b21] dark:hover:text-white cursor-pointer shrink-0"
                     >
                       Unpin
                     </button>
@@ -2164,36 +2221,36 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                 )}
               </>
             ) : (
-              <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-slate-500 dark:text-slate-400 space-y-4">
-                <div className="w-16 h-16 rounded-2xl bg-[#EFF6FF] dark:bg-[#162036] border border-blue-200/70 dark:border-slate-700/70 text-[#2563EB] dark:text-blue-400 flex items-center justify-center">
-                  <MessageSquare size={30} />
+              <div className="flex-1 flex flex-col items-center justify-center p-8 text-center bg-[#f0f2f5] dark:bg-[#222e35] border-b-[6px] border-[#00a884] space-y-5 relative">
+                <div className="w-24 h-24 rounded-full bg-[#e9edef] dark:bg-[#2a3942] text-[#00a884] flex items-center justify-center shadow-inner">
+                  <MessageSquare size={42} />
                 </div>
-                <div className="space-y-1.5 max-w-md">
-                  <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
-                    Modern Care &amp; Team Messaging
+                <div className="space-y-2 max-w-md">
+                  <h2 className="text-2xl font-light text-[#41525d] dark:text-[#e9edef] tracking-tight">
+                    WhatsApp Daily Chat
                   </h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                    Select a direct contact or create a private care group to exchange live encrypted messages, files,
-                    polls, voice-translated notes, vitals check-ins, and SMS alerts.
+                  <p className="text-[13px] text-[#667781] dark:text-[#8696a0] leading-relaxed">
+                    Send and receive messages, voice notes, photos, polls, and make crisp HD voice or video calls with
+                    your care network and contacts.
                   </p>
                 </div>
                 {!isGuestOrLoggedOut && (
-                  <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                  <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
                     <button
                       type="button"
                       onClick={() => setOverlaySheet('contacts')}
-                      className="px-4 py-2 rounded-xl bg-white dark:bg-[#131C31] border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer hover:border-[#2563EB]/50"
+                      className="px-4 py-2 rounded-full bg-white dark:bg-[#2a3942] border border-[#d1d7db] dark:border-[#3b4a54] text-xs font-semibold text-[#111b21] dark:text-[#e9edef] inline-flex items-center gap-1.5 cursor-pointer hover:border-[#00a884]"
                     >
-                      <UserPlus size={14} className="text-[#2563EB]" />
-                      <span>Find Device / Gmail Contacts</span>
+                      <UserPlus size={14} className="text-[#00a884]" />
+                      <span>Contacts</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setIsNewGroupOpen(true)}
-                      className="px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                      className="px-5 py-2 rounded-full bg-[#008069] hover:bg-[#017561] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shadow-sm"
                     >
                       <Plus size={14} />
-                      <span>Create New Group</span>
+                      <span>New Group</span>
                     </button>
                     <button
                       type="button"
@@ -2201,13 +2258,17 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
                         setInspectorTab('network');
                         setInspectorOpen(true);
                       }}
-                      className="px-4 py-2 rounded-xl bg-white dark:bg-[#131C31] border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer hover:border-[#2563EB]/50"
+                      className="px-4 py-2 rounded-full bg-white dark:bg-[#2a3942] border border-[#d1d7db] dark:border-[#3b4a54] text-xs font-semibold text-[#111b21] dark:text-[#e9edef] inline-flex items-center gap-1.5 cursor-pointer hover:border-[#00a884]"
                     >
-                      <PanelRight size={14} className="text-[#2563EB]" />
-                      <span>LAN P2P &amp; Sync</span>
+                      <PanelRight size={14} className="text-[#00a884]" />
+                      <span>Offline Sync &amp; P2P</span>
                     </button>
                   </div>
                 )}
+                <div className="absolute bottom-5 flex items-center gap-1.5 text-[11px] text-[#8696a0]">
+                  <Lock size={12} />
+                  <span>Your personal messages are end-to-end encrypted</span>
+                </div>
               </div>
             )}
           </section>
@@ -2395,6 +2456,26 @@ export const AppServerNetwork: React.FC<AppServerNetworkProps> = ({
         imagePreview={imagePreview}
         onCloseImagePreview={() => setImagePreview(null)}
       />
+
+      {/* DEDICATED WHATSAPP VOICE & VIDEO CALL MODAL */}
+      {chatCallSession?.open && (
+        <WhatsAppChatCallModal
+          isOpen={chatCallSession.open}
+          initialMode={chatCallSession.mode}
+          roomId={chatCallSession.roomId}
+          peerId={chatCallSession.peerId}
+          peerName={chatCallSession.peerName}
+          peerSubtitle={chatCallSession.peerSubtitle}
+          peerAvatar={chatCallSession.peerAvatar}
+          isGroup={chatCallSession.isGroup}
+          myDisplayName={currentUser?.displayName || 'Me'}
+          isIncomingAccept={chatCallSession.isIncomingAccept}
+          onClose={() => setChatCallSession(null)}
+          onCallEndedSummary={(summaryText) => {
+            onShowToast?.(summaryText, 'info');
+          }}
+        />
+      )}
     </div>
   );
 };

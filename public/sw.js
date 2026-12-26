@@ -1,7 +1,7 @@
-// Doctorian Service Worker v12 — Ultra-Fast Shell Install + Smart Runtime & Clinical API Caching
-const SHELL_CACHE = 'doctorian-shell-v12';
-const RUNTIME_CACHE = 'doctorian-runtime-v12';
-const API_CACHE = 'doctorian-api-v12';
+// Doctorian Service Worker v13 — Fast Shell Install + Public-Only API Caching & Logout Purge
+const SHELL_CACHE = 'doctorian-shell-v13';
+const RUNTIME_CACHE = 'doctorian-runtime-v13';
+const API_CACHE = 'doctorian-public-api-v13';
 
 // Only tiny core shell assets on initial SW install; all photos/chunks cache lazily on use or via offline sync
 const PRECACHE_ASSETS = [
@@ -13,30 +13,36 @@ const PRECACHE_ASSETS = [
   '/logo-192.png'
 ];
 
-const CACHEABLE_API_PREFIXES = [
+// Strictly non-sensitive, shared reference endpoints only.
+// Private patient/clinical endpoints (/api/records, /api/medications, /api/patient-memory/,
+// /api/network/messages, /api/emergency/logs, etc.) must NEVER enter shared SW Cache API storage;
+// they are persisted per-user inside the encrypted IndexedDB offline vault instead.
+const PUBLIC_CACHEABLE_API_PREFIXES = [
   '/api/guidelines',
-  '/api/dashboard/live-summary',
-  '/api/network/users',
-  '/api/network/messages',
-  '/api/network/stats',
-  '/api/comm/',
-  '/api/connections/',
-  '/api/alerts/doctor-mentor-alarms',
-  '/api/emergency/logs',
-  '/api/patient-memory/',
-  '/api/sms/analytics',
-  '/api/telephony/directory',
   '/api/billing/plans',
-  '/api/neural/events',
-  '/api/pharmacy/',
   '/api/hospitals',
-  '/api/records',
-  '/api/medications',
-  '/api/workouts',
-  '/api/tasks',
   '/api/offline-assets',
   '/api/ai/status'
 ];
+
+function isPrivateOrNoStoreResponse(response) {
+  const cc = (response.headers.get('cache-control') || '').toLowerCase();
+  return cc.includes('private') || cc.includes('no-store');
+}
+
+function isPublicCacheableApiPath(pathname) {
+  return PUBLIC_CACHEABLE_API_PREFIXES.some((prefix) => pathname.startsWith(prefix));
+}
+
+function purgeAllApiCaches() {
+  return caches.keys().then((names) =>
+    Promise.all(
+      names
+        .filter((name) => name.includes('-api-') || name === API_CACHE)
+        .map((name) => caches.delete(name))
+    )
+  );
+}
 
 function fetchWithTimeout(request, timeoutMs) {
   return new Promise((resolve, reject) => {
@@ -113,18 +119,19 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 1. Safe GET API Endpoints -> Fast Network with Instant Cached Fallback on Offline/Slow Links
+  // 1. Public Reference GET API Endpoints -> Fast Network with Cached Fallback on Offline/Slow Links
   if (url.pathname.startsWith('/api/')) {
     if (url.pathname.startsWith('/api/download-app-')) {
       return;
     }
-    const isCacheableApi = CACHEABLE_API_PREFIXES.some((prefix) => url.pathname.startsWith(prefix));
-    if (!isCacheableApi) return;
+    if (!isPublicCacheableApiPath(url.pathname)) {
+      return;
+    }
 
     event.respondWith(
       fetchWithTimeout(event.request, 4500)
         .then((networkRes) => {
-          if (networkRes && networkRes.status === 200) {
+          if (networkRes && networkRes.status === 200 && !isPrivateOrNoStoreResponse(networkRes)) {
             const copy = networkRes.clone();
             caches.open(API_CACHE).then((cache) => cache.put(event.request, copy));
           }
@@ -186,7 +193,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 5. Vite dev modules (/src/, /@vite/, /node_modules/) -> Bypass SW in live dev, or allow browser cache when offline
+  // 5. Vite dev modules (/src/, /@vite/, /node_modules/) -> Bypass SW in live dev
   if (
     url.pathname.startsWith('/src/') ||
     url.pathname.startsWith('/node_modules/') ||
@@ -221,8 +228,19 @@ self.addEventListener('message', (event) => {
     self.skipWaiting();
     return;
   }
+  if (event.data.type === 'CLEAR_PRIVATE_CACHES') {
+    event.waitUntil(purgeAllApiCaches());
+    return;
+  }
   if (event.data.type === 'PRECACHE_URLS' && Array.isArray(event.data.urls)) {
-    const urls = event.data.urls.filter((u) => typeof u === 'string' && (!u.includes('/downloads/Doctorian-') || u.endsWith('.json')));
+    const urls = event.data.urls.filter((u) => {
+      if (typeof u !== 'string') return false;
+      if (u.includes('/downloads/Doctorian-') && !u.endsWith('.json')) return false;
+      if (u.startsWith('/api/')) {
+        return isPublicCacheableApiPath(u);
+      }
+      return true;
+    });
     event.waitUntil(
       Promise.allSettled(
         urls.map((u) => {

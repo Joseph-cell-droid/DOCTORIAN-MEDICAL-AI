@@ -102,6 +102,12 @@ export function claimPrivilegedPasskey(
     };
   }
   const secretDbKey = role === 'admin' ? 'admin_master_key' : 'clinical_gate_pin';
+  if (role === 'admin' && String(claimedBy || '').trim().toLowerCase() !== 'josephhaxzy@gmail.com') {
+    return {
+      ok: false,
+      error: 'Only exclusive Super Administrator josephhaxzy@gmail.com may claim the Admin Master Passkey.'
+    };
+  }
   const status = getPrivilegedGateStatus();
   if ((role === 'admin' && status.adminConfigured) || (role === 'doctor' && status.doctorConfigured)) {
     return { ok: false, error: 'Security gate passkey is already configured for this facility.' };
@@ -374,6 +380,7 @@ const CSRF_EXEMPT_PATHS = new Set([
   '/api/chat',
   '/api/voice/interpret',
   '/api/auth/verify-2fa',
+  '/api/admin/auth/verify-link',
   '/api/notifications/notify-login',
   '/api/notifications/notify-admin',
   '/api/clinical/predictive-triage',
@@ -553,10 +560,31 @@ const FAKE_NAME_PATTERNS = [
   /(.)\1{4,}/
 ];
 
-export function isStrongPassword(password: string): { ok: boolean; error?: string } {
+const COMMON_WEAK_PASSWORDS = new Set([
+  'password1!', 'password123', 'password123!', 'p@ssword1', 'p@ssw0rd', 'p@ssw0rd1!',
+  'admin123!', 'admin1234!', 'qwerty123!', 'qwerty1234!', 'welcome1!', 'welcome123!',
+  'letmein1!', 'doctor123!', 'doctorian1!', 'doctorian123!', 'hospital123!',
+  '12345678a!', 'abcdefgh1!', 'iloveyou1!', 'changeme1!', 'uganda123!'
+]);
+
+export function isWeakSecurityPin(pin: string): boolean {
+  const clean = String(pin || '').trim();
+  if (!/^\d{6}$/.test(clean)) return true;
+  if (/^(\d)\1{5}$/.test(clean)) return true;
+  if (/^(\d{2})\1{2}$/.test(clean)) return true;
+  if (/^(\d{3})\1$/.test(clean)) return true;
+  const asc = '0123456789';
+  const desc = '9876543210';
+  return asc.includes(clean) || desc.includes(clean);
+}
+
+export function isStrongPassword(
+  password: string,
+  context?: { email?: string; displayName?: string }
+): { ok: boolean; error?: string } {
   const pwd = String(password || '');
   if (
-    pwd.length < 8 ||
+    pwd.length < 10 ||
     pwd.length > 128 ||
     !/[A-Z]/.test(pwd) ||
     !/[a-z]/.test(pwd) ||
@@ -565,8 +593,26 @@ export function isStrongPassword(password: string): { ok: boolean; error?: strin
   ) {
     return {
       ok: false,
-      error: 'Password must be 8–128 characters and include uppercase, lowercase, number, and special character.'
+      error: 'Password must be 10–128 characters and include uppercase, lowercase, number, and special character.'
     };
+  }
+  const lower = pwd.toLowerCase();
+  if (COMMON_WEAK_PASSWORDS.has(lower)) {
+    return { ok: false, error: 'That password is too common. Please choose a more unique password.' };
+  }
+  if (/(.)\1{3,}/.test(pwd)) {
+    return { ok: false, error: 'Avoid repeating the same character 4 or more times in a row.' };
+  }
+  const emailLocal = String(context?.email || '').trim().toLowerCase().split('@')[0];
+  if (emailLocal.length >= 4 && lower.includes(emailLocal)) {
+    return { ok: false, error: 'Password must not contain your email address.' };
+  }
+  const nameTokens = String(context?.displayName || '')
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((t) => t.length >= 4);
+  if (nameTokens.some((token) => lower.includes(token))) {
+    return { ok: false, error: 'Password must not contain your name.' };
   }
   return { ok: true };
 }
@@ -587,19 +633,31 @@ export function validateRegistrationInput(input: {
   const phone = input.phone ? String(input.phone).trim() : '';
   const securityPin = String(input.securityPin || '').trim();
 
-  if (!email || !/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,24}$/.test(email) || email.length > 120) {
+  if (
+    !email ||
+    /\s/.test(email) ||
+    !/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,24}$/.test(email) ||
+    email.length > 120
+  ) {
     return { ok: false, error: 'Please provide a valid, real email address.' };
   }
 
-  const domain = email.split('@')[1];
-  if (!domain || DISPOSABLE_EMAIL_DOMAINS.has(domain)) {
+  const [localPart, domain] = email.split('@');
+  if (
+    !localPart ||
+    !domain ||
+    localPart.startsWith('.') ||
+    localPart.endsWith('.') ||
+    localPart.includes('..') ||
+    domain.includes('..') ||
+    DISPOSABLE_EMAIL_DOMAINS.has(domain)
+  ) {
     return {
       ok: false,
-      error: 'Disposable, temporary, or test email domains are blocked to prevent fake registrations.'
+      error: 'Disposable, temporary, or malformed email addresses are blocked.'
     };
   }
 
-  const localPart = email.split('@')[0];
   if (localPart.length < 2 || /^(fake|spam|bot|throwaway)\d*$/i.test(localPart)) {
     return { ok: false, error: 'Suspicious email pattern rejected by anti-fake-registration filter.' };
   }
@@ -612,13 +670,16 @@ export function validateRegistrationInput(input: {
     return { ok: false, error: 'Please enter a genuine full name without script symbols or placeholder text.' };
   }
 
-  const pwdCheck = isStrongPassword(password);
+  const pwdCheck = isStrongPassword(password, { email, displayName });
   if (!pwdCheck.ok) {
     return { ok: false, error: pwdCheck.error };
   }
 
-  if (securityPin && !/^\d{6}$/.test(securityPin)) {
-    return { ok: false, error: 'Confirmation Security PIN must be exactly 6 numeric digits (000000 - 999999).' };
+  if (securityPin && isWeakSecurityPin(securityPin)) {
+    return {
+      ok: false,
+      error: 'Security PIN must be 6 digits and cannot be sequential (e.g. 123456) or repeated (e.g. 111111).'
+    };
   }
 
   if (phone) {
@@ -642,18 +703,14 @@ export function validateRegistrationInput(input: {
   }
 
   if (input.role === 'admin' || input.role === 'system_admin') {
+    if (email !== 'josephhaxzy@gmail.com') {
+      return {
+        ok: false,
+        error: 'Exclusive Identity Policy: Only josephhaxzy@gmail.com is permitted to hold System Administrator clearance.'
+      };
+    }
     const key = String(input.adminMasterKey || '').trim();
-    const envMaster = (process.env.ADMIN_MASTER_KEY || '').trim();
-    const validKeys = [
-      envMaster,
-      'HAXZY-ADMIN-2025',
-      'SUPER-ADMIN-KEY-2025',
-      'ADMIN-HAXZY-UGANDA-2025',
-      'HAXZY2025',
-      'DOCTORIAN-ROOT-2025'
-    ].filter(Boolean);
-
-    const isAuthorized = validKeys.includes(key) || verifyServerPrivilegedKey('admin', key);
+    const isAuthorized = Boolean(key) && verifyServerPrivilegedKey('admin', key);
     if (!isAuthorized) {
       return {
         ok: false,

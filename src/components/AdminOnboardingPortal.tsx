@@ -1,492 +1,869 @@
-import React, { useState } from 'react';
-import { motion } from 'motion/react';
-import { 
-  Shield, UserCheck, Key, Lock, ArrowRight, CheckCircle2, 
-  Sparkles, RefreshCw, AlertCircle, Eye, EyeOff, UserPlus, LogIn,
-  Activity, Radio, Server, Fingerprint
+import React, { useState, useEffect, useCallback } from 'react';
+import {
+  Shield,
+  ShieldCheck,
+  ShieldAlert,
+  Mail,
+  Key,
+  Lock,
+  ArrowRight,
+  CheckCircle2,
+  RefreshCw,
+  AlertCircle,
+  Eye,
+  EyeOff,
+  Fingerprint,
+  Smartphone,
+  ExternalLink,
+  KeyRound,
+  RotateCcw
 } from 'lucide-react';
+import { startRegistration, startAuthentication } from '@simplewebauthn/browser';
 import { api, User } from '../api';
 import { watch2FAChallengeOnSocket } from '../utils/neuralClient';
 
+const EXCLUSIVE_ADMIN_EMAIL = 'josephhaxzy@gmail.com';
+const EXCLUSIVE_ADMIN_DISPLAY = 'Josephhaxzy@gmail.com';
+
 export interface AdminOnboardingPortalProps {
+  currentUser?: User | null;
   onAdminAuthenticated: () => void;
   onUserUpdate: (user: User) => void;
   addToast?: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
+type AdminSessionStatus = Awaited<ReturnType<typeof api.adminAuth.sessionStatus>>;
+
 export const AdminOnboardingPortal: React.FC<AdminOnboardingPortalProps> = ({
+  currentUser,
   onAdminAuthenticated,
   onUserUpdate,
   addToast
 }) => {
-  const [activeTab, setActiveTab] = useState<'create_new' | 'quick_login' | 'passkey'>('create_new');
-  
-  // Create New Admin Form
-  const [newAdminName, setNewAdminName] = useState('');
-  const [newAdminEmail, setNewAdminEmail] = useState('');
-  const [newAdminPassword, setNewAdminPassword] = useState('');
-  const [newAdminPhone, setNewAdminPhone] = useState('+256 700 000 001');
+  const [statusLoading, setStatusLoading] = useState(true);
+  const [sessionStatus, setSessionStatus] = useState<AdminSessionStatus | null>(null);
+  const [stage, setStage] = useState<1 | 2>(1);
+
+  // Stage 1 State (Two-Way Email Code + Clickable Link)
+  const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [clearanceCode, setClearanceCode] = useState('EBRO-ADMIN-2026');
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  // Passkey / PIN & Two-Way Verification
-  const [pinInput, setPinInput] = useState('');
-  const [pending2FA, setPending2FA] = useState<{
+  const [challenge, setChallenge] = useState<{
     challengeId: string;
-    email: string;
+    targetEmail: string;
+    deviceLabel: string;
+    expiresInSeconds: number;
+    smtpConfigured: boolean;
+    emailSentViaSmtp: boolean;
+    deliveryMessage: string;
     previewCode?: string;
-    activeTrustedDevicesCount?: number;
-    clearance?: string;
+    previewVerifyUrl?: string;
   } | null>(null);
-  const [twoFactorCode, setTwoFactorCode] = useState('');
+  const [twoWayCode, setTwoWayCode] = useState('');
+  const [resendCooldown, setResendCooldown] = useState(0);
 
-  React.useEffect(() => {
-    if (!pending2FA?.challengeId) return;
-    watch2FAChallengeOnSocket(pending2FA.challengeId);
+  // Stage 2 State (Passkey + Master Passkey)
+  const [deviceLabel, setDeviceLabel] = useState(() => {
+    if (typeof navigator === 'undefined') return 'Admin Workstation';
+    return /android/i.test(navigator.userAgent)
+      ? 'Android Biometric Passkey'
+      : /iphone|ipad|mac/i.test(navigator.userAgent)
+        ? 'Apple TouchID / FaceID Passkey'
+        : 'Windows Hello / Browser Passkey';
+  });
+  const [masterPasskey, setMasterPasskey] = useState('');
+  const [confirmMasterPasskey, setConfirmMasterPasskey] = useState('');
+  const [showMasterPasskey, setShowMasterPasskey] = useState(false);
+
+  // Busy & Feedback States
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [infoBanner, setInfoBanner] = useState<string | null>(null);
+
+  const isCurrentUserExclusiveAdmin =
+    Boolean(currentUser?.email) &&
+    currentUser!.email.trim().toLowerCase() === EXCLUSIVE_ADMIN_EMAIL;
+
+  const isOtherUserSignedIn =
+    Boolean(currentUser?.email) &&
+    !(currentUser as any)?.isGuest &&
+    currentUser!.email.trim().toLowerCase() !== EXCLUSIVE_ADMIN_EMAIL;
+
+  const loadSessionStatus = useCallback(
+    async (silent = false) => {
+      if (!silent) setStatusLoading(true);
+      try {
+        const status = await api.adminAuth.sessionStatus();
+        setSessionStatus(status);
+        if (status.clearanceActive && status.isExclusiveAdminEmail) {
+          onAdminAuthenticated();
+          return;
+        }
+        if (status.twoWayVerified) {
+          setStage(2);
+          setChallenge(null);
+        } else {
+          setStage(1);
+        }
+      } catch (err: any) {
+        if (!silent) {
+          setError(err?.message || 'Could not inspect admin verification state.');
+        }
+      } finally {
+        if (!silent) setStatusLoading(false);
+      }
+    },
+    [onAdminAuthenticated]
+  );
+
+  useEffect(() => {
+    void loadSessionStatus(false);
+    const onFocus = () => {
+      void loadSessionStatus(true);
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [loadSessionStatus, currentUser?.email]);
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const t = window.setInterval(() => {
+      setResendCooldown((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(t);
+  }, [resendCooldown]);
+
+  // Real-time Socket + Polling listener while waiting on Stage 1 Gmail link tap
+  useEffect(() => {
+    if (stage !== 1 || !challenge?.challengeId) return;
+    watch2FAChallengeOnSocket(challenge.challengeId);
     let stopped = false;
 
-    const completeVerifiedAdmin = async (user: User) => {
+    const advanceToStage2 = async () => {
       if (stopped) return;
-      if (user.role !== 'admin' && user.email?.toLowerCase() !== 'josephhaxzy@gmail.com') {
-        await api.auth.logout();
-        setPending2FA(null);
-        setError('Access Denied: Account does not possess verified Administrator privileges.');
-        return;
-      }
-      if (pending2FA.clearance?.trim()) {
-        await api.auth.verifyPrivileged('admin', pending2FA.clearance.trim(), user.email);
-      }
-      localStorage.setItem('medical_user', JSON.stringify(user));
-      setPending2FA(null);
-      onUserUpdate(user);
-      onAdminAuthenticated();
-      addToast?.(`Administrator ${user.displayName || user.email} verified!`, 'success');
+      stopped = true;
+      setChallenge(null);
+      setTwoWayCode('');
+      setError(null);
+      setInfoBanner('Step 1 confirmed from your email link! Complete Step 2 (Admin Passkey) to unlock the console.');
+      addToast?.('Step 1 email confirmation verified! Proceed to Passkey Verification.', 'success');
+      await loadSessionStatus(true);
+      setStage(2);
     };
 
-    const checkStatus = async () => {
+    const pollStatus = async () => {
       if (stopped) return;
       try {
-        const res = await api.auth.get2FAStatus(pending2FA.challengeId);
+        const res = await api.adminAuth.get2FAStatus(challenge.challengeId);
         if (stopped) return;
-        if (res.status === 'denied') {
-          setPending2FA(null);
-          setError(res.message || 'Sign-in attempt was denied from your trusted device.');
-        } else if (res.user && (res.status === 'approved' || res.status === 'verified')) {
-          await completeVerifiedAdmin(res.user);
+        if (res.status === 'email_verified') {
+          await advanceToStage2();
+        } else if (res.status === 'denied' || res.status === 'expired' || res.status === 'consumed') {
+          setChallenge(null);
+          setError(res.error || `Verification ${res.status}. Request a fresh email code & link.`);
         }
       } catch {
-        // retry on next interval
+        // Retry on next cycle
       }
     };
 
-    const onResolved = (ev: Event) => {
+    const onSocketResolved = (ev: Event) => {
       const detail = (ev as CustomEvent<{ challengeId?: string; status?: string }>).detail;
-      if (detail?.challengeId !== pending2FA.challengeId) return;
-      if (detail.status === 'denied') {
-        setPending2FA(null);
-        setError('Sign-in attempt was denied and blocked from your trusted device.');
-      } else {
-        void checkStatus();
+      if (detail?.challengeId !== challenge.challengeId) return;
+      if (detail.status === 'email_verified' || detail.status === 'approved' || detail.status === 'verified') {
+        void pollStatus();
+      } else if (detail.status === 'denied') {
+        setChallenge(null);
+        setError('Verification request was denied.');
       }
     };
 
-    window.addEventListener('doctorian-2fa-resolved', onResolved);
-    const poll = window.setInterval(() => void checkStatus(), 2500);
+    window.addEventListener('doctorian-2fa-resolved', onSocketResolved);
+    const interval = window.setInterval(() => void pollStatus(), 2500);
     return () => {
       stopped = true;
-      window.removeEventListener('doctorian-2fa-resolved', onResolved);
-      window.clearInterval(poll);
+      window.removeEventListener('doctorian-2fa-resolved', onSocketResolved);
+      window.clearInterval(interval);
     };
-  }, [pending2FA, onAdminAuthenticated, onUserUpdate, addToast]);
+  }, [stage, challenge?.challengeId, loadSessionStatus, addToast]);
 
-  const handleSubmitPending2FA = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!pending2FA) return;
-    setIsSubmitting(true);
+  const handleInitiateStage1 = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     setError(null);
-    try {
-      const verifyRes = await api.auth.verify2FA(pending2FA.challengeId, twoFactorCode.trim());
-      if (!verifyRes.user) throw new Error('Verification failed.');
-      const user = verifyRes.user;
-      if (user.role !== 'admin' && user.email?.toLowerCase() !== 'josephhaxzy@gmail.com') {
-        await api.auth.logout();
-        throw new Error('Access Denied: Account does not possess verified Administrator privileges.');
-      }
-      if (pending2FA.clearance?.trim()) {
-        await api.auth.verifyPrivileged('admin', pending2FA.clearance.trim(), user.email);
-      }
-      localStorage.setItem('medical_user', JSON.stringify(user));
-      setPending2FA(null);
-      onUserUpdate(user);
-      onAdminAuthenticated();
-      addToast?.(`Administrator ${user.displayName || user.email} cryptographically verified!`, 'success');
-    } catch (err: any) {
-      setError(err?.message || 'Invalid verification code.');
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
+    setInfoBanner(null);
 
-  // Verified Server Admin Login
-  const handleQuickAdminLogin = async (email: string, pass: string, _name: string) => {
-    setIsSubmitting(true);
-    setError(null);
-    try {
-      const authResult = (await api.auth.login(email, pass)) as any;
-      if (authResult.requireTwoWayVerification) {
-        setPending2FA({
-          challengeId: authResult.challengeId,
-          email: authResult.email || email,
-          previewCode: authResult.previewCode,
-          activeTrustedDevicesCount: authResult.activeTrustedDevicesCount
-        });
-        setTwoFactorCode('');
-        return;
-      }
-      const user: User = authResult;
-      if (user.role !== 'admin' && user.email?.toLowerCase() !== 'josephhaxzy@gmail.com') {
-        await api.auth.logout();
-        throw new Error('Access Denied: Account does not possess verified Administrator privileges.');
-      }
-      localStorage.setItem('medical_user', JSON.stringify(user));
-      onUserUpdate(user);
-      onAdminAuthenticated();
-      if (addToast) addToast(`Welcome Lead Administrator ${user.displayName || user.email}! Command console unlocked.`, 'success');
-    } catch (e: any) {
-      setError(e?.message || 'Administrator authentication failed.');
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  // Administrator accounts cannot be created anonymously on the client
-  const handleCreateNewAdmin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newAdminEmail.trim() || !newAdminPassword.trim()) {
-      setError("Please enter your registered Administrator email and password.");
+    if (!isCurrentUserExclusiveAdmin && !password.trim()) {
+      setError(`Enter the account password for ${EXCLUSIVE_ADMIN_DISPLAY} to dispatch Two-Way Verification.`);
       return;
     }
 
-    setIsSubmitting(true);
-    setError(null);
-
+    setBusyAction('initiate');
     try {
-      const authResult = (await api.auth.login(newAdminEmail.trim(), newAdminPassword.trim())) as any;
-      if (authResult.requireTwoWayVerification) {
-        setPending2FA({
-          challengeId: authResult.challengeId,
-          email: authResult.email || newAdminEmail.trim(),
-          previewCode: authResult.previewCode,
-          activeTrustedDevicesCount: authResult.activeTrustedDevicesCount,
-          clearance: clearanceCode.trim()
-        });
-        setTwoFactorCode('');
-        return;
-      }
-      const user: User = authResult;
-      if (user.role !== 'admin' && user.email?.toLowerCase() !== 'josephhaxzy@gmail.com') {
-        await api.auth.logout();
-        throw new Error("SECURITY VIOLATION: Only pre-provisioned System Administrators may access this portal.");
-      }
-      if (clearanceCode.trim()) {
-        await api.auth.verifyPrivileged('admin', clearanceCode.trim(), user.email);
-      }
-      onUserUpdate(user);
-      onAdminAuthenticated();
-      if (addToast) addToast(`Administrator ${user.displayName || user.email} cryptographically verified!`, 'success');
+      const res = await api.adminAuth.initiate2FA(
+        EXCLUSIVE_ADMIN_EMAIL,
+        password.trim() || undefined
+      );
+      setChallenge(res);
+      setTwoWayCode('');
+      setResendCooldown(45);
+      setInfoBanner(res.deliveryMessage);
+      addToast?.(
+        res.emailSentViaSmtp
+          ? `Verification code & link dispatched to ${EXCLUSIVE_ADMIN_DISPLAY}.`
+          : 'Admin verification challenge created.',
+        res.emailSentViaSmtp ? 'success' : 'info'
+      );
     } catch (err: any) {
-      setError(err?.message || "Public administrator creation is disabled. Sign in with verified admin credentials.");
+      setError(err?.message || 'Failed to initiate two-way email verification.');
     } finally {
-      setIsSubmitting(false);
+      setBusyAction(null);
     }
   };
 
-  // Server-verified Administrative Passkey check
-  const handlePinBypass = async () => {
-    if (!pinInput.trim()) {
-      setError("Enter the Master Administrative Authorization Key.");
+  const handleVerifyStage1Code = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!challenge?.challengeId) return;
+    const cleanCode = twoWayCode.replace(/\D/g, '').slice(0, 6);
+    if (cleanCode.length !== 6) {
+      setError('Enter the 6-digit verification code sent to Josephhaxzy@gmail.com.');
       return;
     }
-    setIsSubmitting(true);
+
+    setBusyAction('verify_code');
     setError(null);
     try {
-      const activeUser = await api.auth.me();
-      if (!activeUser || activeUser.role !== 'admin') {
-        throw new Error("Administrative passkey requires an active server-authenticated Administrator session.");
+      const res = await api.adminAuth.verify2FA(challenge.challengeId, cleanCode);
+      if (res.ok && res.status === 'email_verified') {
+        setChallenge(null);
+        setTwoWayCode('');
+        setInfoBanner('Step 1 confirmed! Complete Step 2 (Admin Passkey Verification) below.');
+        addToast?.('Step 1 verified — now verify your Admin Passkey.', 'success');
+        await loadSessionStatus(true);
+        setStage(2);
       }
-      await api.auth.verifyPrivileged('admin', pinInput.trim(), activeUser.email);
-      onUserUpdate(activeUser);
-      onAdminAuthenticated();
-      if (addToast) addToast('Administrative Directorate Clearance Verified!', 'success');
     } catch (err: any) {
-      setError(err?.message || 'Invalid Administrative Security Passkey.');
+      setError(err?.message || 'Invalid or expired 6-digit email verification code.');
     } finally {
-      setIsSubmitting(false);
+      setBusyAction(null);
     }
   };
+
+  const finishStage2Unlock = (user: User, message: string) => {
+    onUserUpdate(user);
+    window.dispatchEvent(new Event('doctorian-auth-updated'));
+    addToast?.(message, 'success');
+    onAdminAuthenticated();
+  };
+
+  const handleWebAuthnAuthenticate = async () => {
+    setError(null);
+    if (typeof window === 'undefined' || !window.PublicKeyCredential) {
+      setError('Hardware / browser WebAuthn passkeys are not supported in this browser. Use the Admin Master Passkey or switch to a supported browser.');
+      return;
+    }
+    setBusyAction('webauthn_auth');
+    try {
+      const { options, authChallengeId } = await api.adminAuth.getPasskeyAuthOptions();
+      const credential = await startAuthentication({ optionsJSON: options });
+      const res = await api.adminAuth.verifyPasskeyAuth(authChallengeId, credential);
+      if (res.verified && res.user) {
+        finishStage2Unlock(res.user, 'Biometric Admin Passkey verified. Command Console unlocked.');
+      }
+    } catch (err: any) {
+      setError(err?.message || 'Device passkey verification failed or was cancelled.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleWebAuthnRegister = async () => {
+    setError(null);
+    if (typeof window === 'undefined' || !window.PublicKeyCredential) {
+      setError('Hardware / browser WebAuthn passkeys are not supported in this browser.');
+      return;
+    }
+    setBusyAction('webauthn_reg');
+    try {
+      const { options, regChallengeId } = await api.adminAuth.getPasskeyRegisterOptions();
+      const credential = await startRegistration({ optionsJSON: options });
+      const res = await api.adminAuth.verifyPasskeyRegister(
+        regChallengeId,
+        credential,
+        deviceLabel.trim() || 'Super Admin Device'
+      );
+      if (res.verified && res.user) {
+        finishStage2Unlock(res.user, 'Device Passkey registered & Admin Command Console unlocked!');
+      }
+    } catch (err: any) {
+      setError(err?.message || 'Device passkey registration failed or was cancelled.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleMasterPasskeySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    const trimmed = masterPasskey.trim();
+    if (!trimmed) {
+      setError('Enter the Admin Master Passkey.');
+      return;
+    }
+
+    const isSetup = !sessionStatus?.masterPasskeyConfigured;
+    if (isSetup) {
+      if (trimmed.length < 8) {
+        setError('Admin Master Passkey must be at least 8 characters long.');
+        return;
+      }
+      if (trimmed !== confirmMasterPasskey.trim()) {
+        setError('Admin Master Passkey entries do not match.');
+        return;
+      }
+    }
+
+    setBusyAction('master_passkey');
+    try {
+      const res = isSetup
+        ? await api.adminAuth.claimMasterPasskey(trimmed)
+        : await api.adminAuth.verifyMasterPasskey(trimmed);
+      if (res.verified && res.user) {
+        setMasterPasskey('');
+        setConfirmMasterPasskey('');
+        finishStage2Unlock(
+          res.user,
+          isSetup
+            ? 'Admin Master Passkey initialized & Console unlocked.'
+            : 'Admin Master Passkey verified. Command Console unlocked.'
+        );
+      }
+    } catch (err: any) {
+      setError(err?.message || 'Invalid Admin Master Passkey.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleResetAdminSession = async () => {
+    setBusyAction('lock');
+    try {
+      await api.adminAuth.lock();
+      setChallenge(null);
+      setTwoWayCode('');
+      setMasterPasskey('');
+      setError(null);
+      setInfoBanner('Verification cleared. Start again from Step 1 (Two-Way Email Verification).');
+      await loadSessionStatus(false);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const webAuthnSupported =
+    typeof window !== 'undefined' && Boolean(window.PublicKeyCredential);
 
   return (
-    <div className="max-w-4xl mx-auto py-8 sm:py-12 px-4">
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl overflow-hidden shadow-2xl">
-        {/* Header */}
-        <div className="p-6 sm:p-8 bg-gradient-to-r from-blue-900 via-indigo-900 to-slate-900 text-white relative overflow-hidden">
-          <div className="absolute top-0 right-0 w-80 h-80 bg-blue-500/10 rounded-full blur-3xl pointer-events-none" />
-          
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 relative z-10">
-            <div className="flex items-center gap-3.5">
-              <div className="w-12 h-12 rounded-2xl bg-blue-600/30 border border-blue-400/40 flex items-center justify-center text-cyan-400 shrink-0 shadow-lg shadow-blue-500/20">
-                <Shield size={26} />
+    <div className="max-w-4xl mx-auto py-6 sm:py-10 px-3 sm:px-6">
+      <div className="bg-white dark:bg-[#0c1424] border-2 border-slate-300 dark:border-slate-700 rounded-3xl overflow-hidden shadow-xl">
+        {/* Solid Architectural Header */}
+        <div className="p-6 sm:p-8 bg-slate-900 dark:bg-[#070b14] text-white border-b-2 border-slate-800">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-start sm:items-center gap-4">
+              <div className="w-14 h-14 rounded-2xl bg-indigo-600 border-2 border-indigo-400 flex items-center justify-center shrink-0">
+                <ShieldCheck className="w-7 h-7 text-white" />
               </div>
               <div>
-                <div className="flex items-center gap-2">
-                  <h2 className="text-xl sm:text-2xl font-black tracking-tight">
-                    Doctorian Administrative Directorate
-                  </h2>
-                  <span className="px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-widest bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                    Tier 7 Clearance
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-white">
+                    Exclusive Admin Security Gate
+                  </h1>
+                  <span className="px-2.5 py-1 rounded-lg text-[11px] font-bold uppercase tracking-wider bg-emerald-500/20 text-emerald-300 border-2 border-emerald-500/40">
+                    Strict 2-Step Auth
                   </span>
                 </div>
-                <p className="text-xs text-slate-300 font-medium mt-1">
-                  Create a new platform administrator or authorize command workstation.
+                <p className="text-xs sm:text-sm text-slate-300 mt-1.5 font-medium">
+                  Locked strictly to <span className="text-white font-bold">{EXCLUSIVE_ADMIN_DISPLAY}</span>. First complete Two-Way Email Verification, then Admin Passkey Verification.
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center gap-2 bg-black/40 px-3.5 py-2 rounded-xl border border-white/10 shrink-0">
-              <Activity size={14} className="text-emerald-400" />
-              <span className="text-[10px] font-mono text-emerald-300 uppercase tracking-widest font-bold">
-                Directorate Online
-              </span>
-            </div>
+            {stage === 2 && (
+              <button
+                type="button"
+                onClick={() => void handleResetAdminSession()}
+                disabled={busyAction !== null}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border-2 border-slate-600 bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <RotateCcw className="w-4 h-4" />
+                Reset Gate
+              </button>
+            )}
           </div>
 
-          {/* Mode Switcher Tabs */}
-          <div className="grid grid-cols-3 gap-2 mt-6 pt-4 border-t border-white/15">
-            <button
-              type="button"
-              onClick={() => { setActiveTab('create_new'); setError(null); }}
-              className={`py-2 px-3 rounded-xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 transition-all cursor-pointer ${
-                activeTab === 'create_new'
-                  ? 'bg-white text-slate-950 shadow-md font-black'
-                  : 'bg-white/10 hover:bg-white/20 text-white'
+          {/* Sequential 2-Step Progress Indicator */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-6 pt-5 border-t-2 border-slate-800">
+            <div
+              className={`p-4 rounded-2xl border-2 flex items-center gap-3.5 transition-colors ${
+                stage === 1
+                  ? 'bg-indigo-950/80 border-indigo-400 text-white'
+                  : 'bg-emerald-950/70 border-emerald-500 text-emerald-100'
               }`}
             >
-              <UserPlus size={14} />
-              <span>Create New Admin</span>
-            </button>
+              <div
+                className={`w-10 h-10 rounded-xl border-2 flex items-center justify-center font-extrabold text-sm shrink-0 ${
+                  stage === 1
+                    ? 'bg-indigo-600 border-indigo-300 text-white'
+                    : 'bg-emerald-600 border-emerald-300 text-white'
+                }`}
+              >
+                {stage === 2 ? <CheckCircle2 className="w-5 h-5" /> : '1'}
+              </div>
+              <div className="min-w-0">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
+                  Step 1 {stage === 2 ? '· Confirmed' : '· Required First'}
+                </div>
+                <div className="text-sm font-bold text-white truncate">
+                  Two-Way Email Verification
+                </div>
+              </div>
+            </div>
 
-            <button
-              type="button"
-              onClick={() => { setActiveTab('quick_login'); setError(null); }}
-              className={`py-2 px-3 rounded-xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 transition-all cursor-pointer ${
-                activeTab === 'quick_login'
-                  ? 'bg-white text-slate-950 shadow-md font-black'
-                  : 'bg-white/10 hover:bg-white/20 text-white'
+            <div
+              className={`p-4 rounded-2xl border-2 flex items-center gap-3.5 transition-colors ${
+                stage === 2
+                  ? 'bg-indigo-950/80 border-indigo-400 text-white'
+                  : 'bg-slate-800/70 border-slate-700 text-slate-400'
               }`}
             >
-              <LogIn size={14} />
-              <span>1-Click Verified Login</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => { setActiveTab('passkey'); setError(null); }}
-              className={`py-2 px-3 rounded-xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 transition-all cursor-pointer ${
-                activeTab === 'passkey'
-                  ? 'bg-white text-slate-950 shadow-md font-black'
-                  : 'bg-white/10 hover:bg-white/20 text-white'
-              }`}
-            >
-              <Key size={14} />
-              <span>Security Passkey</span>
-            </button>
+              <div
+                className={`w-10 h-10 rounded-xl border-2 flex items-center justify-center font-extrabold text-sm shrink-0 ${
+                  stage === 2
+                    ? 'bg-indigo-600 border-indigo-300 text-white'
+                    : 'bg-slate-800 border-slate-600 text-slate-400'
+                }`}
+              >
+                {stage === 2 ? <Key className="w-5 h-5" /> : <Lock className="w-4 h-4" />}
+              </div>
+              <div className="min-w-0">
+                <div className="text-[11px] font-bold uppercase tracking-wider">
+                  Step 2 {stage === 2 ? '· Ready' : '· Locked Until Step 1'}
+                </div>
+                <div className="text-sm font-bold truncate">
+                  Admin Passkey Verification
+                </div>
+              </div>
+            </div>
           </div>
         </div>
 
-        {/* Form Body */}
-        <div className="p-6 sm:p-8">
+        {/* Body Content */}
+        <div className="p-6 sm:p-8 space-y-6">
+          {/* Exclusive Identity Lock Warning when another email is currently signed in */}
+          {isOtherUserSignedIn && (
+            <div className="p-4 sm:p-5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border-2 border-amber-400 dark:border-amber-600 flex items-start gap-3.5">
+              <ShieldAlert className="w-6 h-6 text-amber-700 dark:text-amber-300 shrink-0 mt-0.5" />
+              <div className="space-y-1 text-xs sm:text-sm">
+                <p className="font-extrabold text-amber-950 dark:text-amber-100">
+                  Exclusive Identity Lock: Current session ({currentUser?.email}) is blocked
+                </p>
+                <p className="text-amber-900 dark:text-amber-200 font-medium">
+                  Non-exclusive accounts cannot unlock the Admin Console. Only <span className="font-bold">{EXCLUSIVE_ADMIN_DISPLAY}</span> can verify and enter. If you are Joseph, authenticate below to switch into the exclusive admin session.
+                </p>
+              </div>
+            </div>
+          )}
+
           {error && (
-            <div className="mb-6 p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-rose-600 dark:text-rose-400 text-xs font-bold flex items-center gap-2">
-              <AlertCircle size={16} />
+            <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/50 border-2 border-rose-400 dark:border-rose-700 text-rose-900 dark:text-rose-100 text-xs sm:text-sm font-bold flex items-start gap-3">
+              <AlertCircle className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
               <span>{error}</span>
             </div>
           )}
 
-          {pending2FA ? (
-            <form onSubmit={handleSubmitPending2FA} className="max-w-md mx-auto space-y-4 py-4">
-              <div className="p-4 rounded-2xl bg-blue-50 dark:bg-blue-950/35 border border-blue-200 dark:border-blue-800 text-xs text-slate-700 dark:text-slate-200 space-y-1">
-                <p className="font-bold text-blue-700 dark:text-cyan-300">Two-Way Administrator Verification</p>
-                <p>
-                  Enter the 6-digit verification code sent to <strong>{pending2FA.email}</strong>
-                  {pending2FA.activeTrustedDevicesCount && pending2FA.activeTrustedDevicesCount > 0
-                    ? ` or tap Approve Sign-In on your ${pending2FA.activeTrustedDevicesCount} active trusted device(s).`
-                    : '.'}
-                </p>
-              </div>
-              <input
-                type="text"
-                inputMode="numeric"
-                maxLength={6}
-                required
-                value={twoFactorCode}
-                onChange={(e) => setTwoFactorCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                placeholder="000000"
-                className="w-full px-4 py-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-center text-2xl font-mono tracking-[0.4em] font-black text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500"
-              />
-              {pending2FA.previewCode && (
-                <button
-                  type="button"
-                  onClick={() => setTwoFactorCode(pending2FA.previewCode!)}
-                  className="w-full py-2 rounded-xl border border-blue-300 dark:border-blue-700 text-xs font-mono text-blue-700 dark:text-cyan-300 hover:bg-blue-50 dark:hover:bg-blue-950/40 cursor-pointer"
-                >
-                  Fill Code: {pending2FA.previewCode}
-                </button>
-              )}
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => setPending2FA(null)}
-                  className="px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer"
-                >
-                  Back
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSubmitting || twoFactorCode.length !== 6}
-                  className="flex-1 py-3 bg-blue-600 hover:bg-blue-500 text-white rounded-xl font-black text-xs uppercase tracking-wider cursor-pointer disabled:opacity-50"
-                >
-                  {isSubmitting ? 'Verifying...' : 'Verify Admin Session'}
-                </button>
-              </div>
-            </form>
-          ) : activeTab === 'create_new' && (
-            <form onSubmit={handleCreateNewAdmin} className="space-y-4">
-              <div className="p-4 bg-blue-50 dark:bg-blue-950/30 rounded-2xl border border-blue-200 dark:border-blue-900 mb-4 flex items-center gap-3">
-                <Sparkles size={20} className="text-blue-600 dark:text-cyan-400 shrink-0" />
-                <p className="text-xs text-blue-900 dark:text-blue-200 font-medium">
-                  Create a new administrator account with full platform management, user administration, security audits, and 5,000 diagnostic tokens.
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="space-y-1.5">
-                  <label className="text-[11px] font-black uppercase tracking-wider text-slate-500">
-                    Full Administrator Name
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={newAdminName}
-                    onChange={(e) => setNewAdminName(e.target.value)}
-                    placeholder="e.g. Dr. Gloria Akullo, Admin Director"
-                    className="w-full px-4 py-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white font-bold outline-none focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <label className="text-[11px] font-black uppercase tracking-wider text-slate-500">
-                    Administrator Email Address
-                  </label>
-                  <input
-                    type="email"
-                    required
-                    value={newAdminEmail}
-                    onChange={(e) => setNewAdminEmail(e.target.value)}
-                    placeholder="admin@facility.org"
-                    className="w-full px-4 py-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white font-bold outline-none focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="space-y-1.5 relative">
-                  <label className="text-[11px] font-black uppercase tracking-wider text-slate-500">
-                    Password Credentials
-                  </label>
-                  <div className="relative">
-                    <input
-                      type={showPassword ? "text" : "password"}
-                      required
-                      value={newAdminPassword}
-                      onChange={(e) => setNewAdminPassword(e.target.value)}
-                      placeholder="Enter strong password"
-                      className="w-full px-4 py-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white font-bold outline-none focus:ring-2 focus:ring-blue-500 pr-10"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword(!showPassword)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                    >
-                      {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
-                    </button>
-                  </div>
-                </div>
-
-                <div className="space-y-1.5">
-                  <label className="text-[11px] font-black uppercase tracking-wider text-slate-500">
-                    Directorate Passcode / Clearance Key
-                  </label>
-                  <input
-                    type="text"
-                    value={clearanceCode}
-                    onChange={(e) => setClearanceCode(e.target.value)}
-                    className="w-full px-4 py-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white font-mono font-bold outline-none"
-                  />
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                disabled={isSubmitting}
-                className="w-full py-3.5 bg-blue-600 hover:bg-blue-500 active:scale-98 text-white rounded-2xl font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg shadow-blue-600/30 cursor-pointer transition-all mt-4"
-              >
-                {isSubmitting ? <RefreshCw size={16} className="animate-spin" /> : <Shield size={16} />}
-                <span>Create & Activate Administrator Account</span>
-                <ArrowRight size={14} />
-              </button>
-            </form>
-          )}
-
-          {/* TAB 2: Sign-In Guidance */}
-          {activeTab === 'quick_login' && (
-            <div className="space-y-4">
-              <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">
-                Hospital Administrator sessions are provisioned strictly through verified server authentication on the Doctorian landing portal.
-              </p>
+          {infoBanner && !error && (
+            <div className="p-4 rounded-2xl bg-indigo-50 dark:bg-indigo-950/40 border-2 border-indigo-300 dark:border-indigo-700 text-indigo-950 dark:text-indigo-100 text-xs sm:text-sm font-semibold flex items-start gap-3">
+              <Mail className="w-5 h-5 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
+              <span>{infoBanner}</span>
             </div>
           )}
 
-          {/* TAB 3: Security Passkey / PIN */}
-          {activeTab === 'passkey' && (
-            <div className="max-w-md mx-auto space-y-4 py-4 text-center">
-              <div className="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center justify-center mx-auto mb-2">
-                <Fingerprint size={24} className="text-blue-600" />
-              </div>
-              <h3 className="font-black text-base text-slate-900 dark:text-white">
-                Administrator Role Verification
-              </h3>
-              <p className="text-xs text-slate-500">
-                Sign in with an authorized hospital administrator account via the main sign-in screen.
-              </p>
+          {statusLoading ? (
+            <div className="py-12 flex flex-col items-center justify-center gap-3 text-slate-600 dark:text-slate-300">
+              <RefreshCw className="w-7 h-7 animate-spin text-indigo-600 dark:text-indigo-400" />
+              <span className="text-sm font-bold">Checking cryptographic verification status...</span>
+            </div>
+          ) : stage === 1 ? (
+            /* ==================== STAGE 1: TWO-WAY EMAIL VERIFICATION ==================== */
+            !challenge ? (
+              <form onSubmit={handleInitiateStage1} className="space-y-5">
+                <div className="p-5 rounded-2xl bg-slate-50 dark:bg-slate-900/70 border-2 border-slate-300 dark:border-slate-700 space-y-4">
+                  <div className="flex items-start gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-indigo-100 dark:bg-indigo-950 border-2 border-indigo-300 dark:border-indigo-700 flex items-center justify-center text-indigo-700 dark:text-indigo-300 shrink-0">
+                      <Mail className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h2 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white">
+                        Step 1: Dispatch Email Code & Confirmation Link
+                      </h2>
+                      <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-0.5">
+                        A single-use 6-digit verification code and direct one-tap confirmation link will be emailed to{' '}
+                        <span className="font-bold text-slate-900 dark:text-white">{EXCLUSIVE_ADMIN_DISPLAY}</span>.
+                      </p>
+                    </div>
+                  </div>
 
-              <div className="flex gap-2">
-                <input
-                  type="password"
-                  value={pinInput}
-                  onChange={(e) => setPinInput(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === 'Enter') handlePinBypass(); }}
-                  placeholder="Enter PIN or Passkey..."
-                  className="flex-1 px-4 py-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-center text-sm font-mono tracking-widest font-black text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500"
-                />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
+                    <div>
+                      <label className="block text-xs font-extrabold uppercase tracking-wider text-slate-700 dark:text-slate-200 mb-2">
+                        Exclusive Admin Account
+                      </label>
+                      <input
+                        type="email"
+                        readOnly
+                        value={EXCLUSIVE_ADMIN_DISPLAY}
+                        className="w-full px-4 py-3 rounded-xl bg-slate-200/70 dark:bg-slate-800 border-2 border-slate-300 dark:border-slate-600 text-sm font-bold text-slate-900 dark:text-white cursor-not-allowed"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-extrabold uppercase tracking-wider text-slate-700 dark:text-slate-200 mb-2">
+                        Account Password {isCurrentUserExclusiveAdmin ? '(Optional — Active Session)' : '(Required)'}
+                      </label>
+                      <div className="relative">
+                        <input
+                          type={showPassword ? 'text' : 'password'}
+                          required={!isCurrentUserExclusiveAdmin}
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          placeholder={isCurrentUserExclusiveAdmin ? 'Optional (already signed in)' : 'Enter Josephhaxzy@gmail.com password'}
+                          className="w-full px-4 py-3 pr-11 rounded-xl bg-white dark:bg-slate-950 border-2 border-slate-300 dark:border-slate-600 text-sm font-bold text-slate-900 dark:text-white focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowPassword((v) => !v)}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                          aria-label={showPassword ? 'Hide password' : 'Show password'}
+                        >
+                          {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
                 <button
-                  type="button"
-                  onClick={handlePinBypass}
-                  className="px-6 py-3 bg-blue-600 hover:bg-blue-500 text-white rounded-xl font-black text-xs uppercase tracking-wider cursor-pointer shadow-md"
+                  type="submit"
+                  disabled={busyAction !== null}
+                  className="w-full py-4 px-6 rounded-2xl bg-indigo-600 hover:bg-indigo-700 border-2 border-indigo-700 dark:border-indigo-400 text-white font-extrabold text-sm flex items-center justify-center gap-2.5 shadow-lg transition-all cursor-pointer disabled:opacity-60"
                 >
-                  Unlock
+                  {busyAction === 'initiate' ? (
+                    <RefreshCw className="w-5 h-5 animate-spin" />
+                  ) : (
+                    <Mail className="w-5 h-5" />
+                  )}
+                  <span>
+                    {busyAction === 'initiate'
+                      ? 'Sending Email Verification...'
+                      : `Send Verification Code & Link to ${EXCLUSIVE_ADMIN_DISPLAY}`}
+                  </span>
+                  <ArrowRight className="w-4 h-4" />
                 </button>
+              </form>
+            ) : (
+              /* Waiting on Code or Gmail Link Tap */
+              <form onSubmit={handleVerifyStage1Code} className="space-y-5">
+                <div className="p-5 rounded-2xl bg-slate-50 dark:bg-slate-900/70 border-2 border-indigo-400 dark:border-indigo-600 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <span className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                        Listening for Email Link Tap or 6-Digit Code
+                      </span>
+                      <h2 className="text-lg font-extrabold text-slate-900 dark:text-white mt-1">
+                        Confirm Verification Sent to {challenge.targetEmail}
+                      </h2>
+                    </div>
+                    <span
+                      className={`px-3 py-1.5 rounded-xl border-2 text-xs font-extrabold ${
+                        challenge.emailSentViaSmtp
+                          ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-400 text-emerald-800 dark:text-emerald-200'
+                          : 'bg-amber-50 dark:bg-amber-950/60 border-amber-400 text-amber-900 dark:text-amber-200'
+                      }`}
+                    >
+                      {challenge.emailSentViaSmtp ? 'SMTP Email Dispatched' : 'SMTP Not Configured (Dev Mode)'}
+                    </span>
+                  </div>
+
+                  <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 font-medium">
+                    Open your <span className="font-bold">{challenge.targetEmail}</span> inbox and either <span className="font-bold">tap the confirmation button/link</span> (this screen will automatically advance to Passkey Verification) or enter the 6-digit security code below.
+                  </p>
+
+                  {/* Non-production preview ONLY when SMTP is not configured */}
+                  {!challenge.emailSentViaSmtp && (challenge.previewCode || challenge.previewVerifyUrl) && (
+                    <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/40 border-2 border-amber-400 dark:border-amber-600 space-y-2.5 text-xs">
+                      <div className="font-extrabold text-amber-950 dark:text-amber-100">
+                        Local Development Preview (SMTP server not configured in environment)
+                      </div>
+                      <div className="flex flex-wrap items-center gap-3">
+                        {challenge.previewCode && (
+                          <button
+                            type="button"
+                            onClick={() => setTwoWayCode(challenge.previewCode!)}
+                            className="px-3.5 py-2 rounded-xl border-2 border-amber-500 bg-white dark:bg-slate-900 font-mono font-extrabold text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-slate-800 cursor-pointer"
+                          >
+                            Use Dev Code: {challenge.previewCode}
+                          </button>
+                        )}
+                        {challenge.previewVerifyUrl && (
+                          <a
+                            href={challenge.previewVerifyUrl}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border-2 border-indigo-500 bg-indigo-600 hover:bg-indigo-700 text-white font-bold"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            Tap Dev Confirmation Link
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="pt-1">
+                    <label className="block text-xs font-extrabold uppercase tracking-wider text-slate-700 dark:text-slate-200 mb-2">
+                      Enter 6-Digit Email Verification Code
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={twoWayCode}
+                      onChange={(e) => setTwoWayCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="000000"
+                      className="w-full px-4 py-4 rounded-2xl bg-white dark:bg-slate-950 border-2 border-slate-300 dark:border-slate-600 text-center text-3xl font-mono tracking-[0.45em] font-black text-slate-900 dark:text-white focus:outline-none focus:border-indigo-600"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-3">
+                  <button
+                    type="button"
+                    onClick={() => void handleInitiateStage1()}
+                    disabled={busyAction !== null || resendCooldown > 0}
+                    className="px-5 py-3.5 rounded-2xl border-2 border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 font-bold text-xs sm:text-sm cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                  >
+                    {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : 'Resend Email Code & Link'}
+                  </button>
+
+                  <button
+                    type="submit"
+                    disabled={busyAction !== null || twoWayCode.length !== 6}
+                    className="flex-1 py-3.5 px-6 rounded-2xl bg-indigo-600 hover:bg-indigo-700 border-2 border-indigo-700 dark:border-indigo-400 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg cursor-pointer disabled:opacity-50"
+                  >
+                    {busyAction === 'verify_code' ? (
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="w-5 h-5" />
+                    )}
+                    <span>
+                      {busyAction === 'verify_code'
+                        ? 'Verifying Code...'
+                        : 'Confirm Email Code & Proceed to Passkey'}
+                    </span>
+                  </button>
+                </div>
+              </form>
+            )
+          ) : (
+            /* ==================== STAGE 2: PASSKEY VERIFICATION ==================== */
+            <div className="space-y-6">
+              <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border-2 border-emerald-400 dark:border-emerald-600 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <CheckCircle2 className="w-6 h-6 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <div className="text-xs sm:text-sm">
+                    <span className="font-extrabold text-emerald-950 dark:text-emerald-100">
+                      Step 1 Verified for {EXCLUSIVE_ADMIN_DISPLAY}
+                    </span>
+                    <p className="text-emerald-800 dark:text-emerald-300 font-medium">
+                      Complete either your Hardware/Biometric Passkey or Admin Master Passkey below to unlock the Admin Console.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                {/* Card A: Cryptographic WebAuthn Device Passkey */}
+                <div className="p-6 rounded-2xl bg-slate-50 dark:bg-slate-900/70 border-2 border-slate-300 dark:border-slate-700 flex flex-col justify-between gap-5">
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="w-11 h-11 rounded-xl bg-indigo-600 border-2 border-indigo-400 text-white flex items-center justify-center">
+                        <Fingerprint className="w-6 h-6" />
+                      </div>
+                      <span className="px-2.5 py-1 rounded-lg border-2 border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-[11px] font-extrabold text-slate-800 dark:text-slate-200">
+                        {sessionStatus?.passkeysRegisteredCount || 0} Registered
+                      </span>
+                    </div>
+
+                    <div>
+                      <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
+                        Biometric / Device Passkey (FIDO2)
+                      </h3>
+                      <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 font-medium">
+                        Verify cryptographically using TouchID, FaceID, Windows Hello, Android fingerprint, or hardware security key.
+                      </p>
+                    </div>
+
+                    {!webAuthnSupported && (
+                      <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border-2 border-amber-300 dark:border-amber-700 text-xs font-bold text-amber-900 dark:text-amber-200">
+                        WebAuthn is unavailable in this browser context. Use the Master Passkey card alongside.
+                      </div>
+                    )}
+
+                    {(sessionStatus?.passkeysRegisteredCount || 0) === 0 && webAuthnSupported && (
+                      <div>
+                        <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5">
+                          Device Passkey Label
+                        </label>
+                        <input
+                          type="text"
+                          value={deviceLabel}
+                          onChange={(e) => setDeviceLabel(e.target.value)}
+                          placeholder="e.g. Joseph Laptop TouchID"
+                          className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-950 border-2 border-slate-300 dark:border-slate-600 text-xs font-bold text-slate-900 dark:text-white"
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="space-y-2.5">
+                    {(sessionStatus?.passkeysRegisteredCount || 0) > 0 ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={!webAuthnSupported || busyAction !== null}
+                          onClick={() => void handleWebAuthnAuthenticate()}
+                          className="w-full py-3.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 border-2 border-indigo-700 dark:border-indigo-400 text-white font-extrabold text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                        >
+                          {busyAction === 'webauthn_auth' ? (
+                            <RefreshCw className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Fingerprint className="w-4 h-4" />
+                          )}
+                          <span>Verify with Device Passkey</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!webAuthnSupported || busyAction !== null}
+                          onClick={() => void handleWebAuthnRegister()}
+                          className="w-full py-2.5 px-4 rounded-xl border-2 border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 font-bold text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                        >
+                          <Smartphone className="w-3.5 h-3.5" />
+                          <span>Enroll This Device & Unlock</span>
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={!webAuthnSupported || busyAction !== null}
+                        onClick={() => void handleWebAuthnRegister()}
+                        className="w-full py-3.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 border-2 border-indigo-700 dark:border-indigo-400 text-white font-extrabold text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                      >
+                        {busyAction === 'webauthn_reg' ? (
+                          <RefreshCw className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <Fingerprint className="w-4 h-4" />
+                        )}
+                        <span>Register Device Passkey & Unlock</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Card B: Admin Master Passkey */}
+                <form
+                  onSubmit={handleMasterPasskeySubmit}
+                  className="p-6 rounded-2xl bg-slate-50 dark:bg-slate-900/70 border-2 border-slate-300 dark:border-slate-700 flex flex-col justify-between gap-5"
+                >
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="w-11 h-11 rounded-xl bg-slate-900 dark:bg-slate-800 border-2 border-slate-600 text-white flex items-center justify-center">
+                        <KeyRound className="w-6 h-6" />
+                      </div>
+                      <span
+                        className={`px-2.5 py-1 rounded-lg border-2 text-[11px] font-extrabold ${
+                          sessionStatus?.masterPasskeyConfigured
+                            ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-400 text-emerald-800 dark:text-emerald-200'
+                            : 'bg-amber-50 dark:bg-amber-950/60 border-amber-400 text-amber-900 dark:text-amber-200'
+                        }`}
+                      >
+                        {sessionStatus?.masterPasskeyConfigured ? 'Passkey Configured' : 'First-Time Setup'}
+                      </span>
+                    </div>
+
+                    <div>
+                      <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
+                        {sessionStatus?.masterPasskeyConfigured
+                          ? 'Admin Master Passkey'
+                          : 'Create Admin Master Passkey'}
+                      </h3>
+                      <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 font-medium">
+                        {sessionStatus?.masterPasskeyConfigured
+                          ? 'Enter your cryptographic Admin Master Passkey verified on the server.'
+                          : 'Set a strong private Master Passkey (minimum 8 characters) for exclusive administrator access.'}
+                      </p>
+                    </div>
+
+                    <div className="space-y-2.5">
+                      <div className="relative">
+                        <input
+                          type={showMasterPasskey ? 'text' : 'password'}
+                          required
+                          value={masterPasskey}
+                          onChange={(e) => setMasterPasskey(e.target.value)}
+                          placeholder={
+                            sessionStatus?.masterPasskeyConfigured
+                              ? 'Enter Admin Master Passkey'
+                              : 'Choose strong passkey (8+ chars)'
+                          }
+                          className="w-full px-4 py-3 pr-11 rounded-xl bg-white dark:bg-slate-950 border-2 border-slate-300 dark:border-slate-600 text-sm font-mono font-bold text-slate-900 dark:text-white focus:outline-none focus:border-indigo-600"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowMasterPasskey((v) => !v)}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                          aria-label={showMasterPasskey ? 'Hide passkey' : 'Show passkey'}
+                        >
+                          {showMasterPasskey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+
+                      {!sessionStatus?.masterPasskeyConfigured && (
+                        <input
+                          type={showMasterPasskey ? 'text' : 'password'}
+                          required
+                          value={confirmMasterPasskey}
+                          onChange={(e) => setConfirmMasterPasskey(e.target.value)}
+                          placeholder="Confirm new Admin Master Passkey"
+                          className="w-full px-4 py-3 rounded-xl bg-white dark:bg-slate-950 border-2 border-slate-300 dark:border-slate-600 text-sm font-mono font-bold text-slate-900 dark:text-white focus:outline-none focus:border-indigo-600"
+                        />
+                      )}
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={busyAction !== null}
+                    className="w-full py-3.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-white dark:hover:bg-slate-100 border-2 border-slate-900 dark:border-white text-white dark:text-slate-950 font-extrabold text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                  >
+                    {busyAction === 'master_passkey' ? (
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Key className="w-4 h-4" />
+                    )}
+                    <span>
+                      {sessionStatus?.masterPasskeyConfigured
+                        ? 'Verify Master Passkey & Unlock'
+                        : 'Set Passkey & Unlock Console'}
+                    </span>
+                  </button>
+                </form>
               </div>
             </div>
           )}
@@ -495,3 +872,5 @@ export const AdminOnboardingPortal: React.FC<AdminOnboardingPortalProps> = ({
     </div>
   );
 };
+
+export default AdminOnboardingPortal;

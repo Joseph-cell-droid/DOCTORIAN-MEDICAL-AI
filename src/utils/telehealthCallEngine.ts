@@ -4,6 +4,7 @@ import { normalizeLanguageCode, translate } from './translations';
 import { runAutonomousOfflineMedicalAI } from './offlineMedicalAI';
 import { sendCallSignal, sendNeuralSignal } from './neuralClient';
 import { ClinicianPersona } from './ugandanMedicalLexicon';
+import { validatePostCallSoapSummary } from './clinicalSchemas';
 
 export interface CallTranscriptEntry {
   id: string;
@@ -72,14 +73,15 @@ export function getSavedSoapSummaries(): PostCallSoapSummary[] {
 }
 
 export function savePostCallSoapSummary(summary: PostCallSoapSummary): PostCallSoapSummary[] {
-  if (typeof window === 'undefined' || typeof localStorage === 'undefined') return [summary];
+  const safeSummary = validatePostCallSoapSummary(summary);
+  if (typeof window === 'undefined' || typeof localStorage === 'undefined') return [safeSummary];
   try {
-    const prev = getSavedSoapSummaries().filter((s) => s.id !== summary.id && s.roomId !== summary.roomId);
-    const next = [summary, ...prev].slice(0, 30);
+    const prev = getSavedSoapSummaries().filter((s) => s.id !== safeSummary.id && s.roomId !== safeSummary.roomId);
+    const next = [safeSummary, ...prev].slice(0, 30);
     localStorage.setItem(SOAP_NOTES_STORAGE_KEY, JSON.stringify(next));
     return next;
   } catch {
-    return [summary];
+    return [safeSummary];
   }
 }
 

@@ -28,6 +28,7 @@ import { Compass,
   Instagram,
   X,
   MessageCircle,
+  MessageSquare,
   Mail,
   LogIn,
   LogOut,
@@ -104,7 +105,8 @@ import { getThemeSchedulerConfig, evaluateThemeSchedule, fetchSolarTimes } from 
 import { vibrateSOS, vibrateCriticalAlert, vibrateWarning, vibratePulse, stopVibration } from './utils/haptics';
 import { trustDevice, untrustDevice, detectDeviceName } from './utils/deviceRecognition';
 import { SmartInstallButton } from './components/SmartInstallButton';
-import { saveRememberedAccount } from './utils/offlineVault';
+import { saveRememberedAccount, clearPrivateOfflineVaultOnLogout } from './utils/offlineVault';
+import { flushClinicalOutboxToFirestore } from './firebase';
 import { sendCallSignal, startNeuralMeshClient } from './utils/neuralClient';
 import { LiveAlarmNotificationCenter } from './components/LiveAlarmNotificationCenter';
 import { SmartAppTopBar } from './components/SmartAppTopBar';
@@ -237,7 +239,6 @@ const PageTutorialModal = safeLazy(() => import("./components/PageTutorialModal"
 const AdminOnboardingPortal = safeLazy(() => import("./components/AdminOnboardingPortal"), "AdminOnboardingPortal");
 const EmergencySmsChat = safeLazy(() => import("./components/EmergencySmsChat"), "EmergencySmsChat");
 const DoctorianVoiceCallModal = safeLazy(() => import("./components/DoctorianVoiceCallModal"), "DoctorianVoiceCallModal");
-const DoctorianVideoConsultationModal = safeLazy(() => import("./components/DoctorianVideoConsultationModal"), "DoctorianVideoConsultationModal");
 const DoctorianProfileModal = safeLazy(() => import("./components/DoctorianProfileModal"), "DoctorianProfileModal");
 const AppServerNetwork = safeLazy(() => import("./components/AppServerNetwork"), "AppServerNetwork");
 const AuthModal = safeLazy(() => import("./components/AuthModal"), "AuthModal");
@@ -287,12 +288,13 @@ interface ErrorBoundaryState {
   error: Error | null;
   showDetails: boolean;
   showConfirmReset: boolean;
+  triviaFeedback: { text: string; correct: boolean } | null;
 }
 
 export class ErrorBoundary extends React.Component<{ children: React.ReactNode }, ErrorBoundaryState> {
   constructor(props: { children: React.ReactNode }) {
     super(props);
-    this.state = { hasError: false, error: null, showDetails: false, showConfirmReset: false };
+    this.state = { hasError: false, error: null, showDetails: false, showConfirmReset: false, triviaFeedback: null };
   }
   static getDerivedStateFromError(error: Error) { return { hasError: true, error }; }
   componentDidCatch(error: Error, errorInfo: ErrorInfo) { console.error("UI Failure:", error, errorInfo); }
@@ -348,19 +350,26 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
                 While our neural node reboots, test your clinical knowledge: <strong className="text-white">What is the primary cofactor required by phenylalanine hydroxylase?</strong>
               </p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                <button 
-                  onClick={() => alert("Correct! Tetrahydrobiopterin (BH4) is the essential cofactor.")}
+                <button
+                  type="button"
+                  onClick={() => this.setState({ triviaFeedback: { text: "Correct! Tetrahydrobiopterin (BH4) is the essential cofactor.", correct: true } })}
                   className="p-2.5 rounded-xl bg-slate-900 hover:bg-cyan-950/50 border border-slate-800 hover:border-cyan-500/50 text-slate-300 hover:text-cyan-300 transition-all text-left font-medium cursor-pointer"
                 >
                   A) Tetrahydrobiopterin (BH4)
                 </button>
-                <button 
-                  onClick={() => alert("Incorrect. Try Tetrahydrobiopterin!")}
+                <button
+                  type="button"
+                  onClick={() => this.setState({ triviaFeedback: { text: "Incorrect. Try Tetrahydrobiopterin (BH4)!", correct: false } })}
                   className="p-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white transition-all text-left font-medium cursor-pointer"
                 >
                   B) Ascorbic Acid (Vitamin C)
                 </button>
               </div>
+              {this.state.triviaFeedback && (
+                <p className={`mt-2.5 text-xs font-semibold ${this.state.triviaFeedback.correct ? 'text-emerald-400' : 'text-amber-300'}`}>
+                  {this.state.triviaFeedback.text}
+                </p>
+              )}
             </div>
 
             {this.state.error && (
@@ -521,7 +530,7 @@ const viewNamesMap: Record<string, string> = {
   genomic_longevity: 'Genomic & Longevity Research Core',
   systems_hub: 'Systems Intelligence Hub',
   doctors_dashboard: 'Physician Clinical Workstation',
-  server_network: 'Doctorian Server Network & Inter-Account Telemetry Messenger',
+  server_network: 'Doctorian Chat, Groups & Calls',
   help: 'Clinical Help Center & FAQ',
   community: 'Global Clinical Forum',
   privacy: 'HIPAA & Privacy Data Policy',
@@ -555,7 +564,6 @@ export default function App() {
   const [isNextGenSuiteOpen, setIsNextGenSuiteOpen] = useState(false);
   const [nextGenInitialTab, setNextGenInitialTab] = useState<NextGenTechTab>('optical_pulse');
   const [isEhrExportOpen, setIsEhrExportOpen] = useState(false);
-  const [isTelehealthOpen, setIsTelehealthOpen] = useState(false);
   const [telehealthRoomId, setTelehealthRoomId] = useState<string | undefined>(undefined);
   const [telehealthPeerInfo, setTelehealthPeerInfo] = useState<{
     name?: string;
@@ -740,15 +748,6 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const onOpenVideo = (e: Event) => {
-      const d = (e as CustomEvent)?.detail;
-      const rid = d?.roomId;
-      setTelehealthRoomId(typeof rid === 'string' && rid.trim() ? rid : undefined);
-      setTelehealthPeerInfo(
-        d?.peerName ? { name: d.peerName, subtitle: d.peerSubtitle, avatar: d.peerAvatar } : null
-      );
-      setIsTelehealthOpen(true);
-    };
     const onOpenVoice = (e: Event) => {
       const d = (e as CustomEvent)?.detail;
       const rid = d?.roomId;
@@ -808,17 +807,18 @@ export default function App() {
       const sig = (e as CustomEvent)?.detail;
       if (!sig || !sig.roomId) return;
       if (sig.type === 'call:invite') {
+        const rid = String(sig.roomId);
+        const isChatCall = rid.startsWith('WACHAT-');
         setIncomingCallInvite({
-          roomId: String(sig.roomId),
-          mode: sig.mode === 'voice' ? 'voice' : 'video',
-          fromName: String(sig.fromName || 'Doctorian Clinician')
+          roomId: rid,
+          mode: isChatCall ? (sig.mode === 'video' ? 'video' : 'voice') : 'voice',
+          fromName: String(sig.fromName || (isChatCall ? 'Chat Contact' : 'Doctorian Clinician'))
         });
         import('./utils/telehealthCallEngine').then(({ playSoftCallTone }) => playSoftCallTone('ring')).catch(() => {});
       } else if (sig.type === 'call:hangup' || sig.type === 'call:accept') {
         setIncomingCallInvite((curr) => (curr && curr.roomId === sig.roomId ? null : curr));
       }
     };
-    window.addEventListener('doctorian-open-video-call', onOpenVideo);
     window.addEventListener('doctorian-open-voice-call', onOpenVoice);
     window.addEventListener('doctorian-open-install-modal', onOpenInstall);
     window.addEventListener('doctorian-set-theme', onSetTheme);
@@ -827,7 +827,6 @@ export default function App() {
     window.addEventListener('doctorian-open-nextgen', onOpenNextgen);
     window.addEventListener('doctorian-call-signal', onCallSignal);
     return () => {
-      window.removeEventListener('doctorian-open-video-call', onOpenVideo);
       window.removeEventListener('doctorian-open-voice-call', onOpenVoice);
       window.removeEventListener('doctorian-open-install-modal', onOpenInstall);
       window.removeEventListener('doctorian-set-theme', onSetTheme);
@@ -1200,9 +1199,6 @@ export default function App() {
     if (target === 'doctors_dashboard' && isDoctor) {
       setIsDoctorAuthenticated(true);
     }
-    if (target === 'admin' && isAdmin) {
-      setIsAdminAuthenticated(true);
-    }
 
     const viewport = document.getElementById('app-scroll-viewport');
     const prevScrollMap = (window as any).__doctorianViewScroll || ((window as any).__doctorianViewScroll = {});
@@ -1495,23 +1491,10 @@ export default function App() {
           stream.getTracks().forEach(track => track.stop());
         }
 
-        if (isAdmin) {
-          setFaceScanStatus('success');
-          setTimeout(() => {
-            setIsAdminAuthenticated(true);
-            setShowAdminLogin(false);
-            setIsFaceScanning(false);
-            setFaceScanStatus('idle');
-            setFaceScanProgress(0);
-            setCurrentView('admin');
-            addToast("Admin Level 7 Session Confirmed.", "success");
-          }, 800);
-        } else {
-          setFaceScanStatus('failed');
-          setIsFaceScanning(false);
-          setFaceScanProgress(0);
-          setAdminError("Biometric template not bound to an active Administrator session. Enter your server security passkey.");
-        }
+        setFaceScanStatus('failed');
+        setIsFaceScanning(false);
+        setFaceScanProgress(0);
+        setAdminError("Hardware passkey + Two-Way Email Verification via Admin Gate is required.");
       }
     }, 150);
   };
@@ -1638,10 +1621,7 @@ export default function App() {
   const isAdmin = Boolean(
     user?.id &&
       !isGuestUser &&
-      (user.role === 'admin' ||
-        user.role === 'doctor_admin' ||
-        user.email?.toLowerCase() === 'josephhaxzy@gmail.com' ||
-        user.email?.toLowerCase() === 'gloriajayakullo@gmail.com')
+      user.email?.trim().toLowerCase() === 'josephhaxzy@gmail.com'
   );
   const isDoctor = Boolean(
     user?.id &&
@@ -1658,41 +1638,16 @@ export default function App() {
   };
 
   const verifyAdminAuth = async () => {
-    if (!adminPassInput.trim()) {
-      setAdminError("Cryptographic security passkey is required.");
-      return;
-    }
-    try {
-      const res = await api.auth.verifyPrivileged('admin', adminPassInput.trim(), user?.email);
-      if (res?.verified) {
-        setIsAdminAuthenticated(true);
-        sessionStorage.setItem('admin_authenticated', 'true');
-        setShowAdminLogin(false);
-        setCurrentView('admin');
-        setAdminPassInput('');
-        setAdminError('');
-        addToast("Admin Neural Authorization Level 7 Confirmed.", "success");
-      } else {
-        setAdminError("Neural signature invalid. Authorization denied.");
-      }
-    } catch (err: any) {
-      setAdminError(err?.message || "Neural signature invalid. Authorization denied.");
-    }
+    setShowAdminLogin(false);
+    setAdminPassInput('');
+    setAdminError('');
+    setCurrentView('admin');
+    addToast("Complete Step 1 (Two-Way Email) and Step 2 (Passkey) in the Admin Gate.", "info");
   };
 
   const promptBiometricAdmin = () => {
     setShowAdminLogin(false);
-    setAuthModalView('authorize');
-    setAuthModalAction('ADMIN_ACCESS');
-    setOnAuthorizeSuccessCallback(() => {
-      return () => {
-        setIsAdminAuthenticated(true);
-        setShowAdminLogin(false);
-        setCurrentView('admin');
-        addToast("Admin Neural Authorization Level 7 Confirmed via Biometrics.", "success");
-      };
-    });
-    setIsAuthModalOpen(true);
+    setCurrentView('admin');
   };
 
   useEffect(() => {
@@ -2334,6 +2289,34 @@ export default function App() {
     const scanUserData = params.get('scanUserData');
     const installParam = params.get('install');
     const verifyTokenParam = params.get('verifyToken');
+    const adminVerifyTokenParam = params.get('adminVerifyToken');
+    const openAdminStep2Param = params.get('openAdminStep2');
+
+    if (adminVerifyTokenParam) {
+      const cleanUrl = window.location.pathname + window.location.hash;
+      window.history.replaceState({}, document.title, cleanUrl);
+      setHasEnteredApp(true);
+      setCurrentView('admin');
+      api.adminAuth.verifyLink(adminVerifyTokenParam)
+        .then(() => {
+          addToast(
+            'Step 1 Email Confirmed for Josephhaxzy@gmail.com — Complete Step 2 Passkey Verification.',
+            'success'
+          );
+          window.dispatchEvent(new Event('focus'));
+        })
+        .catch((err: any) => {
+          addToast(
+            err?.message || 'Admin email verification link is invalid or expired. Request a new code & link.',
+            'error'
+          );
+        });
+    } else if (openAdminStep2Param === '1') {
+      const cleanUrl = window.location.pathname + window.location.hash;
+      window.history.replaceState({}, document.title, cleanUrl);
+      setHasEnteredApp(true);
+      setCurrentView('admin');
+    }
 
     if (verifyTokenParam) {
       // Remove single-use token from URL bar immediately before making network request
@@ -2440,6 +2423,16 @@ export default function App() {
         const authenticatedUser = await api.auth.me();
         if (authenticatedUser) {
           setUser(authenticatedUser);
+          if (authenticatedUser.email?.trim().toLowerCase() === 'josephhaxzy@gmail.com') {
+            try {
+              const adminStatus = await api.adminAuth.sessionStatus();
+              setIsAdminAuthenticated(Boolean(adminStatus.clearanceActive && adminStatus.isExclusiveAdminEmail));
+            } catch {
+              setIsAdminAuthenticated(false);
+            }
+          } else {
+            setIsAdminAuthenticated(false);
+          }
         } else {
           setUser(null);
           setIsAdminAuthenticated(false);
@@ -2500,11 +2493,10 @@ export default function App() {
   }, [isAuthReady, user?.id]);
 
   useEffect(() => {
-    const restrictedViews = ['admin'];
-    if (restrictedViews.includes(currentView) && isAuthReady && user && !isAdmin) {
-      setCurrentView('home');
+    if (!isAdmin) {
+      setIsAdminAuthenticated(false);
     }
-  }, [currentView, isAdmin, user, isAuthReady]);
+  }, [isAdmin, user?.email]);
 
   useEffect(() => {
     if (!user || !arduino.vitals) return;
@@ -2627,17 +2619,32 @@ export default function App() {
   };
 
   const handleLogout = async () => {
+    const logoutScope = String(user?.uid || user?.id || '').trim() || undefined;
     try {
       await api.auth.logout();
     } catch (err) {
       console.error("Logout failed:", err);
     }
+    await clearPrivateOfflineVaultOnLogout(logoutScope);
     localStorage.removeItem('medical_user');
     untrustDevice();
     setUser(null);
     setHasEnteredApp(false);
     setCurrentView('home');
   };
+
+  // Flush queued offline clinical mutations to Firestore automatically when connectivity returns
+  useEffect(() => {
+    if (!user?.id) return;
+    const handleReconnectSync = () => {
+      void flushClinicalOutboxToFirestore().catch(() => {});
+    };
+    window.addEventListener('online', handleReconnectSync);
+    if (navigator.onLine) {
+      handleReconnectSync();
+    }
+    return () => window.removeEventListener('online', handleReconnectSync);
+  }, [user?.id]);
 
   // Close floating windows launcher when clicking elsewhere on the page
   useEffect(() => {
@@ -2697,8 +2704,11 @@ export default function App() {
             : (cleanLocalUrl.includes('/api/chat') ? cleanLocalUrl : `${cleanLocalUrl}/api/chat`);
 
           try {
+            const localModelName =
+              (user?.ollamaModel && String(user.ollamaModel).trim()) ||
+              (isLMStudio ? 'local-model' : 'llama3');
             const bodyPayload = {
-              model: "gemini-4-hydrogen",
+              model: localModelName,
               messages: [
                 { role: "system", content: systemInstruction },
                 { role: "user", content: prompt }
@@ -2917,7 +2927,7 @@ export default function App() {
       icon: <Brain size={14} className="text-purple-500" />,
       items: [
         { id: 'doctors_dashboard', label: 'Physician Workstation', icon: <UserCheck size={18} /> },
-        { id: 'server_network', label: 'Server Network Messenger', icon: <Radio size={18} /> },
+        { id: 'server_network', label: 'WhatsApp Chat', icon: <MessageSquare size={18} /> },
         { id: 'specialist', label: 'Specialist Directory', icon: <UserPlus size={18} /> },
         { id: 'neuro', label: 'Cognis Neural Lab', icon: <Brain size={18} /> },
         { id: 'genomic_longevity', label: 'Genomics & Longevity', icon: <Dna size={18} /> },
@@ -2939,7 +2949,7 @@ export default function App() {
   const priorityNavLinks = [
     { id: 'home', label: 'Clinical Dashboard', icon: <Home size={16} />, badge: undefined, color: 'blue' },
     { id: 'ai_nexus', label: 'AI Consultation', icon: <Bot size={16} />, badge: 'AI Live', color: 'indigo' },
-    { id: 'server_network', label: 'Server Network', icon: <Radio size={16} />, badge: 'Mesh Chat', color: 'teal' },
+    { id: 'server_network', label: 'Chats', icon: <MessageSquare size={16} />, badge: 'WhatsApp', color: 'teal' },
     { id: 'symptoms', label: 'Symptom Triage', icon: <Sparkles size={16} />, badge: 'Differential', color: 'amber' },
     { id: 'monitor', label: 'Bio-Telemetry', icon: <Monitor size={16} />, badge: 'Live Telemetry', color: 'cyan' },
     { id: 'meds', label: 'Medication & Rx', icon: <Pill size={16} />, badge: 'Rx Studio', color: 'blue' },
@@ -3071,7 +3081,7 @@ export default function App() {
         title: "Physician & Specialist Network",
         tabs: [
           { id: 'doctors_dashboard', label: "Physician Workstation", icon: <UserCheck size={13} /> },
-          { id: 'server_network', label: "Server Network Messenger", icon: <Radio size={13} /> },
+          { id: 'server_network', label: "Chats", icon: <MessageSquare size={13} /> },
           { id: 'specialist', label: 'Specialist Directory', icon: <UserPlus size={13} /> }
         ]
       },
@@ -3088,11 +3098,12 @@ export default function App() {
     const currentGroupData = groupMeta[activeGroup];
 
     return (
-      <div className="mb-6 flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-200/60 dark:border-slate-800/60 pb-4 shrink-0 px-2 sm:px-0">
+      <div className="mb-6 flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-200/70 dark:border-white/[0.08] pb-4 shrink-0 px-2 sm:px-0">
         <div className="flex items-center gap-3">
           <button
+            type="button"
             onClick={() => setCurrentView('home')}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-bold transition-all cursor-pointer border border-slate-200/60 dark:border-slate-800/80 shadow-2xs"
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/85 dark:bg-slate-900/90 hover:bg-white dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold transition-all cursor-pointer border border-slate-200/80 dark:border-white/[0.1] shadow-2xs whitespace-nowrap shrink-0"
             title="Return to Priority Dashboard"
           >
             <ArrowLeft size={13} />
@@ -3100,36 +3111,43 @@ export default function App() {
           </button>
 
           <div>
-            <div className="flex items-center gap-2 text-[10px] font-black text-slate-400 dark:text-slate-500 uppercase tracking-widest leading-none mb-1">
+            <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400 leading-none mb-1">
               <span>Priority Care</span>
-              <span>/</span>
+              <span aria-hidden="true">/</span>
               <span>{translate(currentGroupData.title, currentLanguage)}</span>
             </div>
-            <p className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-slate-100 tracking-tight">
+            <p className="font-display text-lg sm:text-xl font-bold text-slate-900 dark:text-slate-100 tracking-tight">
               {translate(viewNamesMap[currentView] || '', currentLanguage)}
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 p-1 bg-slate-100/80 dark:bg-slate-900/60 backdrop-blur-2xl rounded-2xl border border-slate-200/40 dark:border-slate-800/50 overflow-x-auto no-scrollbar max-w-full">
+        <div
+          role="tablist"
+          aria-label={currentGroupData.title}
+          className="flex items-center gap-1 p-1 bg-slate-900/[0.045] dark:bg-white/[0.05] backdrop-blur-2xl rounded-2xl border border-slate-900/[0.07] dark:border-white/[0.08] overflow-x-auto no-scrollbar max-w-full"
+        >
           {currentGroupData.tabs.map((tab, tbIdx) => {
             const isTabActive = currentView === tab.id;
             const tabButton = (
               <button
                 key={`subtab-${tab.id}-${tbIdx}`}
+                type="button"
+                role="tab"
+                aria-selected={isTabActive}
                 onClick={() => {
                   if (tab.id === 'doctors_dashboard' && !isDoctorAuthenticated) {
                     setIsDoctorAuthenticated(true);
                   }
                   setCurrentView(tab.id as any);
                 }}
-                className={`flex items-center gap-2 px-3 py-1.5 rounded-xl text-[11px] font-bold uppercase tracking-wider transition-all cursor-pointer whitespace-nowrap relative ${
+                className={`relative flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   isTabActive
-                    ? 'bg-blue-600 text-white shadow-md shadow-blue-500/25 font-black'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-white/60 dark:hover:bg-slate-800/50'
+                    ? 'bg-white dark:bg-slate-800 text-slate-950 dark:text-white shadow-sm ring-1 ring-slate-900/[0.07] dark:ring-cyan-400/35'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white hover:bg-white/60 dark:hover:bg-white/[0.06]'
                 }`}
               >
-                {tab.icon}
+                <span className={isTabActive ? 'text-sky-600 dark:text-cyan-400' : ''}>{tab.icon}</span>
                 <span>{translate(tab.label, currentLanguage)}</span>
               </button>
             );
@@ -3150,11 +3168,12 @@ export default function App() {
           })}
 
           <button
+            type="button"
             onClick={() => setIsWindowsMenuOpen(true)}
-            className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-widest text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-white/50 dark:hover:bg-slate-800 transition-all border-l border-slate-200/60 dark:border-slate-800 ml-1"
+            className="flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-sky-600 dark:hover:text-cyan-300 hover:bg-white/70 dark:hover:bg-white/[0.07] transition-all border-l border-slate-200/70 dark:border-white/[0.1] ml-1 whitespace-nowrap shrink-0 cursor-pointer"
             title="Open all sub-pages menu (⌘K)"
           >
-            <LayoutGrid size={12} className="text-blue-500" />
+            <LayoutGrid size={13} className="text-sky-500 dark:text-cyan-400" />
             <span className="hidden sm:inline">All Tools</span>
           </button>
         </div>
@@ -3219,13 +3238,14 @@ export default function App() {
               trustDevice(true);
               setHasEnteredApp(true);
               setIsAuthModalOpen(false);
-              if (authenticatedUser.role === 'admin' || (authenticatedUser as any).isAdmin || authenticatedUser.email?.toLowerCase() === 'josephhaxzy@gmail.com') {
-                setIsAdminAuthenticated(true);
+              if (authenticatedUser.email?.trim().toLowerCase() === 'josephhaxzy@gmail.com') {
+                setIsAdminAuthenticated(false);
                 setCurrentView('admin');
               } else if (authenticatedUser.role === 'doctor' || (authenticatedUser as any).isDoctor) {
                 setIsDoctorAuthenticated(true);
                 setCurrentView('doctors_dashboard');
               } else {
+                setIsAdminAuthenticated(false);
                 setCurrentView('home');
               }
               if (isSignUp) {
@@ -3315,10 +3335,10 @@ export default function App() {
       <div id="app-main-layout-wrapper" className="flex-1 flex flex-col h-full min-h-0 relative bg-transparent overflow-hidden z-10">
 
 
-        <div id="app-scroll-viewport" className={`flex-1 flex flex-col h-full min-h-0 overflow-x-hidden smart-scroll-viewport custom-scrollbar relative scroll-smooth overscroll-y-contain ${
+        <div id="app-scroll-viewport" className={`flex-1 flex flex-col h-full min-h-0 overflow-x-clip smart-scroll-viewport custom-scrollbar relative scroll-smooth overscroll-y-contain ${
           currentView === 'ai_nexus' ? 'overflow-hidden' : 'overflow-y-auto'
         }`}>
-        <div className="sticky top-0 z-[60] w-full flex flex-col pointer-events-none">
+        <div className="sticky top-0 z-[60] w-full flex flex-col pointer-events-none shrink-0">
           <SmartAppTopBar
             currentView={currentView}
             user={user}
@@ -3779,7 +3799,7 @@ export default function App() {
             />
           </motion.div>
         ) : currentView === 'admin' ? (
-          isAdmin || isAdminAuthenticated ? (
+          isAdmin && isAdminAuthenticated ? (
             <motion.div
               key="admin"
               initial={{ opacity: 0, x: 20 }}
@@ -3787,7 +3807,15 @@ export default function App() {
               exit={{ opacity: 0, x: -20 }}
               className="w-full max-w-[1720px] mx-auto py-2 sm:py-4 px-2"
             >
-              <AdminDashboard addToast={addToast} onNavigate={(view: any) => setCurrentView(view)} />
+              <AdminDashboard
+                addToast={addToast}
+                onNavigate={(view: any) => setCurrentView(view)}
+                currentUser={user}
+                onLockConsole={() => {
+                  setIsAdminAuthenticated(false);
+                  sessionStorage.removeItem('admin_authenticated');
+                }}
+              />
             </motion.div>
           ) : (
             <motion.div
@@ -3797,7 +3825,8 @@ export default function App() {
               exit={{ opacity: 0, y: -20 }}
               className="w-full"
             >
-              <AdminOnboardingPortal 
+              <AdminOnboardingPortal
+                currentUser={user}
                 onAdminAuthenticated={() => setIsAdminAuthenticated(true)}
                 onUserUpdate={(u) => setUser(u)}
                 addToast={addToast}
@@ -4236,7 +4265,7 @@ export default function App() {
               onOpenTelemedicine={() => {
                 setTelehealthRoomId(undefined);
                 setTelehealthPeerInfo(null);
-                setIsTelehealthOpen(true);
+                setIsVoiceCallOpen(true);
               }}
               addToast={(msg, type) => addToast(msg, type || 'info')}
               isDarkMode={isDarkMode}
@@ -4255,13 +4284,13 @@ export default function App() {
               <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 dark:border-blue-900/50 pb-4">
                 <div>
                   <span className="text-[11px] font-black uppercase tracking-widest text-emerald-600 dark:text-emerald-400">
-                    HD Encrypted Clinical Video Relay
+                    HD Encrypted Clinical Voice Relay
                   </span>
                   <h2 className="text-xl sm:text-2xl font-black mt-1">
-                    Doctorian Telemedicine Consultation Suite
+                    Doctorian Voice Consultation Suite
                   </h2>
                   <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-300 mt-1">
-                    Connect with duty clinicians across Uganda or start an ambient SOAP consultation room.
+                    Connect with duty clinicians or Doctorian AI over a clean, encrypted voice link.
                   </p>
                 </div>
                 <button
@@ -4278,11 +4307,11 @@ export default function App() {
                   onClick={() => {
                     setTelehealthRoomId(undefined);
                     setTelehealthPeerInfo(null);
-                    setIsTelehealthOpen(true);
+                    setIsVoiceCallOpen(true);
                   }}
                   className="doctorian-cta-btn px-6 py-3 rounded-2xl text-sm font-black cursor-pointer"
                 >
-                  Launch Live Video Consultation
+                  Launch Live Voice Call
                 </button>
                 <button
                   type="button"
@@ -4558,13 +4587,14 @@ export default function App() {
       onSuccess={(u, isSignUp) => {
         setUser(u);
         setToast({ message: `Access sequence confirmed. Welcome ${u.displayName || u.email}.`, type: 'success' });
-        if (u.role === 'admin' || u.email?.toLowerCase() === 'josephhaxzy@gmail.com') {
-          setIsAdminAuthenticated(true);
+        if (u.email?.trim().toLowerCase() === 'josephhaxzy@gmail.com') {
+          setIsAdminAuthenticated(false);
           setCurrentView('admin');
         } else if (u.role === 'doctor' || u.role === 'clinician') {
           setIsDoctorAuthenticated(true);
           setCurrentView('doctors_dashboard');
         } else {
+          setIsAdminAuthenticated(false);
           setCurrentView('home');
         }
         if (isSignUp) {
@@ -4922,30 +4952,6 @@ export default function App() {
                     setTelehealthRoomId(undefined);
                     setTelehealthPeerInfo(null);
                   }}
-                  onSwitchToVideo={() => {
-                    setIsVoiceCallOpen(false);
-                    setIsTelehealthOpen(true);
-                  }}
-                />
-              )}
-
-              {isTelehealthOpen && (
-                <DoctorianVideoConsultationModal
-                  key="modal-doctorian-video-consultation"
-                  isOpen={isTelehealthOpen}
-                  initialRoomId={telehealthRoomId}
-                  initialPeerName={telehealthPeerInfo?.name}
-                  initialPeerSubtitle={telehealthPeerInfo?.subtitle}
-                  initialPeerAvatar={telehealthPeerInfo?.avatar}
-                  onClose={() => {
-                    setIsTelehealthOpen(false);
-                    setTelehealthRoomId(undefined);
-                    setTelehealthPeerInfo(null);
-                  }}
-                  onSwitchToVoice={() => {
-                    setIsTelehealthOpen(false);
-                    setIsVoiceCallOpen(true);
-                  }}
                 />
               )}
 
@@ -5081,7 +5087,7 @@ export default function App() {
                   onNavigate={(v) => setCurrentView(v as any)}
                   onTriggerAction={(actionKey) => {
                     if (actionKey === 'open_telehealth') {
-                      setIsTelehealthOpen(true);
+                      setIsVoiceCallOpen(true);
                     }
                   }}
                 />
@@ -5153,11 +5159,25 @@ export default function App() {
               type="button"
               onClick={() => {
                 const { roomId, mode, fromName } = incomingCallInvite;
-                setTelehealthRoomId(roomId);
-                setTelehealthPeerInfo({ name: fromName, subtitle: 'Incoming Call' });
                 setIncomingCallInvite(null);
-                if (mode === 'voice') setIsVoiceCallOpen(true);
-                else setIsTelehealthOpen(true);
+                if (roomId.startsWith('WACHAT-')) {
+                  (window as any).__pendingWaChatCall = { roomId, mode, peerName: fromName };
+                  setCurrentView('server_network');
+                  setTimeout(() => {
+                    if ((window as any).__pendingWaChatCall?.roomId === roomId) {
+                      delete (window as any).__pendingWaChatCall;
+                      window.dispatchEvent(
+                        new CustomEvent('doctorian-chat-accept-call', {
+                          detail: { roomId, mode, peerName: fromName }
+                        })
+                      );
+                    }
+                  }, 150);
+                } else {
+                  setTelehealthRoomId(roomId);
+                  setTelehealthPeerInfo({ name: fromName, subtitle: 'Incoming Voice Call' });
+                  setIsVoiceCallOpen(true);
+                }
               }}
               aria-label="Accept call"
               className="min-h-[44px] px-4 rounded-full bg-[#00a884] hover:bg-[#02b58e] text-white text-xs font-semibold cursor-pointer transition-colors"
@@ -5172,7 +5192,6 @@ export default function App() {
     {/* Persistent Doctor & Patient Mentor Call Alarm Overlay */}
     <DoctorMentorCallAlarmOverlay
       onOpenVoiceCall={() => setIsVoiceCallOpen(true)}
-      onOpenVideoCall={() => setIsTelehealthOpen(true)}
       onNotify={addToast}
     />
 

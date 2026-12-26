@@ -41,7 +41,6 @@ import {
   RefreshCw,
   ArrowRight
 } from 'lucide-react';
-const DoctorianVideoConsultationModal = React.lazy(() => import('./DoctorianVideoConsultationModal'));
 import { HospitalLocationGuideModal } from './HospitalLocationGuideModal';
 import { useNearestHospital } from '../hooks/useNearestHospital';
 import { useLiveDashboardSummary, HospitalBedRecord } from '../hooks/useLiveDashboardSummary';
@@ -103,8 +102,13 @@ export const DoctorsDashboard: React.FC<DoctorsDashboardProps> = ({ addToast, on
   const [trendRange, setTrendRange] = useState('7 Days');
   const [hospitalWeekFilter, setHospitalWeekFilter] = useState('This Week');
   const [selectedPatientForModal, setSelectedPatientForModal] = useState<PatientLog | null>(null);
-  const [isVideoCallOpen, setIsVideoCallOpen] = useState(false);
-  const [callingPatient, setCallingPatient] = useState<string | null>(null);
+  const openVoiceConsult = (peerName?: string) => {
+    window.dispatchEvent(
+      new CustomEvent('doctorian-open-voice-call', {
+        detail: peerName ? { peerName, peerSubtitle: 'Clinical Voice Consultation' } : undefined
+      })
+    );
+  };
   const [isHospitalModalOpen, setIsHospitalModalOpen] = useState(false);
   const [selectedBedForEdit, setSelectedBedForEdit] = useState<HospitalBedRecord | null>(null);
   const [admitPatientInput, setAdmitPatientInput] = useState('');
@@ -295,7 +299,7 @@ export const DoctorsDashboard: React.FC<DoctorsDashboardProps> = ({ addToast, on
                   <div className="flex items-center gap-2 pt-1">
                     <button
                       type="button"
-                      onClick={() => { setCallingPatient('Dr. Sarah M. Nakalema'); setIsVideoCallOpen(true); }}
+                      onClick={() => openVoiceConsult('Dr. Sarah M. Nakalema')}
                       className="flex-1 min-h-[44px] px-3 rounded-full bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 border-2 border-emerald-300/45 border-b-4 border-b-emerald-900/75 text-white font-black text-xs flex items-center justify-center gap-1.5 shadow-lg cursor-pointer active:scale-95 transition-all"
                     >
                       <Phone size={14} />
@@ -488,7 +492,7 @@ export const DoctorsDashboard: React.FC<DoctorsDashboardProps> = ({ addToast, on
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             
             {/* Clinical Staff On Duty */}
-            <div className="p-4 doctorian-thick-card flex flex-col justify-between">
+            <div className="p-4 rounded-3xl bg-[#071530]/92 border border-cyan-500/25 shadow-[0_14px_34px_-12px_rgba(2,6,23,0.55)] text-slate-100 flex flex-col justify-between">
               <div className="flex items-center justify-between">
                 <div>
                   <span className="text-xs font-bold text-slate-400">{t('Clinical Staff')}</span>
@@ -509,7 +513,7 @@ export const DoctorsDashboard: React.FC<DoctorsDashboardProps> = ({ addToast, on
             </div>
 
             {/* Registered Patients */}
-            <div className="p-4 doctorian-thick-card flex flex-col justify-between">
+            <div className="p-4 rounded-3xl bg-[#071530]/92 border border-cyan-500/25 shadow-[0_14px_34px_-12px_rgba(2,6,23,0.55)] text-slate-100 flex flex-col justify-between">
               <div className="flex items-center justify-between">
                 <div>
                   <span className="text-xs font-bold text-slate-400">{t('Registered Patients')}</span>
@@ -534,7 +538,7 @@ export const DoctorsDashboard: React.FC<DoctorsDashboardProps> = ({ addToast, on
             </div>
 
             {/* Consultations Done vs Pending */}
-            <div className="p-4 doctorian-thick-card flex flex-col justify-between">
+            <div className="p-4 rounded-3xl bg-[#071530]/92 border border-cyan-500/25 shadow-[0_14px_34px_-12px_rgba(2,6,23,0.55)] text-slate-100 flex flex-col justify-between">
               <div className="flex items-center justify-between">
                 <div>
                   <span className="text-xs font-bold text-slate-400">{t('Consultations')}</span>
@@ -561,7 +565,7 @@ export const DoctorsDashboard: React.FC<DoctorsDashboardProps> = ({ addToast, on
             </div>
 
             {/* Priority / Occupied Beds */}
-            <div className="p-4 doctorian-thick-card flex flex-col justify-between">
+            <div className="p-4 rounded-3xl bg-[#071530]/92 border border-cyan-500/25 shadow-[0_14px_34px_-12px_rgba(2,6,23,0.55)] text-slate-100 flex flex-col justify-between">
               <div className="flex items-center justify-between">
                 <div>
                   <span className="text-xs font-bold text-slate-400">{t('Alerts & Free Beds')}</span>
@@ -587,7 +591,7 @@ export const DoctorsDashboard: React.FC<DoctorsDashboardProps> = ({ addToast, on
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
             
             {/* Live Patient Logs Table (8 Cols) */}
-            <div className="lg:col-span-8 p-5 doctorian-thick-card space-y-4">
+            <div className="lg:col-span-8 p-5 rounded-3xl bg-[#071530]/92 border border-cyan-500/25 shadow-[0_14px_34px_-12px_rgba(2,6,23,0.55)] text-slate-100 space-y-4">
               <div className="flex items-center justify-between pb-2 border-b border-blue-900/40">
                 <div className="flex items-center gap-2">
                   <Activity size={18} className="text-blue-400" />
@@ -668,12 +672,9 @@ export const DoctorsDashboard: React.FC<DoctorsDashboardProps> = ({ addToast, on
                             </button>
                             <button
                               type="button"
-                              onClick={() => {
-                                setCallingPatient(p.name);
-                                setIsVideoCallOpen(true);
-                              }}
+                              onClick={() => openVoiceConsult(p.name)}
                               className="p-1.5 rounded-lg hover:bg-blue-600 hover:text-white transition-colors"
-                              title="Direct Phone Call"
+                              title="Direct Voice Call"
                             >
                               <Phone size={14} />
                             </button>
@@ -690,7 +691,7 @@ export const DoctorsDashboard: React.FC<DoctorsDashboardProps> = ({ addToast, on
             <div className="lg:col-span-4 space-y-4">
               
               {/* Doctor Tools */}
-              <div className="p-5 doctorian-thick-card space-y-3">
+              <div className="p-5 rounded-3xl bg-[#071530]/92 border border-cyan-500/25 shadow-[0_14px_34px_-12px_rgba(2,6,23,0.55)] text-slate-100 space-y-3">
                 <div className="flex items-center justify-between pb-2 border-b border-blue-900/40">
                   <h4 className="text-xs font-black uppercase tracking-wider text-slate-300">
                     Doctor Tools
@@ -746,17 +747,17 @@ export const DoctorsDashboard: React.FC<DoctorsDashboardProps> = ({ addToast, on
 
                   <button
                     type="button"
-                    onClick={() => setIsVideoCallOpen(true)}
-                    className="p-3 rounded-2xl bg-[#051024] hover:bg-blue-600/30 border border-blue-900/40 text-center flex flex-col items-center justify-center gap-1.5 transition-all"
+                    onClick={() => openVoiceConsult('On-Duty Clinician')}
+                    className="p-3 rounded-2xl bg-[#051024] hover:bg-blue-600/30 border border-blue-900/40 text-center flex flex-col items-center justify-center gap-1.5 transition-all cursor-pointer"
                   >
-                    <Video size={18} className="text-rose-400" />
-                    <span>Video Consult</span>
+                    <PhoneCall size={18} className="text-emerald-400" />
+                    <span>Voice Consult</span>
                   </button>
                 </div>
               </div>
 
               {/* Live Hospital Overview & Ward Bed Numbers Matrix */}
-              <div className="p-5 doctorian-thick-card space-y-4">
+              <div className="p-5 rounded-3xl bg-[#071530]/92 border border-cyan-500/25 shadow-[0_14px_34px_-12px_rgba(2,6,23,0.55)] text-slate-100 space-y-4">
                 <div className="flex items-center justify-between pb-2 border-b border-blue-900/40">
                   <h4 className="text-xs font-black uppercase tracking-wider text-slate-300">
                     {t('Hospital Bed Numbers')}
@@ -859,7 +860,7 @@ export const DoctorsDashboard: React.FC<DoctorsDashboardProps> = ({ addToast, on
           <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
             
             {/* Patient Health Trends */}
-            <div className="p-5 doctorian-thick-card space-y-3">
+            <div className="p-5 rounded-3xl bg-[#071530]/92 border border-cyan-500/25 shadow-[0_14px_34px_-12px_rgba(2,6,23,0.55)] text-slate-100 space-y-3">
               <div className="flex items-center justify-between pb-2 border-b border-blue-900/40">
                 <h4 className="text-xs font-black uppercase tracking-wider text-slate-300">
                   Patient Health Trends
@@ -899,7 +900,7 @@ export const DoctorsDashboard: React.FC<DoctorsDashboardProps> = ({ addToast, on
             </div>
 
             {/* Recent Activities & Clinical Completion (Live Done vs Pending) */}
-            <div className="p-5 doctorian-thick-card space-y-3">
+            <div className="p-5 rounded-3xl bg-[#071530]/92 border border-cyan-500/25 shadow-[0_14px_34px_-12px_rgba(2,6,23,0.55)] text-slate-100 space-y-3">
               <div className="flex items-center justify-between pb-2 border-b border-blue-900/40">
                 <h4 className="text-xs font-black uppercase tracking-wider text-slate-300">
                   {t('Recent Activities & Checklist')}
@@ -1028,12 +1029,13 @@ export const DoctorsDashboard: React.FC<DoctorsDashboardProps> = ({ addToast, on
                 <button
                   type="button"
                   onClick={() => {
+                    const docName = selectedPatientForModal.assignedDoctor;
                     setSelectedPatientForModal(null);
-                    setIsVideoCallOpen(true);
+                    openVoiceConsult(docName);
                   }}
-                  className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold"
+                  className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold cursor-pointer"
                 >
-                  Consult Now
+                  Voice Consult
                 </button>
               </div>
             </div>
@@ -1143,16 +1145,6 @@ export const DoctorsDashboard: React.FC<DoctorsDashboardProps> = ({ addToast, on
         onSelectHospitalById={selectHospitalById}
         liveBeds={liveSummary?.beds}
       />
-
-      {/* Video Call Modal */}
-      {isVideoCallOpen && (
-        <React.Suspense fallback={null}>
-          <DoctorianVideoConsultationModal
-            isOpen={isVideoCallOpen}
-            onClose={() => setIsVideoCallOpen(false)}
-          />
-        </React.Suspense>
-      )}
 
     </div>
   );

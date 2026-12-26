@@ -254,3 +254,212 @@ export function loadClinicalStateSnapshot<T>(key: string, fallback: T): T {
     return fallback;
   }
 }
+
+// --- PER-USER ENCRYPTED INDEXEDDB SNAPSHOTS (AES-GCM 256-bit, non-extractable CryptoKey) ---
+const STORE_KEYS = 'vault_keys';
+
+function openEncryptedVaultDB(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open('doctorian_encrypted_vault_v1', 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(STORE_KEYS)) db.createObjectStore(STORE_KEYS);
+        if (!db.objectStoreNames.contains('encrypted_records')) db.createObjectStore('encrypted_records');
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function getOrCreateScopeKey(scope: string): Promise<CryptoKey | null> {
+  if (typeof crypto === 'undefined' || !crypto.subtle) return null;
+  const db = await openEncryptedVaultDB();
+  if (!db) return null;
+  try {
+    const existing = await new Promise<CryptoKey | undefined>((resolve) => {
+      const tx = db.transaction(STORE_KEYS, 'readonly');
+      const req = tx.objectStore(STORE_KEYS).get(scope);
+      req.onsuccess = () => resolve(req.result as CryptoKey | undefined);
+      req.onerror = () => resolve(undefined);
+    });
+    if (existing) return existing;
+
+    const generated = await crypto.subtle.generateKey(
+      { name: 'AES-GCM', length: 256 },
+      false, // non-extractable key stays inside browser crypto boundary
+      ['encrypt', 'decrypt']
+    );
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(STORE_KEYS, 'readwrite');
+      tx.objectStore(STORE_KEYS).put(generated, scope);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+    return generated;
+  } catch {
+    return null;
+  } finally {
+    db.close();
+  }
+}
+
+function getActiveUserScope(): string {
+  if (typeof localStorage === 'undefined') return 'default';
+  try {
+    const raw = localStorage.getItem('medical_user');
+    const parsed = raw ? JSON.parse(raw) : null;
+    const id = String(parsed?.uid || parsed?.id || '').trim();
+    return id || 'default';
+  } catch {
+    return 'default';
+  }
+}
+
+export async function persistEncryptedClinicalSnapshot(
+  key: string,
+  data: unknown,
+  explicitScope?: string
+): Promise<boolean> {
+  const scope = explicitScope || getActiveUserScope();
+  const cryptoKey = await getOrCreateScopeKey(scope);
+  if (!cryptoKey) return false;
+
+  const db = await openEncryptedVaultDB();
+  if (!db) return false;
+  try {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const encoded = new TextEncoder().encode(JSON.stringify(data));
+    const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, cryptoKey, encoded);
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction('encrypted_records', 'readwrite');
+      tx.objectStore('encrypted_records').put({ iv: Array.from(iv), data: ciphertext, updatedAt: Date.now() }, `${scope}:${key}`);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+    return true;
+  } catch {
+    return false;
+  } finally {
+    db.close();
+  }
+}
+
+export async function loadEncryptedClinicalSnapshot<T>(
+  key: string,
+  fallback: T,
+  explicitScope?: string
+): Promise<T> {
+  const scope = explicitScope || getActiveUserScope();
+  const cryptoKey = await getOrCreateScopeKey(scope);
+  if (!cryptoKey) return fallback;
+
+  const db = await openEncryptedVaultDB();
+  if (!db) return fallback;
+  try {
+    const entry = await new Promise<{ iv: number[]; data: ArrayBuffer } | undefined>((resolve) => {
+      const tx = db.transaction('encrypted_records', 'readonly');
+      const req = tx.objectStore('encrypted_records').get(`${scope}:${key}`);
+      req.onsuccess = () => resolve(req.result as { iv: number[]; data: ArrayBuffer } | undefined);
+      req.onerror = () => resolve(undefined);
+    });
+    if (!entry || !entry.iv || !entry.data) return fallback;
+    const decrypted = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: new Uint8Array(entry.iv) },
+      cryptoKey,
+      entry.data
+    );
+    return JSON.parse(new TextDecoder().decode(decrypted)) as T;
+  } catch {
+    return fallback;
+  } finally {
+    db.close();
+  }
+}
+
+export async function purgeBrowserApiCaches(): Promise<void> {
+  try {
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      const controller = navigator.serviceWorker.controller;
+      if (controller) {
+        controller.postMessage({ type: 'CLEAR_PRIVATE_CACHES' });
+      }
+      const reg = await navigator.serviceWorker.getRegistration();
+      reg?.active?.postMessage({ type: 'CLEAR_PRIVATE_CACHES' });
+    }
+  } catch {
+    // ignore SW messaging errors
+  }
+
+  try {
+    if (typeof window !== 'undefined' && 'caches' in window) {
+      const names = await caches.keys();
+      await Promise.all(
+        names
+          .filter((name) => name.includes('-api-'))
+          .map((name) => caches.delete(name))
+      );
+    }
+  } catch {
+    // ignore Cache API errors
+  }
+}
+
+export async function clearPrivateOfflineVaultOnLogout(explicitScope?: string): Promise<void> {
+  const scope = explicitScope || getActiveUserScope();
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (!k) continue;
+        if (
+          k === LAST_USER_SNAPSHOT_KEY ||
+          k === 'doctorian_call_history_v1' ||
+          k === 'doctorian_soap_notes_v1' ||
+          k.startsWith(`doctorian_snapshot_${scope}_`) ||
+          k.startsWith(`dv_snapshot_${scope}_`)
+        ) {
+          keysToRemove.push(k);
+        }
+      }
+      keysToRemove.forEach((k) => localStorage.removeItem(k));
+    }
+  } catch {
+    // ignore storage errors
+  }
+
+  // Delete per-user encryption key so prior encrypted snapshots are cryptographically unreadable
+  const encDb = await openEncryptedVaultDB();
+  if (encDb) {
+    try {
+      await new Promise<void>((resolve) => {
+        const tx = encDb.transaction([STORE_KEYS, 'encrypted_records'], 'readwrite');
+        tx.objectStore(STORE_KEYS).delete(scope);
+        const recStore = tx.objectStore('encrypted_records');
+        const range = IDBKeyRange.bound(`${scope}:`, `${scope}:\uffff`);
+        const cursorReq = recStore.openCursor(range);
+        cursorReq.onsuccess = () => {
+          const cursor = cursorReq.result;
+          if (cursor) {
+            cursor.delete();
+            cursor.continue();
+          }
+        };
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      });
+    } catch {
+      // ignore IndexedDB errors
+    } finally {
+      encDb.close();
+    }
+  }
+
+  await purgeBrowserApiCaches();
+}
+

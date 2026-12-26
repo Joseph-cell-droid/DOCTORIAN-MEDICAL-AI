@@ -139,6 +139,7 @@ export const SymptomChecker: React.FC<SymptomCheckerProps> = ({
   const [selectedLabTestIds, setSelectedLabTestIds] = useState<string[]>([]);
   const [isSynthesizingLabMapper, setIsSynthesizingLabMapper] = useState(false);
   const [labMapperSynthesisResult, setLabMapperSynthesisResult] = useState<string | null>(null);
+  const [labOrderNotice, setLabOrderNotice] = useState<string | null>(null);
 
   // Computed Doctor Recommended Lab Tests based on Active Symptoms
   const doctorRecommendedTests = useMemo(() => {
@@ -1434,7 +1435,9 @@ Return ONLY the raw JSON response.`;
                                     referenceRange: 'Normal Control',
                                     isNormal: true
                                   });
-                                  alert(`Ordered: ${test.name} added to Patient Lab Records!`);
+                                  const notice = `Ordered: ${test.name} added to Patient Lab Records!`;
+                                  setLabOrderNotice(notice);
+                                  window.setTimeout(() => setLabOrderNotice((curr) => (curr === notice ? null : curr)), 3500);
                                 }
                               }}
                               className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 transition-all cursor-pointer"
@@ -1446,6 +1449,11 @@ Return ONLY the raw JSON response.`;
                         </div>
                       ))}
                     </div>
+                    {labOrderNotice && (
+                      <div role="status" className="mt-3 px-4 py-2.5 rounded-xl bg-emerald-500/15 border border-emerald-400/40 text-emerald-700 dark:text-emerald-300 text-xs font-bold">
+                        {labOrderNotice}
+                      </div>
+                    )}
                   </div>
                 )}
 

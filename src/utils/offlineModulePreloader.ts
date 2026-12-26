@@ -15,7 +15,6 @@ const CORE_MENU_LOADERS: ModuleLoader[] = [
   () => import('../components/EmergencyRegistry'),
   () => import('../components/EmergencySmsChat'),
   () => import('../components/DoctorianVoiceCallModal'),
-  () => import('../components/DoctorianVideoConsultationModal'),
   () => import('../components/AppSettingsPage'),
   () => import('../components/ProfileSettings'),
   () => import('../components/DoctorianSmartWatchOS'),

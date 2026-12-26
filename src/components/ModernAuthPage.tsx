@@ -47,7 +47,9 @@ import {
   solveRegistrationPow,
   validatePasswordStrength,
   isDisposableEmail,
-  isValidClinicianLicense
+  isValidClinicianLicense,
+  isWeakSecurityPin,
+  generateStrongPassword
 } from '../utils/security';
 import { PasswordStrengthIndicator } from './PasswordStrengthIndicator';
 import { getRememberedAccounts, type RememberedAccount } from '../utils/offlineVault';
@@ -111,6 +113,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
   const [showAdminSignupMasterKey, setShowAdminSignupMasterKey] = useState(false);
   const [adminSignupPin, setAdminSignupPin] = useState('');
   const [showAdminSignupPin, setShowAdminSignupPin] = useState(false);
+  const [showOptionalPatientFields, setShowOptionalPatientFields] = useState(false);
 
   // Two-Way Verification (Email & Cross-Device 2FA) State
   const [twoWayChallenge, setTwoWayChallenge] = useState<{
@@ -490,11 +493,11 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
 
       const user = result;
 
-      // Verify privileged role & server-side step-up key when entering clinical/admin portal
+      // Verify exclusive identity & server-side step-up key when entering admin or clinical portal
       if (portalRole === 'admin') {
-        if (user.role !== 'admin' && user.email?.toLowerCase() !== 'josephhaxzy@gmail.com') {
+        if (user.email?.toLowerCase() !== 'josephhaxzy@gmail.com') {
           await api.auth.logout();
-          throw new Error("SECURITY VIOLATION: This account does not hold verified Administrator privileges.");
+          throw new Error("SECURITY VIOLATION: Exclusive Admin policy restricts Administrator access solely to Josephhaxzy@gmail.com.");
         }
         await api.auth.verifyPrivileged('admin', adminMasterKey.trim(), user.email);
       } else if (portalRole === 'doctor') {
@@ -536,9 +539,12 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
       return;
     }
 
-    const strength = validatePasswordStrength(signupPassword);
+    const strength = validatePasswordStrength(signupPassword, {
+      email: signupEmail,
+      fullName: signupFullName
+    });
     if (!strength.isStrong) {
-      setError(`Weak password rejected: requires ${strength.missingRequirements.join(', ')}.`);
+      setError(`Password needs strengthening: ${strength.missingRequirements.join(', ')}.`);
       return;
     }
 
@@ -549,26 +555,26 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
 
     // Strict Role-Specific Format Validations
     if (portalRole === 'user') {
-      if (!patientSecurityPin.trim() || !/^\d{6}$/.test(patientSecurityPin.trim())) {
-        setError("Patient Registration Format requires a 6-digit Confirmation Security PIN for bedside telemetry & health records access.");
+      if (isWeakSecurityPin(patientSecurityPin)) {
+        setError("Choose a stronger 6-digit Security PIN (avoid sequences like 123456 or repeated digits like 111111).");
         return;
       }
     } else if (portalRole === 'doctor') {
       if (!isValidClinicianLicense(signupLicenseId)) {
-        setError("Doctor Registration Format requires a valid Medical Council License ID (e.g. UMDPC-MD-12345).");
+        setError("Enter a valid Medical Council License ID (e.g. UMDPC-MD-12345, UNMC-RN-4567, AHPC-LAB-3310, PSU-PH-2209).");
         return;
       }
-      if (!doctorClinicalPin.trim() || !/^\d{6}$/.test(doctorClinicalPin.trim())) {
-        setError("Doctor Registration Format requires a 6-digit Clinical Confirmation Security PIN to authorize digital prescriptions.");
+      if (isWeakSecurityPin(doctorClinicalPin)) {
+        setError("Choose a stronger 6-digit Clinical PIN (avoid sequences like 123456 or repeated digits).");
         return;
       }
     } else if (portalRole === 'admin') {
       if (!adminSignupMasterKey.trim()) {
-        setError("Administrator Registration Format requires a valid Master Admin Security Authorization Key.");
+        setError("Administrator Registration requires your Master Admin Security Authorization Key.");
         return;
       }
-      if (!adminSignupPin.trim() || !/^\d{6}$/.test(adminSignupPin.trim())) {
-        setError("Administrator Registration Format requires a 6-digit Admin Confirmation Security PIN.");
+      if (isWeakSecurityPin(adminSignupPin)) {
+        setError("Choose a stronger 6-digit Admin Security PIN (avoid sequences like 123456 or repeated digits).");
         return;
       }
     }
@@ -1087,7 +1093,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
               className="max-w-2xl mx-auto w-full text-center space-y-6"
             >
               {/* Central Glass Card with Trigger Buttons */}
-              <div className="doctorian-thick-card !rounded-[2.5rem] p-7 sm:p-10 !bg-[#06122e]/90 backdrop-blur-2xl">
+              <div className="rounded-[2.5rem] p-7 sm:p-10 bg-[#06122e]/92 backdrop-blur-2xl border border-cyan-400/30 shadow-[0_24px_64px_-16px_rgba(2,6,23,0.82),0_0_36px_-10px_rgba(34,211,238,0.2)]">
                 <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-950/70 border border-cyan-500/40 text-cyan-300 text-xs font-mono font-bold uppercase tracking-wider mb-4">
                   <ShieldCheck size={14} className="text-cyan-400" />
                   <span>Authorized Healthcare Workstation</span>
@@ -1223,7 +1229,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
               transition={{ duration: 0.2 }}
               className="max-w-md mx-auto w-full"
             >
-              <div className="doctorian-thick-card p-6 sm:p-8 relative">
+              <div className="rounded-3xl bg-[#071530]/92 backdrop-blur-2xl border border-cyan-400/30 shadow-[0_24px_64px_-16px_rgba(2,6,23,0.82),0_0_36px_-10px_rgba(34,211,238,0.2)] p-6 sm:p-8 relative">
                 {/* Segmented Auth Switcher (Register brought into Login Page) */}
                 <div className="grid grid-cols-2 p-1 mb-5 bg-[#081534]/95 rounded-xl border border-cyan-500/35">
                   <button
@@ -1245,7 +1251,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                       setSuccessMessage(null);
                       setActiveCard('signup');
                     }}
-                    className="py-2.5 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-2 text-slate-400 hover:text-white"
+                    className="py-2.5 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-2 text-slate-300 hover:text-white"
                   >
                     <UserPlus size={15} />
                     <span>{t('Register')}</span>
@@ -1255,7 +1261,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                 {/* Card Header: Welcome Back! / Sign in to your account */}
                 <div className="text-center mb-4">
                   <h2 className="text-2xl font-black tracking-tight text-white">{t('Welcome Back!')}</h2>
-                  <p className="text-xs sm:text-sm text-slate-300 mt-1 font-medium">
+                  <p className="text-xs sm:text-sm text-slate-200 mt-1 font-medium">
                     {t('Sign in to your account')}
                   </p>
                 </div>
@@ -1266,7 +1272,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                     type="button"
                     onClick={() => handleSelectRole('user')}
                     className={`flex-1 py-1.5 rounded-lg font-semibold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
-                      portalRole === 'user' ? 'bg-cyan-500 text-slate-950 font-bold shadow-xs' : 'text-slate-400 hover:text-white'
+                      portalRole === 'user' ? 'bg-cyan-500 text-slate-950 font-bold shadow-xs' : 'text-slate-300 hover:text-white'
                     }`}
                   >
                     <User size={13} />
@@ -1276,7 +1282,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                     type="button"
                     onClick={() => handleSelectRole('doctor')}
                     className={`flex-1 py-1.5 rounded-lg font-semibold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
-                      portalRole === 'doctor' ? 'bg-emerald-500 text-slate-950 font-bold shadow-xs' : 'text-slate-400 hover:text-white'
+                      portalRole === 'doctor' ? 'bg-emerald-500 text-slate-950 font-bold shadow-xs' : 'text-slate-300 hover:text-white'
                     }`}
                   >
                     <Stethoscope size={13} />
@@ -1286,7 +1292,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                     type="button"
                     onClick={() => handleSelectRole('admin')}
                     className={`flex-1 py-1.5 rounded-lg font-semibold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
-                      portalRole === 'admin' ? 'bg-purple-500 text-slate-950 font-bold shadow-xs' : 'text-slate-400 hover:text-white'
+                      portalRole === 'admin' ? 'bg-purple-500 text-slate-950 font-bold shadow-xs' : 'text-slate-300 hover:text-white'
                     }`}
                   >
                     <ShieldAlert size={13} />
@@ -1621,7 +1627,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                     aria-label="Continue with Apple"
                     className="w-14 h-14 doctorian-thick-tile flex items-center justify-center cursor-pointer hover:scale-105 active:scale-95 transition-transform"
                   >
-                    <svg className="w-6 h-6 fill-current text-white" viewBox="0 0 24 24">
+                    <svg className="w-6 h-6 fill-current text-slate-900 dark:text-white" viewBox="0 0 24 24">
                       <path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 6.37c.62-.75 1.04-1.8 0.92-2.85-.9.04-2 .6-2.65 1.35-.58.66-1.09 1.73-.95 2.76 1.01.08 2.05-.51 2.68-1.26z" />
                     </svg>
                   </button>
@@ -1699,7 +1705,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                       setSuccessMessage(null);
                       setActiveCard('signin');
                     }}
-                    className="py-2 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-2 text-slate-400 hover:text-white whitespace-nowrap"
+                    className="py-2 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-2 text-slate-300 hover:text-white whitespace-nowrap"
                   >
                     <LogIn size={14} />
                     <span>{t('Log In')}</span>
@@ -1944,7 +1950,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                           required
                           value={adminSignupMasterKey}
                           onChange={(e) => setAdminSignupMasterKey(e.target.value)}
-                          placeholder="Master Admin Authorization Key (e.g. HAXZY-ADMIN-2025)"
+                          placeholder="Enter Master Admin Authorization Key"
                           className="w-full pl-10 pr-10 py-2.5 bg-purple-950/40 border border-purple-500/60 rounded-xl text-xs text-white placeholder-purple-200/50 focus:outline-none focus:border-purple-400 font-mono"
                         />
                         <button
@@ -2000,7 +2006,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                           inputMode="numeric"
                           value={patientSecurityPin}
                           onChange={(e) => setPatientSecurityPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                          placeholder="6-Digit Confirmation Security PIN (e.g. 123456)"
+                          placeholder="6-Digit Security PIN (avoid 123456 or repeats)"
                           className="w-full pl-10 pr-10 py-2.5 bg-cyan-950/30 border border-cyan-500/50 rounded-xl text-xs text-white placeholder-cyan-200/50 focus:outline-none focus:border-cyan-400 font-mono tracking-widest"
                         />
                         <button
@@ -2012,38 +2018,60 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                         </button>
                       </div>
                       <p className="text-[10px] text-cyan-300/80 -mt-2 pl-2">
-                        Required for bedside telemetry lock & confidential medical records access.
+                        {patientSecurityPin.length === 6 && isWeakSecurityPin(patientSecurityPin)
+                          ? 'PIN is too predictable — pick a non-sequential, non-repeating 6-digit PIN.'
+                          : 'Required to protect telemetry & medical records.'}
                       </p>
 
-                      {/* Optional Address & Registered Patient Mentor for Chat + Emergency Alarming */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                        <input
-                          type="text"
-                          value={signupAddress}
-                          onChange={(e) => setSignupAddress(e.target.value)}
-                          placeholder="City / District (Chat)"
-                          className="w-full px-3.5 py-2.5 bg-[#061533]/80 border border-cyan-600/30 rounded-xl text-xs text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400"
+                      {/* Collapsible Optional Location & Emergency Mentor */}
+                      <button
+                        type="button"
+                        onClick={() => setShowOptionalPatientFields((prev) => !prev)}
+                        className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-[#061533]/50 border border-cyan-600/20 text-[11px] font-semibold text-cyan-200/90 hover:border-cyan-400/50 transition-colors cursor-pointer"
+                      >
+                        <span>
+                          {showOptionalPatientFields
+                            ? 'Hide optional location & emergency mentor'
+                            : '+ Add optional location & emergency mentor'}
+                        </span>
+                        <ChevronDown
+                          size={14}
+                          className={`transition-transform ${showOptionalPatientFields ? 'rotate-180' : ''}`}
                         />
-                        <input
-                          type="text"
-                          value={signupMentorName}
-                          onChange={(e) => setSignupMentorName(e.target.value)}
-                          placeholder="Patient Mentor Name (Optional)"
-                          className="w-full px-3.5 py-2.5 bg-[#061533]/80 border border-cyan-600/30 rounded-xl text-xs text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400"
-                        />
-                      </div>
-                      <div className="relative">
-                        <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-cyan-400">
-                          <Phone size={15} />
+                      </button>
+
+                      {showOptionalPatientFields && (
+                        <div className="space-y-2.5 pt-0.5">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            <input
+                              type="text"
+                              value={signupAddress}
+                              onChange={(e) => setSignupAddress(e.target.value)}
+                              placeholder="City / District"
+                              className="w-full px-3.5 py-2.5 bg-[#061533]/80 border border-cyan-600/30 rounded-xl text-xs text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400"
+                            />
+                            <input
+                              type="text"
+                              value={signupMentorName}
+                              onChange={(e) => setSignupMentorName(e.target.value)}
+                              placeholder="Emergency Mentor Name"
+                              className="w-full px-3.5 py-2.5 bg-[#061533]/80 border border-cyan-600/30 rounded-xl text-xs text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400"
+                            />
+                          </div>
+                          <div className="relative">
+                            <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-cyan-400">
+                              <Phone size={15} />
+                            </div>
+                            <input
+                              type="tel"
+                              value={signupMentorPhone}
+                              onChange={(e) => setSignupMentorPhone(e.target.value)}
+                              placeholder="Emergency Mentor Phone"
+                              className="w-full pl-10 pr-4 py-2.5 bg-[#061533]/80 border border-cyan-600/30 rounded-xl text-xs text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400"
+                            />
+                          </div>
                         </div>
-                        <input
-                          type="tel"
-                          value={signupMentorPhone}
-                          onChange={(e) => setSignupMentorPhone(e.target.value)}
-                          placeholder="Patient Mentor Phone for Private Sensor Alarms (Optional)"
-                          className="w-full pl-10 pr-4 py-2.5 bg-[#061533]/80 border border-cyan-600/30 rounded-xl text-xs text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400"
-                        />
-                      </div>
+                      )}
                     </>
                   )}
 
@@ -2069,26 +2097,53 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
                     </button>
                   </div>
 
-                  {/* Input: Confirm Password */}
-                  <div className="relative">
-                    <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                      <Lock size={16} />
-                    </div>
-                    <input
-                      type={showSignupConfirmPassword ? 'text' : 'password'}
-                      required
-                      value={signupConfirmPassword}
-                      onChange={(e) => setSignupConfirmPassword(e.target.value)}
-                      placeholder={t('Confirm password')}
-                      className="w-full pl-10 pr-10 py-2.5 bg-[#061533]/80 border border-cyan-600/30 rounded-xl text-sm text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400 focus:ring-2 focus:ring-cyan-500/20 transition-all"
+                  {/* Live Strict Password Strength + One-Click Generator */}
+                  <div className="p-2.5 rounded-xl bg-[#04112c]/70 border border-cyan-600/25">
+                    <PasswordStrengthIndicator
+                      password={signupPassword}
+                      email={signupEmail}
+                      fullName={signupFullName}
+                      onGenerateStrong={() => {
+                        const generated = generateStrongPassword(14);
+                        setSignupPassword(generated);
+                        setSignupConfirmPassword(generated);
+                        setShowSignupPassword(true);
+                        setSuccessMessage('Strong password generated — save it in your password manager before continuing.');
+                      }}
                     />
-                    <button
-                      type="button"
-                      onClick={() => setShowSignupConfirmPassword(!showSignupConfirmPassword)}
-                      className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-cyan-300 transition-colors cursor-pointer"
-                    >
-                      {showSignupConfirmPassword ? <EyeOff size={16} /> : <Eye size={16} />}
-                    </button>
+                  </div>
+
+                  {/* Input: Confirm Password */}
+                  <div className="space-y-1">
+                    <div className="relative">
+                      <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
+                        <Lock size={16} />
+                      </div>
+                      <input
+                        type={showSignupConfirmPassword ? 'text' : 'password'}
+                        required
+                        value={signupConfirmPassword}
+                        onChange={(e) => setSignupConfirmPassword(e.target.value)}
+                        placeholder={t('Confirm password')}
+                        className="w-full pl-10 pr-10 py-2.5 bg-[#061533]/80 border border-cyan-600/30 rounded-xl text-sm text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400 focus:ring-2 focus:ring-cyan-500/20 transition-all"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowSignupConfirmPassword(!showSignupConfirmPassword)}
+                        className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-cyan-300 transition-colors cursor-pointer"
+                      >
+                        {showSignupConfirmPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                      </button>
+                    </div>
+                    {signupConfirmPassword && (
+                      <p
+                        className={`text-[10px] pl-2 font-semibold ${
+                          signupPassword === signupConfirmPassword ? 'text-emerald-400' : 'text-amber-300'
+                        }`}
+                      >
+                        {signupPassword === signupConfirmPassword ? 'Passwords match' : 'Passwords do not match yet'}
+                      </p>
+                    )}
                   </div>
 
                   {/* Silent Anti-Bot Honeypot */}
@@ -2197,7 +2252,7 @@ export const ModernAuthPage: React.FC<ModernAuthPageProps> = ({
               transition={{ duration: 0.2 }}
               className="max-w-md mx-auto w-full"
             >
-              <div className="doctorian-thick-card p-6 sm:p-8 relative">
+              <div className="rounded-3xl bg-[#071530]/92 backdrop-blur-2xl border border-cyan-400/30 shadow-[0_24px_64px_-16px_rgba(2,6,23,0.82),0_0_36px_-10px_rgba(34,211,238,0.2)] p-6 sm:p-8 relative">
                 {/* Header Icon & Title */}
                 <div className="text-center mb-6">
                   <div className="w-16 h-16 mx-auto rounded-2xl bg-cyan-500/10 border-2 border-cyan-400 flex items-center justify-center text-cyan-400 shadow-[0_0_25px_rgba(6,182,212,0.4)] mb-4">

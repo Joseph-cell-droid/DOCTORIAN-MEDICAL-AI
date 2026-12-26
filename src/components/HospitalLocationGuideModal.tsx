@@ -111,7 +111,7 @@ export const HospitalLocationGuideModal: React.FC<HospitalLocationGuideModalProp
 
   return (
     <div className="fixed inset-0 z-[260] bg-black/80 backdrop-blur-md flex items-center justify-center p-3 sm:p-5 overflow-y-auto">
-      <div className="w-full max-w-4xl doctorian-thick-card bg-[#07142e] text-white overflow-hidden shadow-2xl my-auto max-h-[92vh] flex flex-col">
+      <div className="w-full max-w-4xl rounded-[1.85rem] bg-[#07142e] border border-cyan-400/35 text-white overflow-hidden shadow-2xl my-auto max-h-[92vh] flex flex-col">
         {/* Top Header */}
         <div className="p-4 sm:p-5 border-b border-cyan-500/25 flex items-center justify-between gap-3 bg-[#051026]">
           <div className="flex items-center gap-3">

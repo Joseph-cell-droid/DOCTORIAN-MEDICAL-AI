@@ -137,43 +137,40 @@ export const ChatDetailsDrawer: React.FC<ChatDetailsDrawerProps> = ({
     );
 
   return (
-    <aside className="fixed inset-y-0 right-0 z-40 w-full sm:w-[330px] xl:static xl:w-[320px] flex flex-col border-l border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0F1629] shrink-0 shadow-2xl xl:shadow-none">
+    <aside className="fixed inset-y-0 right-0 z-40 w-full sm:w-[340px] xl:static xl:w-[330px] flex flex-col border-l border-[#d1d7db] dark:border-[#222e35] bg-[#f0f2f5] dark:bg-[#111b21] shrink-0 shadow-2xl xl:shadow-none">
       {/* Drawer Header */}
-      <div className="h-16 px-4 border-b border-slate-200/90 dark:border-slate-800/90 flex items-center justify-between gap-2 shrink-0">
-        <div className="min-w-0">
-          <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
-            {selectedRoom ? 'Group Details' : selectedPeer ? 'Contact Details' : 'Network & Sync'}
+      <div className="h-16 px-4 bg-[#f0f2f5] dark:bg-[#202c33] border-b border-[#e9edef] dark:border-[#222e35] flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={onClose}
+            className="w-8 h-8 rounded-full hover:bg-black/[0.06] dark:hover:bg-white/[0.08] text-[#54656f] dark:text-[#aebac1] flex items-center justify-center cursor-pointer shrink-0"
+            aria-label="Close contact info"
+          >
+            <X size={18} />
+          </button>
+          <h3 className="text-[15.5px] font-semibold text-[#111b21] dark:text-[#e9edef] truncate">
+            {selectedRoom ? 'Group info' : selectedPeer ? 'Contact info' : 'Sync & Nearby'}
           </h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-            {selectedRoom ? selectedRoom.name : selectedPeer?.displayName || 'Mesh & P2P Relay'}
-          </p>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          className="w-8 h-8 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 flex items-center justify-center cursor-pointer"
-          aria-label="Close inspector"
-        >
-          <X size={16} />
-        </button>
       </div>
 
       {/* Tabs */}
-      <div className="px-3 py-2 border-b border-slate-100 dark:border-slate-800/80 shrink-0">
-        <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-[#162036]">
+      <div className="px-3 py-2 bg-white dark:bg-[#111b21] border-b border-[#e9edef] dark:border-[#222e35] shrink-0">
+        <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-[#f0f2f5] dark:bg-[#202c33]">
           {[
-            { id: 'overview' as const, label: 'Overview' },
+            { id: 'overview' as const, label: 'Info' },
             { id: 'media' as const, label: `Media (${sharedFiles.length})` },
-            { id: 'network' as const, label: 'Network' }
+            { id: 'network' as const, label: 'Sync / P2P' }
           ].map((t) => (
             <button
               key={t.id}
               type="button"
               onClick={() => onTabChange(t.id)}
-              className={`px-2 py-1.5 rounded-md text-[11px] font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+              className={`px-2 py-1.5 rounded-md text-xs font-medium whitespace-nowrap cursor-pointer transition-colors ${
                 activeTab === t.id
-                  ? 'bg-white dark:bg-[#2563EB] text-[#2563EB] dark:text-white shadow-2xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  ? 'bg-white dark:bg-[#00a884] text-[#008069] dark:text-white shadow-2xs font-semibold'
+                  : 'text-[#667781] dark:text-[#8696a0] hover:text-[#111b21] dark:hover:text-white'
               }`}
             >
               {t.label}
@@ -182,57 +179,55 @@ export const ChatDetailsDrawer: React.FC<ChatDetailsDrawerProps> = ({
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-4 space-y-5 text-xs">
+      <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5 text-xs">
         {activeTab === 'overview' && (
           <>
             {(selectedRoom || selectedPeer) ? (
-              <div className="space-y-3 pb-4 border-b border-slate-100 dark:border-slate-800/80">
-                <div className="flex items-center gap-3">
-                  <div className="w-12 h-12 rounded-xl bg-[#EFF6FF] dark:bg-[#162036] text-[#2563EB] dark:text-blue-400 flex items-center justify-center font-bold text-sm shrink-0 overflow-hidden">
-                    {selectedRoom ? (
-                      <Users size={20} />
-                    ) : selectedPeer?.photoURL ? (
-                      <img
-                        src={selectedPeer.photoURL}
-                        alt={selectedPeer.displayName}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      (selectedPeer?.displayName || 'U').slice(0, 2).toUpperCase()
-                    )}
-                  </div>
-                  <div className="min-w-0">
-                    <p className="font-display text-sm font-bold text-slate-900 dark:text-white truncate">
-                      {selectedRoom ? selectedRoom.name : selectedPeer?.displayName}
-                    </p>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                      {selectedRoom
-                        ? selectedRoom.description || 'Private care group'
-                        : [selectedPeer?.role, selectedPeer?.address].filter(Boolean).join(' · ')}
-                    </p>
-                  </div>
+              <div className="p-4 rounded-xl bg-white dark:bg-[#202c33] space-y-3.5 shadow-2xs text-center">
+                <div className="w-20 h-20 mx-auto rounded-full bg-[#dfe5e7] dark:bg-[#6b7c85]/35 text-[#008069] dark:text-[#00a884] flex items-center justify-center font-bold text-xl overflow-hidden">
+                  {selectedRoom ? (
+                    <Users size={34} />
+                  ) : selectedPeer?.photoURL ? (
+                    <img
+                      src={selectedPeer.photoURL}
+                      alt={selectedPeer.displayName}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    (selectedPeer?.displayName || 'U').slice(0, 2).toUpperCase()
+                  )}
+                </div>
+                <div>
+                  <p className="text-base font-bold text-[#111b21] dark:text-[#e9edef] truncate">
+                    {selectedRoom ? selectedRoom.name : selectedPeer?.displayName}
+                  </p>
+                  <p className="text-xs text-[#667781] dark:text-[#8696a0] mt-0.5 truncate">
+                    {selectedRoom
+                      ? selectedRoom.description || `Group · ${selectedRoom.memberCount || 1} participants`
+                      : [selectedPeer?.role, selectedPeer?.address].filter(Boolean).join(' · ') || 'WhatsApp Contact'}
+                  </p>
                 </div>
 
                 {!selectedRoom && Array.isArray(selectedPeer?.interests) && selectedPeer.interests.length > 0 && (
-                  <p className="text-[11px] text-slate-600 dark:text-slate-300">
-                    Interests: {selectedPeer.interests.join(' · ')}
+                  <p className="text-[11px] text-[#008069] dark:text-[#00a884]">
+                    {selectedPeer.interests.join(' · ')}
                   </p>
                 )}
 
-                <div className="grid grid-cols-2 gap-2 pt-1">
+                <div className="grid grid-cols-2 gap-2 pt-2 text-xs">
                   <button
                     type="button"
                     onClick={onCopyInvite}
-                    className="px-3 py-2 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    className="px-3 py-2 rounded-full bg-[#00a884] hover:bg-[#008f6f] text-white font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <Copy size={13} />
-                    <span>Copy Invite</span>
+                    <span>Invite</span>
                   </button>
                   <button
                     type="button"
                     onClick={onToggleMuteThread}
-                    className="px-3 py-2 rounded-lg bg-slate-100 dark:bg-[#162036] hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    className="px-3 py-2 rounded-full bg-[#f0f2f5] dark:bg-[#2a3942] hover:bg-[#e9edef] text-[#111b21] dark:text-[#e9edef] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     {isMutedThread ? <Bell size={13} /> : <BellOff size={13} />}
                     <span>{isMutedThread ? 'Unmute' : 'Mute'}</span>
@@ -240,19 +235,19 @@ export const ChatDetailsDrawer: React.FC<ChatDetailsDrawerProps> = ({
                   <button
                     type="button"
                     onClick={onExportTranscript}
-                    className="px-3 py-2 rounded-lg bg-slate-100 dark:bg-[#162036] hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    className="px-3 py-2 rounded-full bg-[#f0f2f5] dark:bg-[#2a3942] hover:bg-[#e9edef] text-[#111b21] dark:text-[#e9edef] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <DownloadCloud size={13} />
-                    <span>Export .txt</span>
+                    <span>Export chat</span>
                   </button>
                   {selectedPeer?.patientId && (
                     <button
                       type="button"
                       onClick={() => onInspectDossier(selectedPeer.patientId)}
-                      className="px-3 py-2 rounded-lg bg-slate-100 dark:bg-[#162036] hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                      className="px-3 py-2 rounded-full bg-[#f0f2f5] dark:bg-[#2a3942] hover:bg-[#e9edef] text-[#111b21] dark:text-[#e9edef] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                     >
                       <FileHeart size={13} />
-                      <span>Dossier</span>
+                      <span>Profile</span>
                     </button>
                   )}
                   {selectedRoom && !isGuestOrLoggedOut && (
@@ -260,27 +255,27 @@ export const ChatDetailsDrawer: React.FC<ChatDetailsDrawerProps> = ({
                       type="button"
                       disabled={memberActionBusyId === myLocalId}
                       onClick={() => onLeaveOrRemoveMember(myLocalId)}
-                      className="px-3 py-2 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-300 font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                      className="px-3 py-2 rounded-full bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-300 font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                     >
                       <UserMinus size={13} />
-                      <span>Leave Group</span>
+                      <span>Exit group</span>
                     </button>
                   )}
                 </div>
               </div>
             ) : (
-              <p className="text-slate-500 dark:text-slate-400">
-                Select a conversation to inspect profile info, members, and shared files.
-              </p>
+              <div className="p-4 rounded-xl bg-white dark:bg-[#202c33] text-[#667781] dark:text-[#8696a0]">
+                Select a chat to view contact details, shared media, or group participants.
+              </div>
             )}
 
-            {/* Group Members Management */}
+            {/* Group Participants */}
             {selectedRoom && !isGuestOrLoggedOut && (
-              <div className="space-y-3">
+              <div className="p-3.5 rounded-xl bg-white dark:bg-[#202c33] space-y-3 shadow-2xs">
                 <div className="flex items-center justify-between">
-                  <span className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                    <Users size={14} className="text-[#2563EB]" />
-                    <span>Members ({selectedRoom.members?.length || selectedRoom.memberCount || 1})</span>
+                  <span className="font-semibold text-[#667781] dark:text-[#8696a0] flex items-center gap-1.5">
+                    <Users size={14} className="text-[#00a884]" />
+                    <span>{selectedRoom.members?.length || selectedRoom.memberCount || 1} participants</span>
                   </span>
                 </div>
 
@@ -289,9 +284,9 @@ export const ChatDetailsDrawer: React.FC<ChatDetailsDrawerProps> = ({
                     <select
                       value={addMemberUserId}
                       onChange={(e) => onAddMemberUserIdChange(e.target.value)}
-                      className="flex-1 min-w-0 px-2.5 py-2 rounded-lg bg-slate-100 dark:bg-[#162036] text-slate-900 dark:text-white focus:outline-none"
+                      className="flex-1 min-w-0 px-2.5 py-2 rounded-lg bg-[#f0f2f5] dark:bg-[#111b21] text-[#111b21] dark:text-[#e9edef] focus:outline-none"
                     >
-                      <option value="">Add registered contact...</option>
+                      <option value="">Add participant...</option>
                       {accounts
                         .filter((a) => !(selectedRoom.memberIds || []).includes(a.id))
                         .map((a) => (
@@ -304,14 +299,14 @@ export const ChatDetailsDrawer: React.FC<ChatDetailsDrawerProps> = ({
                       type="button"
                       disabled={!addMemberUserId || memberActionBusyId !== null}
                       onClick={() => addMemberUserId && onAddMembersToGroup([addMemberUserId])}
-                      className="px-3 py-2 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white font-semibold cursor-pointer shrink-0"
+                      className="px-3.5 py-2 rounded-full bg-[#00a884] hover:bg-[#008f6f] disabled:opacity-50 text-white font-semibold cursor-pointer shrink-0"
                     >
                       Add
                     </button>
                   </div>
                 )}
 
-                <div className="divide-y divide-slate-100 dark:divide-slate-800/80 border border-slate-200/80 dark:border-slate-800 rounded-xl overflow-hidden">
+                <div className="divide-y divide-[#f0f2f5] dark:divide-[#2a3942]">
                   {(selectedRoom.members && selectedRoom.members.length > 0
                     ? selectedRoom.members
                     : [
@@ -326,17 +321,21 @@ export const ChatDetailsDrawer: React.FC<ChatDetailsDrawerProps> = ({
                     const canManage = selectedRoom.createdBy === myLocalId || selectedRoom.myRole === 'admin';
                     const isSelf = m.id === myLocalId;
                     return (
-                      <div key={m.id} className="px-3 py-2.5 flex items-center justify-between gap-2">
-                        <div className="min-w-0">
-                          <p className="font-semibold text-slate-800 dark:text-slate-100 truncate">
-                            {m.displayName}
-                            {isSelf ? ' (You)' : ''}
-                          </p>
-                          <p className="text-[10.5px] text-slate-500 dark:text-slate-400 truncate">
-                            {m.role}
-                            {m.address ? ` · ${m.address}` : ''}
-                            {m.groupRole === 'admin' || m.id === selectedRoom.createdBy ? ' · Admin' : ''}
-                          </p>
+                      <div key={m.id} className="py-2.5 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="w-8 h-8 rounded-full bg-[#dfe5e7] dark:bg-[#2a3942] text-[#008069] dark:text-[#00a884] text-[11px] font-bold flex items-center justify-center shrink-0">
+                            {(m.displayName || 'U').slice(0, 2).toUpperCase()}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="font-medium text-[#111b21] dark:text-[#e9edef] truncate">
+                              {m.displayName}
+                              {isSelf ? ' (You)' : ''}
+                            </p>
+                            <p className="text-[10.5px] text-[#667781] dark:text-[#8696a0] truncate">
+                              {m.role}
+                              {m.groupRole === 'admin' || m.id === selectedRoom.createdBy ? ' · Group Admin' : ''}
+                            </p>
+                          </div>
                         </div>
                         {canManage && !isSelf && (
                           <button
@@ -358,51 +357,49 @@ export const ChatDetailsDrawer: React.FC<ChatDetailsDrawerProps> = ({
         )}
 
         {activeTab === 'media' && (
-          <div className="space-y-5">
-            {/* Pinned Message */}
-            <div className="space-y-2">
-              <h4 className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                <Pin size={13} className="text-[#2563EB]" />
+          <div className="space-y-3.5">
+            <div className="p-3.5 rounded-xl bg-white dark:bg-[#202c33] space-y-2 shadow-2xs">
+              <h4 className="font-semibold text-[#111b21] dark:text-[#e9edef] flex items-center gap-1.5">
+                <Pin size={13} className="text-[#00a884]" />
                 <span>Pinned Message</span>
               </h4>
               {currentPinnedMessage ? (
-                <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#162036] border border-slate-200/80 dark:border-slate-700/70 space-y-1.5">
-                  <p className="font-semibold text-[#2563EB] dark:text-blue-400">
+                <div className="p-2.5 rounded-lg bg-[#f0f2f5] dark:bg-[#111b21] space-y-1.5">
+                  <p className="font-semibold text-[#008069] dark:text-[#00a884]">
                     {currentPinnedMessage.senderName}
                   </p>
-                  <p className="text-slate-700 dark:text-slate-200 line-clamp-3">
+                  <p className="text-[#111b21] dark:text-[#e9edef] line-clamp-3">
                     {currentPinnedMessage.content}
                   </p>
                   <div className="flex items-center justify-between pt-1">
                     <button
                       type="button"
                       onClick={() => onJumpToMessage(currentPinnedMessage.id)}
-                      className="text-[11px] font-semibold text-[#2563EB] dark:text-blue-400 hover:underline cursor-pointer"
+                      className="text-[11px] font-semibold text-[#008069] dark:text-[#00a884] hover:underline cursor-pointer"
                     >
-                      Jump to message
+                      Go to message
                     </button>
                     <button
                       type="button"
                       onClick={onUnpinMessage}
-                      className="text-[11px] text-slate-500 hover:text-slate-800 dark:hover:text-white cursor-pointer"
+                      className="text-[11px] text-[#667781] hover:text-[#111b21] dark:hover:text-white cursor-pointer"
                     >
                       Unpin
                     </button>
                   </div>
                 </div>
               ) : (
-                <p className="text-slate-500 dark:text-slate-400">No pinned message yet.</p>
+                <p className="text-[#667781] dark:text-[#8696a0]">No pinned message yet.</p>
               )}
             </div>
 
-            {/* Starred Messages */}
-            <div className="space-y-2 pt-3 border-t border-slate-100 dark:border-slate-800/80">
-              <h4 className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+            <div className="p-3.5 rounded-xl bg-white dark:bg-[#202c33] space-y-2 shadow-2xs">
+              <h4 className="font-semibold text-[#111b21] dark:text-[#e9edef] flex items-center gap-1.5">
                 <Star size={13} className="text-amber-500" />
-                <span>Starred ({starredMsgs.length})</span>
+                <span>Starred messages ({starredMsgs.length})</span>
               </h4>
               {starredMsgs.length === 0 ? (
-                <p className="text-slate-500 dark:text-slate-400">Star important clinical updates to find them fast.</p>
+                <p className="text-[#667781] dark:text-[#8696a0]">Star important messages to find them later.</p>
               ) : (
                 <div className="space-y-2">
                   {starredMsgs.map((sm) => (
@@ -410,31 +407,30 @@ export const ChatDetailsDrawer: React.FC<ChatDetailsDrawerProps> = ({
                       key={sm.id}
                       type="button"
                       onClick={() => onJumpToMessage(sm.id)}
-                      className="w-full text-left p-2.5 rounded-xl bg-slate-50 dark:bg-[#162036] hover:bg-[#EFF6FF] dark:hover:bg-[#2563EB]/15 border border-slate-200/70 dark:border-slate-700/70 cursor-pointer space-y-0.5"
+                      className="w-full text-left p-2.5 rounded-lg bg-[#f0f2f5] dark:bg-[#111b21] hover:bg-[#e7fce3] dark:hover:bg-[#0a332c] cursor-pointer space-y-0.5"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold text-slate-800 dark:text-slate-100 truncate">
+                        <span className="font-semibold text-[#111b21] dark:text-[#e9edef] truncate">
                           {sm.senderName}
                         </span>
-                        <span className="text-[10px] text-slate-400 tabular-nums">
+                        <span className="text-[10px] text-[#667781] tabular-nums">
                           {new Date(sm.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                         </span>
                       </div>
-                      <p className="text-slate-600 dark:text-slate-300 line-clamp-2">{sm.content}</p>
+                      <p className="text-[#54656f] dark:text-[#aebac1] line-clamp-2">{sm.content}</p>
                     </button>
                   ))}
                 </div>
               )}
             </div>
 
-            {/* Shared Media & Documents */}
-            <div className="space-y-2 pt-3 border-t border-slate-100 dark:border-slate-800/80">
-              <h4 className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                <FileText size={13} className="text-[#2563EB]" />
-                <span>Shared Files &amp; Photos ({sharedFiles.length})</span>
+            <div className="p-3.5 rounded-xl bg-white dark:bg-[#202c33] space-y-2 shadow-2xs">
+              <h4 className="font-semibold text-[#111b21] dark:text-[#e9edef] flex items-center gap-1.5">
+                <FileText size={13} className="text-[#00a884]" />
+                <span>Media, links and docs ({sharedFiles.length})</span>
               </h4>
               {sharedFiles.length === 0 ? (
-                <p className="text-slate-500 dark:text-slate-400">No files shared in this conversation yet.</p>
+                <p className="text-[#667781] dark:text-[#8696a0]">No media or documents shared yet.</p>
               ) : (
                 <div className="space-y-2">
                   {sharedFiles.map((item) =>
@@ -443,7 +439,7 @@ export const ChatDetailsDrawer: React.FC<ChatDetailsDrawerProps> = ({
                         key={item.msgId}
                         type="button"
                         onClick={() => onOpenImagePreview(item.file)}
-                        className="w-full flex items-center gap-2.5 p-2 rounded-xl bg-slate-50 dark:bg-[#162036] border border-slate-200/70 dark:border-slate-700/70 cursor-pointer text-left"
+                        className="w-full flex items-center gap-2.5 p-2 rounded-lg bg-[#f0f2f5] dark:bg-[#111b21] cursor-pointer text-left"
                       >
                         <img
                           src={item.file.dataUrl}
@@ -451,10 +447,10 @@ export const ChatDetailsDrawer: React.FC<ChatDetailsDrawerProps> = ({
                           className="w-10 h-10 rounded-lg object-cover shrink-0"
                         />
                         <div className="min-w-0 flex-1">
-                          <p className="font-semibold text-slate-800 dark:text-slate-100 truncate">
+                          <p className="font-medium text-[#111b21] dark:text-[#e9edef] truncate">
                             {item.file.name}
                           </p>
-                          <p className="text-[10.5px] text-slate-500 tabular-nums">
+                          <p className="text-[10.5px] text-[#667781] tabular-nums">
                             {item.senderName} · {formatFileSize(item.file.size)}
                           </p>
                         </div>
@@ -464,18 +460,18 @@ export const ChatDetailsDrawer: React.FC<ChatDetailsDrawerProps> = ({
                         key={item.msgId}
                         href={item.file.dataUrl}
                         download={item.file.name}
-                        className="w-full flex items-center gap-2.5 p-2 rounded-xl bg-slate-50 dark:bg-[#162036] border border-slate-200/70 dark:border-slate-700/70 text-left hover:border-[#2563EB]/50"
+                        className="w-full flex items-center gap-2.5 p-2 rounded-lg bg-[#f0f2f5] dark:bg-[#111b21] text-left"
                       >
-                        <FileText size={16} className="text-[#2563EB] shrink-0" />
+                        <FileText size={16} className="text-[#00a884] shrink-0" />
                         <div className="min-w-0 flex-1">
-                          <p className="font-semibold text-slate-800 dark:text-slate-100 truncate">
+                          <p className="font-medium text-[#111b21] dark:text-[#e9edef] truncate">
                             {item.file.name}
                           </p>
-                          <p className="text-[10.5px] text-slate-500 tabular-nums">
+                          <p className="text-[10.5px] text-[#667781] tabular-nums">
                             {item.senderName} · {formatFileSize(item.file.size)}
                           </p>
                         </div>
-                        <Download size={14} className="text-slate-400 shrink-0" />
+                        <Download size={14} className="text-[#667781] shrink-0" />
                       </a>
                     )
                   )}
@@ -486,50 +482,50 @@ export const ChatDetailsDrawer: React.FC<ChatDetailsDrawerProps> = ({
         )}
 
         {activeTab === 'network' && (
-          <div className="space-y-4">
-            <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#162036] border border-slate-200/80 dark:border-slate-700/70 space-y-2.5">
+          <div className="space-y-3.5">
+            <div className="p-3.5 rounded-xl bg-white dark:bg-[#202c33] space-y-2.5 shadow-2xs">
               <div className="flex items-center justify-between">
-                <span className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                <span className="font-semibold text-[#111b21] dark:text-[#e9edef] flex items-center gap-1.5">
                   {wsConnected ? (
-                    <Wifi size={14} className="text-emerald-600" />
+                    <Wifi size={14} className="text-[#00a884]" />
                   ) : (
                     <WifiOff size={14} className="text-amber-500" />
                   )}
-                  <span>{wsConnected ? 'Live Mesh Active' : 'Offline Mode'}</span>
+                  <span>{wsConnected ? 'Connected' : 'Offline Mode'}</span>
                 </span>
                 {wsConnected && wsLatencyMs && (
-                  <span className="text-[11px] font-mono text-slate-500 tabular-nums">{wsLatencyMs}ms</span>
+                  <span className="text-[11px] font-mono text-[#667781] tabular-nums">{wsLatencyMs}ms</span>
                 )}
               </div>
               <button
                 type="button"
                 disabled={isSyncingOutbox}
                 onClick={onSyncOutbox}
-                className="w-full py-2 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                className="w-full py-2 rounded-full bg-[#00a884] hover:bg-[#008f6f] text-white font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
               >
                 <RefreshCw size={13} className={isSyncingOutbox ? 'animate-spin' : ''} />
-                <span>Sync Outbox Queue ({outboxItems.length})</span>
+                <span>Sync Pending Messages ({outboxItems.length})</span>
               </button>
             </div>
 
-            <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800/80">
+            <div className="p-3.5 rounded-xl bg-white dark:bg-[#202c33] space-y-3 shadow-2xs">
               <div className="flex items-center justify-between">
-                <span className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                  <Link2 size={14} className="text-[#2563EB]" />
-                  <span>LAN / Hotspot P2P Relay</span>
+                <span className="font-semibold text-[#111b21] dark:text-[#e9edef] flex items-center gap-1.5">
+                  <Link2 size={14} className="text-[#00a884]" />
+                  <span>Nearby Offline Chat</span>
                 </span>
-                <span className="text-[11px] text-slate-500 tabular-nums">{connectedP2PCount} connected</span>
+                <span className="text-[11px] text-[#667781] tabular-nums">{connectedP2PCount} linked</span>
               </div>
 
-              <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#162036] border border-slate-200/70 dark:border-slate-700/70 space-y-2">
-                <p className="font-semibold text-slate-900 dark:text-white">Host Nearby Link</p>
+              <div className="p-3 rounded-lg bg-[#f0f2f5] dark:bg-[#111b21] space-y-2">
+                <p className="font-semibold text-[#111b21] dark:text-[#e9edef]">Share Device QR</p>
                 <button
                   type="button"
                   disabled={p2pBusy}
                   onClick={onCreateOffer}
-                  className="w-full py-2 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-semibold cursor-pointer disabled:opacity-50"
+                  className="w-full py-2 rounded-full bg-[#00a884] hover:bg-[#008f6f] text-white font-semibold cursor-pointer disabled:opacity-50"
                 >
-                  Create Offer Code
+                  Generate Pair Code
                 </button>
                 {p2pOfferCode && (
                   <div className="space-y-2 pt-1">
@@ -538,9 +534,9 @@ export const ChatDetailsDrawer: React.FC<ChatDetailsDrawerProps> = ({
                       <button
                         type="button"
                         onClick={onCopyOffer}
-                        className="text-[11px] font-semibold text-[#2563EB] cursor-pointer hover:underline"
+                        className="text-[11px] font-semibold text-[#008069] cursor-pointer hover:underline"
                       >
-                        Copy Offer Code
+                        Copy Pair Code
                       </button>
                     </div>
                     <input
@@ -548,13 +544,13 @@ export const ChatDetailsDrawer: React.FC<ChatDetailsDrawerProps> = ({
                       value={p2pRemoteAnswerInput}
                       onChange={(e) => onRemoteAnswerChange(e.target.value)}
                       placeholder="Paste peer answer code"
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white font-mono"
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#202c33] text-[#111b21] dark:text-[#e9edef] font-mono"
                     />
                     <button
                       type="button"
                       disabled={!p2pHostPeerId || !p2pRemoteAnswerInput.trim() || p2pBusy}
                       onClick={onCompleteAnswer}
-                      className="w-full py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-semibold cursor-pointer disabled:opacity-50"
+                      className="w-full py-1.5 rounded-full bg-[#111b21] dark:bg-white text-white dark:text-[#111b21] font-semibold cursor-pointer disabled:opacity-50"
                     >
                       Connect Device
                     </button>
@@ -562,30 +558,30 @@ export const ChatDetailsDrawer: React.FC<ChatDetailsDrawerProps> = ({
                 )}
               </div>
 
-              <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#162036] border border-slate-200/70 dark:border-slate-700/70 space-y-2">
-                <p className="font-semibold text-slate-900 dark:text-white">Join Nearby Device</p>
+              <div className="p-3 rounded-lg bg-[#f0f2f5] dark:bg-[#111b21] space-y-2">
+                <p className="font-semibold text-[#111b21] dark:text-[#e9edef]">Join Nearby Device</p>
                 <textarea
                   rows={2}
                   value={p2pRemoteOfferInput}
                   onChange={(e) => onRemoteOfferChange(e.target.value)}
-                  placeholder="Paste Host Offer Code"
-                  className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white font-mono"
+                  placeholder="Paste Host Code"
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#202c33] text-[#111b21] dark:text-[#e9edef] font-mono"
                 />
                 <button
                   type="button"
                   disabled={!p2pRemoteOfferInput.trim() || p2pBusy}
                   onClick={onGenerateAnswer}
-                  className="w-full py-2 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-semibold cursor-pointer disabled:opacity-50"
+                  className="w-full py-2 rounded-full bg-[#00a884] hover:bg-[#008f6f] text-white font-semibold cursor-pointer disabled:opacity-50"
                 >
-                  Generate Answer
+                  Generate Response
                 </button>
                 {p2pAnswerCode && (
                   <button
                     type="button"
                     onClick={onCopyAnswer}
-                    className="w-full py-1.5 rounded-lg bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-700 text-[#2563EB] dark:text-blue-400 font-semibold cursor-pointer"
+                    className="w-full py-1.5 rounded-full bg-white dark:bg-[#202c33] text-[#008069] dark:text-[#00a884] font-semibold cursor-pointer"
                   >
-                    Copy Answer Code
+                    Copy Response Code
                   </button>
                 )}
               </div>
@@ -595,7 +591,7 @@ export const ChatDetailsDrawer: React.FC<ChatDetailsDrawerProps> = ({
                   {p2pPeers.map((peer) => (
                     <div
                       key={peer.id}
-                      className="flex items-center justify-between px-3 py-2 rounded-lg bg-slate-100 dark:bg-[#162036]"
+                      className="flex items-center justify-between px-3 py-2 rounded-lg bg-[#f0f2f5] dark:bg-[#111b21]"
                     >
                       <span className="truncate">
                         <strong>{peer.label}</strong> · {peer.state}

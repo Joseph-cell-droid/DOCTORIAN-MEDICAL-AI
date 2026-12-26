@@ -34,6 +34,12 @@ import {
 } from 'firebase/firestore';
 // @ts-ignore
 import firebaseConfig from '../firebase-applet-config.json';
+import {
+  clearPrivateOfflineVaultOnLogout,
+  getOutboxItems,
+  purgeBrowserApiCaches,
+  replaceOutboxItems,
+} from './utils/offlineVault';
 
 const config: Record<string, any> = firebaseConfig as Record<string, any>;
 
@@ -91,11 +97,12 @@ export const getGoogleContactsAccessToken = (): string | null => {
   return cachedContactsAccessToken || cachedAccessToken;
 };
 
-// Clear tokens on sign out
+// Clear tokens and private API caches on sign out
 onAuthStateChanged(auth, (user) => {
   if (!user) {
     cachedAccessToken = null;
     cachedContactsAccessToken = null;
+    void purgeBrowserApiCaches();
   }
 });
 
@@ -205,10 +212,13 @@ function clampString(value: unknown, maxLength: number): string | undefined {
   return trimmed.slice(0, maxLength);
 }
 
-function requireVerifiedUid(): string {
+function requireVerifiedUid(requireEmailVerified = false): string {
   const currentUser = auth.currentUser;
   if (!currentUser?.uid) {
     throw new Error('Authentication required before accessing user Firestore data.');
+  }
+  if (requireEmailVerified && !currentUser.emailVerified) {
+    throw new Error('Please verify your email address before saving cloud records.');
   }
   return sanitizeId(currentUser.uid);
 }
@@ -377,7 +387,7 @@ export async function updateOwnUserProfileFields(updates: {
   hospitalPreference?: string;
 }): Promise<void> {
   if (!db) return;
-  const uid = requireVerifiedUid();
+  const uid = requireVerifiedUid(true);
   const path = `users/${uid}`;
   const cleanUpdates: Record<string, any> = {};
 
@@ -526,7 +536,7 @@ export async function batchUpsertUserDocs(
   mode: 'create' | 'merge' = 'create'
 ): Promise<number> {
   if (!db || !items.length) return 0;
-  const uid = requireVerifiedUid();
+  const uid = requireVerifiedUid(true);
   const basePath = `users/${uid}/${subcollection}`;
   let committed = 0;
 
@@ -557,7 +567,7 @@ export async function batchDeleteUserDocs(
   docIds: string[]
 ): Promise<number> {
   if (!db || !docIds.length) return 0;
-  const uid = requireVerifiedUid();
+  const uid = requireVerifiedUid(true);
   const basePath = `users/${uid}/${subcollection}`;
   let deleted = 0;
 
@@ -576,6 +586,165 @@ export async function batchDeleteUserDocs(
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, basePath);
   }
+}
+
+// ===============================================================
+// Revocable Time-Limited QR Clinician Share Grants
+// ===============================================================
+
+export type ShareGrantScope = 'summary' | 'medications' | 'vitals' | 'full_readonly';
+
+export interface ShareGrantRecord {
+  id: string;
+  userId: string;
+  recipientLabel: string;
+  scope: ShareGrantScope;
+  tokenHash: string;
+  revoked: boolean;
+  expiresAt: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+async function sha256Hex(input: string): Promise<string> {
+  const bytes = new TextEncoder().encode(input);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export async function createClinicianShareGrant(options: {
+  recipientLabel: string;
+  scope: ShareGrantScope;
+  expiresInHours?: number;
+}): Promise<{ grantId: string; rawToken: string; expiresAt: string }> {
+  if (!db) throw new Error('Cloud database is currently unavailable.');
+  const uid = requireVerifiedUid(true);
+  const recipientLabel = clampString(options.recipientLabel, 120);
+  if (!recipientLabel) throw new Error('Recipient label is required.');
+
+  const grantId = sanitizeId(`grant_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
+  const rawBytes = crypto.getRandomValues(new Uint8Array(24));
+  const rawToken = Array.from(rawBytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  const tokenHash = await sha256Hex(rawToken);
+  const hours = Math.max(1, Math.min(168, Number(options.expiresInHours) || 24));
+  const expiresAt = new Date(Date.now() + hours * 3600 * 1000).toISOString();
+  const path = `users/${uid}/shareGrants/${grantId}`;
+
+  try {
+    await setDoc(doc(db, path), {
+      id: grantId,
+      userId: uid,
+      recipientLabel,
+      scope: options.scope,
+      tokenHash,
+      revoked: false,
+      expiresAt,
+      createdAt: serverTimestamp(),
+    });
+    return { grantId, rawToken, expiresAt };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function revokeClinicianShareGrant(grantId: string): Promise<void> {
+  if (!db) return;
+  const uid = requireVerifiedUid(true);
+  const cleanId = sanitizeId(grantId);
+  const path = `users/${uid}/shareGrants/${cleanId}`;
+  try {
+    await updateDoc(doc(db, path), {
+      revoked: true,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function fetchShareGrantsPage(options: {
+  pageSize?: number;
+  cursor?: QueryDocumentSnapshot<DocumentData> | null;
+  activeOnly?: boolean;
+} = {}): Promise<PaginatedResult<ShareGrantRecord>> {
+  if (!db) return { items: [], lastDoc: null, hasMore: false };
+  const uid = requireVerifiedUid();
+  const path = `users/${uid}/shareGrants`;
+  const pageSize = clampPageSize(options.pageSize);
+  const constraints: QueryConstraint[] = [where('userId', '==', uid)];
+
+  if (options.activeOnly) {
+    constraints.push(where('revoked', '==', false));
+  }
+  constraints.push(orderBy('expiresAt', 'desc'));
+  constraints.push(orderBy(documentId(), 'desc'));
+  if (options.cursor) {
+    constraints.push(startAfter(options.cursor));
+  }
+  constraints.push(limit(pageSize + 1));
+
+  try {
+    const snapshot = await getDocs(query(collection(db, path), ...constraints));
+    const hasMore = snapshot.docs.length > pageSize;
+    const docs = hasMore ? snapshot.docs.slice(0, pageSize) : snapshot.docs;
+    return {
+      items: docs.map((d) => ({ id: d.id, ...(d.data() as Record<string, any>) }) as ShareGrantRecord),
+      lastDoc: docs.length > 0 ? docs[docs.length - 1] : null,
+      hasMore,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+/**
+ * Drains queued offline clinical mutations (`records`, `workouts`, `medications`, `tasks`)
+ * atomically into Firestore when the user reconnects with a verified session.
+ */
+export async function flushClinicalOutboxToFirestore(): Promise<{ synced: number; remaining: number }> {
+  if (!db || !auth.currentUser?.uid || !auth.currentUser.emailVerified) {
+    return { synced: 0, remaining: getOutboxItems().length };
+  }
+  const items = getOutboxItems();
+  if (!items.length) return { synced: 0, remaining: 0 };
+
+  const groupedUpserts: Record<UserSubcollectionName, Record<string, any>[]> = {
+    records: [],
+    workouts: [],
+    medications: [],
+    tasks: [],
+  };
+  const syncedIds = new Set<string>();
+
+  for (const item of items) {
+    if (item.kind !== 'clinical_mutation' || item.method === 'DELETE' || !item.payload) continue;
+    const match = item.endpoint.match(/^\/api\/(records|workouts|medications|tasks)(?:\/|$)/);
+    if (!match) continue;
+    const sub = match[1] as UserSubcollectionName;
+    if (item.payload.id && typeof item.payload.id === 'string' && VALID_DOC_ID_RE.test(item.payload.id)) {
+      groupedUpserts[sub].push(item.payload);
+      syncedIds.add(item.id);
+    }
+  }
+
+  let synced = 0;
+  for (const sub of Object.keys(groupedUpserts) as UserSubcollectionName[]) {
+    if (groupedUpserts[sub].length > 0) {
+      synced += await batchUpsertUserDocs(sub, groupedUpserts[sub], 'merge');
+    }
+  }
+
+  if (syncedIds.size > 0) {
+    const remaining = items.filter((item) => !syncedIds.has(item.id));
+    replaceOutboxItems(remaining);
+    return { synced, remaining: remaining.length };
+  }
+
+  return { synced: 0, remaining: items.length };
 }
 
 // ===============================================================
@@ -711,7 +880,9 @@ export const connectGoogleContacts = async (): Promise<{
 };
 
 export const logout = async () => {
+  const scope = auth.currentUser?.uid;
   cachedAccessToken = null;
   cachedContactsAccessToken = null;
+  await clearPrivateOfflineVaultOnLogout(scope);
   return signOut(auth);
 };

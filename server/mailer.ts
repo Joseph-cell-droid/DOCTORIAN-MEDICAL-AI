@@ -6,6 +6,16 @@ export const ADMIN_EMAIL = 'josephhaxzy@gmail.com';
 // Configure SMTP transport safely if valid host and credentials are provided
 let transporter: nodemailer.Transporter | null = null;
 
+function stripEnvQuotes(raw?: string): string {
+  return String(raw || '').trim().replace(/^["']|["']$/g, '').trim();
+}
+
+function normalizeSmtpPassword(rawPass: string, isGmail: boolean): string {
+  const clean = stripEnvQuotes(rawPass);
+  // Google displays 16-char App Passwords in 4x4 groups with spaces (e.g. "abcd efgh ijkl mnop")
+  return isGmail ? clean.replace(/\s+/g, '') : clean;
+}
+
 function resolveSmtpConfig(): {
   host?: string;
   port: number;
@@ -14,9 +24,9 @@ function resolveSmtpConfig(): {
   user: string;
   pass: string;
 } | null {
-  let rawHost = (process.env.SMTP_HOST || '').trim().replace(/^(smtps?|https?):\/\//i, '').split('/')[0].split(':')[0];
-  let user = (process.env.SMTP_USER || process.env.GMAIL_USER || '').trim();
-  const pass = (process.env.SMTP_PASS || process.env.SMTP_PASSWORD || process.env.GMAIL_APP_PASSWORD || '').trim();
+  let rawHost = stripEnvQuotes(process.env.SMTP_HOST).replace(/^(smtps?|https?):\/\//i, '').split('/')[0].split(':')[0];
+  let user = stripEnvQuotes(process.env.SMTP_USER || process.env.GMAIL_USER);
+  const rawPass = stripEnvQuotes(process.env.SMTP_PASS || process.env.SMTP_PASSWORD || process.env.GMAIL_APP_PASSWORD);
 
   // Recover cleanly if an email address (e.g. "user@gmail.com") was mistakenly supplied in SMTP_HOST
   if (rawHost.includes('@')) {
@@ -33,7 +43,15 @@ function resolveSmtpConfig(): {
     }
   }
 
-  if (!user || !pass) {
+  if (!user || !rawPass) {
+    return null;
+  }
+
+  const isGmailHost =
+    rawHost.toLowerCase().includes('gmail.com') ||
+    (!rawHost && Boolean(process.env.GMAIL_USER && process.env.GMAIL_APP_PASSWORD));
+  const pass = normalizeSmtpPassword(rawPass, isGmailHost);
+  if (!pass) {
     return null;
   }
 
@@ -54,8 +72,8 @@ function resolveSmtpConfig(): {
       service: 'gmail',
       port: 465,
       secure: true,
-      user: process.env.GMAIL_USER.trim(),
-      pass: process.env.GMAIL_APP_PASSWORD.trim()
+      user: stripEnvQuotes(process.env.GMAIL_USER),
+      pass: normalizeSmtpPassword(process.env.GMAIL_APP_PASSWORD, true)
     };
   }
 
@@ -98,10 +116,12 @@ export interface SendEmailOptions {
 /**
  * Sends an email using configured SMTP or logs cleanly via local audit fallback
  */
-export async function sendEmail(options: SendEmailOptions): Promise<{ success: boolean; messageId?: string }> {
+export async function sendEmail(
+  options: SendEmailOptions
+): Promise<{ success: boolean; sentViaSmtp: boolean; messageId?: string; error?: string }> {
   const { to, subject, html, text } = options;
   const cleanTo = (to || '').trim();
-  if (!cleanTo) return { success: false };
+  if (!cleanTo) return { success: false, sentViaSmtp: false, error: 'Missing recipient email.' };
 
   if (transporter) {
     try {
@@ -114,19 +134,35 @@ export async function sendEmail(options: SendEmailOptions): Promise<{ success: b
         text: text || html.replace(/<[^>]*>?/gm, '')
       });
       console.log(`[MAILER] Email delivered via SMTP to ${cleanTo} (MessageId: ${info.messageId})`);
-      return { success: true, messageId: info.messageId };
+      return { success: true, sentViaSmtp: true, messageId: info.messageId };
     } catch (err: any) {
       const code = err?.code || '';
-      console.info(`[MAILER] SMTP delivery fallback for ${cleanTo} (${code || err?.message || 'offline'}): recorded in local audit log.`);
+      const errMsg = err?.message || 'SMTP delivery failed';
+      const hint =
+        code === 'EAUTH'
+          ? 'Verify SMTP_USER/SMTP_PASS (for Gmail, enable 2-Step Verification and use a 16-character App Password).'
+          : 'Check SMTP_HOST, SMTP_PORT, and network connectivity.';
+      try {
+        logAudit('system', 'EMAIL_FALLBACK', 'mailer', cleanTo, `${code || 'SMTP_ERROR'}: ${subject}`.slice(0, 240));
+      } catch {
+        // non-fatal audit write
+      }
+      console.warn(`[MAILER] SMTP fallback for ${cleanTo} (${code || 'ERROR'}): recorded locally. ${hint}`);
       if (['ENOTFOUND', 'EAUTH', 'ECONNREFUSED', 'ETIMEDOUT'].includes(code)) {
         transporter = null;
       }
+      return { success: true, sentViaSmtp: false, messageId: `local-${Date.now()}`, error: `${errMsg} (${hint})` };
     }
   } else {
-    console.log(`[MAILER] Recorded email notification locally for ${cleanTo} | Subject: "${subject}"`);
+    try {
+      logAudit('system', 'EMAIL_LOCAL_RECORD', 'mailer', cleanTo, subject.slice(0, 240));
+    } catch {
+      // non-fatal audit write
+    }
+    console.log(`[MAILER] SMTP not configured; recorded email notification locally for ${cleanTo} | Subject: "${subject}"`);
   }
 
-  return { success: true, messageId: `msg-${Date.now()}` };
+  return { success: true, sentViaSmtp: false, messageId: `local-${Date.now()}` };
 }
 
 function escapeHtml(raw: string | undefined | null): string {
@@ -211,6 +247,70 @@ export async function sendTwoWayVerificationCode(params: {
 
   const text = `Hello ${displayName || 'Doctorian User'},\n\nVerify your Doctorian account (${email}).${verifyUrl ? `\n\nOne-click Verify & Sign In (single-use, expires in 15 min):\n${verifyUrl}\n` : ''}\n6-digit verification code: ${code}\n\nIf you did not request this, ignore this email.`;
   return sendEmail({ to: email, subject, html, text });
+}
+
+/**
+ * Dispatches Two-Way Email Verification (6-digit code + tappable confirmation link) exclusively to Josephhaxzy@gmail.com
+ */
+export async function sendAdminTwoWayAuthEmail(params: {
+  code: string;
+  verifyUrl: string;
+  deviceLabel: string;
+  ip: string;
+  challengeId: string;
+}): Promise<{ success: boolean; sentViaSmtp: boolean; messageId?: string; error?: string }> {
+  const { code, verifyUrl, deviceLabel, ip, challengeId } = params;
+  const safeCode = escapeHtml(code);
+  const safeVerifyUrl = sanitizeHref(verifyUrl);
+  const safeDevice = escapeHtml(deviceLabel);
+  const safeIp = escapeHtml(ip);
+  const safeChallenge = escapeHtml(challengeId);
+  const subject = `🔐 [ADMIN STEP 1 VERIFICATION] Confirm Admin Access (${code})`;
+
+  const html = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #040914; color: #f8fafc; margin: 0; padding: 24px; }
+    .card { background: #091326; border: 2px solid #0ea5e9; border-radius: 16px; max-width: 560px; margin: 0 auto; padding: 32px; }
+    .badge { display: inline-block; background: #0ea5e9; color: #020617; font-weight: 800; font-size: 11px; padding: 5px 12px; border-radius: 6px; letter-spacing: 0.8px; text-transform: uppercase; }
+    .code-box { background: #020611; border: 2px dashed #38bdf8; border-radius: 12px; text-align: center; padding: 18px; margin: 20px 0; font-family: monospace; font-size: 34px; font-weight: 900; letter-spacing: 10px; color: #38bdf8; }
+    .cta-btn { display: inline-block; background: #0284c7; color: #ffffff !important; text-decoration: none; font-weight: 800; font-size: 14px; padding: 14px 28px; border-radius: 10px; border: 2px solid #38bdf8; }
+    .meta { background: #020617; border: 1px solid #1e293b; border-radius: 10px; padding: 14px; font-size: 12px; color: #cbd5e1; margin: 18px 0; }
+    .footer { font-size: 11px; color: #64748b; margin-top: 24px; border-top: 1px solid #1e293b; padding-top: 14px; text-align: center; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <span class="badge">Exclusive Super Admin Gate • josephhaxzy@gmail.com</span>
+    <h2 style="color: #ffffff; margin: 16px 0 8px;">Step 1: Two-Way Admin Verification</h2>
+    <p style="color: #cbd5e1; font-size: 14px; line-height: 1.6; margin: 0 0 18px;">
+      An Administrator Directorate sign-in was requested for <strong>josephhaxzy@gmail.com</strong>. Tap the button below to confirm this request and unlock <strong>Step 2 (Admin Passkey Verification)</strong> automatically in your active browser session, or enter the 6-digit code below.
+    </p>
+    <div style="text-align: center; margin: 24px 0;">
+      <a href="${safeVerifyUrl}" class="cta-btn">Confirm Admin Verification & Unlock Passkey Step</a>
+    </div>
+    <p style="color: #94a3b8; font-size: 12px; text-align: center; margin-bottom: 6px;">Or enter this single-use 6-digit verification code:</p>
+    <div class="code-box">${safeCode}</div>
+    <div class="meta">
+      <div><strong>Device:</strong> ${safeDevice}</div>
+      <div><strong>Origin IP:</strong> ${safeIp}</div>
+      <div><strong>Challenge ID:</strong> ${safeChallenge}</div>
+      <div><strong>Expires In:</strong> 10 minutes (single-use)</div>
+    </div>
+    <p style="word-break: break-all; font-size: 11px; color: #64748b;">
+      Direct confirmation link: <a href="${safeVerifyUrl}" style="color: #38bdf8;">${safeVerifyUrl}</a>
+    </p>
+    <div class="footer">
+      Doctorian Exclusive Admin Enclave • Zero-Trust Two-Way + Passkey Guard
+    </div>
+  </div>
+</body>
+</html>`;
+
+  const text = `Doctorian Exclusive Admin Step 1 Verification (josephhaxzy@gmail.com)\n\nTap link to verify & unlock Passkey Step:\n${verifyUrl}\n\n6-Digit Code: ${code}\nDevice: ${deviceLabel}\nIP: ${ip}\nExpires in 10 minutes.`;
+  return sendEmail({ to: ADMIN_EMAIL, subject, html, text });
 }
 
 /**
@@ -336,6 +436,17 @@ export async function sendAdminSecurityAlert(params: {
     SECURITY_ALERT: '⚠️ High-Priority Security Notice'
   };
 
+  const safeAccountName = escapeHtml(accountName);
+  const safeAccountEmail = escapeHtml(accountEmail);
+  const safeRole = escapeHtml(role.toUpperCase());
+  const safePhone = escapeHtml(phone);
+  const safeLicense = escapeHtml(licenseNumber);
+  const safeFacility = escapeHtml(facility);
+  const safeSpecialty = escapeHtml(specialty);
+  const safeIp = escapeHtml(ip);
+  const safeTimestamp = escapeHtml(timestamp);
+  const safeDetails = escapeHtml(details);
+
   const subject = `[DOCTORIAN ADMIN ALERT] ${eventTitles[event] || event}: ${accountName} (${accountEmail} - ${role.toUpperCase()})`;
 
   const html = `<!DOCTYPE html>
@@ -360,26 +471,26 @@ export async function sendAdminSecurityAlert(params: {
   <div class="card">
     <div class="header">
       <span class="badge">SUPER ADMIN ALERT</span>
-      <span class="role-badge">${role.toUpperCase()} IDENTITY</span>
+      <span class="role-badge">${safeRole} IDENTITY</span>
     </div>
-    <h3 style="color: #ffffff; margin-top: 0;">${eventTitles[event] || event}</h3>
+    <h3 style="color: #ffffff; margin-top: 0;">${escapeHtml(eventTitles[event] || event)}</h3>
     <p style="color: #cbd5e1; font-size: 13px; line-height: 1.5;">
       Attention <strong>Akora Joseph (Super Administrator)</strong>: A new account activity event has occurred on the Doctorian Healthcare Platform requiring administrative tracking.
     </p>
 
     <div class="table-box">
-      <div class="row"><span class="label">EVENT:</span><span class="val">${event}</span></div>
-      <div class="row"><span class="label">USER NAME:</span><span class="val">${accountName}</span></div>
-      <div class="row"><span class="label">EMAIL ADDRESS:</span><span class="val">${accountEmail}</span></div>
-      <div class="row"><span class="label">ROLE IDENTITY:</span><span class="val">${role.toUpperCase()}</span></div>
-      ${phone ? `<div class="row"><span class="label">PHONE:</span><span class="val">${phone}</span></div>` : ''}
-      ${licenseNumber ? `<div class="row"><span class="label">LICENSE ID:</span><span class="val">${licenseNumber}</span></div>` : ''}
-      ${facility ? `<div class="row"><span class="label">FACILITY:</span><span class="val">${facility}</span></div>` : ''}
-      ${specialty ? `<div class="row"><span class="label">SPECIALTY:</span><span class="val">${specialty}</span></div>` : ''}
+      <div class="row"><span class="label">EVENT:</span><span class="val">${escapeHtml(event)}</span></div>
+      <div class="row"><span class="label">USER NAME:</span><span class="val">${safeAccountName}</span></div>
+      <div class="row"><span class="label">EMAIL ADDRESS:</span><span class="val">${safeAccountEmail}</span></div>
+      <div class="row"><span class="label">ROLE IDENTITY:</span><span class="val">${safeRole}</span></div>
+      ${phone ? `<div class="row"><span class="label">PHONE:</span><span class="val">${safePhone}</span></div>` : ''}
+      ${licenseNumber ? `<div class="row"><span class="label">LICENSE ID:</span><span class="val">${safeLicense}</span></div>` : ''}
+      ${facility ? `<div class="row"><span class="label">FACILITY:</span><span class="val">${safeFacility}</span></div>` : ''}
+      ${specialty ? `<div class="row"><span class="label">SPECIALTY:</span><span class="val">${safeSpecialty}</span></div>` : ''}
       <div class="row"><span class="label">SECURITY PIN:</span><span class="val">${securityPinConfigured ? 'CONFIRMED (6-DIGIT)' : 'NOT SET'}</span></div>
-      <div class="row"><span class="label">CLIENT IP:</span><span class="val">${ip}</span></div>
-      <div class="row"><span class="label">TIMESTAMP:</span><span class="val">${timestamp}</span></div>
-      ${details ? `<div class="row"><span class="label">DETAILS:</span><span class="val">${details}</span></div>` : ''}
+      <div class="row"><span class="label">CLIENT IP:</span><span class="val">${safeIp}</span></div>
+      <div class="row"><span class="label">TIMESTAMP:</span><span class="val">${safeTimestamp}</span></div>
+      ${details ? `<div class="row"><span class="label">DETAILS:</span><span class="val">${safeDetails}</span></div>` : ''}
     </div>
 
     <p style="color: #94a3b8; font-size: 11px;">

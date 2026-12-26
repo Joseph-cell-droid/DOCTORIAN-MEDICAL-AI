@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import {
   X,
   BookOpen,
@@ -11,6 +12,7 @@ import {
   ZoomIn,
   ZoomOut,
   ChevronRight,
+  ChevronLeft,
   Menu,
   ArrowRight,
   GraduationCap,
@@ -25,6 +27,7 @@ import {
 
 interface DocumentationModalProps {
   isOpen: boolean;
+  initialPaperId?: string;
   onClose: () => void;
   onStartSession?: () => void;
 }
@@ -33,16 +36,27 @@ const ZOOM_OPTIONS = [90, 100, 115, 130, 145];
 
 export const DocumentationModal: React.FC<DocumentationModalProps> = ({
   isOpen,
+  initialPaperId,
   onClose,
   onStartSession,
 }) => {
-  const [selectedId, setSelectedId] = useState<string>(UNIVERSITY_PAPERS[0].id);
+  const [selectedId, setSelectedId] = useState<string>(initialPaperId || UNIVERSITY_PAPERS[0].id);
   const [searchQuery, setSearchQuery] = useState('');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [zoomPct, setZoomPct] = useState(100);
+  const [viewMode, setViewMode] = useState<'paper' | 'summary'>('paper');
+  const [readProgress, setReadProgress] = useState(0);
+  const [activeSecId, setActiveSecId] = useState<string>('');
   const [copiedCitation, setCopiedCitation] = useState<'apa' | 'ieee' | null>(null);
   const [exportingPdf, setExportingPdf] = useState(false);
   const contentRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (isOpen && initialPaperId) {
+      setSelectedId(initialPaperId);
+      setReadProgress(0);
+    }
+  }, [isOpen, initialPaperId]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -76,8 +90,33 @@ export const DocumentationModal: React.FC<DocumentationModalProps> = ({
     });
   }, [searchQuery]);
 
-  const activePaper: UniversityPaper =
-    UNIVERSITY_PAPERS.find((p) => p.id === selectedId) || UNIVERSITY_PAPERS[0];
+  const activePaperIndex = Math.max(
+    0,
+    UNIVERSITY_PAPERS.findIndex((p) => p.id === selectedId)
+  );
+  const activePaper: UniversityPaper = UNIVERSITY_PAPERS[activePaperIndex] || UNIVERSITY_PAPERS[0];
+
+  useEffect(() => {
+    setActiveSecId(activePaper.sections[0]?.id || '');
+    setReadProgress(0);
+    contentRef.current?.scrollTo({ top: 0 });
+  }, [activePaper.id, activePaper.sections]);
+
+  const handlePaperScroll = () => {
+    const el = contentRef.current;
+    if (!el) return;
+    const maxScroll = Math.max(1, el.scrollHeight - el.clientHeight);
+    setReadProgress(Math.min(100, Math.round((el.scrollTop / maxScroll) * 100)));
+
+    let current = activePaper.sections[0]?.id || '';
+    for (const sec of activePaper.sections) {
+      const node = document.getElementById(`doc-sec-${sec.id}`);
+      if (node && node.offsetTop - el.scrollTop <= 140) {
+        current = sec.id;
+      }
+    }
+    setActiveSecId(current);
+  };
 
   const handleSelectPaper = (id: string) => {
     setSelectedId(id);
@@ -87,8 +126,11 @@ export const DocumentationModal: React.FC<DocumentationModalProps> = ({
 
   const handleJumpSection = (secId: string) => {
     setSidebarOpen(false);
-    const el = document.getElementById(`doc-sec-${secId}`);
-    el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    setViewMode('paper');
+    requestAnimationFrame(() => {
+      const el = document.getElementById(`doc-sec-${secId}`);
+      el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
   };
 
   const handleCopyCitation = async (style: 'apa' | 'ieee') => {
@@ -320,17 +362,28 @@ export const DocumentationModal: React.FC<DocumentationModalProps> = ({
 
   const zoomIdx = ZOOM_OPTIONS.indexOf(zoomPct);
   const bodyFontPx = Math.round(15.5 * (zoomPct / 100) * 10) / 10;
+  const prevPaper = activePaperIndex > 0 ? UNIVERSITY_PAPERS[activePaperIndex - 1] : null;
+  const nextPaper = activePaperIndex < UNIVERSITY_PAPERS.length - 1 ? UNIVERSITY_PAPERS[activePaperIndex + 1] : null;
 
-  return (
+  const modalContent = (
     <div
       role="dialog"
       aria-modal="true"
       aria-label="Doctorian University Documentation Library"
-      className="fixed inset-0 z-[160] bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-[220] bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-0 sm:p-4"
     >
       <div className="w-full h-full sm:h-[94vh] sm:max-w-[1440px] bg-white dark:bg-[#0b111e] text-slate-900 dark:text-slate-100 sm:rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden">
         {/* Top Academic Toolbar */}
-        <header className="px-3 sm:px-5 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0d1526] flex items-center justify-between gap-2 shrink-0">
+        <header className="relative px-3 sm:px-5 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0d1526] flex items-center justify-between gap-2 shrink-0">
+          <div
+            aria-hidden="true"
+            className="absolute inset-x-0 bottom-0 h-[2px] bg-slate-200/60 dark:bg-slate-800"
+          >
+            <div
+              className="h-full bg-[#1d6ef5] dark:bg-cyan-400 transition-[width] duration-150"
+              style={{ width: `${readProgress}%` }}
+            />
+          </div>
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
@@ -347,13 +400,47 @@ export const DocumentationModal: React.FC<DocumentationModalProps> = ({
               <h2 className="text-sm sm:text-base font-bold leading-tight truncate text-slate-900 dark:text-white">
                 Doctorian Academic &amp; Technical Papers
               </h2>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                {UNIVERSITY_PAPERS.length} University-Grade Specifications · Platform v3.5.0
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate font-mono tabular-nums">
+                {activePaper.paperCode} · {UNIVERSITY_PAPERS.length} Papers · {readProgress}% read
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            {/* Paper View Mode Toggle */}
+            <div
+              role="tablist"
+              aria-label="Document reading format"
+              className="hidden md:inline-flex items-center p-0.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-semibold"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewMode === 'paper'}
+                onClick={() => setViewMode('paper')}
+                className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                  viewMode === 'paper'
+                    ? 'bg-[#0b1f3a] dark:bg-cyan-400 text-white dark:text-slate-950'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
+                }`}
+              >
+                Full Paper
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewMode === 'summary'}
+                onClick={() => setViewMode('summary')}
+                className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                  viewMode === 'summary'
+                    ? 'bg-[#0b1f3a] dark:bg-cyan-400 text-white dark:text-slate-950'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
+                }`}
+              >
+                Executive Brief
+              </button>
+            </div>
+
             {/* Zoom Controls */}
             <div className="hidden sm:inline-flex items-center border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-900 overflow-hidden">
               <button
@@ -489,19 +576,26 @@ export const DocumentationModal: React.FC<DocumentationModalProps> = ({
                       </button>
 
                       {isActive && (
-                        <ul className="pl-3 pr-1 pb-1.5 space-y-0.5 border-l-2 border-[#1d6ef5]/40 ml-3">
-                          {paper.sections.map((sec) => (
-                            <li key={sec.id}>
-                              <button
-                                type="button"
-                                onClick={() => handleJumpSection(sec.id)}
-                                className="w-full text-left px-2 py-1 rounded text-[11px] text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-white/[0.07] flex items-center gap-1 cursor-pointer"
-                              >
-                                <ChevronRight size={11} className="text-slate-400 shrink-0" />
-                                <span className="truncate">{sec.number} {sec.heading}</span>
-                              </button>
-                            </li>
-                          ))}
+                        <ul className="pl-3 pr-1 pb-1.5 space-y-0.5 ml-3 border-l border-slate-200 dark:border-slate-700">
+                          {paper.sections.map((sec) => {
+                            const isSecActive = activeSecId === sec.id;
+                            return (
+                              <li key={sec.id}>
+                                <button
+                                  type="button"
+                                  onClick={() => handleJumpSection(sec.id)}
+                                  className={`w-full text-left px-2 py-1 rounded text-[11px] flex items-center gap-1 cursor-pointer transition-colors ${
+                                    isSecActive
+                                      ? 'bg-sky-50 dark:bg-sky-900/35 text-[#1d6ef5] dark:text-cyan-300 font-semibold'
+                                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-white/[0.07]'
+                                  }`}
+                                >
+                                  <ChevronRight size={11} className="shrink-0 opacity-70" />
+                                  <span className="truncate">{sec.number} {sec.heading}</span>
+                                </button>
+                              </li>
+                            );
+                          })}
                         </ul>
                       )}
                     </div>
@@ -525,6 +619,7 @@ export const DocumentationModal: React.FC<DocumentationModalProps> = ({
           {/* Main Publication Reading Surface */}
           <div
             ref={contentRef}
+            onScroll={handlePaperScroll}
             className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden bg-white dark:bg-[#0b111e] px-5 sm:px-10 lg:px-14 py-8 sm:py-10"
           >
             <article className="w-full max-w-[78ch] mx-auto space-y-8 break-words [overflow-wrap:anywhere]">
@@ -569,7 +664,7 @@ export const DocumentationModal: React.FC<DocumentationModalProps> = ({
               </header>
 
               {/* Formal Abstract */}
-              <section className="p-5 rounded-lg border-l-4 border-[#1d6ef5] bg-blue-50/50 dark:bg-sky-950/25 space-y-2.5">
+              <section className="p-5 rounded-xl border border-blue-200/80 dark:border-sky-800/50 bg-blue-50/50 dark:bg-sky-950/25 space-y-2.5">
                 <h2 className="text-xs font-bold uppercase tracking-[0.14em] text-[#1d6ef5] dark:text-sky-400">
                   Abstract
                 </h2>
@@ -598,7 +693,7 @@ export const DocumentationModal: React.FC<DocumentationModalProps> = ({
                     {sec.heading}
                   </h2>
 
-                  {sec.paragraphs.map((p, idx) => (
+                  {(viewMode === 'summary' ? sec.paragraphs.slice(0, 1) : sec.paragraphs).map((p, idx) => (
                     <p
                       key={idx}
                       className="font-serif leading-[1.82] text-slate-800 dark:text-slate-200"
@@ -713,23 +808,46 @@ export const DocumentationModal: React.FC<DocumentationModalProps> = ({
               </section>
 
               {/* Paper Navigation Footer */}
-              <footer className="pt-4 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
-                <div className="text-xs text-slate-500">
-                  Doctorian Medical AI v3.5.0 · Educational &amp; Clinical Decision-Support Documentation
-                </div>
-                {onStartSession && (
+              <footer className="pt-5 border-t border-slate-200 dark:border-slate-800 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <button
                     type="button"
-                    onClick={() => {
-                      onClose();
-                      onStartSession();
-                    }}
-                    className="px-4 py-2 rounded-lg bg-[#1d6ef5] hover:bg-[#1759c8] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                    disabled={!prevPaper}
+                    onClick={() => prevPaper && handleSelectPaper(prevPaper.id)}
+                    className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-50 dark:hover:bg-slate-800"
                   >
-                    <span>Initialize Session</span>
-                    <ArrowRight size={13} />
+                    <ChevronLeft size={14} />
+                    <span>{prevPaper ? prevPaper.paperCode : 'First Paper'}</span>
                   </button>
-                )}
+                  <button
+                    type="button"
+                    disabled={!nextPaper}
+                    onClick={() => nextPaper && handleSelectPaper(nextPaper.id)}
+                    className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-50 dark:hover:bg-slate-800"
+                  >
+                    <span>{nextPaper ? nextPaper.paperCode : 'Final Paper'}</span>
+                    <ChevronRight size={14} />
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="text-xs text-slate-500">
+                    Doctorian Medical AI v3.5.0 · Educational &amp; Clinical Decision-Support Documentation
+                  </div>
+                  {onStartSession && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onStartSession();
+                      }}
+                      className="px-4 py-2 rounded-lg bg-[#1d6ef5] hover:bg-[#1759c8] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <span>Initialize Session</span>
+                      <ArrowRight size={13} />
+                    </button>
+                  )}
+                </div>
               </footer>
             </article>
           </div>
@@ -737,4 +855,6 @@ export const DocumentationModal: React.FC<DocumentationModalProps> = ({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 };

@@ -209,6 +209,11 @@ export const PatientsDashboard: React.FC = () => {
   const [conditionFilter, setConditionFilter] = useState('All');
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [expandedPatient, setExpandedPatient] = useState<PatientTelemetry | null>(null);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const notifyStatus = (msg: string) => {
+    setStatusNotice(msg);
+    window.setTimeout(() => setStatusNotice((curr) => (curr === msg ? null : curr)), 3500);
+  };
 
   // Live ECG Waveform Tick
   const [tick, setTick] = useState(0);
@@ -232,6 +237,11 @@ export const PatientsDashboard: React.FC = () => {
 
   return (
     <div className="w-full min-h-screen bg-[#071329] text-white font-sans pb-24 overflow-x-hidden border-box">
+      {statusNotice && (
+        <div role="status" className="fixed bottom-5 right-5 z-[200] px-4 py-2.5 rounded-xl bg-slate-900/95 border border-cyan-400/50 text-cyan-200 text-xs font-bold shadow-2xl">
+          {statusNotice}
+        </div>
+      )}
       
       {/* ========================================================================= */}
       {/* TOP HEADER CONTROLS                                                       */}
@@ -585,7 +595,7 @@ export const PatientsDashboard: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => {
-                      alert(`Monitoring suspended for ${expandedPatient.name}`);
+                      notifyStatus(`Monitoring suspended for ${expandedPatient.name}`);
                       setExpandedPatient(null);
                     }}
                     className="px-3 py-1.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-black text-xs cursor-pointer shadow"
@@ -659,7 +669,7 @@ export const PatientsDashboard: React.FC = () => {
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => alert(`Clinical event logged for ${expandedPatient.name}`)}
+                        onClick={() => notifyStatus(`Clinical event logged for ${expandedPatient.name}`)}
                         className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-black uppercase tracking-wider cursor-pointer shadow"
                       >
                         ADD EVENT
@@ -683,7 +693,7 @@ export const PatientsDashboard: React.FC = () => {
                       </div>
                       <button
                         type="button"
-                        onClick={() => alert('Vitals updated')}
+                        onClick={() => notifyStatus('Vitals updated')}
                         className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-black uppercase cursor-pointer"
                       >
                         UPDATE
@@ -700,16 +710,16 @@ export const PatientsDashboard: React.FC = () => {
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
-                      onClick={() => alert(`Active alerts: ${expandedPatient.alertsCount}`)}
-                      className="py-2.5 rounded-xl bg-blue-600/80 hover:bg-blue-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow"
+                      onClick={() => notifyStatus(`Active alerts: ${expandedPatient.alertsCount}`)}
+                      className="py-2.5 rounded-xl bg-blue-600/80 hover:bg-blue-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow cursor-pointer"
                     >
                       <AlertTriangle size={14} />
                       <span>ALERTS ({expandedPatient.alertsCount})</span>
                     </button>
                     <button
                       type="button"
-                      onClick={() => alert('Opening longitudinal trend review...')}
-                      className="py-2.5 rounded-xl bg-[#0c2044] hover:bg-blue-800/60 text-cyan-300 text-xs font-bold flex items-center justify-center gap-1.5 border border-blue-800"
+                      onClick={() => notifyStatus('Opening longitudinal trend review...')}
+                      className="py-2.5 rounded-xl bg-[#0c2044] hover:bg-blue-800/60 text-cyan-300 text-xs font-bold flex items-center justify-center gap-1.5 border border-blue-800 cursor-pointer"
                     >
                       <TrendingUp size={14} />
                       <span>TRENDS</span>

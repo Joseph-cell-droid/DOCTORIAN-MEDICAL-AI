@@ -386,6 +386,70 @@
         }
       },
       "required": ["id", "name", "whatsappNumber", "specialization", "location", "active", "createdAt"]
+    },
+    "ShareGrant": {
+      "title": "Clinician Share Grant",
+      "description": "Time-limited, revocable read-only share grant owned by a patient.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique grant identifier."
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner patient UID."
+        },
+        "recipientLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Display label for the doctor, clinic, or pharmacy."
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["summary", "medications", "vitals", "full_readonly"],
+          "description": "Data scope authorized for sharing."
+        },
+        "tokenHash": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 128,
+          "pattern": "^[a-fA-F0-9]+$",
+          "description": "SHA-256 hex hash of the one-time QR share token (never plaintext)."
+        },
+        "revoked": {
+          "type": "boolean",
+          "description": "Whether the patient has revoked this share grant."
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "minLength": 8,
+          "maxLength": 64,
+          "description": "Expiration timestamp for the share grant."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "minLength": 8,
+          "maxLength": 64,
+          "description": "Immutable creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64,
+          "description": "Last modification timestamp."
+        }
+      },
+      "required": ["id", "userId", "recipientLabel", "scope", "tokenHash", "revoked", "expiresAt", "createdAt"]
     }
   },
   "firestore": {
@@ -408,6 +472,10 @@
     "/users/{userId}/tasks/{taskId}": {
       "schema": "Task",
       "description": "Paginated user-owned health tasks subcollection."
+    },
+    "/users/{userId}/shareGrants/{grantId}": {
+      "schema": "ShareGrant",
+      "description": "Owner-managed revocable time-limited QR share grants for clinicians."
     },
     "/doctors/{doctorId}": {
       "schema": "Doctor",

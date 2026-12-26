@@ -187,24 +187,18 @@ export const VOICE_INTENTS: SmartVoiceIntent[] = [
     defaultWeight: 8
   },
   {
-    id: 'video_call',
-    label: 'Video Clinic',
-    subtitle: 'Live clinical video call',
+    id: 'voice_consult_call',
+    label: 'Voice Consultation',
+    subtitle: 'Live clinical voice call',
     actionType: 'event',
-    target: 'doctorian-open-video-call',
+    target: 'doctorian-open-voice-call',
     category: 'telehealth',
     keywords: [
-      'video call',
-      'video clinic',
-      'video',
-      'start video',
       'call doctor',
       'join call',
       'telehealth',
-      'video consult',
-      'camera call',
-      'face call',
-      'doctor video'
+      'voice consult',
+      'voice clinic'
     ],
     defaultWeight: 7
   },

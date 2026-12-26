@@ -67,7 +67,9 @@ import {
   Lightbulb,
   ChevronLeft,
   Pause,
-  Play
+  Play,
+  Copy,
+  Check
 } from 'lucide-react';
 import { Vitals, HealthStatus } from '../hooks/useArduino';
 import { HospitalLocationGuideModal } from './HospitalLocationGuideModal';
@@ -168,7 +170,6 @@ export const GREETING_HEALTH_BACKDROPS: HealthGreetingBackdrop[] = [
   }
 ];
 
-const DoctorianVideoConsultationModal = React.lazy(() => import('./DoctorianVideoConsultationModal'));
 const DoctorianVoiceCallModal = React.lazy(() => import('./DoctorianVoiceCallModal'));
 
 const formatEatClock = (date: Date) =>
@@ -248,18 +249,102 @@ export const Dashboard: React.FC<DashboardProps> = React.memo(({
     return false;
   }, []);
 
-  const HEALTH_ADVISORIES = [
-    'Optimal hydration (2.5L - 3L daily) maintains cellular perfusion, vascular elasticity, and renal clearance.',
-    'Regular 30-minute aerobic cardiovascular activity reduces resting systolic blood pressure and systemic inflammation.',
-    'Sufficient 7-9 hours of restorative sleep consolidates memory and regulates metabolic endocrine homeostasis.',
-    'Balanced dietary fiber intake promotes gastrointestinal microbiome diversity and lipid profile stability.',
-    'Routine vital sign telemetry screening prevents silent hypertension and early cardiovascular complications.',
-    'Mindful stress management and deep breathing modulate sympathetic nervous system tone and cortisol levels.',
-    'Regular physical stretching preserves joint articulation, muscle tone, and microvascular blood circulation.',
-    'Routine preventive health checkups and vaccinations establish robust herd immunity and early disease detection.',
-    'Cardiorespiratory endurance training enhances myocardial efficiency and maximum oxygen uptake (VO2 max).',
-    'Maintaining electrolyte equilibrium (sodium, potassium, calcium) ensures optimal neuromuscular electrical impulse conduction.'
-  ];
+  const HEALTH_ADVICE_ITEMS = React.useMemo(
+    () => [
+      {
+        category: 'Hydration',
+        target: '2.5–3L / day',
+        icon: Droplet,
+        accentText: 'text-sky-300',
+        accentBg: 'bg-sky-500/20 border-sky-400/35',
+        accentBar: 'bg-sky-400',
+        text: 'Optimal hydration (2.5L – 3L daily) maintains cellular perfusion, vascular elasticity, and renal clearance.'
+      },
+      {
+        category: 'Heart Health',
+        target: '30 min / day',
+        icon: Heart,
+        accentText: 'text-rose-300',
+        accentBg: 'bg-rose-500/20 border-rose-400/35',
+        accentBar: 'bg-rose-400',
+        text: 'Regular 30-minute aerobic cardiovascular activity reduces resting systolic blood pressure and systemic inflammation.'
+      },
+      {
+        category: 'Sleep',
+        target: '7–9 hrs / night',
+        icon: Moon,
+        accentText: 'text-indigo-300',
+        accentBg: 'bg-indigo-500/20 border-indigo-400/35',
+        accentBar: 'bg-indigo-400',
+        text: 'Sufficient 7–9 hours of restorative sleep consolidates memory and regulates metabolic endocrine homeostasis.'
+      },
+      {
+        category: 'Nutrition',
+        target: 'High fiber',
+        icon: Smile,
+        accentText: 'text-emerald-300',
+        accentBg: 'bg-emerald-500/20 border-emerald-400/35',
+        accentBar: 'bg-emerald-400',
+        text: 'Balanced dietary fiber intake promotes gastrointestinal microbiome diversity and lipid profile stability.'
+      },
+      {
+        category: 'Screening',
+        target: 'Routine check',
+        icon: Stethoscope,
+        accentText: 'text-cyan-300',
+        accentBg: 'bg-cyan-500/20 border-cyan-400/35',
+        accentBar: 'bg-cyan-400',
+        text: 'Routine vital sign telemetry screening prevents silent hypertension and early cardiovascular complications.'
+      },
+      {
+        category: 'Stress Care',
+        target: 'Deep breathing',
+        icon: Wind,
+        accentText: 'text-violet-300',
+        accentBg: 'bg-violet-500/20 border-violet-400/35',
+        accentBar: 'bg-violet-400',
+        text: 'Mindful stress management and deep breathing modulate sympathetic nervous system tone and cortisol levels.'
+      },
+      {
+        category: 'Mobility',
+        target: 'Daily stretch',
+        icon: Dumbbell,
+        accentText: 'text-amber-300',
+        accentBg: 'bg-amber-500/20 border-amber-400/35',
+        accentBar: 'bg-amber-400',
+        text: 'Regular physical stretching preserves joint articulation, muscle tone, and microvascular blood circulation.'
+      },
+      {
+        category: 'Prevention',
+        target: 'Stay immunized',
+        icon: ShieldCheck,
+        accentText: 'text-teal-300',
+        accentBg: 'bg-teal-500/20 border-teal-400/35',
+        accentBar: 'bg-teal-400',
+        text: 'Routine preventive health checkups and vaccinations establish robust herd immunity and early disease detection.'
+      },
+      {
+        category: 'Endurance',
+        target: 'VO₂ training',
+        icon: TrendingUp,
+        accentText: 'text-sky-300',
+        accentBg: 'bg-sky-500/20 border-sky-400/35',
+        accentBar: 'bg-sky-400',
+        text: 'Cardiorespiratory endurance training enhances myocardial efficiency and maximum oxygen uptake (VO2 max).'
+      },
+      {
+        category: 'Electrolytes',
+        target: 'Na / K / Ca',
+        icon: Activity,
+        accentText: 'text-emerald-300',
+        accentBg: 'bg-emerald-500/20 border-emerald-400/35',
+        accentBar: 'bg-emerald-400',
+        text: 'Maintaining electrolyte equilibrium (sodium, potassium, calcium) ensures optimal neuromuscular electrical impulse conduction.'
+      }
+    ],
+    []
+  );
+  const HEALTH_ADVISORIES = React.useMemo(() => HEALTH_ADVICE_ITEMS.map((item) => item.text), [HEALTH_ADVICE_ITEMS]);
   const [clinicianStatus, setClinicianStatus] = useState<'on_duty' | 'consult' | 'rounds'>(() => {
     try {
       const saved = localStorage.getItem('doctorian_clinician_status');
@@ -275,7 +360,6 @@ export const Dashboard: React.FC<DashboardProps> = React.memo(({
     } catch {}
   };
   const [isHandoverModalOpen, setIsHandoverModalOpen] = useState(false);
-  const [isVideoModalOpen, setIsVideoModalOpen] = useState(false);
   const [isVoiceModalOpen, setIsVoiceModalOpen] = useState(false);
   const [isSensorModalOpen, setIsSensorModalOpen] = useState(false);
   const [isHospitalGuideOpen, setIsHospitalGuideOpen] = useState(false);
@@ -706,42 +790,50 @@ export const Dashboard: React.FC<DashboardProps> = React.memo(({
     : 0;
   const labAbnormalPct = liveCounts && liveCounts.totalLabs > 0 ? Math.max(0, 100 - labNormalPct) : 0;
 
-  const acuityLabel = news2Score >= 5 ? 'High Acuity' : news2Score >= 3 ? 'Medium Alert' : 'Stable';
-  const acuityToneClass =
-    news2Score >= 5
-      ? 'text-rose-300'
-      : news2Score >= 3
-      ? 'text-amber-200'
-      : 'text-emerald-300';
-
-  // 30-second rotating health category photos (humans and health places only, offline-ready)
+  // 30-second silent rotating real health & hospital photos (offline-ready)
   const [greetingPhotoIndex, setGreetingPhotoIndex] = useState(0);
-  const [greetingAutoCyclePaused, setGreetingAutoCyclePaused] = useState(false);
 
   useEffect(() => {
-    if (greetingAutoCyclePaused) return;
     const interval = setInterval(() => {
       setGreetingPhotoIndex((idx) => (idx + 1) % GREETING_HEALTH_BACKDROPS.length);
-    }, 30000); // Automatically slides every 30 seconds
+    }, 30000);
     return () => clearInterval(interval);
-  }, [greetingAutoCyclePaused]);
-
-  const handleNextGreetingPhoto = React.useCallback((e?: React.MouseEvent) => {
-    e?.stopPropagation();
-    setGreetingPhotoIndex((idx) => (idx + 1) % GREETING_HEALTH_BACKDROPS.length);
   }, []);
 
-  const handlePrevGreetingPhoto = React.useCallback((e?: React.MouseEvent) => {
-    e?.stopPropagation();
-    setGreetingPhotoIndex((idx) => (idx - 1 + GREETING_HEALTH_BACKDROPS.length) % GREETING_HEALTH_BACKDROPS.length);
-  }, []);
+  // Calm single-tip Daily Advice rotation (auto-pauses on hover/focus or manual pause)
+  const [adviceIndex, setAdviceIndex] = useState(0);
+  const [advicePaused, setAdvicePaused] = useState(false);
+  const [adviceHovered, setAdviceHovered] = useState(false);
+  const [adviceCopied, setAdviceCopied] = useState(false);
 
-  const handleSelectGreetingPhoto = React.useCallback((idx: number, e?: React.MouseEvent) => {
-    e?.stopPropagation();
-    setGreetingPhotoIndex(idx);
-  }, []);
+  const isAdviceAutoAdvancing = !advicePaused && !adviceHovered;
 
-  const currentGreetingBackdrop = GREETING_HEALTH_BACKDROPS[greetingPhotoIndex] || GREETING_HEALTH_BACKDROPS[0];
+  useEffect(() => {
+    if (!isAdviceAutoAdvancing) return;
+    const timer = setInterval(() => {
+      setAdviceIndex((idx) => (idx + 1) % HEALTH_ADVICE_ITEMS.length);
+    }, 12000);
+    return () => clearInterval(timer);
+  }, [isAdviceAutoAdvancing, HEALTH_ADVICE_ITEMS.length]);
+
+  const currentAdvice = HEALTH_ADVICE_ITEMS[adviceIndex] || HEALTH_ADVICE_ITEMS[0];
+  const CurrentAdviceIcon = currentAdvice.icon;
+
+  const handlePrevAdvice = () => {
+    setAdviceIndex((idx) => (idx - 1 + HEALTH_ADVICE_ITEMS.length) % HEALTH_ADVICE_ITEMS.length);
+  };
+
+  const handleNextAdvice = () => {
+    setAdviceIndex((idx) => (idx + 1) % HEALTH_ADVICE_ITEMS.length);
+  };
+
+  const handleCopyAdvice = async () => {
+    try {
+      await navigator.clipboard.writeText(`${t(currentAdvice.category)}: ${t(currentAdvice.text)}`);
+      setAdviceCopied(true);
+      window.setTimeout(() => setAdviceCopied(false), 1800);
+    } catch {}
+  };
 
   const adviceMarqueeText = React.useMemo(
     () => HEALTH_ADVISORIES.map((item) => t(item)).join('   •   '),
@@ -767,91 +859,238 @@ export const Dashboard: React.FC<DashboardProps> = React.memo(({
         </AnimatePresence>
 
         {/* ===================================================================== */}
-        {/* COMPACT RECTANGULAR GREETINGS CARD WITH BREATHING CYBER LIGHT         */}
+        {/* SEAMLESS FULL-WIDTH SLIDING PHOTO BAND WITH RUNNING CYBER LIGHT TEXT  */}
         {/* ===================================================================== */}
-        <section className="pt-0.5">
-          <div className="doctorian-greeting-cyber-shell">
-            <div className="doctorian-greeting-cyber-card">
-              <div aria-hidden="true" className="doctorian-greeting-cyber-beam" />
-              <div aria-hidden="true" className="doctorian-greeting-cyber-halo" />
+        <section className="pt-0.5 space-y-5">
+          <div className="doctorian-greeting-band">
+            {/* 30-Second Auto-Sliding Real Health & Hospital Photo Layer (Crisp & Seamless) */}
+            <div className="absolute inset-0 z-0 overflow-hidden select-none pointer-events-none bg-slate-900">
+              <AnimatePresence initial={false} mode="sync">
+                {GREETING_HEALTH_BACKDROPS[greetingPhotoIndex] && (
+                  <motion.img
+                    key={GREETING_HEALTH_BACKDROPS[greetingPhotoIndex].id}
+                    src={GREETING_HEALTH_BACKDROPS[greetingPhotoIndex].image}
+                    alt={GREETING_HEALTH_BACKDROPS[greetingPhotoIndex].alt}
+                    referrerPolicy="no-referrer"
+                    loading="eager"
+                    decoding="sync"
+                    initial={{ x: '100%', scale: 1.03, opacity: 0.92 }}
+                    animate={{ x: '0%', scale: 1, opacity: 1 }}
+                    exit={{ x: '-28%', scale: 1.01, opacity: 0.2 }}
+                    transition={{ duration: 0.95, ease: [0.22, 1, 0.36, 1] }}
+                    className="absolute inset-0 w-full h-full object-cover will-change-transform contrast-[1.06] saturate-[1.08] brightness-[1.02] [image-rendering:-webkit-optimize-contrast]"
+                    style={{ objectPosition: GREETING_HEALTH_BACKDROPS[greetingPhotoIndex].objectPosition }}
+                  />
+                )}
+              </AnimatePresence>
+            </div>
 
-              <div className="doctorian-greeting-cyber-inner">
-                {/* 30-Second Auto-Rotating Real Health & Hospital Photo Layer (Crisp 4K-Clarity Rendering) */}
-                <div className="absolute inset-0 z-0 overflow-hidden select-none pointer-events-none bg-slate-900">
+            {/* Soft Edge Feathering: Keeps Photo Crisp & Natural Like Part of the Background */}
+            <div aria-hidden="true" className="doctorian-greeting-band-feather" />
+
+            {/* Clean Foreground Content Layer Over Full-Width Sliding Photo */}
+            <div className="relative z-10 px-4 py-5 sm:px-8 sm:py-6 lg:px-10 lg:py-7 flex flex-col justify-between gap-5 min-h-[245px] sm:min-h-[290px] lg:min-h-[316px] text-white">
+              {/* Top breathing room keeps upper subject of real photo wide open */}
+              <div className="h-3 sm:h-6" aria-hidden="true" />
+
+              {/* Centered Greeting With Continuous Running Cyber Light Over Text */}
+              <div className="flex flex-col items-center justify-center text-center px-2 sm:px-6 py-1 space-y-2">
+                <div className="inline-flex items-center justify-center gap-1.5 text-[11px] sm:text-[11.5px] font-bold tracking-[0.14em] uppercase">
+                  <greetingData.icon size={13} className="shrink-0 text-cyan-200 drop-shadow-[0_2px_8px_rgba(2,6,23,0.9)]" />
+                  <span className="doctorian-greeting-eyebrow-run">{t(greetingData.timeWindow)}</span>
+                </div>
+
+                <h1
+                  className="font-display text-[26px] sm:text-[34px] lg:text-[40px] font-extrabold tracking-[-0.025em] leading-[1.12] max-w-[32ch]"
+                  style={{ textWrap: 'balance' }}
+                >
+                  <span className="doctorian-greeting-cyber-run font-bold">
+                    {t(greetingData.prefix)}
+                  </span>{' '}
+                  <span className="doctorian-greeting-cyber-run-name">
+                    {user?.displayName || 'Health Champion'}
+                  </span>
+                </h1>
+
+                <p
+                  className="text-[13px] sm:text-[14.5px] font-semibold text-white/95 leading-snug max-w-[52ch] [text-shadow:0_2px_14px_rgba(2,6,23,0.96)]"
+                  style={{ textWrap: 'balance' }}
+                >
+                  {t(greetingData.subtext)}
+                </p>
+              </div>
+
+              {/* Bottom Stack: Quiet Slide Indicator Dots + Sleek Single-Tip Daily Advice */}
+              <div className="flex flex-col gap-2.5 w-full max-w-5xl mx-auto">
+                {/* Minimal Hairline Photo Slide Selector (No Countdown Text) */}
+                <div
+                  className="flex items-center justify-center gap-1.5"
+                  role="tablist"
+                  aria-label={t('Background scenes')}
+                >
                   {GREETING_HEALTH_BACKDROPS.map((backdrop, idx) => {
-                    const isCurrent = idx === greetingPhotoIndex;
+                    const isActive = idx === greetingPhotoIndex;
                     return (
-                      <img
+                      <button
                         key={backdrop.id}
-                        src={backdrop.image}
-                        alt={backdrop.alt}
-                        referrerPolicy="no-referrer"
-                        loading={idx < 2 ? 'eager' : 'lazy'}
-                        decoding={isCurrent ? 'sync' : 'async'}
-                        className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-1000 ease-in-out contrast-[1.06] saturate-[1.08] brightness-[1.02] [image-rendering:-webkit-optimize-contrast] ${
-                          isCurrent ? 'opacity-100' : 'opacity-0'
+                        type="button"
+                        role="tab"
+                        aria-selected={isActive}
+                        aria-label={`${t('Slide')} ${idx + 1}`}
+                        onClick={() => setGreetingPhotoIndex(idx)}
+                        className={`h-1 rounded-full transition-all duration-300 cursor-pointer ${
+                          isActive
+                            ? 'w-7 bg-cyan-300 shadow-[0_0_10px_rgba(103,232,249,0.75)]'
+                            : 'w-2 bg-white/40 hover:bg-white/70'
                         }`}
-                        style={{ objectPosition: backdrop.objectPosition }}
                       />
                     );
                   })}
                 </div>
 
-                {/* Light Natural Scrim: Real Background Photograph Stays Bright, Clear & Sharp */}
+                {/* Refined Single-Tip Daily Advice Display (Transparent Over Photo With Crisp Readable Text) */}
                 <div
-                  aria-hidden="true"
-                  className="absolute inset-0 z-[1] pointer-events-none bg-gradient-to-b from-slate-950/10 via-slate-950/12 to-slate-950/55"
-                />
+                  role="region"
+                  aria-label={t('Daily Advice')}
+                  onMouseEnter={() => setAdviceHovered(true)}
+                  onMouseLeave={() => setAdviceHovered(false)}
+                  onFocus={() => setAdviceHovered(true)}
+                  onBlur={() => setAdviceHovered(false)}
+                  className="relative w-full overflow-hidden rounded-2xl bg-transparent border border-white/25 px-3.5 py-3 sm:px-4 sm:py-3.5"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 sm:gap-3.5">
+                    {/* Left: Icon Tile + Daily Advice Label & Category */}
+                    <div className="flex items-center justify-between sm:justify-start gap-2.5 shrink-0">
+                      <div className="flex items-center gap-2.5">
+                        <div
+                          className={`w-9 h-9 rounded-xl border backdrop-blur-sm flex items-center justify-center shrink-0 transition-colors duration-300 ${currentAdvice.accentBg}`}
+                        >
+                          <CurrentAdviceIcon size={17} className={currentAdvice.accentText} />
+                        </div>
+                        <div className="flex flex-col leading-tight">
+                          <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-[0.12em] text-emerald-200 [text-shadow:0_2px_10px_rgba(2,6,23,0.98)]">
+                            <Lightbulb size={10} className="shrink-0" />
+                            {t('Daily Advice')}
+                          </span>
+                          <div className="flex items-center gap-1.5 mt-0.5">
+                            <span className="text-[12.5px] font-bold text-white whitespace-nowrap [text-shadow:0_2px_10px_rgba(2,6,23,0.98)]">
+                              {t(currentAdvice.category)}
+                            </span>
+                            <span aria-hidden="true" className="text-white/60 [text-shadow:0_1px_4px_rgba(2,6,23,0.95)]">·</span>
+                            <span className="text-[11px] font-semibold whitespace-nowrap text-cyan-100 [text-shadow:0_2px_10px_rgba(2,6,23,0.98)]">
+                              {t(currentAdvice.target)}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
 
-                {/* Clean Foreground Content Layer Over Unobstructed Real Photo */}
-                <div className="relative z-10 px-4 py-4 sm:px-6 sm:py-5 flex flex-col justify-between gap-4 min-h-[220px] sm:min-h-[258px] lg:min-h-[276px] text-white">
-                  {/* Top spacer keeps greeting balanced while keeping upper photo completely clear */}
-                  <div className="h-2 sm:h-4" aria-hidden="true" />
-
-                  {/* Centered Clean Greeting Over Full-Bleed Real Photo */}
-                  <div className="flex flex-col items-center justify-center text-center px-2 sm:px-6 py-1 space-y-1.5">
-                    <div className="inline-flex items-center justify-center gap-1.5 text-[11px] font-bold tracking-[0.12em] uppercase text-white [text-shadow:0_2px_12px_rgba(2,6,23,0.95)]">
-                      <greetingData.icon size={13} className="shrink-0 text-cyan-200" />
-                      <span>{t(greetingData.timeWindow)}</span>
-                    </div>
-
-                    <h1
-                      className="doctorian-greeting-phrase-breathe font-display text-[23px] sm:text-[30px] font-extrabold tracking-[-0.025em] leading-[1.15] max-w-[34ch]"
-                      style={{ textWrap: 'balance' }}
-                    >
-                      <span className="font-semibold text-white [text-shadow:0_2px_14px_rgba(2,6,23,0.92)]">
-                        {t(greetingData.prefix)}{' '}
-                      </span>
-                      <span className="text-cyan-100 [text-shadow:0_2px_14px_rgba(2,6,23,0.95)]">
-                        {user?.displayName || 'Health Champion'}
-                      </span>
-                    </h1>
-
-                    <p
-                      className="text-[12.5px] sm:text-[13.5px] font-semibold text-white/95 leading-snug max-w-[48ch] [text-shadow:0_2px_12px_rgba(2,6,23,0.98)]"
-                      style={{ textWrap: 'balance' }}
-                    >
-                      {t(greetingData.subtext)}
-                    </p>
-                  </div>
-
-                  {/* High-Visibility, Calm-Speed, Ultra-Readable Daily Advice Strip */}
-                  <div
-                    className="w-full rounded-xl bg-slate-950/82 backdrop-blur-md border border-white/25 px-3.5 py-2.5 flex items-center gap-3 shadow-[0_8px_24px_rgba(2,6,23,0.45)]"
-                    title={t('Hover to pause daily health advice')}
-                  >
-                    <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-400/45 shrink-0">
-                      <Lightbulb size={14} className="text-emerald-300 shrink-0" />
-                      <span className="text-[11px] font-extrabold uppercase tracking-[0.08em] text-emerald-200 whitespace-nowrap">
-                        {t('Daily Advice')}
-                      </span>
-                    </div>
-                    <div className="doctorian-advice-marquee-viewport flex-1 min-w-0">
-                      <div className="doctorian-advice-marquee-track text-[14px] sm:text-[15px] font-semibold tracking-[0.01em] leading-snug">
-                        <span className="pr-16 doctorian-advice-cyber-text">{adviceMarqueeText}   •   </span>
-                        <span className="pr-16 doctorian-advice-cyber-text" aria-hidden="true">{adviceMarqueeText}   •   </span>
+                      {/* Mobile Controls */}
+                      <div className="flex sm:hidden items-center gap-1">
+                        <span className="text-[10.5px] font-mono tabular-nums text-white/90 [text-shadow:0_2px_8px_rgba(2,6,23,0.98)] mr-0.5">
+                          {String(adviceIndex + 1).padStart(2, '0')}/{HEALTH_ADVICE_ITEMS.length}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handlePrevAdvice}
+                          aria-label={t('Previous advice')}
+                          className="p-1.5 rounded-lg text-white hover:bg-white/15 transition-colors cursor-pointer drop-shadow-[0_2px_6px_rgba(2,6,23,0.95)]"
+                        >
+                          <ChevronLeft size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setAdvicePaused((p) => !p)}
+                          aria-label={advicePaused ? t('Resume advice rotation') : t('Pause advice rotation')}
+                          className="p-1.5 rounded-lg text-white hover:bg-white/15 transition-colors cursor-pointer drop-shadow-[0_2px_6px_rgba(2,6,23,0.95)]"
+                        >
+                          {advicePaused ? <Play size={13} className="text-emerald-200" /> : <Pause size={13} />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleNextAdvice}
+                          aria-label={t('Next advice')}
+                          className="p-1.5 rounded-lg text-white hover:bg-white/15 transition-colors cursor-pointer drop-shadow-[0_2px_6px_rgba(2,6,23,0.95)]"
+                        >
+                          <ChevronRight size={14} />
+                        </button>
                       </div>
                     </div>
+
+                    {/* Vertical divider on desktop */}
+                    <div className="hidden sm:block w-px self-stretch bg-white/30 shrink-0" aria-hidden="true" />
+
+                    {/* Center: Full Complete Unclipped Readable Advice Text */}
+                    <div className="flex-1 min-w-0" aria-live="polite">
+                      <AnimatePresence mode="wait">
+                        <motion.p
+                          key={adviceIndex}
+                          initial={{ opacity: 0, y: 6 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0, y: -6 }}
+                          transition={{ duration: 0.28, ease: 'easeOut' }}
+                          className="text-[14px] sm:text-[15px] font-semibold text-white leading-relaxed [text-shadow:0_2px_12px_rgba(2,6,23,0.98),0_1px_3px_rgba(2,6,23,0.98)]"
+                        >
+                          {t(currentAdvice.text)}
+                        </motion.p>
+                      </AnimatePresence>
+                    </div>
+
+                    {/* Right: Desktop Minimal Controls */}
+                    <div className="hidden sm:flex items-center gap-1 pl-2 border-l border-white/30 shrink-0">
+                      <span className="text-[11px] font-mono tabular-nums text-white/95 [text-shadow:0_2px_8px_rgba(2,6,23,0.98)] pr-1 whitespace-nowrap">
+                        {String(adviceIndex + 1).padStart(2, '0')} / {HEALTH_ADVICE_ITEMS.length}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleCopyAdvice}
+                        title={adviceCopied ? t('Copied') : t('Copy tip')}
+                        aria-label={adviceCopied ? t('Copied') : t('Copy tip')}
+                        className="p-1.5 rounded-lg text-white hover:bg-white/15 transition-colors cursor-pointer drop-shadow-[0_2px_6px_rgba(2,6,23,0.95)]"
+                      >
+                        {adviceCopied ? <Check size={14} className="text-emerald-200" /> : <Copy size={14} />}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handlePrevAdvice}
+                        title={t('Previous advice')}
+                        aria-label={t('Previous advice')}
+                        className="p-1.5 rounded-lg text-white hover:bg-white/15 transition-colors cursor-pointer drop-shadow-[0_2px_6px_rgba(2,6,23,0.95)]"
+                      >
+                        <ChevronLeft size={15} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAdvicePaused((p) => !p)}
+                        title={advicePaused ? t('Resume auto-advance') : t('Pause auto-advance')}
+                        aria-label={advicePaused ? t('Resume auto-advance') : t('Pause auto-advance')}
+                        className="p-1.5 rounded-lg text-white hover:bg-white/15 transition-colors cursor-pointer drop-shadow-[0_2px_6px_rgba(2,6,23,0.95)]"
+                      >
+                        {advicePaused ? <Play size={14} className="text-emerald-200" /> : <Pause size={14} />}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleNextAdvice}
+                        title={t('Next advice')}
+                        aria-label={t('Next advice')}
+                        className="p-1.5 rounded-lg text-white hover:bg-white/15 transition-colors cursor-pointer drop-shadow-[0_2px_6px_rgba(2,6,23,0.95)]"
+                      >
+                        <ChevronRight size={15} />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Subtle Hairline Auto-Advance Progress Indicator (No Countdown Text) */}
+                  <div aria-hidden="true" className="absolute left-0 right-0 bottom-0 h-[2px] bg-white/10">
+                    {isAdviceAutoAdvancing && (
+                      <motion.div
+                        key={`bar-${adviceIndex}`}
+                        initial={{ scaleX: 0 }}
+                        animate={{ scaleX: 1 }}
+                        transition={{ duration: 12, ease: 'linear' }}
+                        style={{ transformOrigin: '0% 50%' }}
+                        className={`h-full w-full opacity-80 ${currentAdvice.accentBar}`}
+                      />
+                    )}
                   </div>
                 </div>
               </div>
@@ -1867,13 +2106,13 @@ export const Dashboard: React.FC<DashboardProps> = React.memo(({
 
                 <button
                   type="button"
-                  onClick={() => setIsVideoModalOpen(true)}
+                  onClick={() => setIsVoiceModalOpen(true)}
                   className="p-3 rounded-2xl bg-rose-50/70 dark:bg-[#1e2f4d] hover:bg-rose-100/80 dark:hover:bg-blue-900/50 border border-rose-200/60 dark:border-blue-800/40 text-center flex flex-col items-center justify-center gap-1 transition-all group cursor-pointer"
                 >
                   <div className="p-2 rounded-xl bg-rose-600 text-white group-hover:scale-110 transition-transform">
-                    <Video size={16} />
+                    <PhoneCall size={16} />
                   </div>
-                  <span className="text-[11px] font-bold text-slate-800 dark:text-slate-200 mt-1">{t('Start Video Call')}</span>
+                  <span className="text-[11px] font-bold text-slate-800 dark:text-slate-200 mt-1">{t('Start Voice Call')}</span>
                 </button>
 
                 <button
@@ -2365,24 +2604,24 @@ export const Dashboard: React.FC<DashboardProps> = React.memo(({
               </div>
             </motion.button>
 
-            {/* 3. Telemedicine */}
+            {/* 3. Voice Consultation */}
             <motion.button
               type="button"
               whileHover={{ y: -2 }}
               whileTap={{ scale: 0.97 }}
               onClick={() => {
-                triggerFeatureFeedback('Starting Telemedicine Video Suite');
-                setIsVideoModalOpen(true);
+                triggerFeatureFeedback('Starting Live Voice Consultation');
+                setIsVoiceModalOpen(true);
               }}
               className="p-3 sm:p-3.5 doctorian-thick-card transition-all cursor-pointer flex items-center gap-3 group text-left w-full"
             >
               <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-emerald-400 via-teal-500 to-emerald-600 flex items-center justify-center text-2xl shadow-md shadow-emerald-500/20 shrink-0 group-hover:scale-105 transition-transform">
-                📹
+                📞
               </div>
               <div className="flex-1 min-w-0">
                 <div className="flex items-center justify-between gap-2">
                   <h4 className="text-xs sm:text-sm font-black text-slate-900 dark:text-white truncate">
-                    {t('Telemedicine')}
+                    {t('Voice Consult')}
                   </h4>
                   <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[9px] font-black uppercase flex items-center gap-1 shrink-0">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
@@ -2390,7 +2629,7 @@ export const Dashboard: React.FC<DashboardProps> = React.memo(({
                   </span>
                 </div>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-1">
-                  Consult doctors via live video call.
+                  Consult doctors & AI via live voice call.
                 </p>
                 <span className="inline-flex items-center gap-0.5 text-[10.5px] font-extrabold text-emerald-600 dark:text-emerald-300 mt-1 group-hover:translate-x-0.5 transition-transform">
                   {t('Open')} <ChevronRight size={12} />
@@ -2797,28 +3036,13 @@ export const Dashboard: React.FC<DashboardProps> = React.memo(({
       </main>
 
       {/* ========================================================================= */}
-      {/* MODALS: Video Consultation & Voice Call                                    */}
+      {/* MODAL: Voice Call                                                         */}
       {/* ========================================================================= */}
       <React.Suspense fallback={null}>
-        {isVideoModalOpen && (
-          <DoctorianVideoConsultationModal
-            isOpen={isVideoModalOpen}
-            onClose={() => setIsVideoModalOpen(false)}
-            onSwitchToVoice={() => {
-              setIsVideoModalOpen(false);
-              setIsVoiceModalOpen(true);
-            }}
-          />
-        )}
-
         {isVoiceModalOpen && (
           <DoctorianVoiceCallModal
             isOpen={isVoiceModalOpen}
             onClose={() => setIsVoiceModalOpen(false)}
-            onSwitchToVideo={() => {
-              setIsVoiceModalOpen(false);
-              setIsVideoModalOpen(true);
-            }}
           />
         )}
       </React.Suspense>

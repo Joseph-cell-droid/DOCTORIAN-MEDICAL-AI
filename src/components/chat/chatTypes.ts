@@ -4,6 +4,8 @@ export interface ChatFileAttachment {
   size: number;
   dataUrl: string;
   isImage: boolean;
+  isAudio?: boolean;
+  durationSec?: number;
 }
 
 export type SidebarFilterMode = 'all' | 'unread' | 'groups' | 'contacts' | 'nearby';
@@ -27,9 +29,37 @@ export const COMMON_HEALTH_INTERESTS = [
 ];
 
 export const COMPOSER_EMOJIS = [
-  '👍', '❤️', '🙏', '✅', '🩺', '💊', '🚑', '🏥',
-  '📋', '⚠️', '😊', '🤝', '👏', '🔥', '📌', '🎉'
+  '😊', '😂', '❤️', '👍', '🙏', '🔥', '🎉', '👏',
+  '🤝', '😍', '😢', '😮', '🤔', '✅', '📌', '💬',
+  '🩺', '💊', '🏥', '🚑', '📋', '⚠️', '🌟', '☕'
 ];
+
+// Subtle inline SVG doodle texture inspired by classic chat wallpaper (no external network request)
+export const WHATSAPP_WALLPAPER_SVG_URI = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120' viewBox='0 0 120 120'%3E%3Cg fill='none' stroke='%23008069' stroke-width='1.2' stroke-opacity='0.14'%3E%3Ccircle cx='22' cy='22' r='7'/%3E%3Cpath d='M65 16h14a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4H70l-5 4v-4a4 4 0 0 1-4-4v-8a4 4 0 0 1 4-4Z'/%3E%3Cpath d='M18 68l5-5 5 5-5 5-5-5Z'/%3E%3Cpath d='M86 72c0-4.5 6-8 9-4 3-4 9-.5 9 4 0 5.5-9 10-9 10s-9-4.5-9-10Z'/%3E%3Cpath d='M48 92c3-4 9-4 12 0'/%3E%3Ccircle cx='46' cy='50' r='3'/%3E%3Ccircle cx='102' cy='32' r='4'/%3E%3C/g%3E%3C/svg%3E")`;
+
+export function formatWhatsAppListTime(isoString?: string): string {
+  if (!isoString) return '';
+  const dt = new Date(isoString);
+  if (Number.isNaN(dt.getTime())) return '';
+  const now = new Date();
+  const isSameDay =
+    dt.getFullYear() === now.getFullYear() &&
+    dt.getMonth() === now.getMonth() &&
+    dt.getDate() === now.getDate();
+  if (isSameDay) {
+    return dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (
+    dt.getFullYear() === yesterday.getFullYear() &&
+    dt.getMonth() === yesterday.getMonth() &&
+    dt.getDate() === yesterday.getDate()
+  ) {
+    return 'Yesterday';
+  }
+  return dt.toLocaleDateString([], { day: '2-digit', month: '2-digit', year: '2-digit' });
+}
 
 const DRAFTS_KEY = 'doctorian_comm_drafts_v1';
 const MUTED_THREADS_KEY = 'doctorian_comm_muted_threads_v1';
@@ -103,6 +133,7 @@ export function formatFileSize(bytes: number): string {
 
 export async function prepareChatFileAttachment(file: File): Promise<ChatFileAttachment> {
   const isImage = file.type.startsWith('image/');
+  const isAudio = file.type.startsWith('audio/');
   if (isImage) {
     const dataUrl = await new Promise<string>((resolve, reject) => {
       const reader = new FileReader();
@@ -140,7 +171,7 @@ export async function prepareChatFileAttachment(file: File): Promise<ChatFileAtt
   }
 
   if (file.size > 450 * 1024) {
-    throw new Error('Document must be 450 KB or smaller for reliable mesh & offline sync.');
+    throw new Error('File must be 450 KB or smaller for reliable mesh & offline sync.');
   }
 
   const dataUrl = await new Promise<string>((resolve, reject) => {
@@ -155,6 +186,7 @@ export async function prepareChatFileAttachment(file: File): Promise<ChatFileAtt
     mimeType: file.type || 'application/octet-stream',
     size: file.size,
     dataUrl,
-    isImage: false
+    isImage: false,
+    isAudio
   };
 }

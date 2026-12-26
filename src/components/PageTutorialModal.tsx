@@ -7,7 +7,7 @@ import {
   CheckCircle2,
   Activity,
   HardDrive,
-  Video,
+  PhoneCall,
   ShieldCheck,
   Stethoscope,
   Pill,
@@ -195,21 +195,21 @@ export const PageTutorialModal: React.FC<PageTutorialModalProps> = ({
               ]
             },
             {
-              title: 'HD Video & Voice Telehealth Calls',
+              title: 'HD Voice Telehealth Calls',
               category: 'Telehealth',
-              icon: Video,
+              icon: PhoneCall,
               sceneId: 'ai_telehealth',
               description:
-                'Conduct live audio or video calls with real-time vitals overlays and automatic speech transcription.',
+                'Conduct live crystal-clear voice calls with Doctorian AI or clinicians using real-time speech transcription.',
               lugandaDescription:
-                'Kola olukiiko lw’eddoboozi oba lwa vidiyo n’omusawo. By’oyogera biwandiikibwa mu kaseera ako ako.',
+                'Kola olukiiko lw’eddoboozi n’omusawo oba Doctorian AI. By’oyogera biwandiikibwa mu kaseera ako ako.',
               swahiliDescription:
-                'Piga simu ya sauti au video na daktari huku vipimo vyako vikionyeshwa papo hapo.',
-              actionLabel: 'Launch Telehealth Call',
+                'Piga simu ya sauti na daktari au Doctorian AI kwa unukuzi wa moja kwa moja.',
+              actionLabel: 'Launch Voice Call',
               onAction: () => onTriggerAction?.('open_telehealth'),
               tips: [
                 'Live microphone capture with adaptive low-bandwidth audio mode',
-                'Hands-free voice dictation directly into your consultation canvas'
+                'Hands-free multilingual speech translation and captions'
               ]
             },
             {

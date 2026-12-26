@@ -11,6 +11,9 @@
     "start:ehr": "tsx server/ehrServer.ts",
     "migrate": "tsx scripts/run-migrations.ts",
     "test:ehr": "tsx tests/ehr-security-integration.test.ts",
+    "test:firestore": "tsx scripts/verify-firestore-rules.ts",
+    "test": "npm run test:ehr && npm run test:firestore",
+    "lint:rules": "eslint firestore.rules",
     "bench:ehr": "tsx scripts/run-local-benchmark.ts",
     "preview": "vite preview --port 3000 --host",
     "lint": "tsc --noEmit"
@@ -23,7 +26,6 @@
     "@fastify/helmet": "^13.2.1",
     "@fastify/rate-limit": "^11.3.0",
     "@google/genai": "^2.32.0",
-    "@google/generative-ai": "^0.24.1",
     "@simplewebauthn/browser": "^13.1.0",
     "@simplewebauthn/server": "^13.1.1",
     "@tailwindcss/vite": "^4.1.14",

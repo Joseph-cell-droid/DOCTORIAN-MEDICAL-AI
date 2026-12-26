@@ -15,7 +15,17 @@ import type { BrowserTab, SearchVertical } from '../utils/browserWorkspaceStore'
 
 export interface AgentPlanStep {
   id: string;
-  action: 'search' | 'open_url' | 'summarize_active' | 'compare_tabs' | 'group_tabs' | 'bookmark_active' | 'save_offline';
+  action:
+    | 'search'
+    | 'deep_research'
+    | 'open_top_results'
+    | 'open_url'
+    | 'read_extract_tabs'
+    | 'summarize_active'
+    | 'compare_tabs'
+    | 'group_tabs'
+    | 'bookmark_active'
+    | 'save_offline';
   label: string;
   detail: string;
   target?: string;
@@ -23,6 +33,20 @@ export interface AgentPlanStep {
   risk: 'low' | 'medium';
   status: 'pending' | 'running' | 'done' | 'skipped' | 'failed';
   output?: string;
+}
+
+interface DiscoveredSource {
+  title: string;
+  url: string;
+  snippet?: string;
+  domain?: string;
+}
+
+interface ExtractedTabContent {
+  id: string;
+  title: string;
+  url?: string;
+  excerpt: string;
 }
 
 interface ChatMessage {
@@ -45,8 +69,13 @@ interface BrowserAgentPanelProps {
   saveAiMemory: boolean;
   onClose: () => void;
   onChangeModel: (modelId: AiModelId) => void;
-  onExecuteSearch: (query: string, scope?: SearchVertical) => void;
+  onExecuteSearch: (
+    query: string,
+    scope?: SearchVertical,
+    modeOverride?: 'digest' | 'research' | 'daily' | 'education'
+  ) => Promise<DiscoveredSource[] | void>;
   onOpenUrlInTab: (url: string, title?: string) => void;
+  onReadExtractTabs?: () => Promise<ExtractedTabContent[]>;
   onGroupTabs: (groupName: string) => void;
   onBookmarkActive: () => void;
   onSaveActiveOffline: () => Promise<void>;
@@ -65,6 +94,7 @@ export const BrowserAgentPanel: React.FC<BrowserAgentPanelProps> = ({
   onChangeModel,
   onExecuteSearch,
   onOpenUrlInTab,
+  onReadExtractTabs,
   onGroupTabs,
   onBookmarkActive,
   onSaveActiveOffline,
@@ -91,6 +121,8 @@ export const BrowserAgentPanel: React.FC<BrowserAgentPanelProps> = ({
   const [planSteps, setPlanSteps] = useState<AgentPlanStep[]>([]);
   const [agentError, setAgentError] = useState<string | null>(null);
   const stopFlagRef = useRef(false);
+  const discoveredSourcesRef = useRef<DiscoveredSource[]>([]);
+  const extractedTabsRef = useRef<ExtractedTabContent[]>([]);
   const fileRef = useRef<HTMLInputElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
 
@@ -140,15 +172,20 @@ export const BrowserAgentPanel: React.FC<BrowserAgentPanelProps> = ({
         credentials: 'include',
         body: JSON.stringify({
           message: fullPrompt,
+          model: selectedModelMeta.targetApiModel,
           preferredModel: selectedModelMeta.targetApiModel,
-          history: messages.slice(-6).map((m) => ({
-            role: m.role === 'user' ? 'user' : 'model',
-            text: m.text.slice(0, 900),
-          })),
+          preferDeep: true,
+          messages: [
+            ...messages.slice(-6).map((m) => ({
+              role: m.role === 'user' ? 'user' : 'assistant',
+              text: m.text.slice(0, 900),
+            })),
+            { role: 'user', text: fullPrompt },
+          ],
         }),
       });
       const data = await res.json();
-      const reply = String(data.reply || data.response || data.error || 'No response received.').trim();
+      const reply = String(data.text || data.reply || data.response || data.error || 'No response received.').trim();
       setMessages((prev) => [
         ...prev,
         {
@@ -235,14 +272,16 @@ export const BrowserAgentPanel: React.FC<BrowserAgentPanelProps> = ({
     }
   };
 
-  const generateAgentPlan = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanGoal = goalInput.trim();
+  const draftPlanForGoal = async (rawGoal: string) => {
+    const cleanGoal = rawGoal.trim();
     if (!cleanGoal || isPlanning) return;
+    setGoalInput(cleanGoal);
     setIsPlanning(true);
     setAgentError(null);
     setPlanSteps([]);
     setPlanSummary('');
+    discoveredSourcesRef.current = [];
+    extractedTabsRef.current = [];
 
     try {
       const res = await api.ai.agentPlan({
@@ -262,17 +301,64 @@ export const BrowserAgentPanel: React.FC<BrowserAgentPanelProps> = ({
     }
   };
 
+  const generateAgentPlan = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await draftPlanForGoal(goalInput);
+  };
+
   const executeStep = async (step: AgentPlanStep) => {
     setPlanSteps((prev) => prev.map((s) => (s.id === step.id ? { ...s, status: 'running' } : s)));
     try {
       let output = 'Completed.';
-      if (step.action === 'search') {
+      if (step.action === 'search' || step.action === 'deep_research') {
         const q = step.target || goalInput.trim();
-        onExecuteSearch(q, step.scope as SearchVertical | undefined);
-        output = `Searched for "${q}".`;
+        const modeToRun = step.action === 'deep_research' ? 'research' : 'daily';
+        const results = await onExecuteSearch(
+          q,
+          (step.scope as SearchVertical | undefined) || 'all',
+          modeToRun
+        );
+        if (Array.isArray(results) && results.length > 0) {
+          const valid = results.filter((r) => r?.url && /^https?:\/\//i.test(r.url));
+          discoveredSourcesRef.current = [
+            ...valid,
+            ...discoveredSourcesRef.current.filter((prev) => !valid.some((v) => v.url === prev.url)),
+          ];
+          output = `${step.action === 'deep_research' ? 'Marathon research' : 'Search'} finished for "${q}" (${valid.length} live URLs discovered).`;
+        } else {
+          output = `${step.action === 'deep_research' ? 'Marathon research' : 'Search'} completed for "${q}".`;
+        }
+      } else if (step.action === 'open_top_results') {
+        const count = Math.min(5, Math.max(1, Number(step.target) || 3));
+        if (discoveredSourcesRef.current.length === 0 && goalInput.trim()) {
+          const fallbackResults = await onExecuteSearch(goalInput.trim(), 'all', 'research');
+          if (Array.isArray(fallbackResults)) {
+            discoveredSourcesRef.current = fallbackResults.filter((r) => r?.url && /^https?:\/\//i.test(r.url));
+          }
+        }
+        const picks = discoveredSourcesRef.current
+          .filter((s) => s.url && /^https?:\/\//i.test(s.url))
+          .slice(0, count);
+        if (picks.length > 0) {
+          picks.forEach((p) => onOpenUrlInTab(p.url, p.title));
+          output = `Opened top ${picks.length} verified pages into browser tabs.`;
+        } else {
+          output = 'No verified external URLs were queued to open.';
+        }
       } else if (step.action === 'open_url' && step.target && /^https?:\/\//i.test(step.target)) {
         onOpenUrlInTab(step.target, step.label);
         output = `Opened ${step.target} in a new tab.`;
+      } else if (step.action === 'read_extract_tabs') {
+        if (onReadExtractTabs) {
+          const extracted = await onReadExtractTabs();
+          extractedTabsRef.current = extracted;
+          output =
+            extracted.length > 0
+              ? `Read & extracted full text from ${extracted.length} open page tab(s).`
+              : 'No external page tabs open yet; reading discovered sources instead.';
+        } else {
+          output = 'Tab extraction hook unavailable.';
+        }
       } else if (step.action === 'group_tabs') {
         const name = step.target || planGroupName || 'Research';
         onGroupTabs(name);
@@ -282,16 +368,43 @@ export const BrowserAgentPanel: React.FC<BrowserAgentPanelProps> = ({
         output = 'Bookmarked the active page.';
       } else if (step.action === 'save_offline') {
         await onSaveActiveOffline();
-        output = 'Saved active page metadata to offline IndexedDB archive.';
+        output = 'Saved active page to offline IndexedDB archive.';
       } else if (step.action === 'summarize_active') {
+        const activeUrl = activeTab?.url;
+        const matchedExtract = activeUrl ? extractedTabsRef.current.find((t) => t.url === activeUrl) : undefined;
+        const extra = matchedExtract?.excerpt || activeTab?.excerpt || '';
         setMode('assistant');
-        await sendAssistantMessage(`Summarize the active tab clearly with key points and takeaways.`);
+        await sendAssistantMessage(
+          `Summarize the active tab clearly with key points, concrete data, and practical takeaways.${
+            extra ? `\n\nExtracted Content:\n${extra.slice(0, 2600)}` : ''
+          }`
+        );
         output = 'Summary added to Assistant panel.';
       } else if (step.action === 'compare_tabs') {
-        const list = tabs.map((t, i) => `${i + 1}. ${t.title}${t.url ? ` (${t.url})` : ''}${t.excerpt ? ` — ${t.excerpt.slice(0, 220)}` : ''}`).join('\n');
+        let extracted = extractedTabsRef.current;
+        if (extracted.length === 0 && onReadExtractTabs) {
+          extracted = await onReadExtractTabs();
+          extractedTabsRef.current = extracted;
+        }
+        const tabSummaries =
+          extracted.length > 0
+            ? extracted
+                .map((t, i) => `${i + 1}. ${t.title} (${t.url || 'tab'})\n   Content: ${t.excerpt.slice(0, 550)}`)
+                .join('\n')
+            : tabs
+                .filter((t) => t.url)
+                .map((t, i) => `${i + 1}. ${t.title} (${t.url}) — ${(t.excerpt || t.snippet || '').slice(0, 320)}`)
+                .join('\n');
+        const sourceSummaries = discoveredSourcesRef.current
+          .slice(0, 5)
+          .map((s, i) => `${i + 1}. ${s.title} (${s.url}) — ${(s.snippet || '').slice(0, 240)}`)
+          .join('\n');
+        const comparisonPayload = tabSummaries || sourceSummaries;
         setMode('assistant');
-        await sendAssistantMessage(`Compare these open browser tabs clearly and highlight key differences:\n${list}`);
-        output = 'Comparison added to Assistant panel.';
+        await sendAssistantMessage(
+          `Cross-compare these sources cleanly using a Markdown table (Topic/Aspect, Key Findings, Strengths/Limitations) and a verified synthesis conclusion:\n\n${comparisonPayload}`
+        );
+        output = 'Cross-tab comparison added to Assistant panel.';
       } else {
         output = 'No matching browser target was available.';
       }
@@ -497,10 +610,28 @@ export const BrowserAgentPanel: React.FC<BrowserAgentPanelProps> = ({
       {mode === 'agent' && (
         <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
           <div className="space-y-1">
-            <p className="font-semibold text-sm text-slate-900 dark:text-white">User-Approved Browsing Agent</p>
+            <p className="font-semibold text-sm text-slate-900 dark:text-white">Autonomous Browsing &amp; Research Agent</p>
             <p className="text-slate-500 dark:text-slate-400 leading-relaxed">
-              Describe a research or tab task. The agent builds a visible step-by-step plan and waits for your approval before running each action.
+              Give a research or daily work task. The agent plans live marathon searches, opens top pages into tabs, reads them, and compares evidence with your approval.
             </p>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {[
+              'Research latest malaria prophylaxis protocols, open top 3 pages, and compare',
+              'Daily briefing on renewable energy grid storage & save top references',
+              'Read & compare all my currently open browser tabs',
+            ].map((tpl) => (
+              <button
+                key={tpl}
+                type="button"
+                onClick={() => void draftPlanForGoal(tpl)}
+                disabled={isPlanning}
+                className="text-left px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-slate-900 hover:border-blue-400 dark:hover:border-sky-500 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer transition-colors disabled:opacity-50"
+              >
+                {tpl}
+              </button>
+            ))}
           </div>
 
           <form onSubmit={(e) => void generateAgentPlan(e)} className="space-y-2">
@@ -508,7 +639,7 @@ export const BrowserAgentPanel: React.FC<BrowserAgentPanelProps> = ({
               value={goalInput}
               onChange={(e) => setGoalInput(e.target.value)}
               rows={3}
-              placeholder="Example: Research WHO malaria updates, organize my open tabs, and bookmark the active guideline."
+              placeholder="Example: Research WHO malaria updates, open top 3 pages, read them, and compare key takeaways."
               className="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs focus:outline-none focus:border-slate-400 dark:focus:border-slate-500 resize-none"
             />
             <div className="flex items-center justify-between gap-2">

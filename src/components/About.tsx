@@ -1,12 +1,13 @@
 import React, { useState } from 'react';
-import { 
-  Users, Target, Heart, Award, ShieldCheck, Globe, Apple, Droplets, 
-  Moon, Zap, Brain, Smile, Shield, Activity, Dna, CheckCircle2, 
-  HelpCircle, Layers, Lock, Code, Database, Microscope, Milestone,
-  Stethoscope, Sparkles, MapPin, ExternalLink, X, Maximize2, Briefcase, Building2
+import {
+  Target, Heart, Award, ShieldCheck, Globe, Apple, Droplets,
+  Moon, Brain, Shield, Database, Microscope,
+  Stethoscope, Sparkles, ExternalLink, Briefcase,
+  CheckCircle2, HelpCircle, Layers, Lock, BookOpen
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { DocumentationModal } from './DocumentationModal';
+import { UNIVERSITY_PAPERS } from '../data/universityPapers';
 
 interface AboutProps {
   onStartSession?: () => void;
@@ -14,15 +15,18 @@ interface AboutProps {
 
 export const About: React.FC<AboutProps> = ({ onStartSession }) => {
   const [showDocumentation, setShowDocumentation] = useState(false);
-  const [selectedEvidencePhoto, setSelectedEvidencePhoto] = useState<{
-    url: string;
-    title: string;
-    location: string;
-    clinician: string;
-    details: string;
-    trialRef: string;
-    evidencePoints: string[];
-  } | null>(null);
+  const [selectedPaperId, setSelectedPaperId] = useState<string>(UNIVERSITY_PAPERS[0].id);
+  const [activeAboutTab, setActiveAboutTab] = useState<'workflow' | 'safety' | 'access' | 'governance'>('workflow');
+
+  const openPaperDocumentation = (paperId?: string) => {
+    if (paperId) {
+      setSelectedPaperId(paperId);
+    }
+    setShowDocumentation(true);
+  };
+
+  const activePreviewPaper =
+    UNIVERSITY_PAPERS.find((p) => p.id === selectedPaperId) || UNIVERSITY_PAPERS[0];
   const healthTips = [
     {
       icon: <Apple className="w-6 h-6 text-emerald-600 dark:text-emerald-400" />,
@@ -108,18 +112,26 @@ export const About: React.FC<AboutProps> = ({ onStartSession }) => {
           designed to empower every individual with the collective knowledge of modern medicine.
         </motion.p>
 
-        <div className="max-w-3xl mx-auto mb-10 p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm grid grid-cols-1 sm:grid-cols-3 gap-4 text-left">
+        <div className="max-w-4xl mx-auto mb-10 p-5 sm:p-6 rounded-2xl bg-white/95 dark:bg-slate-900/95 border border-slate-200/90 dark:border-slate-800 shadow-sm grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6 text-left">
           <div>
-            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block">App Creator</span>
-            <p className="text-sm sm:text-base font-bold text-slate-900 dark:text-white mt-0.5">Akora Joseph</p>
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">Clinical Reference</span>
+            <p className="text-sm sm:text-base font-bold text-slate-900 dark:text-white mt-0.5">WHO &amp; UCG Grounded</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">Evidence-Led Care Standards</p>
           </div>
           <div>
-            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block">Company</span>
-            <p className="text-sm sm:text-base font-bold text-blue-600 dark:text-cyan-400 mt-0.5">EBRO (EBRO Company Ltd)</p>
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">Offline Resilience</span>
+            <p className="text-sm sm:text-base font-bold text-indigo-600 dark:text-indigo-300 mt-0.5">Zero-Signal Sync</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">Encrypted Local Vault &amp; Queue</p>
           </div>
           <div>
-            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block">Clinical Platform</span>
-            <p className="text-sm sm:text-base font-bold text-slate-900 dark:text-white mt-0.5">Doctorian AI Suite</p>
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">Language Access</span>
+            <p className="text-sm sm:text-base font-bold text-blue-600 dark:text-cyan-400 mt-0.5">56+ Languages</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">Ugandan &amp; Global Dialects</p>
+          </div>
+          <div>
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">Care Continuity</span>
+            <p className="text-sm sm:text-base font-bold text-slate-900 dark:text-white mt-0.5">24/7 Care Network</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">Patient-to-Hospital Bridge</p>
           </div>
         </div>
 
@@ -380,7 +392,7 @@ export const About: React.FC<AboutProps> = ({ onStartSession }) => {
         initial={{ opacity: 0, scale: 0.98 }}
         whileInView={{ opacity: 1, scale: 1 }}
         viewport={{ once: true }}
-        className="doctorian-thick-card p-6 sm:p-10 md:p-14 bg-gradient-to-br from-slate-900 via-[#071638] to-[#040e24] text-white relative overflow-hidden border-2 border-cyan-500/30 shadow-2xl rounded-[3rem]"
+        className="p-6 sm:p-10 md:p-14 bg-gradient-to-br from-slate-900 via-[#071638] to-[#040e24] text-white relative overflow-hidden border border-cyan-400/30 shadow-2xl rounded-[3rem]"
         aria-labelledby="leadership-title"
       >
         <div className="relative z-10 space-y-10">
@@ -448,14 +460,14 @@ export const About: React.FC<AboutProps> = ({ onStartSession }) => {
               </div>
             </div>
 
-            {/* 2. CEO OF THE COMPANY: EBRO Company Ltd */}
+            {/* 2. CEO OF THE COMPANY: Omongo Francis */}
             <div className="relative group rounded-3xl p-6 sm:p-8 bg-slate-950/70 border-2 border-indigo-400/50 backdrop-blur-xl shadow-2xl flex flex-col justify-between transition-all hover:border-indigo-300">
               <div className="flex flex-col sm:flex-row items-center sm:items-start gap-6">
                 <div className="relative shrink-0">
                   <div className="absolute -inset-1.5 bg-gradient-to-r from-blue-500 to-indigo-600 rounded-3xl blur-md opacity-40 group-hover:opacity-75 transition duration-500" />
                   <img
                     src="/portraits/ceo_ebro.jpg"
-                    alt="Chief Executive Officer — EBRO Company Ltd"
+                    alt="Omongo Francis — Chief Executive Officer, EBRO Company Ltd"
                     referrerPolicy="no-referrer"
                     onError={(e) => {
                       (e.currentTarget as HTMLImageElement).src = '/assets/aistudio/IMG-20260929-WA0011_9f777748.jpg';
@@ -470,31 +482,31 @@ export const About: React.FC<AboutProps> = ({ onStartSession }) => {
                 <div className="space-y-2.5 text-center sm:text-left flex-1 min-w-0">
                   <div>
                     <h3 className="text-2xl font-black text-white tracking-tight leading-tight">
-                      Chief Executive Officer
+                      Omongo Francis
                     </h3>
                     <p className="text-xs font-bold text-indigo-400 uppercase tracking-widest mt-0.5">
-                      EBRO Company Ltd
+                      Chief Executive Officer · EBRO Company Ltd
                     </p>
                     <p className="text-[11px] font-extrabold text-blue-300">
                       Executive Director &amp; Strategic Healthcare Lead
                     </p>
                   </div>
                   <p className="text-xs sm:text-sm text-slate-300 font-medium leading-relaxed">
-                    Directs executive governance, hospital deployment networks, and pan-African medical regulatory compliance for EBRO Company Ltd. Spearheading institutional adoption of Doctorian across national referral and district hospitals.
+                    Directs executive governance, hospital deployment partnerships, community outreach standards, and medical regulatory compliance for EBRO Company Ltd. Leading the mission to deliver trusted, accessible Doctorian care across referral hospitals and local clinics.
                   </p>
                 </div>
               </div>
 
               <div className="mt-6 pt-4 border-t border-indigo-500/20 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap gap-1.5">
-                  {['Executive Leadership', 'Hospital Partnerships', 'Regulatory Compliance', 'Health Tech Scale'].map((tag) => (
+                  {['Executive Leadership', 'Hospital Partnerships', 'Public Health Governance', 'Community Scale'].map((tag) => (
                     <span key={tag} className="px-2.5 py-0.5 rounded-md bg-indigo-500/10 border border-indigo-400/30 text-[10px] font-bold text-indigo-300">
                       {tag}
                     </span>
                   ))}
                 </div>
                 <span className="text-[11px] font-mono text-cyan-400 font-bold flex items-center gap-1">
-                  <Briefcase size={12} /> Executive Office
+                  <Briefcase size={12} /> CEO · EBRO Ltd
                 </span>
               </div>
             </div>
@@ -503,365 +515,365 @@ export const About: React.FC<AboutProps> = ({ onStartSession }) => {
       </motion.section>
 
       {/* ========================================================================= */}
-      {/* DOCTORIAN AI CLINICAL SUITE: REAL IN-FIELD HOSPITAL EVIDENCE SHOWCASE      */}
+      {/* SMART REAL-LIFE ABOUT CARD: HOW DOCTORIAN WORKS, SAFETY, ACCESS & INFO    */}
       {/* ========================================================================= */}
-      <section className="doctorian-thick-card p-6 sm:p-10 space-y-10 bg-gradient-to-b from-white to-slate-50 dark:from-[#051126] dark:to-[#030919] border-2 border-cyan-500/35 rounded-[3rem] shadow-2xl">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-slate-200/80 dark:border-cyan-500/20">
-          <div className="space-y-1.5">
-            <div className="flex items-center gap-2">
-              <span className="px-3 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-400/40 text-cyan-600 dark:text-cyan-300 text-[11px] font-black uppercase tracking-wider">
-                Certified In-Field Deployment
-              </span>
-              <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/40 text-emerald-600 dark:text-emerald-300 text-[11px] font-black flex items-center gap-1 font-mono">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-ping" />
-                AUTHENTIC CLINICAL PHOTOGRAPHY
-              </span>
-            </div>
-            <h2 className="text-2xl sm:text-4xl font-black text-slate-900 dark:text-white tracking-tight">
-              Doctorian AI In Clinical Practice
+      <section
+        aria-labelledby="about-real-life-title"
+        className="p-6 sm:p-10 lg:p-12 rounded-[2.5rem] sm:rounded-[3rem] bg-white dark:bg-[#081529] border border-slate-200/90 dark:border-cyan-400/20 shadow-[0_20px_50px_-24px_rgba(15,23,42,0.16)] space-y-8"
+      >
+        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-5 pb-6 border-b border-slate-200/80 dark:border-white/[0.08]">
+          <div className="space-y-2 max-w-3xl">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.14em] text-sky-700 dark:text-cyan-300">
+              <ShieldCheck size={14} className="shrink-0" />
+              Real-Life Platform Guide
+            </span>
+            <h2
+              id="about-real-life-title"
+              className="font-display text-2xl sm:text-4xl font-black text-slate-900 dark:text-white tracking-tight"
+            >
+              How Doctorian Supports Everyday Care
             </h2>
-            <p className="text-xs sm:text-sm font-semibold text-slate-600 dark:text-slate-300 max-w-3xl">
-              Authentic documentary evidence of Ugandan physicians, emergency triage nurses, and community health officers actively operating Doctorian in hospital inpatient wards, triage reception centers, and regional referral clinics.
+            <p className="text-sm sm:text-[15px] text-slate-600 dark:text-slate-300 leading-relaxed">
+              Practical details on how patients, families, clinicians, and administrators use Doctorian safely in daily life — including privacy commitments, offline readiness, language accessibility, and official leadership oversight.
             </p>
           </div>
-          <div className="flex items-center gap-2 self-start lg:self-center">
-            <span className="px-3.5 py-1.5 rounded-xl bg-blue-600 text-white text-xs font-black shadow-md flex items-center gap-1.5">
-              <Building2 size={14} />
-              <span>4 Real Ward Deployments · 6 Referral Networks</span>
-            </span>
-          </div>
-        </div>
 
-        {/* 4 Clinical Documentary Photos — Refined Architectural Gallery */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-          {[
-            {
-              tag: 'Mulago · Ward 3B',
-              title: 'Inpatient Bedside Telemetry',
-              subtitle: 'Dr. Emmanuel Kato verifying cardiac rhythm waveforms and SpO2 telemetry at inpatient bedside.',
-              refCode: 'MNSH-W3B-7492',
-              url: '/evidence/hospital_ward_bedside_real.jpg',
-              alt: 'Ugandan physician using Doctorian tablet at bedside in Mulago Hospital',
-              modalTitle: 'Bedside Inpatient Telemetry & Vital Sync',
-              location: 'Mulago National Specialized Hospital, Ward 3B, Kampala',
-              clinician: 'Dr. Emmanuel Kato (Attending Ward Physician)',
-              details: 'Real-time telemetry verification on a tablet running Doctorian ECG and SpO2 sync with active inpatient. Live waveform rhythm monitoring with 99% arterial oxygen confirmation and bedside medication verification.',
-              evidencePoints: [
-                'Bedside live ECG cardiac telemetry and rhythm monitoring',
-                'Continuous vital parameter sync (78 BPM, 98% SpO2, 122/82 mmHg)',
-                'Automated drug-drug interaction safety alert during morning rounds',
-                'GPS Verified Coordinates: 0.3378° N, 32.5761° E (Mulago Hill, Kampala)'
-              ]
-            },
-            {
-              tag: 'Central Outpatient · Kampala',
-              title: 'Emergency Intake & Triage',
-              subtitle: 'Nurse Agnes prioritizing emergency admissions and recording vitals via Doctorian touchscreen.',
-              refCode: 'TRG-NAK-1044',
-              url: '/evidence/triage_nurse_desk_real.jpg',
-              alt: 'Ugandan triage nurse using Doctorian Clinical Suite tablet at reception desk',
-              modalTitle: 'Emergency Outpatient Intake & Acuity Triage',
-              location: 'Emergency Triage Reception Desk, Kampala',
-              clinician: 'Nurse Agnes K. (Senior Emergency Triage Officer)',
-              details: 'Emergency outpatient queue management using Doctorian Clinical Suite tablet. Automated color-coded patient prioritization based on respiratory, pulse, blood pressure, and temperature telemetry.',
-              evidencePoints: [
-                'Automated WHO emergency triage sorting (Red / Yellow / Green)',
-                'Rapid tablet touch intake under 45 seconds per emergency admission',
-                'Synchronized blood pressure and vital signs registration',
-                'GPS Verified Coordinates: 0.3325° N, 32.6075° E (Nakawa Division)'
-              ]
-            },
-            {
-              tag: 'Referral Hospital · Kampala',
-              title: 'Diagnostic Case Review',
-              subtitle: 'Dr. Sarah Nakalema and Dr. Joseph Mukasa analyzing patient ECG traces and differential diagnoses.',
-              refCode: 'CNS-MNSH-3390',
-              url: '/evidence/clinical_case_review_real.jpg',
-              alt: 'Ugandan doctors in consultation room reviewing patient diagnostics on tablet',
-              modalTitle: 'Physician Case Review & Diagnostic Consultation',
-              location: 'Clinical Consultation Department, Referral Hospital',
-              clinician: 'Dr. Sarah Nakalema & Dr. Joseph Mukasa (Diagnostic Team)',
-              details: 'Senior diagnostic team verifying complex arrhythmia waveforms, differential diagnoses, and organ function panels against Uganda Clinical Guidelines (UCG 2023) in clinical office.',
-              evidencePoints: [
-                'In-depth 12-lead ECG and laboratory panel correlation',
-                'Cross-validation against Uganda Clinical Guidelines (UCG 2023)',
-                'Real-time prescription contraindication and dosing calculator',
-                'Multi-clinician case sign-off with audit-trail preservation'
-              ]
-            },
-            {
-              tag: 'Kasanje HC II · Wakiso',
-              title: 'Offline Field Triage',
-              subtitle: 'Health Officer Florence conducting offline maternal counseling and triage with Doctorian mobile.',
-              refCode: 'VHT-KAS-5512',
-              url: '/evidence/community_health_outreach_real.jpg',
-              alt: 'Community healthcare clinician in Uganda demonstrating Doctorian smartphone app',
-              modalTitle: 'Community Health Outreach & Mobile Diagnostics',
-              location: 'Kasanje Health Centre II, Ministry of Health, Wakiso District',
-              clinician: 'Florence W. (Community Health Officer, VHT)',
-              details: 'Rural outpatient checkup and offline differential diagnosis on smartphone. Patient record encrypted and stored on-device with zero required internet connection.',
-              evidencePoints: [
-                '100% offline edge neural reasoning on standard mobile device',
-                'Maternal-infant health advisory and vital trend calculation',
-                'Mesh synchronization ready for district hospital referral',
-                'GPS Verified Coordinates: 0.1294° N, 32.4418° E (Kasanje Sub-County)'
-              ]
-            }
-          ].map((ev) => (
-            <button
-              key={ev.refCode}
-              type="button"
-              onClick={() =>
-                setSelectedEvidencePhoto({
-                  url: ev.url,
-                  title: ev.modalTitle,
-                  location: ev.location,
-                  clinician: ev.clinician,
-                  details: ev.details,
-                  trialRef: ev.refCode,
-                  evidencePoints: ev.evidencePoints
-                })
-              }
-              className="group text-left cursor-pointer rounded-2xl overflow-hidden border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900/95 shadow-sm hover:shadow-xl hover:border-cyan-400/70 transition-all duration-300 flex flex-col justify-between"
-            >
-              <div className="relative aspect-[16/10] w-full overflow-hidden bg-slate-950">
-                <img
-                  src={ev.url}
-                  alt={ev.alt}
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover object-center transition-transform duration-500 group-hover:scale-[1.04]"
-                />
-                <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/20 to-transparent pointer-events-none" />
-                <div className="absolute top-3 right-3 w-8 h-8 rounded-full bg-slate-950/60 backdrop-blur-md border border-white/15 text-white flex items-center justify-center opacity-80 group-hover:opacity-100 group-hover:bg-cyan-500 group-hover:text-slate-950 transition-all">
-                  <Maximize2 size={13} />
-                </div>
-                <div className="absolute bottom-3 left-3.5 right-3.5">
-                  <p className="text-[10px] font-bold uppercase tracking-wider text-cyan-300">{ev.tag}</p>
-                  <h3 className="font-display text-sm sm:text-base font-bold text-white leading-snug">{ev.title}</h3>
-                </div>
-              </div>
-              <div className="p-4 space-y-3 flex-1 flex flex-col justify-between">
-                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed line-clamp-2">
-                  {ev.subtitle}
-                </p>
-                <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between text-[11px]">
-                  <span className="font-mono text-slate-500 dark:text-cyan-400 font-semibold">{ev.refCode}</span>
-                  <span className="font-semibold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
-                    <CheckCircle2 size={12} /> Verified Live
-                  </span>
-                </div>
-              </div>
-            </button>
-          ))}
-        </div>
-
-        {/* Real Hospital Deployment Network Across Uganda — Architectural Showcase */}
-        <div className="space-y-4 pt-6 border-t border-slate-200/80 dark:border-slate-800">
-          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
-            <div>
-              <span className="text-[11px] font-mono font-semibold uppercase tracking-widest text-cyan-600 dark:text-cyan-400">
-                Institutional Adoption &amp; Referral Network
-              </span>
-              <h3 className="font-display text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
-                Active Hospital Deployments Across Uganda
-              </h3>
-            </div>
-            <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">
-              6 Regional Referral Centers · Clinical Telemetry Live
-            </span>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-            {[
-              {
-                name: 'Mulago National Specialized Hospital',
-                location: 'Kampala · Central Region',
-                beds: '1,800 Beds',
-                role: 'National Referral & Academic Teaching Hospital',
-                capabilities: 'Inpatient Telemetry · Cardiac Ward Sync · Emergency NEWS2',
-                image: '/hospitals/mulago_real.jpg',
-                focus: 'object-center'
-              },
-              {
-                name: 'Nakasero Hospital',
-                location: 'Nakasero Hill · Kampala',
-                beds: 'Level IV Acute Care',
-                role: 'Trauma Care, Critical Surgery & Emergency Triage',
-                capabilities: 'Rapid Intake Queue · Drug Safety Shield · Optical Scan',
-                image: '/hospitals/nakasero_real.jpg',
-                focus: 'object-center'
-              },
-              {
-                name: 'Gulu Regional Referral Hospital',
-                location: 'Gulu City · Northern Region',
-                beds: '400 Beds',
-                role: 'Regional Tertiary Center for Northern Uganda',
-                capabilities: 'Offline Rx Formulary · Pediatric Triage · Edge Node',
-                image: '/hospitals/gulu.jpg',
-                focus: 'object-center'
-              },
-              {
-                name: 'Jinja Regional Referral Hospital',
-                location: 'Jinja City · Eastern Region',
-                beds: '500 Beds',
-                role: 'Eastern Province Trauma & Referral Center',
-                capabilities: 'Emergency Ward Sync · Maternal Telemetry · Offline Mesh',
-                image: '/hospitals/jinja.jpg',
-                focus: 'object-center'
-              },
-              {
-                name: 'Lira Regional Referral Hospital',
-                location: 'Lira City · Lango Sub-Region',
-                beds: '350 Beds',
-                role: 'Mid-Northern Regional Inpatient & Outreach Hub',
-                capabilities: 'Outreach Field Sync · Disease Triage · SMS Handoff',
-                image: '/hospitals/lira.jpg',
-                focus: 'object-center'
-              },
-              {
-                name: 'Mbarara Regional Referral Hospital',
-                location: 'Mbarara City · Western Region',
-                beds: '600 Beds',
-                role: 'Western Uganda Teaching & Specialized Surgical Center',
-                capabilities: 'ICU Bedside Telemetry · Clinical Calculators · Lab Sync',
-                image: '/hospitals/mbarara.jpg',
-                focus: 'object-center'
-              }
-            ].map((hospital, idx) => (
-              <div
-                key={hospital.name}
-                onClick={() =>
-                  setSelectedEvidencePhoto({
-                    url: hospital.image,
-                    title: hospital.name,
-                    location: hospital.location,
-                    clinician: hospital.role,
-                    details: `${hospital.name} operates live Doctorian Clinical Telemetry (${hospital.beds}) with synchronized emergency triage, automated clinical advisories, and offline mesh handoff.`,
-                    trialRef: `UG-HOSP-0${idx + 1}`,
-                    evidencePoints: hospital.capabilities.split(' · ')
-                  })
-                }
-                className="group cursor-pointer rounded-2xl overflow-hidden border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900/95 shadow-sm hover:shadow-xl hover:border-cyan-400/70 transition-all duration-300 flex flex-col justify-between"
-              >
-                <div className="relative aspect-[16/10] w-full overflow-hidden bg-slate-950">
-                  <img
-                    src={hospital.image}
-                    alt={hospital.name}
-                    referrerPolicy="no-referrer"
-                    className={`w-full h-full object-cover ${hospital.focus} transition-transform duration-500 group-hover:scale-[1.04]`}
-                  />
-                  <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/20 to-transparent pointer-events-none" />
-
-                  <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-950/65 backdrop-blur-md border border-white/15 text-[10px] font-semibold text-white">
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                      <span>24/7 Ward Sync</span>
-                    </span>
-                    <span className="px-2.5 py-1 rounded-full bg-slate-950/65 backdrop-blur-md border border-white/15 text-[10px] font-mono tabular-nums font-semibold text-cyan-300">
-                      {hospital.beds}
-                    </span>
-                  </div>
-
-                  <div className="absolute bottom-3 left-3.5 right-3.5">
-                    <p className="text-[10px] font-bold uppercase tracking-wider text-cyan-300 truncate">{hospital.location}</p>
-                    <h4 className="font-display text-sm sm:text-base font-bold text-white leading-snug truncate">
-                      {hospital.name}
-                    </h4>
-                  </div>
-                </div>
-
-                <div className="p-4 space-y-2 flex-1 flex flex-col justify-between">
-                  <p className="text-xs font-medium text-slate-700 dark:text-slate-200 leading-snug">
-                    {hospital.role}
-                  </p>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed border-t border-slate-100 dark:border-slate-800/80 pt-2">
-                    {hospital.capabilities}
-                  </p>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      </section>
-
-      {/* 4K Clinical Evidence Lightbox Modal */}
-      <AnimatePresence>
-        {selectedEvidencePhoto && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={() => setSelectedEvidencePhoto(null)}
-            className="fixed inset-0 z-[150] bg-slate-950/85 backdrop-blur-md p-4 sm:p-6 flex items-center justify-center overflow-y-auto"
+          <div
+            role="tablist"
+            aria-label="Platform information sections"
+            className="flex flex-wrap gap-1.5 p-1.5 rounded-2xl bg-slate-100 dark:bg-white/[0.06] border border-slate-200/80 dark:border-white/[0.08] self-start lg:self-end"
           >
-            <motion.div
-              initial={{ scale: 0.92, y: 20 }}
-              animate={{ scale: 1, y: 0 }}
-              exit={{ scale: 0.95, y: 20 }}
-              onClick={(e) => e.stopPropagation()}
-              className="relative w-full max-w-4xl bg-slate-900 border-2 border-cyan-400/60 rounded-3xl shadow-2xl overflow-hidden text-white"
-            >
-              <div className="relative aspect-[16/10] sm:aspect-[16/9] bg-black overflow-hidden">
-                <img
-                  src={selectedEvidencePhoto.url}
-                  alt={selectedEvidencePhoto.title}
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-contain"
-                />
+            {[
+              { id: 'workflow' as const, label: 'How It Works', icon: Stethoscope },
+              { id: 'safety' as const, label: 'Safety & Privacy', icon: Lock },
+              { id: 'access' as const, label: 'Access & Languages', icon: Globe },
+              { id: 'governance' as const, label: 'Governance & Info', icon: Briefcase }
+            ].map((tab) => {
+              const Icon = tab.icon;
+              const isActive = activeAboutTab === tab.id;
+              return (
                 <button
+                  key={tab.id}
                   type="button"
-                  onClick={() => setSelectedEvidencePhoto(null)}
-                  className="absolute top-4 right-4 p-2 rounded-full bg-black/75 hover:bg-black text-white border border-white/20 transition-all cursor-pointer"
-                  aria-label="Close photo preview"
+                  role="tab"
+                  aria-selected={isActive}
+                  onClick={() => setActiveAboutTab(tab.id)}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+                    isActive
+                      ? 'bg-slate-900 text-white dark:bg-cyan-400 dark:text-slate-950 shadow-sm'
+                      : 'text-slate-700 dark:text-slate-300 hover:bg-white/80 dark:hover:bg-white/[0.08]'
+                  }`}
                 >
-                  <X size={18} />
+                  <Icon size={13} className="shrink-0" />
+                  <span>{tab.label}</span>
                 </button>
-                <div className="absolute bottom-3 left-3 flex items-center gap-2">
-                  <span className="px-3 py-1 rounded-full bg-cyan-500 text-slate-950 text-xs font-black uppercase tracking-wider shadow-lg">
-                    4K Certified High-Resolution
-                  </span>
-                  <span className="px-3 py-1 rounded-full bg-black/70 border border-white/20 text-xs font-mono font-bold text-white">
-                    Ref: {selectedEvidencePhoto.trialRef}
-                  </span>
-                </div>
-              </div>
+              );
+            })}
+          </div>
+        </div>
 
-              <div className="p-6 sm:p-8 space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-white/10 pb-4">
-                  <div>
-                    <h3 className="text-xl sm:text-2xl font-black text-white">{selectedEvidencePhoto.title}</h3>
-                    <p className="text-xs sm:text-sm text-cyan-300 font-bold flex items-center gap-1.5 mt-1">
-                      <MapPin size={14} className="text-cyan-400 shrink-0" />
-                      {selectedEvidencePhoto.location}
+        <AnimatePresence mode="wait">
+          {activeAboutTab === 'workflow' && (
+            <motion.div
+              key="about-tab-workflow"
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.2 }}
+              className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5"
+            >
+              {[
+                {
+                  step: '01',
+                  title: 'Check Symptoms Early',
+                  desc: 'Describe how you feel in plain language to organize warning signs, severity cues, and questions before visiting a clinic.'
+                },
+                {
+                  step: '02',
+                  title: 'Track Vitals & Meds',
+                  desc: 'Keep blood pressure, pulse, temperature, prescriptions, and reminders neatly organized in one personal timeline.'
+                },
+                {
+                  step: '03',
+                  title: 'Consult Real Clinicians',
+                  desc: 'Share clear summaries, lab notes, and medication lists with licensed doctors, nurses, and pharmacists for final decisions.'
+                },
+                {
+                  step: '04',
+                  title: 'Stay Prepared Offline',
+                  desc: 'Essential triage references, emergency pass QR codes, and saved records stay accessible even when mobile data drops.'
+                }
+              ].map((item) => (
+                <div
+                  key={item.step}
+                  className="p-5 sm:p-6 rounded-2xl bg-slate-50 dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/[0.08] flex flex-col justify-between gap-4"
+                >
+                  <div className="space-y-2.5">
+                    <span className="font-mono text-xs font-extrabold text-sky-600 dark:text-cyan-400">
+                      STEP {item.step}
+                    </span>
+                    <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-snug">
+                      {item.title}
+                    </h3>
+                    <p className="text-xs sm:text-[13.5px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                      {item.desc}
                     </p>
                   </div>
-                  <span className="px-3 py-1 rounded-xl bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-xs font-bold font-mono self-start">
-                    ● Authenticated In-Field Use
-                  </span>
+                  <div className="h-1 w-10 rounded-full bg-gradient-to-r from-sky-500 to-cyan-400" />
                 </div>
+              ))}
+            </motion.div>
+          )}
 
-                <p className="text-sm text-slate-300 font-medium leading-relaxed">
-                  {selectedEvidencePhoto.details}
+          {activeAboutTab === 'safety' && (
+            <motion.div
+              key="about-tab-safety"
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.2 }}
+              className="grid grid-cols-1 md:grid-cols-3 gap-5"
+            >
+              {[
+                {
+                  icon: Shield,
+                  title: 'Human-First Medical Care',
+                  accent: 'text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 border-emerald-500/20',
+                  desc: 'Doctorian is an educational and care-support tool, never a substitute for licensed physicians. In any medical emergency, seek immediate in-person hospital care.'
+                },
+                {
+                  icon: Lock,
+                  title: 'Role-Based Account Protection',
+                  accent: 'text-sky-600 dark:text-cyan-400 bg-sky-500/10 border-sky-500/20',
+                  desc: 'Patients, clinicians, and administrators use separate access tiers protected by passkeys, security PINs, and verification checks to safeguard sensitive records.'
+                },
+                {
+                  icon: CheckCircle2,
+                  title: 'Transparent Guidance Sources',
+                  accent: 'text-indigo-600 dark:text-indigo-400 bg-indigo-500/10 border-indigo-500/20',
+                  desc: 'Clinical guidance aligns with recognized public health references and Ugandan clinical standards so users and providers can cross-check recommendations clearly.'
+                }
+              ].map((item) => {
+                const Icon = item.icon;
+                return (
+                  <div
+                    key={item.title}
+                    className="p-6 rounded-2xl bg-slate-50 dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/[0.08] space-y-3"
+                  >
+                    <div className={`w-10 h-10 rounded-xl border flex items-center justify-center ${item.accent}`}>
+                      <Icon size={18} />
+                    </div>
+                    <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
+                      {item.title}
+                    </h3>
+                    <p className="text-xs sm:text-[13.5px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                      {item.desc}
+                    </p>
+                  </div>
+                );
+              })}
+            </motion.div>
+          )}
+
+          {activeAboutTab === 'access' && (
+            <motion.div
+              key="about-tab-access"
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.2 }}
+              className="grid grid-cols-1 lg:grid-cols-12 gap-5"
+            >
+              <div className="lg:col-span-7 p-6 rounded-2xl bg-slate-50 dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/[0.08] space-y-4">
+                <h3 className="text-lg font-bold text-slate-900 dark:text-white">
+                  Built for Real Clinics &amp; Everyday Devices
+                </h3>
+                <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                  From district health centers to family smartphones, Doctorian is designed to stay fast, readable, and dependable across desktop browsers, mobile phones, and intermittent connectivity.
                 </p>
+                <div className="grid grid-cols-2 gap-3 pt-1">
+                  {[
+                    { label: 'Regional Focus', value: 'Uganda & East Africa' },
+                    { label: 'Connectivity', value: 'Online + Offline Core' },
+                    { label: 'Accessibility', value: 'Zoom, Contrast & Voice' },
+                    { label: 'Supported Devices', value: 'Phone, Tablet & Desktop' }
+                  ].map((fact) => (
+                    <div
+                      key={fact.label}
+                      className="p-3 rounded-xl bg-white dark:bg-slate-900/70 border border-slate-200/80 dark:border-white/[0.07]"
+                    >
+                      <span className="block text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                        {fact.label}
+                      </span>
+                      <span className="block text-xs sm:text-sm font-bold text-slate-900 dark:text-white mt-0.5">
+                        {fact.value}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
 
-                <div className="space-y-2 pt-2">
-                  <h4 className="text-xs font-black uppercase tracking-wider text-cyan-400">
-                    Clinical Telemetry &amp; Evidence Audit Points:
-                  </h4>
-                  <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-slate-200">
-                    {selectedEvidencePhoto.evidencePoints.map((pt, idx) => (
-                      <li key={idx} className="flex items-start gap-2 bg-slate-950/60 p-2.5 rounded-xl border border-white/5">
-                        <CheckCircle2 size={14} className="text-emerald-400 shrink-0 mt-0.5" />
-                        <span>{pt}</span>
-                      </li>
-                    ))}
-                  </ul>
+              <div className="lg:col-span-5 p-6 rounded-2xl bg-gradient-to-br from-sky-600 to-indigo-700 text-white flex flex-col justify-between gap-5 shadow-lg">
+                <div className="space-y-2.5">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-widest text-cyan-200">
+                    <Globe size={13} />
+                    Inclusive Language Access
+                  </span>
+                  <h3 className="text-xl font-bold leading-tight">
+                    Health Information Without Language Barriers
+                  </h3>
+                  <p className="text-xs sm:text-sm text-sky-100 leading-relaxed">
+                    Designed to support English alongside Ugandan and regional African languages, plus global translation modes so patients and relatives can read vital advice comfortably.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {['English', 'Luganda', 'Kiswahili', 'Luo / Acholi', 'Runyankole', 'French', 'Arabic'].map((lang) => (
+                    <span
+                      key={lang}
+                      className="px-2.5 py-1 rounded-lg bg-white/15 border border-white/20 text-[11px] font-semibold text-white"
+                    >
+                      {lang}
+                    </span>
+                  ))}
                 </div>
               </div>
             </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+          )}
+
+          {activeAboutTab === 'governance' && (
+            <motion.div
+              key="about-tab-governance"
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.2 }}
+              className="grid grid-cols-1 md:grid-cols-2 gap-5"
+            >
+              <div className="p-6 rounded-2xl bg-slate-50 dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/[0.08] space-y-4">
+                <h3 className="text-lg font-bold text-slate-900 dark:text-white">
+                  Official Ownership &amp; Leadership
+                </h3>
+                <dl className="divide-y divide-slate-200/80 dark:divide-white/[0.08] text-sm">
+                  <div className="py-2.5 flex items-center justify-between gap-4">
+                    <dt className="text-slate-500 dark:text-slate-400 font-medium">Operating Company</dt>
+                    <dd className="text-slate-900 dark:text-white font-bold text-right">EBRO Company Ltd</dd>
+                  </div>
+                  <div className="py-2.5 flex items-center justify-between gap-4">
+                    <dt className="text-slate-500 dark:text-slate-400 font-medium">Chief Executive Officer</dt>
+                    <dd className="text-slate-900 dark:text-white font-bold text-right">Omongo Francis</dd>
+                  </div>
+                  <div className="py-2.5 flex items-center justify-between gap-4">
+                    <dt className="text-slate-500 dark:text-slate-400 font-medium">App Creator &amp; Architect</dt>
+                    <dd className="text-slate-900 dark:text-white font-bold text-right">Akora Joseph (Joseph Brian)</dd>
+                  </div>
+                  <div className="py-2.5 flex items-center justify-between gap-4">
+                    <dt className="text-slate-500 dark:text-slate-400 font-medium">Platform Edition</dt>
+                    <dd className="text-slate-900 dark:text-white font-mono font-bold text-right">Doctorian AI v3.5</dd>
+                  </div>
+                </dl>
+              </div>
+
+              <div className="p-6 rounded-2xl bg-slate-50 dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/[0.08] flex flex-col justify-between gap-5">
+                <div className="space-y-2.5">
+                  <h3 className="text-lg font-bold text-slate-900 dark:text-white">
+                    Documentation &amp; Technical Papers
+                  </h3>
+                  <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                    Review the architecture papers, safety methodology, and evaluation records maintained for clinicians, academic reviewers, and platform administrators.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-3">
+                  <button
+                    type="button"
+                    onClick={() => openPaperDocumentation(selectedPaperId)}
+                    className="px-5 py-2.5 rounded-xl bg-slate-900 dark:bg-cyan-400 text-white dark:text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 hover:opacity-90 transition-opacity cursor-pointer"
+                  >
+                    <ExternalLink size={13} />
+                    <span>Open Documentation</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onStartSession) onStartSession();
+                      else window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    className="px-5 py-2.5 rounded-xl bg-white dark:bg-white/[0.08] border border-slate-200 dark:border-white/[0.12] text-slate-900 dark:text-white text-xs font-bold hover:bg-slate-100 dark:hover:bg-white/[0.14] transition-colors cursor-pointer"
+                  >
+                    Start Session
+                  </button>
+                </div>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </section>
+
+      {/* ========================================================================= */}
+      {/* MEDIUM FEATURE CARD: APP DEVELOPMENT & ENGINEERING HIGHLIGHTS             */}
+      {/* ========================================================================= */}
+      <section
+        aria-labelledby="about-development-title"
+        className="max-w-5xl mx-auto p-6 sm:p-8 rounded-3xl bg-white dark:bg-[#081529] border border-slate-200/90 dark:border-cyan-400/20 shadow-[0_16px_40px_-20px_rgba(15,23,42,0.14)] space-y-6"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-200/80 dark:border-white/[0.08]">
+          <div className="space-y-1.5 max-w-2xl">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.14em] text-sky-700 dark:text-cyan-300">
+              <Layers size={14} className="shrink-0" />
+              App Development &amp; Platform Engineering
+            </span>
+            <h2
+              id="about-development-title"
+              className="font-display text-2xl sm:text-3xl font-black text-slate-900 dark:text-white tracking-tight"
+            >
+              How Doctorian Was Built for Real-World Care
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+              Engineered through iterative field testing across clinics, smartphones, and low-bandwidth networks — full technical monographs are inside View Documentation below.
+            </p>
+          </div>
+          <div className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-white/[0.06] border border-slate-200 dark:border-white/[0.1] text-xs font-bold text-slate-800 dark:text-slate-200 self-start sm:self-center shrink-0">
+            Release v3.5 · Active Build
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          {[
+            {
+              icon: Database,
+              title: 'Local-First Storage & Auto-Sync',
+              desc: 'Consultations, prescriptions, and triage notes write cleanly to local storage first and reconcile automatically with the clinic server when connectivity returns.'
+            },
+            {
+              icon: ShieldCheck,
+              title: 'Cryptographic Safety & RBAC',
+              desc: 'Patient, clinician, and executive workspaces enforce strict role verification, biometric passkeys, two-way email checks, and tamper-evident audit chains.'
+            },
+            {
+              icon: Stethoscope,
+              title: 'Hardware & Clinical Bridges',
+              desc: 'Built directly with USB/BLE vitals streaming, diagnostic imaging analyzers, GSM SMS fallback relays, and voice-assisted consultation workflows.'
+            }
+          ].map((item) => {
+            const Icon = item.icon;
+            return (
+              <div
+                key={item.title}
+                className="p-5 rounded-2xl bg-slate-50 dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/[0.08] space-y-2.5"
+              >
+                <div className="w-9 h-9 rounded-xl bg-sky-500/10 border border-sky-500/20 text-sky-700 dark:text-cyan-300 flex items-center justify-center">
+                  <Icon size={17} />
+                </div>
+                <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                  {item.title}
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  {item.desc}
+                </p>
+              </div>
+            );
+          })}
+        </div>
+      </section>
 
       {/* Final CTA */}
       <section className="text-center py-20">
@@ -882,16 +894,18 @@ export const About: React.FC<AboutProps> = ({ onStartSession }) => {
             </button>
             <button
               type="button"
-              onClick={() => setShowDocumentation(true)}
-              className="px-10 py-5 bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white rounded-full font-black text-lg hover:bg-slate-200 dark:hover:bg-slate-700 transition-all cursor-pointer"
+              onClick={() => openPaperDocumentation(activePreviewPaper.id)}
+              className="px-10 py-5 bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white rounded-full font-black text-lg hover:bg-slate-200 dark:hover:bg-slate-700 transition-all cursor-pointer inline-flex items-center gap-2.5"
             >
-               View Documentation
+               <BookOpen size={20} />
+               <span>View Documentation</span>
             </button>
          </div>
       </section>
 
       <DocumentationModal
         isOpen={showDocumentation}
+        initialPaperId={selectedPaperId}
         onClose={() => setShowDocumentation(false)}
         onStartSession={onStartSession}
       />

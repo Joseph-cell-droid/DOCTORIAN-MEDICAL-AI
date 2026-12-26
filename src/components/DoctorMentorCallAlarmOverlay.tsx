@@ -3,7 +3,6 @@ import { motion, AnimatePresence } from 'motion/react';
 import {
   BellRing,
   PhoneCall,
-  Video,
   Volume2,
   VolumeX,
   ArrowUpRight,
@@ -29,13 +28,11 @@ import { speechEngine } from '../utils/speechEngine';
 
 interface DoctorMentorCallAlarmOverlayProps {
   onOpenVoiceCall: () => void;
-  onOpenVideoCall: () => void;
   onNotify?: (msg: string, type?: 'success' | 'info' | 'error') => void;
 }
 
 export const DoctorMentorCallAlarmOverlay: React.FC<DoctorMentorCallAlarmOverlayProps> = ({
   onOpenVoiceCall,
-  onOpenVideoCall,
   onNotify
 }) => {
   const [alarm, setAlarm] = useState<ActiveCallAlarmState | null>(() => getActiveCallAlarm());
@@ -252,30 +249,18 @@ export const DoctorMentorCallAlarmOverlay: React.FC<DoctorMentorCallAlarmOverlay
                 )}
               </div>
 
-              {/* Primary Answer / Video / Escalate Controls */}
-              <div className="grid grid-cols-2 gap-2 pt-1">
+              {/* Primary Answer Voice Call CTA */}
+              <div className="pt-1">
                 <button
                   type="button"
                   onClick={() => {
                     void updateActiveCallAlarmStatus('answered');
                     onOpenVoiceCall();
                   }}
-                  className="min-h-[42px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shadow-lg shadow-emerald-950/50"
+                  className="w-full min-h-[42px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shadow-lg shadow-emerald-950/50"
                 >
                   <PhoneCall className="w-3.5 h-3.5" />
-                  <span>Answer Voice</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    void updateActiveCallAlarmStatus('answered');
-                    onOpenVideoCall();
-                  }}
-                  className="min-h-[42px] px-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shadow-lg shadow-blue-950/50"
-                >
-                  <Video className="w-3.5 h-3.5" />
-                  <span>Video Consult</span>
+                  <span>Answer Voice Call</span>
                 </button>
               </div>
 

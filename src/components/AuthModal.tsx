@@ -17,7 +17,9 @@ import {
   validatePasswordStrength,
   solveRegistrationPow,
   isDisposableEmail,
-  isValidClinicianLicense
+  isValidClinicianLicense,
+  isWeakSecurityPin,
+  generateStrongPassword
 } from '../utils/security';
 import {
   generateOfflineHumanChallenge,
@@ -61,8 +63,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [displayName, setDisplayName] = useState('');
   const [signupRole, setSignupRole] = useState<'user' | 'doctor' | 'admin'>('user');
   const [signupSpecialty, setSignupSpecialty] = useState('Cardiology');
-  const [signupPhone, setSignupPhone] = useState('+256 700 123 456');
-  const [signupLicense, setSignupLicense] = useState('UMDPC-MD-2026');
+  const [signupPhone, setSignupPhone] = useState('');
+  const [signupLicense, setSignupLicense] = useState('');
+  const [signupPin, setSignupPin] = useState('');
   const [humanFormat, setHumanFormat] = useState<HumanChallengeFormat>('math');
   const [regChallenge, setRegChallenge] = useState<HumanChallengePayload | null>(null);
   const [puzzleAnswer, setPuzzleAnswer] = useState('');
@@ -148,13 +151,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
   const finishVerifiedModalAuth = async (user: UserType, flow: 'login' | 'signup') => {
     if (flow === 'login') {
-      if (portalType === 'doctor' && user.role !== 'doctor' && user.role !== 'nurse' && user.role !== 'admin') {
+      if (
+        portalType === 'doctor' &&
+        !['doctor', 'nurse', 'laboratory', 'pharmacist', 'hospital_admin', 'system_admin', 'admin'].includes(user.role)
+      ) {
         await api.auth.logout();
         throw new Error('Access Denied: This account is registered as a Patient. Please use the Patient Sign In portal.');
       }
-      if (portalType === 'admin' && user.role !== 'admin' && user.email?.toLowerCase() !== 'josephhaxzy@gmail.com') {
+      if (portalType === 'admin' && user.email?.toLowerCase() !== 'josephhaxzy@gmail.com') {
         await api.auth.logout();
-        throw new Error('Access Denied: Restricted Administrative Node. This account does not have System Administrator privileges.');
+        throw new Error('Access Denied: Exclusive Admin policy permits only Josephhaxzy@gmail.com to enter the Administrative Node.');
       }
     }
     if (flow === 'signup' && Array.isArray((user as any).recoveryCodes) && (user as any).recoveryCodes.length > 0) {
@@ -332,11 +338,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           setSuccessMessage(`Clinician credentials verified. Loading clinical workstation...`);
           await new Promise(resolve => setTimeout(resolve, 600));
         } else if (portalType === 'admin') {
-          if (user.role !== 'admin' && user.email?.toLowerCase() !== 'josephhaxzy@gmail.com') {
+          if (user.email?.toLowerCase() !== 'josephhaxzy@gmail.com') {
             await api.auth.logout();
-            throw new Error("Access Denied: Restricted Administrative Node. This account does not have System Administrator privileges.");
+            throw new Error("Access Denied: Exclusive Admin policy permits only Josephhaxzy@gmail.com to enter the Administrative Node.");
           }
-          setSuccessMessage(`Administrator access verified. Loading administration portal...`);
+          setSuccessMessage(`Account verified. Proceeding to Two-Step Admin Security Gate...`);
           await new Promise(resolve => setTimeout(resolve, 600));
         } else {
           setSuccessMessage(`Welcome back! Loading secure health portal...`);
@@ -355,12 +361,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         if (password !== confirmPassword) {
           throw new Error("Passwords do not match. Please verify both passwords.");
         }
-        const evalRes = validatePasswordStrength(password);
+        const evalRes = validatePasswordStrength(password, { email, fullName: displayName });
         if (!evalRes.isStrong) {
           throw new Error(`Password must meet all security requirements: ${evalRes.missingRequirements.join(', ')}.`);
         }
+        if (isWeakSecurityPin(signupPin)) {
+          throw new Error("Choose a stronger 6-digit Security PIN (avoid sequences like 123456 or repeated digits like 111111).");
+        }
         if (signupRole === 'doctor' && !isValidClinicianLicense(signupLicense)) {
-          throw new Error("Valid medical license format required (e.g. UMDPC-MD-12345).");
+          throw new Error("Valid medical license format required (e.g. UMDPC-MD-12345, UNMC-RN-4567, AHPC-LAB-3310, PSU-PH-2209).");
         }
         if (!regChallenge || !puzzleAnswer.trim()) {
           throw new Error("Please solve the Anti-Bot Human Verification challenge first.");
@@ -386,7 +395,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         const signupExtraPayload = {
           licenseNumber: signupRole === 'doctor' ? signupLicense.trim().toUpperCase() : undefined,
           specialty: signupRole === 'doctor' ? signupSpecialty : undefined,
-          securityPin: '123456',
+          securityPin: signupPin.trim(),
           challengeId: regChallenge.challengeId,
           powNonce,
           puzzleAnswer: localHumanCheck.normalizedAnswer || puzzleAnswer.trim(),
@@ -1378,7 +1387,44 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       </div>
                       {(view === 'signup' || view === 'reset-password') && (
                         <div className="pt-1">
-                          <PasswordStrengthIndicator password={password} />
+                          <PasswordStrengthIndicator
+                            password={password}
+                            email={email}
+                            fullName={displayName}
+                            onGenerateStrong={() => {
+                              const generated = generateStrongPassword(14);
+                              setPassword(generated);
+                              setConfirmPassword(generated);
+                              setShowPassword(true);
+                              setSuccessMessage('Strong password generated — please save it securely before continuing.');
+                            }}
+                          />
+                        </div>
+                      )}
+                      {view === 'signup' && (
+                        <div className="space-y-1 pt-2 text-left">
+                          <label htmlFor="auth-security-pin" className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                            6-Digit Confirmation Security PIN
+                          </label>
+                          <div className="relative">
+                            <KeyRound size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                            <input
+                              id="auth-security-pin"
+                              type="password"
+                              inputMode="numeric"
+                              maxLength={6}
+                              required
+                              value={signupPin}
+                              onChange={(e) => setSignupPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                              placeholder="Choose a non-sequential 6-digit PIN"
+                              className="w-full pl-10 pr-4 py-2.5 bg-slate-50 dark:bg-slate-850 border border-slate-250 dark:border-slate-750 rounded-xl text-sm text-slate-900 dark:text-white placeholder:text-slate-400 font-mono tracking-widest focus:bg-white dark:focus:bg-slate-800 focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 transition-all outline-none"
+                            />
+                          </div>
+                          {signupPin.length === 6 && isWeakSecurityPin(signupPin) && (
+                            <p className="text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                              Avoid sequential or repeated digits like 123456 or 111111.
+                            </p>
+                          )}
                         </div>
                       )}
                     </div>
